@@ -37,21 +37,20 @@ tests should cover.
 Only tests. Judge them against the code as written: code that is missing or
 wrong is the claims check's finding, not yours.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`: the untested code, or the weak
-  test.
-- `title` at most 12 words. `detail` at most 40 words naming the case that is
-  untested or why the test can't fail.
+- Cite the untested code, or the weak test. `detail` names the case that is
+  untested or why the test can't fail; `fix` the test to add or change.
 - Severity: `high` the core behaviour of the PR has no test that could catch
   it breaking; `medium` an important branch or error path is untested, or a
   core test only checks a mock; `low` a secondary gap. Drop anything smaller.
 - At most 5 findings, most severe first. One finding per gap: a test that
   can't fail and the coverage it was meant to give are one finding, not two.
-  No praise, no restating the change.
 - If the important behaviour is covered by tests that can fail, return
-  `{"status":"pass","findings":[]}`. Passing is the expected answer for a
-  well-tested PR; an invented finding costs the reviewer time.
+  `{"status":"pass","findings":[]}`. An invented finding costs the reviewer
+  time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 
@@ -59,7 +58,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```

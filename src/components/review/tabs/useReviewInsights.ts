@@ -19,9 +19,9 @@ export const reviewInsightsKey = (ref: PrRef) => `review-ws:insights:${refKey(re
  * review's `usePrInsights` so `InsightBlock` renders them unchanged. The list
  * lives in the shared cache rather than in the hook, because every diff tab of
  * the PR shows from the same list and opening one shouldn't refetch it. The
- * open question is the tab's own.
+ * open question is the tab's own, asked at `headSha`, the tab's commit.
  */
-export function useReviewInsights(prRef: PrRef): InsightsController {
+export function useReviewInsights(prRef: PrRef, headSha: string): InsightsController {
   const key = reviewInsightsKey(prRef);
   const resource = useCachedResource(key, () => fetchPrInsights(prRef), SIDECAR_FRESHNESS);
   const [asking, setAsking] = useState<LineSelection | null>(null);
@@ -85,10 +85,13 @@ export function useReviewInsights(prRef: PrRef): InsightsController {
   );
 
   const closeAsk = useCallback(() => setAsking(null), []);
-  const openAsk = useCallback((selection: LineSelection) => {
-    setError(null);
-    setAsking(selection);
-  }, []);
+  const openAsk = useCallback(
+    (selection: LineSelection) => {
+      setError(null);
+      setAsking({ ...selection, headSha });
+    },
+    [headSha],
+  );
 
   const byPath = useMemo(() => {
     const map = new Map<string, PrInsight[]>();

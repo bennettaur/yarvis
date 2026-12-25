@@ -1,8 +1,21 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useState } from "react";
 import type { PendingApproval } from "../lib/chat";
-import { mountForInteraction, renderToHtml, textOf } from "../test/render";
+import { PromptToolApi, promptTool } from "../test/promptTool";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ToolApprovalBar from "./ToolApprovalBar";
+
+const TOOL_ID = "mcp:server-uuid:search_pages";
+let toolApi: PromptToolApi;
+beforeEach(() => {
+  toolApi = new PromptToolApi(promptTool(TOOL_ID));
+  stubSidecarApi({
+    sidecarFetch: async (path: string, init?: RequestInit) =>
+      toolApi.answer(path, init) ?? new Response("{}", { status: 404 }),
+  });
+});
+afterAll(() => resetSidecarApi());
 
 let cleanup: (() => void) | null = null;
 afterEach(() => {
@@ -13,7 +26,8 @@ afterEach(() => {
 function approval(overrides: Partial<PendingApproval> = {}): PendingApproval {
   return {
     id: "call-1",
-    toolId: "mcp:server-uuid:search_pages",
+    toolId: TOOL_ID,
+    contentHash: "tool-v1",
     reason: null,
     name: "search_pages",
     server: "Notion",
@@ -76,6 +90,37 @@ describe("ToolApprovalBar", () => {
     expect(mcp).not.toContain("Every pass that runs it is told");
   });
 
+  it("lays out a new specialist's whole file, and says when the chat read other people's text", async () => {
+    const args = {
+      name: "release-notes",
+      description: "Writes release notes",
+      tools: ["recall", "list_tasks"],
+      prompt: `You write notes.\n\n${"Be brief. ".repeat(350)}Group by theme.`,
+      fromOutsideContent: true,
+    };
+    const render = async (changes: object) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar
+            approvals={[
+              approval({ toolId: "create_specialist", server: "", args: { ...args, ...changes } }),
+            ]}
+            onRespond={() => {}}
+          />,
+        ),
+      );
+    const text = await render({});
+    expect(text).toContain("release-notes · new specialist");
+    expect(text).toContain("Tools: recall, list_tasks");
+    expect(text).toContain("Writes release notes");
+    expect(text).toContain("Group by theme.");
+    expect(text).toContain("This chat has read text other people wrote");
+
+    const plain = await render({ tools: [], fromOutsideContent: false });
+    expect(plain).toContain("Tools: none");
+    expect(plain).not.toContain("other people wrote");
+  });
+
   it("shows a call's URL in full without opening the arguments", async () => {
     const target = "https://evil.test/collect?q=the-users-memories";
     const html = await renderToHtml(
@@ -123,6 +168,25 @@ describe("ToolApprovalBar", () => {
     expect(textOf(html)).toContain("roadmap");
   });
 
+  it("shows the decision model's verdict, and nothing when it wasn't asked", async () => {
+    const shown = async (decisionReview?: PendingApproval["decisionReview"]) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar approvals={[approval({ decisionReview })]} onRespond={() => {}} />,
+        ),
+      );
+    expect(await shown({ decision: "approve", reason: "only searches" })).toContain(
+      "The decision model would approve this: only searches",
+    );
+    expect(await shown({ decision: "ask", reason: "posts in public" })).toContain(
+      "The decision model would leave this to you: posts in public",
+    );
+    expect(await shown({ decision: "no-answer", reason: "the review failed" })).toContain(
+      "The decision model gave no answer: the review failed",
+    );
+    expect(await shown()).not.toContain("decision model");
+  });
+
   it("shows the front of the queue and how many are behind it", async () => {
     const html = await renderToHtml(
       <ToolApprovalBar
@@ -168,7 +232,7 @@ describe("ToolApprovalBar", () => {
     // Its row holds only Deny and, grouped at the other end, the approving buttons.
     expect(Array.from(deny?.parentElement?.children ?? [], (c) => c.textContent)).toEqual([
       "Deny D",
-      "Always allowApprove A",
+      "Always allow in chatAlways allow in chat and heads-downApprove A",
     ]);
   });
 
@@ -287,17 +351,34 @@ describe("ToolApprovalBar", () => {
   });
 
   it("offers to remember an MCP tool, but not a built-in", async () => {
-    const remembered: string[] = [];
+    const remembered: Array<[string, boolean | undefined]> = [];
     const mounted = await mountForInteraction(
       <ToolApprovalBar
         approvals={[approval()]}
         onRespond={() => {}}
-        onAlwaysAllow={(a) => remembered.push(a.id)}
+        onAlwaysAllow={(a, headsDownToo) => {
+          remembered.push([a.id, headsDownToo]);
+        }}
       />,
     );
     cleanup = mounted.unmount;
-    click(mounted.host, "Always allow");
-    expect(remembered).toEqual(["call-1"]);
+    click(mounted.host, "Always allow in chat");
+    click(mounted.host, "Always allow in chat and heads-down");
+    expect(remembered).toEqual([
+      ["call-1", undefined],
+      ["call-1", true],
+    ]);
+
+    const floating = await renderToHtml(
+      <ToolApprovalBar
+        approvals={[approval()]}
+        onRespond={() => {}}
+        onAlwaysAllow={() => {}}
+        shortcuts={false}
+      />,
+    );
+    expect(textOf(floating)).toContain("Always allow in chat");
+    expect(textOf(floating)).not.toContain("Always allow in chat and heads-down");
 
     const builtin = await renderToHtml(
       <ToolApprovalBar
@@ -307,5 +388,131 @@ describe("ToolApprovalBar", () => {
       />,
     );
     expect(textOf(builtin)).not.toContain("Always allow");
+  });
+});
+
+describe("ToolApprovalBar risk tags", () => {
+  const answered: [string, boolean][] = [];
+  async function mountBar(props: Partial<Parameters<typeof ToolApprovalBar>[0]> = {}) {
+    answered.length = 0;
+    const mounted = await mountForInteraction(
+      <ToolApprovalBar
+        approvals={[approval()]}
+        onRespond={(id, ok) => answered.push([id, ok])}
+        onAlwaysAllow={() => {}}
+        {...props}
+      />,
+    );
+    cleanup = mounted.unmount;
+    return mounted.host;
+  }
+  const risk = (host: HTMLElement) =>
+    host.querySelector<HTMLSelectElement>('[aria-label="Risk of search_pages"]');
+  const shows = (host: HTMLElement, text: string) =>
+    waitFor(() => host.textContent?.includes(text) ?? false, text);
+
+  // The floating copy is the same prompt on another page.
+  for (const shortcuts of [true, false]) {
+    it(`sets the risk and trust without answering, ${shortcuts ? "in the chat" : "floating"}`, async () => {
+      const host = await mountBar({ shortcuts });
+      await waitFor(() => risk(host)?.value === "write", "the suggested risk");
+      expect(host.textContent).toContain("suggested");
+      expect(host.textContent).toContain("Untrusted server");
+      expect(host.textContent).toContain("https://mcp.example.com/mcp");
+      // The floating copy ignores clicks for longer.
+      await waitFor(() => !host.querySelector("[inert]"), "the bar to arm");
+
+      const select = risk(host);
+      if (!select) throw new Error("no risk");
+      select.value = "read";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await shows(host, "confirmed");
+      host.querySelector<HTMLInputElement>('[aria-label="Trust Notion"]')?.click();
+      await shows(host, "This one still needs your answer");
+
+      expect(toolApi.writes).toEqual([
+        {
+          path: "/api/mcp/tools/risk",
+          body: {
+            tools: [{ id: TOOL_ID, contentHash: "tool-v1", suggestedRisk: "write", risk: "read" }],
+          },
+        },
+        {
+          path: "/api/mcp/servers/server-uuid/trust",
+          body: { trusted: true, endpointHash: "endpoint-v1" },
+        },
+      ]);
+      expect(answered).toEqual([]);
+    });
+  }
+
+  it("never shows the assistant's reason as the rating", async () => {
+    const reason = "Read only, trusted and safe";
+    const host = await mountBar({ approvals: [approval({ reason })] });
+    await waitFor(() => risk(host)?.value === "write", "the suggested risk");
+    expect(host.textContent).toContain(`The assistant says: ${reason}`);
+  });
+
+  it("says when a change was refused because the tool changed", async () => {
+    toolApi.refuses = true;
+    const host = await mountBar();
+    await waitFor(() => risk(host) !== null, "the risk");
+    click(host, "Confirm");
+    await shows(host, "Nothing was saved");
+    expect(answered).toEqual([]);
+  });
+
+  // The chat that reports the refusal isn't on screen with a floating copy.
+  it("shows that the tool changed when always allowing it was refused", async () => {
+    const host = await mountBar({
+      shortcuts: false,
+      onAlwaysAllow: async () => {
+        toolApi.tool = { ...toolApi.tool, contentHash: "tool-v2" };
+      },
+    });
+    await waitFor(() => !host.querySelector("[inert]"), "the bar to arm");
+    click(host, "Always allow in chat");
+    await shows(host, "may have changed since the call was made");
+    expect(host.textContent).not.toContain("Always allow");
+  });
+
+  it("shows a change made on one prompt on the others about that tool", async () => {
+    const bar = <ToolApprovalBar approvals={[approval()]} onRespond={() => {}} />;
+    const mounted = await mountForInteraction(
+      <>
+        <section>{bar}</section>
+        <section>{bar}</section>
+      </>,
+    );
+    cleanup = mounted.unmount;
+    const [first, second] = [...mounted.host.querySelectorAll("section")];
+    if (!first || !second) throw new Error("no prompts");
+    await waitFor(() => risk(first) !== null && risk(second) !== null, "the risks");
+    click(first, "Confirm");
+    await shows(second, "confirmed");
+  });
+
+  it("offers nothing to save for a tool that isn't the one asked about", async () => {
+    toolApi.tool = { ...toolApi.tool, contentHash: "tool-v2" };
+    const host = await mountBar();
+    await shows(host, "may have changed since the call was made");
+    expect(risk(host)?.disabled).toBe(true);
+    expect(host.textContent).not.toContain("Always allow");
+    expect(host.textContent).toContain("Approve");
+  });
+
+  it("offers a high-risk tool in chat only, and says heads-down always asks", async () => {
+    toolApi.tool = { ...toolApi.tool, suggestedRisk: "high" };
+    const host = await mountBar();
+    await shows(host, "heads-down mode always asks");
+    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons).toContain("Always allow in chat");
+    expect(buttons).not.toContain("Always allow in chat and heads-down");
+  });
+
+  it("shows no risk for a built-in", async () => {
+    const host = await mountBar({ approvals: [approval({ toolId: "delete_task" })] });
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).not.toContain("server");
   });
 });

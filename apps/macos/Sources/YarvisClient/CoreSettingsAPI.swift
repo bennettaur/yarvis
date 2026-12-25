@@ -32,10 +32,15 @@ public struct CoreSettings: Codable, Sendable, Equatable {
     public var channelMessaging: Bool?
     /// Client ID of the GitHub App factory builds use on repos set to it.
     public var factoryGithubAppClientId: String?
-    public var factoryLines: [FactoryLine]?
+    public var factoryLines: FactoryLineList?
     /// Runs building across every line past which the Factory page warns; nil
     /// means no warning.
     public var factoryInFlightWarning: Int?
+    public var diskWarningFreeGb: Int?
+    public var diskCriticalFreeGb: Int?
+    public var defaultDiskWarningFreeGb: Int?
+    public var defaultDiskCriticalFreeGb: Int?
+    public var sharedCargoTargetDir: String?
 
     public init() {}
 }
@@ -195,6 +200,20 @@ extension YarvisClient {
 
     public func setChannelMessaging(_ enabled: Bool) async throws -> CoreSettings {
         try await setting("set_channel_messaging", ["enabled": .bool(enabled)])
+    }
+
+    // MARK: Disk space
+
+    /// Free-space thresholds in GB; nil puts one back to its default.
+    public func setDiskThresholds(warningGb: Int?, criticalGb: Int?) async throws -> CoreSettings {
+        try await setting("set_disk_thresholds", [
+            "warningGb": warningGb.map { .number(Double($0)) } ?? .null,
+            "criticalGb": criticalGb.map { .number(Double($0)) } ?? .null,
+        ])
+    }
+
+    public func setSharedCargoTargetDir(_ value: String?) async throws -> CoreSettings {
+        try await setting("set_shared_cargo_target_dir", ["value": optionalString(value)])
     }
 
     // MARK: Custom provider and MCP secrets

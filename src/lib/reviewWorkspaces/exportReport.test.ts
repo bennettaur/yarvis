@@ -224,6 +224,34 @@ describe("verificationReportMarkdown", () => {
     expect(tag(verificationReportMarkdown(input()))).not.toBe(first);
   });
 
+  it("lists the repo commands that didn't run", () => {
+    const command = (argv: string[], status: "passed" | "couldnt-run", reason: string | null) => ({
+      argv,
+      why: "AGENTS.md",
+      status,
+      exitCode: 1,
+      reason,
+      output: "",
+    });
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          repoVerify: {
+            status: "incomplete",
+            findings: [],
+            commands: [
+              command(["bun", "test"], "passed", null),
+              command(["bun", "run", "lint"], "couldnt-run", "`biome` isn't installed"),
+            ],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("Commands that didn't run:\n\n- bun run lint: ");
+    expect(md).not.toContain("- bun test");
+  });
+
   it("opens with the PR's title, link, branch and head", () => {
     const md = verificationReportMarkdown(input());
     expect(md).toContain("# Verification report: Retry uploads\n");
@@ -321,6 +349,42 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain(
       "- **[contradicted] Retries three times** (from description) (`src/upload.ts:14`)\n  > It retries forever.",
     );
+  });
+
+  it("says how well each claim is backed, and lists what the PR doesn't mention", () => {
+    const claims = {
+      items: [
+        {
+          claim: "Backs off",
+          source: "title",
+          status: "verified" as const,
+          support: "tested" as const,
+          evidence: "It doubles the wait.",
+          path: "src/upload.ts",
+          line: 20,
+          test: { path: "src/upload.test.ts", line: 8 },
+          behaviours: [{ behaviour: "Waits longer each time", path: "src/upload.ts", line: 21 }],
+        },
+      ],
+      gaps: [],
+      unclaimed: [
+        { behaviour: "Deletes the draft", path: "src/upload.ts", line: 30 },
+        { behaviour: "Logs each try", path: "src/upload.ts", minor: true },
+      ],
+      blindNotes: ["Not read: a.ts"],
+    };
+    const md = verificationReportMarkdown(input({ report: { ...report, claims } }));
+    expect(md).toContain(
+      "## Claim ledger\n\n- **[verified, tested] Backs off** (from title) (`src/upload.ts:20`)\n  > It doubles the wait.\n  > Test: (`src/upload.test.ts:8`)\n  > Covers: Waits longer each time (`src/upload.ts:21`)",
+    );
+    expect(md).toContain(
+      "### Not in the description\n\n- **Deletes the draft** (`src/upload.ts:30`)\n- **[minor] Logs each try** (`src/upload.ts`)\n\n- Not read: a.ts",
+    );
+    const partly = { ...claims, claimsNotMatched: 1 };
+    expect(verificationReportMarkdown(input({ report: { ...report, claims: partly } }))).toContain(
+      "### No listed claim covers this\n",
+    );
+    expect(verificationReportMarkdown(input())).toContain("## Claims\n");
   });
 
   it("fences the flow diagram longer than any backtick run inside it", () => {
@@ -591,6 +655,40 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain(
       "- **[high] Unbounded retry**\n  > No cap.\n  > Suggested fix: Cap the loop at three.",
     );
+  });
+
+  it("gives a finding's fix and says when it cites no line", () => {
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              {
+                title: "Leak",
+                detail: "d",
+                severity: "high",
+                fix: "Close it.",
+                path: "a.ts",
+                line: 3,
+                quote: "open()",
+              },
+              { title: "Race", detail: "d", severity: "high", path: "a.ts", noLine: true },
+            ],
+          },
+          risk: {
+            level: "low",
+            clientImpact: "",
+            mitigations: [],
+            concerns: [{ title: "Load", detail: "d", noLine: true }],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it.");
+    expect(md).toContain("- **[high] Race** (`a.ts`) (No line given)\n  > d");
+    expect(md).toContain("- **Load** (No line given)\n  > d");
   });
 
   it("says when the report can't tell which files its checks read", () => {

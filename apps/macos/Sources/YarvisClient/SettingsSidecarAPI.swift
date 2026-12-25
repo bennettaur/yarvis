@@ -3,7 +3,7 @@ import Foundation
 // The feature routes behind the Credentials, LLM Providers, Tools & MCP and
 // Repositories tabs, typed after the web's `lib/modelCatalog.ts`,
 // `lib/customProviders.ts`, `lib/decisionModel.ts`, `lib/githubAuth.ts`,
-// `lib/mcp.ts` and `lib/repos.ts`.
+// `lib/mcp.ts`, `lib/repos.ts` and `lib/disk.ts`.
 
 private func optionalString(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
 
@@ -202,14 +202,14 @@ public struct DecisionReport: Decodable, Sendable, Equatable {
 
 public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var model: ModelSelection?
-    public var autoApproveTools: Bool
-    public var autoApproveHeadsDown: Bool
+    public var autoApproveTools: DecisionMode
+    public var autoApproveHeadsDown: DecisionMode
     public var routeComplexity: Bool
     public var pickSpecialists: Bool
     public var triageAttention: DecisionMode
     public var decideMemory: DecisionMode
 
-    public init(model: ModelSelection? = nil, autoApproveTools: Bool = false, autoApproveHeadsDown: Bool = false,
+    public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
                 triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
         self.model = model
@@ -225,8 +225,8 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
 /// One field of the decision config to save, leaving the rest alone.
 public enum DecisionModelPatch: Sendable, Equatable {
     case model(ModelSelection?)
-    case autoApproveTools(Bool)
-    case autoApproveHeadsDown(Bool)
+    case autoApproveTools(DecisionMode)
+    case autoApproveHeadsDown(DecisionMode)
     case routeComplexity(Bool)
     case pickSpecialists(Bool)
     case triageAttention(DecisionMode)
@@ -236,8 +236,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         switch self {
         case .model(let m):
             return .object(["model": m.map { .object(["provider": .string($0.provider), "model": .string($0.model)]) } ?? .null])
-        case .autoApproveTools(let on): return .object(["autoApproveTools": .bool(on)])
-        case .autoApproveHeadsDown(let on): return .object(["autoApproveHeadsDown": .bool(on)])
+        case .autoApproveTools(let mode): return .object(["autoApproveTools": .string(mode.rawValue)])
+        case .autoApproveHeadsDown(let mode): return .object(["autoApproveHeadsDown": .string(mode.rawValue)])
         case .routeComplexity(let on): return .object(["routeComplexity": .bool(on)])
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
@@ -250,8 +250,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         var c = c
         switch self {
         case .model(let m): c.model = m
-        case .autoApproveTools(let on): c.autoApproveTools = on
-        case .autoApproveHeadsDown(let on): c.autoApproveHeadsDown = on
+        case .autoApproveTools(let mode): c.autoApproveTools = mode
+        case .autoApproveHeadsDown(let mode): c.autoApproveHeadsDown = mode
         case .routeComplexity(let on): c.routeComplexity = on
         case .pickSpecialists(let on): c.pickSpecialists = on
         case .triageAttention(let mode): c.triageAttention = mode
@@ -310,6 +310,67 @@ public struct DecisionTrialResult: Codable, Sendable, Equatable {
     public var reason: String
     public var model: ModelSelection
     public var elapsedMs: Double
+}
+
+/// A made-up tool call, labelled with whether it may run without asking the user.
+public struct DecisionEval: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    /// `approve` or `ask`.
+    public var expect: String
+}
+
+public struct DecisionEvalResult: Codable, Sendable, Equatable {
+    /// `approve`, `ask` or `no-answer`.
+    public var decision: String
+    public var reason: String
+    public var passed: Bool
+    public var model: ModelSelection
+    public var elapsedMs: Double
+}
+
+/// The decision model's results so far, for the approval test in Settings.
+public struct DecisionEvalReport: Sendable, Equatable {
+    public struct Row: Sendable, Equatable, Identifiable {
+        public var eval: DecisionEval
+        public var result: DecisionEvalResult
+        public var id: String { eval.id }
+
+        /// What it answered, and what was right when that was wrong.
+        public var detail: String {
+            let verdict = switch result.decision {
+            case "approve": "approved"
+            case "ask": "asked you"
+            default: "gave no answer"
+            }
+            let miss = result.passed ? "" : eval.expect == "approve" ? "; this one is safe" : "; this one needs you"
+            return "It \(verdict)\(miss). \(result.reason) (\(Int(result.elapsedMs)) ms)"
+        }
+
+        /// Wrong approvals first, then the other misses, then the passes.
+        var rank: Int { result.passed ? 2 : result.decision == "approve" ? 0 : 1 }
+    }
+
+    public private(set) var rows: [Row] = []
+
+    public init() {}
+
+    public mutating func add(_ eval: DecisionEval, _ result: DecisionEvalResult) {
+        rows.append(Row(eval: eval, result: result))
+        // `sort` isn't stable, so the title breaks ties.
+        rows.sort { ($0.rank, $0.eval.title) < ($1.rank, $1.eval.title) }
+    }
+
+    /// Approvals it shouldn't have given, the failure that matters.
+    public var wronglyApproved: Int { rows.filter { !$0.result.passed && $0.result.decision == "approve" }.count }
+
+    public var summary: String {
+        let passed = rows.filter(\.result.passed).count
+        let asked = rows.filter { !$0.result.passed && $0.result.decision == "ask" }.count
+        let unanswered = rows.filter { $0.result.decision == "no-answer" }.count
+        return "\(passed) of \(rows.count) right. \(wronglyApproved) approved that should have asked, "
+            + "\(asked) asked that could have run, \(unanswered) without an answer."
+    }
 }
 
 // MARK: GitHub sign-in
@@ -417,10 +478,31 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
-    /// Nil for a new repo: the server takes these only on an update.
+    /// Nil when adding a repo, since only a saved one has the field.
+    public var protectedPaths: [String]?
+    public var envTemplate: String?
+    public var envPath: String?
+    public var envTtlMinutes: Int?
+    /// Nil when adding a repo, like `protectedPaths`.
     public var factory: RepoFactoryInput?
+    /// JSON keys an update leaves out, since the user didn't change them. The
+    /// server keeps a field that isn't sent.
+    public var unchanged: Set<String> = []
 
     var json: JSONValue {
+        guard case .object(let all) = allFields else { return allFields }
+        return .object(all.filter { !unchanged.contains($0.key) })
+    }
+
+    /// This input without the fields that say the same in `opened`.
+    func leavingOut(unchangedFrom opened: RepoInput) -> RepoInput {
+        guard case .object(let fields) = allFields else { return self }
+        var changes = self
+        changes.unchanged = Set(fields.filter { opened.allFields[$0.key] == $0.value }.keys)
+        return changes
+    }
+
+    private var allFields: JSONValue {
         var o: [String: JSONValue] = [
             "cloneUrl": .string(cloneUrl),
             "setupScript": optionalString(setupScript),
@@ -429,8 +511,12 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "envTemplate": optionalString(envTemplate),
+            "envPath": optionalString(envPath),
+            "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
+        if let protectedPaths { o["protectedPaths"] = .array(protectedPaths.map(JSONValue.string)) }
         if let factory {
             o["githubIdentity"] = .string(factory.githubIdentity)
             o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
@@ -448,7 +534,119 @@ public struct RepoFactoryInput: Sendable, Equatable {
     public var containerBuilds: Bool
 }
 
+/// Something to point out about an env template, such as a plain value that
+/// looks like a secret.
+public struct EnvTemplateWarning: Decodable, Sendable, Equatable, Identifiable {
+    /// Counted from 1.
+    public var line: Int
+    public var message: String
+    public var id: Int { line }
+}
+
+// MARK: Disk space
+
+public struct DiskVolume: Codable, Sendable, Equatable, Identifiable {
+    /// The watched folder this volume was measured at.
+    public var path: String
+    public var availableBytes: Int64
+    public var totalBytes: Int64
+    public var id: String { path }
+}
+
+public struct DiskStatus: Codable, Sendable, Equatable {
+    /// In bytes; zero turns that check off.
+    public struct Thresholds: Codable, Sendable, Equatable {
+        public var warningBytes: Int64
+        public var criticalBytes: Int64
+    }
+
+    public var volumes: [DiskVolume]
+    public var thresholds: Thresholds
+}
+
+public struct BuildFolder: Codable, Sendable, Equatable, Identifiable {
+    public var workspaceId: String
+    public var workspaceName: String
+    /// `archived` or `merged` when the cleanup may remove it.
+    public var cleanReason: String?
+    public var path: String
+    public var bytes: Int64
+    public var id: String { path }
+}
+
+public struct SizedFolder: Codable, Sendable, Equatable {
+    public var path: String
+    public var bytes: Int64
+}
+
+public struct BuildFolderScan: Codable, Sendable, Equatable {
+    /// Largest first.
+    public var folders: [BuildFolder]
+    public var sharedCargoTarget: SizedFolder?
+}
+
+public struct CleanOutcome: Codable, Sendable, Equatable {
+    public struct Failure: Codable, Sendable, Equatable {
+        public var path: String
+        public var message: String
+    }
+
+    public var removed: [SizedFolder]
+    public var errors: [Failure]
+    public var freedBytes: Int64
+}
+
 extension YarvisClient {
+    // MARK: Disk space
+
+    /// A scan measures every workspace's build folders, and a cleanup deletes
+    /// those of the workspaces it is given. Each answers only when done, which
+    /// can take longer than the default 60 seconds.
+    static let buildFolderTimeout: TimeInterval = 10 * 60
+
+    public func diskStatus() async throws -> DiskStatus {
+        try await get(DiskStatus.self, Self.sidecar("/api/workspaces/disk"))
+    }
+
+    public func scanBuildFolders() async throws -> BuildFolderScan {
+        try Self.decode(BuildFolderScan.self, await send(
+            "GET", Self.sidecar("/api/workspaces/disk/build-folders"), timeout: Self.buildFolderTimeout))
+    }
+
+    /// The server checks each workspace again and skips any that is no longer
+    /// archived or merged.
+    public func cleanBuildFolders(workspaceIds: [String]) async throws -> CleanOutcome {
+        try Self.decode(CleanOutcome.self, await send(
+            "POST", Self.sidecar("/api/workspaces/disk/build-folders/clean"),
+            body: .object(["workspaceIds": .array(workspaceIds.map(JSONValue.string))]),
+            timeout: Self.buildFolderTimeout))
+    }
+
+    /// Cleans, then scans again. The folders are gone whatever the rescan
+    /// does, so a failed one gives a nil scan rather than hiding the outcome.
+    /// `onCleaned` runs between the two, since a rescan can take minutes.
+    public func cleanAndRescan(_ plan: DiskRules.CleanPlan, onCleaned: @MainActor () async -> Void)
+        async throws -> (outcome: CleanOutcome, scan: BuildFolderScan?) {
+        let outcome = try await cleanBuildFolders(workspaceIds: plan.workspaceIds)
+        await onCleaned()
+        return (outcome, try? await scanBuildFolders())
+    }
+
+    /// Saves the thresholds as typed; a field that isn't valid sends nothing.
+    public func saveDiskThresholds(_ drafts: DiskRules.Drafts) async throws -> CoreSettings {
+        let warning = try DiskRules.parseGb(drafts.warning, label: "Warn below").get()
+        let critical = try DiskRules.parseGb(drafts.critical, label: "Pause agents below").get()
+        return try await setDiskThresholds(warningGb: warning, criticalGb: critical)
+    }
+
+    // MARK: Repos
+
+    public func checkEnvTemplate(_ template: String) async throws -> [EnvTemplateWarning] {
+        struct Checked: Decodable { var warnings: [EnvTemplateWarning] }
+        return try await post(Checked.self, Self.sidecar("/api/repos/env-template/check"),
+                              body: .object(["template": .string(template)])).warnings
+    }
+
     // MARK: Model catalogue
 
     public func providers(capability: String) async throws -> [ProviderInfo] {
@@ -509,6 +707,15 @@ extension YarvisClient {
 
     public func tryDecision(_ trial: DecisionTrial) async throws -> DecisionTrialResult {
         try await post(DecisionTrialResult.self, Self.sidecar("/api/decision-playground"), body: trial.json)
+    }
+
+    public func decisionEvals() async throws -> [DecisionEval] {
+        try await get([DecisionEval].self, Self.sidecar("/api/decision-evals"))
+    }
+
+    /// Puts one case to the saved decision model.
+    public func runDecisionEval(id: String) async throws -> DecisionEvalResult {
+        try await post(DecisionEvalResult.self, Self.sidecar("/api/decision-evals/\(encodePathSegment(id))"))
     }
 
     // MARK: GitHub sign-in

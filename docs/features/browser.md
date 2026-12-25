@@ -44,7 +44,8 @@ them when a question needs them.
   same ones the app shows, marked "Chrome". It uses your default model.
 - **Approving from the panel.** When Yarvis wants to use a tool that needs your
   OK, the panel shows what it wants to run and its arguments, with **Allow**
-  and **Deny**. Because every message carries text the page wrote, the panel
+  and **Deny**. With [auto mode](mcp.md#trying-auto-mode-first) on or on trial it
+  also shows what the decision model made of the call. Because every message carries text the page wrote, the panel
   asks before anything that can't be undone, the same as when you speak, and
   that includes clicking or loading a page.
 - **Listening to a meeting.** The panel can listen to the tab beside it and
@@ -157,8 +158,8 @@ titles and addresses go to the model that chat uses.
 Yarvis asks you before looking in the side panel, in a chat that has heard a
 meeting, and once it has read one of your tabs, a web page or other text someone
 else wrote in that turn. For the rest of the turn after it has looked, it asks
-before saving a memory or a note, creating or changing a task, putting something
-in the bell, and anything it can't undo. Claude Code sessions can read your
+before saving a memory, a note or a suggestion, creating or changing a task,
+putting something in the bell, and anything it can't undo. Claude Code sessions can read your
 memories and tasks, so approve one only if it may leave the chat.
 [Web search](assistant.md#searching-the-web) is off for the rest of that chat, so
 the pages you viewed can't end up in a query.

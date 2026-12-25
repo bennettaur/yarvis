@@ -39,8 +39,8 @@ pub fn verification_preset(name: &str) -> Option<Vec<ReportSection>> {
     match name {
         // What the PR does, what it is made of, and how risky it is.
         "quick" => Some(vec![Summary, ChangeMap, Risk]),
-        // Whether it is safe to merge: claims, risk, malicious intent and tests.
-        "security" => Some(vec![Claims, Risk, Malice, Tests]),
+        // Whether it is safe to merge: claims, risk, malicious intent, security and tests.
+        "security" => Some(vec![Claims, Risk, Malice, Security, Tests]),
         // What runs when nothing is picked and the repo has no checks of its own set.
         "standard" => Some(default_sections()),
         // Every section that can start together, the flow diagram included. The
@@ -233,6 +233,7 @@ async fn run_queue(state: &AppState, queue: Shared, deps: &KickoffDeps) {
             let options = VerifyAndWaitOptions {
                 sections: q.sections.clone(),
                 choice: q.choice,
+                user_asked: true,
             };
             (q.items[i].pr_ref.clone(), q.items[i].name.clone(), options)
         };
@@ -289,6 +290,8 @@ impl VerifyOutcome {
 pub struct VerifyAndWaitOptions {
     pub sections: Vec<ReportSection>,
     pub choice: RunChoice,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 fn confirm_note(reason: ConfirmReason) -> &'static str {
@@ -316,6 +319,7 @@ pub async fn verify_and_wait(
     let kickoff = KickoffOptions {
         sections: Some(options.sections.clone()),
         choice: options.choice,
+        user_asked: options.user_asked,
         quiet: true,
         ..KickoffOptions::default()
     };

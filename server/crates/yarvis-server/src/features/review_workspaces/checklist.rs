@@ -14,19 +14,23 @@ use yarvis_db::Timestamp;
 use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
 use super::patch_files::PATCH_LIMITS;
 use super::service::{
-    PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
-    safe_message,
+    DiffFacts, PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr,
+    review_diff_facts, safe_message,
 };
-use super::verification::report::{Report, ReportAudit, cross_check};
+use super::verification::report::{
+    CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, cross_check,
+};
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
     FirstPass, JudgedRun, RanOn, attach_opinions, is_judged,
 };
 use super::verification::{
-    CHECK_SECTIONS, PatchSizing, REPORT_SECTIONS, ReportSection, SizedFile, VERIFICATION_RUN_KIND,
-    VerificationSize, run_sections, verification_size,
+    CHECK_SECTIONS, PatchSizing, REPLAY_RUN_KIND, REPORT_SECTIONS, ReportSection, SizedFile,
+    VERIFICATION_RUN_KIND, VerificationSize, run_sections, verification_size,
 };
 use crate::AppState;
+use crate::features::agent_runs::service::INTERRUPTED_ERROR;
+use crate::features::pr::models::VerificationRunConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,8 +79,8 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
         ),
         S::Claims => (
             T::Correctness,
-            "Claims",
-            "What the title, description and linked tickets say the PR does, each checked against the code, and unfinished work.",
+            "Claim ledger",
+            "Replaces Claims. Matches what the PR and its tickets say against what the code does, read by an agent that isn't shown the PR's text or the code's comments. Also lists unfinished work.",
         ),
         S::Tests => (
             T::Correctness,
@@ -107,6 +111,11 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             T::Risk,
             "Malicious intent",
             "Backdoors, data sent somewhere new, hidden text, tampered tests, and changes to CI, build or install scripts, judged without the PR's description.",
+        ),
+        S::Security => (
+            T::Risk,
+            "Security",
+            "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
         ),
         S::Complexity => (
             T::Maintainability,
@@ -172,6 +181,11 @@ pub struct ChecklistRun {
     pub cost_usd: Option<f64>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// Why its answer covers only part of the change, when it does. Absent on
+    /// a run from before a check's own unread files were counted, unless a
+    /// reading group failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -247,6 +261,30 @@ async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<R
     .await
 }
 
+/// Which runs make up one replay of a PR.
+pub struct ReplayRuns<'a> {
+    /// The PR's row in the replay set, so a PR added again starts afresh.
+    pub entry: Uuid,
+    pub label: &'a str,
+    pub target_key: &'a str,
+    pub head_sha: &'a str,
+}
+
+/// One replay's runs, newest first.
+async fn replay_run_rows(db: &PgPool, replay: &ReplayRuns<'_>) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as(
+        "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
+         WHERE kind = $1 AND target_key = $2 AND meta->>'replayLabel' = $3 \
+           AND meta->>'replayEntry' = $4 ORDER BY started_at DESC",
+    )
+    .bind(REPLAY_RUN_KIND)
+    .bind(replay.target_key)
+    .bind(replay.label)
+    .bind(replay.entry.to_string())
+    .fetch_all(db)
+    .await
+}
+
 /// One section's newest answer, with the run that made it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectionAnswer {
@@ -312,47 +350,19 @@ pub async fn verification_checklist(
         .default_sections;
     let rows = verification_run_rows(db, &pr.ref_key).await?;
 
-    let to_run = |row: &RunRow| {
-        let head_sha = row.head_sha();
-        ChecklistRun {
-            id: row.id,
-            status: row.status.clone(),
-            live: is_live(row.id),
-            current: head_sha.is_some() && head_sha == pr.head_sha,
-            head_sha,
-            error: row.error.clone(),
-            cost_usd: row.cost_usd,
-            started_at: row.started_at,
-            finished_at: row.finished_at,
-        }
-    };
-
     // Unreadable settings only hide a check that couldn't start anyway.
     let second_opinion_on = verification
         .settings()
         .await
         .is_ok_and(|s| s.second_opinion.enabled);
-    let results = newest_answers(db, &rows).await?;
-    let mut items = Vec::with_capacity(REPORT_SECTIONS.len());
-    let mut answers = Vec::new();
-    for section in REPORT_SECTIONS {
-        let latest = rows
-            .iter()
-            .find(|r| run_sections(&r.meta).contains(&section));
-        if section == ReportSection::SecondOpinion && latest.is_none() && !second_opinion_on {
-            continue;
-        }
-        let result = results.get(&section).map(|(row, report)| {
-            answers.push(SectionAnswer::of(section, row, report));
-            to_run(row)
-        });
-        items.push(ChecklistItem {
-            section,
-            entry: checklist_entry(section),
-            latest: latest.map(to_run),
-            result,
-        });
-    }
+    let (items, answers) = checklist_items(
+        db,
+        &rows,
+        pr.head_sha.as_deref(),
+        second_opinion_on,
+        is_live,
+    )
+    .await?;
 
     let size = if pr.status == PR_READY {
         // A cached read once the PR has been opened. A failure only costs the notices.
@@ -381,6 +391,58 @@ pub async fn verification_checklist(
     })
 }
 
+/// Every section with its latest run and newest result among `rows`, and the
+/// answers those results make. The second opinion is left out until it is
+/// turned on or has run.
+async fn checklist_items(
+    db: &PgPool,
+    rows: &[RunRow],
+    head_sha: Option<&str>,
+    second_opinion_on: bool,
+    is_live: impl Fn(Uuid) -> bool,
+) -> sqlx::Result<(Vec<ChecklistItem>, Vec<SectionAnswer>)> {
+    let to_run = |row: &RunRow| {
+        let ran_at = row.head_sha();
+        ChecklistRun {
+            id: row.id,
+            status: row.status.clone(),
+            live: is_live(row.id),
+            current: ran_at.is_some() && ran_at.as_deref() == head_sha,
+            head_sha: ran_at,
+            error: row.error.clone(),
+            cost_usd: row.cost_usd,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            incomplete: None,
+        }
+    };
+    let results = newest_answers(db, rows).await?;
+    let mut items = Vec::with_capacity(REPORT_SECTIONS.len());
+    let mut answers = Vec::new();
+    for section in REPORT_SECTIONS {
+        let latest = rows
+            .iter()
+            .find(|r| run_sections(&r.meta).contains(&section));
+        if section == ReportSection::SecondOpinion && latest.is_none() && !second_opinion_on {
+            continue;
+        }
+        let result = results.get(&section).map(|(row, report)| {
+            answers.push(SectionAnswer::of(section, row, report));
+            ChecklistRun {
+                incomplete: incomplete(report, section),
+                ..to_run(row)
+            }
+        });
+        items.push(ChecklistItem {
+            section,
+            entry: checklist_entry(section),
+            latest: latest.map(to_run),
+            result,
+        });
+    }
+    Ok((items, answers))
+}
+
 /// The PR's size and cost, from its diff and the run settings.
 async fn pr_size(
     state: &AppState,
@@ -399,8 +461,11 @@ async fn pr_size(
         ),
         verification.settings()
     );
-    let facts = facts.map_err(|e| safe_message(&e))?;
-    let config = config?;
+    Ok(size_of(&facts.map_err(|e| safe_message(&e))?, &config?))
+}
+
+/// The size and cost of checking a diff with `config`'s models.
+pub fn size_of(facts: &DiffFacts, config: &VerificationRunConfig) -> VerificationSize {
     let files: Vec<SizedFile> = facts
         .files
         .iter()
@@ -417,13 +482,13 @@ async fn pr_size(
         .filter(|(_, class)| class.skim.is_some())
         .map(|(path, _)| path.clone())
         .collect();
-    Ok(verification_size(
+    verification_size(
         &files,
-        facts.truncated,
+        facts.truncated.clone(),
         &skimmed,
-        &config,
+        config,
         PatchSizing::DEFAULT,
-    ))
+    )
 }
 
 /// The report from the sections whose newest answer was made at the PR's
@@ -434,7 +499,11 @@ pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result
         return Ok(None);
     };
     let rows = verification_run_rows(db, &pr.ref_key).await?;
-    let answers = newest_answers(db, &rows).await?;
+    report_from(db, &rows, head_sha).await
+}
+
+async fn report_from(db: &PgPool, rows: &[RunRow], head_sha: &str) -> sqlx::Result<Option<Report>> {
+    let answers = newest_answers(db, rows).await?;
     let current: Vec<SectionAnswer> = REPORT_SECTIONS
         .into_iter()
         .filter_map(|section| {
@@ -454,7 +523,24 @@ pub async fn first_pass_at_head(
     head_sha: &str,
 ) -> sqlx::Result<Option<FirstPass>> {
     let rows = verification_run_rows(db, ref_key).await?;
-    let results = newest_answers(db, &rows).await?;
+    first_pass_from(db, &rows, head_sha).await
+}
+
+/// [`first_pass_at_head`] for one replay: only its own runs are judged.
+pub async fn first_pass_in_replay(
+    db: &PgPool,
+    replay: &ReplayRuns<'_>,
+) -> sqlx::Result<Option<FirstPass>> {
+    let rows = replay_run_rows(db, replay).await?;
+    first_pass_from(db, &rows, replay.head_sha).await
+}
+
+async fn first_pass_from(
+    db: &PgPool,
+    rows: &[RunRow],
+    head_sha: &str,
+) -> sqlx::Result<Option<FirstPass>> {
+    let results = newest_answers(db, rows).await?;
     let mut answers = Vec::new();
     let mut runs = BTreeMap::new();
     for section in REPORT_SECTIONS.into_iter().filter(|s| is_judged(*s)) {
@@ -474,6 +560,115 @@ pub async fn first_pass_at_head(
         );
     }
     Ok(assemble_report(&answers, Some(head_sha)).map(|report| FirstPass::new(&report, runs)))
+}
+
+/// What the PR's own verification runs left behind for one head.
+pub struct RecordedHead {
+    pub head_sha: String,
+    /// When the first run at it started.
+    pub first_run_at: Timestamp,
+    /// Absent on runs from before it was recorded.
+    pub merge_base_sha: Option<String>,
+    pub named_tickets: Vec<String>,
+    /// How many changed files the checks counted.
+    pub changed_files: Option<usize>,
+}
+
+/// The one head starting with `head` that this PR was verified at. `None`
+/// when there is none, or more than one.
+pub async fn recorded_head(
+    db: &PgPool,
+    ref_key: &str,
+    head: &str,
+) -> sqlx::Result<Option<RecordedHead>> {
+    let mut rows = verification_run_rows(db, ref_key).await?;
+    rows.retain(|r| r.head_sha().is_some_and(|h| h.starts_with(head)));
+    let heads: HashSet<String> = rows.iter().filter_map(RunRow::head_sha).collect();
+    let (Some(first), Some(head_sha), 1) = (rows.last(), heads.iter().next(), heads.len()) else {
+        return Ok(None);
+    };
+    let changed_files = report_from(db, &rows, head_sha)
+        .await?
+        .and_then(|r| serde_json::from_value(r.get("coverage")?.clone()).ok())
+        .and_then(|c| match c {
+            StoredCoverage::Counted(c) => Some(c.total),
+            StoredCoverage::Unknown { .. } => None,
+        });
+    Ok(Some(RecordedHead {
+        head_sha: head_sha.clone(),
+        first_run_at: first.started_at,
+        merge_base_sha: rows
+            .iter()
+            .find_map(|r| r.meta.get("mergeBaseSha").and_then(Value::as_str))
+            .map(str::to_string),
+        named_tickets: last_named_tickets(&rows),
+        changed_files,
+    }))
+}
+
+/// What one replay of a PR found, as the review page reads a report.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayedReport {
+    pub report: Option<Report>,
+    pub items: Vec<ChecklistItem>,
+    /// Over every run, failed ones included.
+    pub cost_usd: f64,
+    /// How long the runs took, added up, without those whose process went away:
+    /// when they stopped isn't known.
+    pub run_seconds: i64,
+    /// The harness, model and effort each answered section ran on.
+    pub models: BTreeMap<ReportSection, String>,
+    /// The [`ReplayTag::setup`] of the runs that answered, newest first and
+    /// each once: more than one when it changed before a stopped replay went on.
+    ///
+    /// [`ReplayTag::setup`]: super::verification::run::ReplayTag::setup
+    pub setups: Vec<Value>,
+}
+
+/// `None` when nothing was replayed under the label.
+pub async fn replayed_report(
+    db: &PgPool,
+    replay: &ReplayRuns<'_>,
+) -> sqlx::Result<Option<ReplayedReport>> {
+    let head_sha = replay.head_sha;
+    let rows = replay_run_rows(db, replay).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let (mut items, answers) = checklist_items(db, &rows, Some(head_sha), false, |_| false).await?;
+    items.retain(|i| i.latest.is_some());
+    let mut models = BTreeMap::new();
+    let mut setups: Vec<Value> = Vec::new();
+    for row in &rows {
+        let answered = |i: &&ChecklistItem| i.result.as_ref().is_some_and(|r| r.id == row.id);
+        let Some(item) = items.iter().find(answered) else {
+            continue;
+        };
+        if let Some(ran_on) = RanOn::from_meta(&row.meta) {
+            let effort = row.meta.get("effort").and_then(Value::as_str);
+            let parts = [Some(ran_on.harness.as_str()), Some(&ran_on.model), effort];
+            let parts: Vec<&str> = parts.into_iter().flatten().collect();
+            models.insert(item.section, parts.join(" "));
+        }
+        if let Some(setup) = row.meta.get("replaySetup")
+            && !setups.contains(setup)
+        {
+            setups.push(setup.clone());
+        }
+    }
+    Ok(Some(ReplayedReport {
+        report: assemble_report(&answers, Some(head_sha)),
+        items,
+        cost_usd: rows.iter().filter_map(|r| r.cost_usd).sum(),
+        run_seconds: rows
+            .iter()
+            .filter(|r| r.error.as_deref() != Some(INTERRUPTED_ERROR))
+            .filter_map(|r| Some((r.finished_at?.0 - r.started_at.0).num_seconds()))
+            .sum(),
+        models,
+        setups,
+    }))
 }
 
 /// The tickets named for the newest run that recorded any, as the reviewer typed them.
@@ -558,6 +753,26 @@ async fn newest_answers<'a>(
             loaded.insert(id, report);
         }
     }
+}
+
+/// What a check's stored answer leaves out: files it was given and didn't
+/// read, or a reading group whose process failed.
+fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
+    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
+    let unread = list(report.get(UNREAD_KEY)).len();
+    let answer = report.get(section.as_str());
+    let failed = ["findings", "concerns"]
+        .iter()
+        .flat_map(|key| list(answer.and_then(|a| a.get(key))))
+        .any(|f| f.get("title").and_then(Value::as_str) == Some(CHECK_FAILED_TITLE));
+    let unread = match unread {
+        0 => None,
+        1 => Some("1 changed file not read".to_string()),
+        n => Some(format!("{n} changed files not read")),
+    };
+    let failed = failed.then(|| "part of it failed".to_string());
+    let reasons: Vec<String> = unread.into_iter().chain(failed).collect();
+    (!reasons.is_empty()).then(|| reasons.join(", and "))
 }
 
 /// A stored report's answer for one section, as the report's fields.
@@ -749,6 +964,32 @@ mod tests {
 
     use crate::features::review_workspaces::coverage::LaneGap;
 
+    #[test]
+    fn says_what_a_checks_answer_leaves_out() {
+        let of = |unread: Value, findings: Value| {
+            let report = json!({ "unread": unread, "tests": { "findings": findings } });
+            let Value::Object(report) = report else {
+                unreachable!()
+            };
+            incomplete(&report, ReportSection::Tests)
+        };
+        let failed = json!([{ "title": CHECK_FAILED_TITLE, "severity": "low" }]);
+        assert_eq!(of(json!([]), json!([{ "title": "No test" }])), None);
+        assert_eq!(of(Value::Null, json!([])), None);
+        assert_eq!(
+            of(json!(["a.ts"]), json!([])).as_deref(),
+            Some("1 changed file not read")
+        );
+        assert_eq!(
+            of(json!([]), failed.clone()).as_deref(),
+            Some("part of it failed")
+        );
+        assert_eq!(
+            of(json!(["a.ts", "b.ts"]), failed).as_deref(),
+            Some("2 changed files not read, and part of it failed")
+        );
+    }
+
     fn coverage(edit: impl FnOnce(&mut Coverage)) -> Coverage {
         let mut c = Coverage {
             examined: 0,
@@ -880,6 +1121,34 @@ mod tests {
             report["quality"],
             json!({ "status": "pass", "findings": [] })
         );
+    }
+
+    #[test]
+    fn assembling_never_shows_a_check_as_passing_when_a_command_didnt_pass() {
+        let repo = |findings: Value, command: &str| {
+            json!({ "repoVerify": {
+                "status": "incomplete", "findings": findings,
+                "commands": [{ "status": "passed" }, { "status": command }],
+            } })
+        };
+        let status = |other: Value, repo: Value| {
+            let answers = [
+                answer(ReportSection::Tests, "h1", other, 0),
+                answer(ReportSection::RepoVerify, "h1", repo, 0),
+            ];
+            assemble_report(&answers, Some("h1")).unwrap()["repoVerify"]["status"].clone()
+        };
+        let clean = json!({ "tests": { "status": "pass", "findings": [] } });
+        let same = json!({ "tests": { "status": "issues", "findings": [finding()] } });
+        for unrun in ["couldnt-run", "not-run"] {
+            assert_eq!(status(clean.clone(), repo(json!([]), unrun)), "incomplete");
+            // Its only finding shows under the other check instead.
+            assert_eq!(
+                status(same.clone(), repo(json!([finding()]), unrun)),
+                "incomplete"
+            );
+        }
+        assert_eq!(status(clean, repo(json!([]), "passed")), "pass");
     }
 
     #[test]

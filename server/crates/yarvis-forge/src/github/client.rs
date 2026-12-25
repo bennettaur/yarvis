@@ -24,11 +24,11 @@ use super::json::{
 use super::queries::*;
 use super::rate_limit::SendError;
 use super::shapes::{
-    allowed_merge_methods, encode_repo_path, fork_qualified, map_review_state, pr_status_from_node,
-    rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
-    summarize_commit_statuses, summarize_review_decision, to_issue_detail, to_issue_labels,
-    to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary, to_review_decision,
-    to_review_thread, to_stack_entry, variables,
+    allowed_merge_methods, can_bypass_rules, encode_repo_path, fork_qualified, map_review_state,
+    pr_status_from_node, rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries,
+    summarize_checks, summarize_commit_statuses, summarize_review_decision, to_issue_detail,
+    to_issue_labels, to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary,
+    to_review_decision, to_review_thread, to_stack_entry, variables,
 };
 use super::transport::{DOWNLOAD_TIMEOUT, HttpRequest, HttpResponse};
 use crate::types::issues::{
@@ -44,11 +44,13 @@ use crate::types::pr::{
 };
 
 mod factory_calls;
+mod merge_bypass;
 
 pub use factory_calls::{
     ApprovalReview, ApprovalTarget, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState,
     GitCommit, NewPullRequest, PrReviewState,
 };
+pub use merge_bypass::{MergeBypass, RequiredCheck, RequiredCheckState};
 
 const API_VERSION: &str = "2022-11-28";
 const JSON_MEDIA_TYPE: &str = "application/vnd.github+json";
@@ -65,7 +67,7 @@ const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// this long for it, so a stalled GitHub can't hold up its tick.
 const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
+/// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the memory jobs after it.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Caps one read at 500 reviews (5 pages of 100). A read that hits it reports
@@ -190,6 +192,8 @@ pub struct MergeState {
     /// GitHub's `MergeStateStatus`, upper case: `CLEAN`, `BLOCKED`, `BEHIND`...
     pub status: String,
     pub head_sha: String,
+    /// Whether the base has a merge queue; `None` when GitHub didn't say.
+    pub merge_queue: Option<bool>,
 }
 
 /// How many PRs one merge-state query asks about. GitHub computes each one's
@@ -295,7 +299,8 @@ pub struct CodeHit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrFilesAtHead {
-    /// The commit the files were read at; null when a push landed mid-read.
+    /// The commit the files were read at; null when a push landed mid-read,
+    /// or when the provider didn't name one.
     pub head_sha: Option<String>,
     pub files: Vec<PrFile>,
     /// The list is shorter than the PR's own file count.
@@ -534,7 +539,7 @@ fn mentions_line(lowercase: &str) -> bool {
     })
 }
 
-/// GitHub refused a review comment's `commit_id`, which happens when the
+/// GitHub refused the `commit_id` of a review or a review comment, which happens when the
 /// commit the reviewer viewed was force-pushed out of the PR.
 fn is_unknown_commit(error: &GithubError) -> bool {
     error.status == 422
@@ -1321,6 +1326,7 @@ impl GithubClient {
                 truthy(node).then(|| MergeState {
                     status: str_or(&node["mergeStateStatus"], "UNKNOWN").to_uppercase(),
                     head_sha: str_or(&node["headRefOid"], ""),
+                    merge_queue: node["isMergeQueueEnabled"].as_bool(),
                 })
             }));
         }
@@ -1424,6 +1430,7 @@ impl GithubClient {
         }
         Ok(PrHead {
             head_sha,
+            head_ref: format!("refs/pull/{number}/head"),
             base_sha,
             node_id: str_or(&pr["node_id"], ""),
             base_ref: str_or(&pr["base"]["ref"], ""),
@@ -2510,7 +2517,9 @@ impl GithubClient {
 
     /// Submits a PR review. The body is optional: GitHub allows a bodyless
     /// approval but requires text on a request for changes, which the caller
-    /// enforces.
+    /// enforces. `viewed_head` is the commit the reviewer was looking at;
+    /// without it GitHub puts the review on the newest one. A refused commit is
+    /// an error, never a review of another one.
     pub async fn submit_review(
         &self,
         owner: &str,
@@ -2518,15 +2527,27 @@ impl GithubClient {
         number: i64,
         event: ReviewEvent,
         body: Option<&str>,
+        viewed_head: Option<&str>,
     ) -> Result<SubmittedReview, ClientError> {
-        let review = self
-            .post_review(
-                owner,
-                repo,
-                number,
-                &json!({ "event": event, "body": body.unwrap_or("") }),
-            )
-            .await?;
+        let mut fields = json!({ "event": event, "body": body.unwrap_or("") });
+        if let Some(head) = viewed_head {
+            fields["commit_id"] = json!(head);
+        }
+        let review = match self.post_review(owner, repo, number, &fields).await {
+            Err(ClientError::Github(error))
+                if viewed_head.is_some() && is_unknown_commit(&error) =>
+            {
+                return Err(GithubError::new(
+                    error.status,
+                    error.reason,
+                    "The commit you were viewing is no longer part of the pull request, likely after a force-push. Reload to review its current head.",
+                    "submit review",
+                )
+                .with_details(error.details)
+                .into());
+            }
+            result => result?,
+        };
         let node_id = opt_str(&review["node_id"]);
         if node_id.is_none() {
             tracing::warn!("[github] submitted review reply had no node_id");

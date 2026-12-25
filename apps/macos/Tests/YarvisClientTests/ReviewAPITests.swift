@@ -160,6 +160,18 @@ private let workspaceJSON = #"""
         #expect(body?["side"] == .string("LEFT"))
     }
 
+    @Test func aQuestionSendsTheCommitItsLinesWereReadAt() async throws {
+        let (c, id) = client(200, """
+        {"id":"i1","path":"a.ts","startLine":2,"endLine":3,"headSha":"\(sha)","question":"why?",
+         "answer":"because","postedAt":null,"createdAt":"2026-01-01T00:00:00Z"}
+        """)
+        let ask = AskAboutLines(path: "a.ts", startLine: 2, endLine: 3, selection: "x", question: "why?", headSha: sha)
+        #expect(try await c.askAboutLines(gh, ask).id == "i1")
+        let (req, body) = try only(id)
+        #expect(path(req) == "/api/sidecar/api/pr/insight")
+        #expect(body?["headSha"] == .string(sha) && body?["endLine"] == .number(3))
+    }
+
     @Test func reviewVerdictsUseEachProvidersVocabulary() async throws {
         let (c, id) = client(200, #"{"ok":true}"#)
         try await c.applyReviewAction(gh, .requestChanges, body: "fix", seen: SeenCommits(headSha: sha))
@@ -184,6 +196,19 @@ private let workspaceJSON = #"""
         (req, body) = try only(id)
         #expect(path(req) == "/api/sidecar/api/github/pr/o/api/12/auto-merge")
         #expect(body == .object(["method": .string("MERGE"), "headSha": .string(sha)]))
+    }
+
+    @Test func aMergePastRulesSendsBackTheRulesShown() async throws {
+        let (reader, readId) = client(200, #"{"headSha":"\#(sha)","baseRef":"main","mergeMethods":["SQUASH"],"rules":["r"]}"#)
+        let offer = try await reader.mergeBypass(gh)
+        #expect(offer.rules == ["r"])
+        #expect(path(try only(readId).0) == "/api/sidecar/api/github/pr/o/api/12/merge-bypass")
+        let (c, id) = client(200, #"{"ok":true}"#)
+        try await c.mergePastRules(gh, method: .squash, confirmed: offer)
+        let (req, body) = try only(id)
+        #expect(path(req) == "/api/sidecar/api/github/pr/o/api/12/merge-bypass")
+        #expect(body == .object(["method": .string("SQUASH"), "headSha": .string(sha), "baseRef": .string("main"),
+                                  "rules": .array([.string("r")])]))
     }
 
     @Test func aCloseCarriesItsOptionalComment() async throws {

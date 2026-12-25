@@ -20,6 +20,8 @@ import {
   asMitigation,
   CHECK_LABEL,
   type ChecklistItem,
+  claimsLabel,
+  commandsWithoutResult,
   coverageKnown,
   type EvidenceItem,
   type FindingOpinion,
@@ -27,6 +29,7 @@ import {
   OPINION_LABEL,
   secondOpinionSummary,
   THEME_RISK_LABEL,
+  unclaimedLabel,
   VERIFICATION_CHECKS,
   type VerificationApproach,
   type VerificationChangeMap,
@@ -128,14 +131,16 @@ const opinionLine = (o: FindingOpinion | undefined) =>
     ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
     : null;
 
+const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
+
 function findingList(findings: readonly VerificationFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings
     .map((f) =>
       entry(
         `[${f.severity}] ${f.title}`,
-        `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail, opinionLine(f.secondOpinion)],
+        `${locationSuffix(f.path, f.line)}${noLineSuffix(f.noLine)}${alsoInSuffix(f.alsoIn)}`,
+        [f.detail, f.fix ? `Suggested fix: ${f.fix}` : null, opinionLine(f.secondOpinion)],
       ),
     )
     .join("\n");
@@ -231,18 +236,31 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
     const see = findingListLabel(c.coveredBy);
     const seeSuffix = see ? ` (see ${see})` : "";
     return entry(
-      `[${c.status}] ${c.claim}`,
+      `[${c.support ? `${c.status}, ${c.support}` : c.status}] ${c.claim}`,
       ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
-      [c.evidence],
+      [
+        c.evidence,
+        c.test ? `Test:${locationSuffix(c.test.path, c.test.line)}` : null,
+        ...(c.behaviours ?? []).map(
+          (b) => `Covers: ${oneLine(b.behaviour)}${locationSuffix(b.path, b.line)}`,
+        ),
+      ],
     );
   });
-  const parts = ["## Claims", items.length > 0 ? items.join("\n") : "No claims."];
+  const parts = [`## ${claimsLabel(claims)}`, items.length > 0 ? items.join("\n") : "No claims."];
   if (claims.gaps.length > 0) parts.push(`### Unfinished work\n\n${findingList(claims.gaps)}`);
+  if (claims.unclaimed?.length) {
+    const unclaimed = claims.unclaimed.map((u) =>
+      entry(`${u.minor ? "[minor] " : ""}${u.behaviour}`, locationSuffix(u.path, u.line), []),
+    );
+    parts.push(`### ${unclaimedLabel(claims)}\n\n${unclaimed.join("\n")}`);
+  }
   if (claims.tickets?.length) {
     const tickets = claims.tickets.map((t) => `${oneLine(t.key)} (${oneLine(t.title)})`);
     parts.push(`Tickets read: ${tickets.join(", ")}`);
   }
-  if (claims.ticketNotes?.length) parts.push(bullets(claims.ticketNotes));
+  const notes = [...(claims.ticketNotes ?? []), ...(claims.blindNotes ?? [])];
+  if (notes.length > 0) parts.push(bullets(notes));
   return parts.join("\n\n");
 }
 
@@ -278,7 +296,7 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
     const concerns = risk.concerns.map((c) =>
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
-        `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
+        `${locationSuffix(c.path, c.line)}${noLineSuffix(c.noLine)}${alsoInSuffix(c.alsoIn)}`,
         [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null, opinionLine(c.secondOpinion)],
       ),
     );
@@ -292,6 +310,11 @@ function checkSections(report: VerificationReport): string[] {
     const check = report[key];
     if (!check) return [];
     const parts = [`## ${CHECK_LABEL[key]}`, findingList(check.findings)];
+    const unrun = key === "repoVerify" ? commandsWithoutResult(report.repoVerify?.commands) : [];
+    if (unrun.length > 0) {
+      const list = unrun.map((c) => `${c.argv.join(" ")}: ${c.reason ?? "no reason given"}`);
+      parts.push(`Commands that didn't run:\n\n${bullets(list)}`);
+    }
     const second = key === "secondOpinion" ? report.secondOpinion : undefined;
     if (second) parts.push(secondOpinionSummary(second).map(oneLine).join("\n\n"));
     const tripwires = key === "malice" ? (report.malice?.tripwires ?? []) : [];

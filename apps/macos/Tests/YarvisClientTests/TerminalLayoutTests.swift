@@ -188,12 +188,81 @@ private func minter() -> TerminalUidMinter {
                                  activeTabId: ids[0], focused: [:])
         }
         var s = state(["a", "b", "c"])
-        s.moveTab("a", nextTo: "c", after: true)
+        s.moveTab("a", nextTo: "c", after: true, pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["b", "c", "a"])
-        s.moveTab("a", nextTo: "b", after: false)
+        s.moveTab("a", nextTo: "b", after: false, pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["a", "b", "c"])
-        s.moveTab("a", nextTo: "missing", after: true)
+        s.moveTab("a", nextTo: "missing", after: true, pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["a", "b", "c"])
+    }
+
+    private func strip(_ ids: [String], order: [String]? = nil) -> TerminalSurfaceState {
+        TerminalSurfaceState(tabs: ids.map { TerminalTab(id: $0, title: $0, root: .leaf("p\($0)")) },
+                             activeTabId: ids[0], focused: [:], order: order)
+    }
+
+    @Test func pinnedTabsLeadUntilOneIsDragged() {
+        #expect(strip(["a", "b"]).stripIds(pinnedKeys: ["agent"]) == ["pinned:agent", "a", "b"])
+        #expect(strip(["a"], order: []).stripIds(pinnedKeys: ["agent"]) == ["pinned:agent", "a"])
+    }
+
+    @Test func theStripFollowsTheSavedOrder() {
+        let saved = strip(["a", "b", "c"], order: ["b", "gone", "pinned:agent", "a"])
+        #expect(saved.stripIds(pinnedKeys: ["agent"]) == ["b", "pinned:agent", "a", "c"])
+        #expect(saved.stripIds(pinnedKeys: ["agent", "new"]) == ["pinned:new", "b", "pinned:agent", "a", "c"])
+    }
+
+    @Test func dragsPinnedAndOwnTabsPastEachOther() {
+        var s = strip(["a", "b"])
+        s.dropTab("pinned:agent", onto: "a", pinnedKeys: ["agent"])
+        #expect(s.stripIds(pinnedKeys: ["agent"]) == ["a", "pinned:agent", "b"])
+        s.dropTab("b", onto: "a", pinnedKeys: ["agent"])
+        #expect(s.stripIds(pinnedKeys: ["agent"]) == ["b", "a", "pinned:agent"])
+        #expect(s.tabs.map(\.id) == ["b", "a"])
+    }
+
+    @Test func aDropThatChangesNothingSavesNoOrder() {
+        var s = strip(["a", "b"])
+        s.moveTab("pinned:agent", nextTo: "a", after: false, pinnedKeys: ["agent"])
+        s.dropTab("pinned:other", onto: "a", pinnedKeys: ["agent"])
+        #expect(s == strip(["a", "b"]))
+    }
+
+    @Test func aPinnedTabComesBackWhereItWasLeft() {
+        var s = strip(["a", "b", "c"], order: ["a", "pinned:agent", "b", "c", "gone"])
+        s.dropTab("c", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["a", "pinned:agent", "c", "b"])
+        #expect(s.stripIds(pinnedKeys: ["agent"]) == ["a", "pinned:agent", "c", "b"])
+    }
+
+    @Test func aHiddenPinnedTabStaysAfterTheTabsThatCameBeforeIt() {
+        var s = strip(["a", "b", "c"], order: ["a", "b", "pinned:agent", "c"])
+        s.dropTab("a", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["b", "a", "pinned:agent", "c"])
+    }
+
+    @Test func aHiddenPinnedTabThatLedStillLeads() {
+        var s = strip(["a", "b"], order: ["pinned:agent", "a", "b"])
+        s.dropTab("a", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["pinned:agent", "b", "a"])
+    }
+
+    @Test func savesTheOrderWithTheLayout() {
+        var s = strip(["a", "b"])
+        s.dropTab("pinned:agent", onto: "b", pinnedKeys: ["agent"])
+        let loaded = TerminalSurfaceState.load(s.encoded(), opensShellTab: false)
+        #expect(loaded.stripIds(pinnedKeys: ["agent"]) == ["a", "b", "pinned:agent"])
+    }
+
+    @Test(arguments: ["", #","order":null"#, #","order":"a""#, #","order":["a",1]"#])
+    func aLayoutWithNoUsableOrderStillLoads(order: String) {
+        let raw = json("""
+        {"tabs":[{"id":"a","title":"A","kind":"terminal","root":{"kind":"leaf","id":"p"}}],
+         "activeTabId":"a","focused":{"a":"p"}\(order)}
+        """)
+        let state = TerminalSurfaceState.load(raw, opensShellTab: false)
+        #expect(state.tabs.map(\.id) == ["a"])
+        #expect(state.order == nil)
     }
 
     @Test func followsThePinnedTabs() {
@@ -440,21 +509,21 @@ private func minter() -> TerminalUidMinter {
 
     @Test func draggingForwardLandsAfterTheTarget() {
         var s = state(["a", "b", "c", "d"])
-        s.dropTab("a", onto: "c")
+        s.dropTab("a", onto: "c", pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["b", "c", "a", "d"])
     }
 
     @Test func draggingBackLandsBeforeTheTarget() {
         var s = state(["a", "b", "c", "d"])
-        s.dropTab("d", onto: "b")
+        s.dropTab("d", onto: "b", pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["a", "d", "b", "c"])
     }
 
     @Test func droppingOnItselfOrAnUnknownTabChangesNothing() {
         var s = state(["a", "b"])
-        s.dropTab("a", onto: "a")
-        s.dropTab("a", onto: "missing")
-        s.dropTab("missing", onto: "a")
+        s.dropTab("a", onto: "a", pinnedKeys: [])
+        s.dropTab("a", onto: "missing", pinnedKeys: [])
+        s.dropTab("missing", onto: "a", pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["a", "b"])
     }
 

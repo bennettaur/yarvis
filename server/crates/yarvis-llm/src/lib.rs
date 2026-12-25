@@ -29,8 +29,9 @@
 //!   A tool whose schema is someone else's JSON (an MCP
 //!   server's) uses [`generate::tool`] with that `Value`.
 //! - **Decisions.** [`decision::decide`] asks the decision model for a typed
-//!   answer, through System One ([`system_one`]), Ollama's native chat
-//!   ([`ollama`]) or a model's structured output. [`complexity`] maps
+//!   answer, through System One ([`system_one`]), Gemini's Decisions API
+//!   ([`gemini_decisions`]), Ollama's native chat ([`ollama`]) or a model's
+//!   structured output. [`complexity`] maps
 //!   complexity tiers to models.
 //! - **Embeddings.** [`embeddings`] has the OpenAI-compatible and Gemini
 //!   clients.
@@ -52,8 +53,8 @@
 //!   the request's top-level system prompt, so the model reads it as the
 //!   app's own instructions. Never put third-party text (a web page, a file,
 //!   a PR) in one: send it as user content, fenced as data.
-//! - [`http::HttpClient`] never follows redirects. Ollama and System One
-//!   calls follow same-origin ones by hand, checking each hop with
+//! - [`http::HttpClient`] never follows redirects. Ollama, System One and
+//!   Gemini Decisions calls follow same-origin ones by hand, checking each hop with
 //!   [`url_safety::validate_outbound_url`]. That check is static: it doesn't
 //!   pin the address a host name resolves to, so a DNS-rebinding host isn't
 //!   caught. [`untrusted`] pins it, for fetches of URLs nobody vetted.
@@ -65,6 +66,7 @@ pub mod decision;
 pub mod effort;
 pub mod embeddings;
 pub mod error;
+pub mod gemini_decisions;
 pub mod generate;
 pub mod guarded;
 pub mod http;

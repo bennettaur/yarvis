@@ -16,7 +16,6 @@ export type SecretKey =
   | "jira_api_token"
   | "google_client_secret"
   | "parallel_api_key"
-  | "verify_agent_signing_key"
   | "factory_github_app_private_key"
   | "factory_anthropic_api_key"
   | "factory_claude_oauth_token"
@@ -88,12 +87,6 @@ export const SECRETS: SecretMeta[] = [
     label: "Parallel API key",
     placeholder: "Parallel API key",
     help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account.",
-  },
-  {
-    key: "verify_agent_signing_key",
-    label: "Merge reviewer signing key",
-    placeholder: "One line of base64",
-    help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo.",
   },
   {
     key: "factory_github_app_private_key",

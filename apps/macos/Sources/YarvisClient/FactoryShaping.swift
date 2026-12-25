@@ -16,13 +16,33 @@ public enum ShapingKind: String, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// A pitch or feature being turned into requirements, in a session the user
-/// talks to. It names no line and no repo.
-public struct ShapingRun: Codable, Sendable, Equatable, Identifiable {
+/// The form that starts a shaping run.
+public struct ShapingForm: Sendable, Equatable {
     /// The server's limits.
     public static let maxTitle = 200
     public static let maxPitch = 20_000
 
+    public var kind = ShapingKind.pitch
+    public var title = "" { didSet { title = clipScalars(title, to: Self.maxTitle) } }
+    public var pitch = "" { didSet { pitch = clipScalars(pitch, to: Self.maxPitch) } }
+
+    public init() {}
+
+    var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedPitch: String { pitch.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    public var isReady: Bool { !trimmedTitle.isEmpty && !trimmedPitch.isEmpty }
+
+    /// Empties what was started and keeps the kind for the next one.
+    public mutating func clear() {
+        title = ""
+        pitch = ""
+    }
+}
+
+/// A pitch or feature being turned into requirements, in a session the user
+/// talks to. It names no line and no repo.
+public struct ShapingRun: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
     public var pitch: String
@@ -169,20 +189,29 @@ public struct PlanDraft: Sendable, Equatable {
     }
 
     /// The line picked, or the first that still fits the repos kept.
-    public var line: String { lines.contains { $0.id == lineId } ? lineId : lines.first?.id ?? "" }
+    public var effectiveLineId: String { lines.contains { $0.id == lineId } ? lineId : lines.first?.id ?? "" }
 
     public var canAccept: Bool { review.hash != nil && !repos.isEmpty }
+
+    /// Takes the user's edit of a repo. One since dropped stays dropped.
+    public mutating func update(_ repo: RepoDraft) {
+        if let i = repos.firstIndex(where: { $0.id == repo.id }) { repos[i] = repo }
+    }
+
+    public mutating func drop(_ repo: RepoDraft) {
+        repos.removeAll { $0.id == repo.id }
+    }
 
     /// What accepting sends, or nil when there is nothing to accept. A
     /// registered repo's playbook drafts aren't shown, so they aren't sent.
     var body: JSONValue? {
         guard let hash = review.hash, canAccept else { return nil }
         return .object([
-            "hash": .string(hash), "title": .string(title), "lineId": .string(line),
+            "hash": .string(hash), "title": .string(title), "lineId": .string(effectiveLineId),
             "repos": .array(repos.map { repo in
                 .object([
                     "cloneUrl": .string(repo.cloneUrl),
-                    "criteria": .array(Self.nonBlank(repo.criteria.components(separatedBy: "\n")).map(JSONValue.string)),
+                    "criteria": .array(Self.criteria(repo.criteria).map(JSONValue.string)),
                     "buildAndTest": .string(repo.registered == nil ? repo.buildAndTest : ""),
                     "tooling": .string(repo.registered == nil ? repo.tooling : ""),
                 ])
@@ -190,8 +219,31 @@ public struct PlanDraft: Sendable, Equatable {
         ])
     }
 
+    /// Splits on every line break the editor draws, so a criterion is a line the user saw.
+    private static func criteria(_ text: String) -> [String] {
+        nonBlank(text.split(whereSeparator: \.isNewline).map(String.init))
+    }
+
     private static func nonBlank(_ lines: [String]) -> [String] {
         lines.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
+
+/// What Accept and build depends on or sits under. It counts a click only
+/// once this has stayed the same for a moment, so a click meant for something
+/// else can't start builds. Text the user is typing is left out.
+public struct PlanShown: Sendable, Equatable {
+    var review: PlanReview
+    var repos: [Int]
+    var lineId: String
+    var above: [String?]
+
+    /// `above` is anything over the plan that can come and go on its own.
+    public init(_ draft: PlanDraft, above: [String?]) {
+        review = draft.review
+        repos = draft.repos.map(\.id)
+        lineId = draft.effectiveLineId
+        self.above = above
     }
 }
 
@@ -205,10 +257,10 @@ extension YarvisClient {
         return try await get(List.self, Self.sidecar("/api/factory/shaping")).runs
     }
 
-    public func startShapingRun(kind: ShapingKind, title: String, pitch: String) async throws -> ShapingRun {
+    public func startShapingRun(_ form: ShapingForm) async throws -> ShapingRun {
         struct Started: Decodable { var run: ShapingRun }
         return try await post(Started.self, Self.sidecar("/api/factory/shaping"), body: .object([
-            "kind": .string(kind.rawValue), "title": .string(title), "pitch": .string(pitch),
+            "kind": .string(form.kind.rawValue), "title": .string(form.trimmedTitle), "pitch": .string(form.trimmedPitch),
         ])).run
     }
 
@@ -220,11 +272,15 @@ extension YarvisClient {
         try await get(PlanReview.self, Self.shapingPath(id, "/plan"))
     }
 
+    /// The server checks up to 10 new repos one after another, for up to 30
+    /// seconds each, before it answers.
+    private static let acceptTimeout: TimeInterval = 6 * 60
+
     /// Starts one run with a ticket per repo. The server refuses it when the
     /// session has changed the plan since the draft was loaded.
     public func acceptShapingPlan(id: String, _ draft: PlanDraft) async throws {
         guard let body = draft.body else { return }
-        try await send("POST", Self.shapingPath(id, "/accept"), body: body)
+        try await send("POST", Self.shapingPath(id, "/accept"), body: body, timeout: Self.acceptTimeout)
     }
 
     public func saveShapingDoc(id: String, _ edit: ShapingDocEdit) async throws {

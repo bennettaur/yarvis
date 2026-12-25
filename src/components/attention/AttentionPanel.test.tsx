@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { Alarm } from "../../lib/alarms";
 import type { AttentionItem } from "../../lib/attention";
+import type { WipItem } from "../../lib/wip";
 import { resetAlarms, setAlarms, stubAlarmsApi } from "../../test/alarmFixture";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -63,7 +64,13 @@ afterAll(() => {
 
 let collapses = 0;
 
-async function mountPanel({ open = true } = {}): Promise<HTMLElement> {
+async function mountPanel({
+  open = true,
+  wip = [] as WipItem[],
+  wipUnavailable = [] as string[],
+  wipError = null as string | null,
+  onOpenWip = (_: WipItem) => {},
+} = {}): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
     createElement(AttentionPanel, {
       open,
@@ -71,9 +78,12 @@ async function mountPanel({ open = true } = {}): Promise<HTMLElement> {
         collapses += 1;
       },
       onOpenAttention: () => {},
-      wip: [],
+      wip,
+      wipUnavailable,
+      wipError,
       wipLoading: false,
-      onOpenWip: () => {},
+      onOpenWip,
+      onRefreshWip: () => {},
       onOpenAlarms: () => {
         openedAlarms += 1;
       },
@@ -95,6 +105,47 @@ describe("AttentionPanel as a sidebar", () => {
 
     const collapsed = await mountPanel({ open: false });
     expect(collapsed.querySelector("aside")?.classList.contains("hidden")).toBe(true);
+  });
+});
+
+describe("AttentionPanel in progress", () => {
+  const item = (id: string, source: WipItem["source"], title: string): WipItem => ({
+    id,
+    source,
+    title,
+    subtitle: null,
+    navTarget: null,
+  });
+
+  it("puts a PR's ticket and workspace under it, each opening on its own", async () => {
+    const opened: string[] = [];
+    const related = [item("t", "issue", "Slow checkout"), item("w", "workspace", "Checkout")];
+    const host = await mountPanel({
+      wip: [{ ...item("p", "pr", "Faster checkout"), related }],
+      onOpenWip: (i) => opened.push(i.id),
+    });
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>("ul button"));
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      "PRFaster checkout",
+      "Issue: Slow checkout",
+      "Workspace: Checkout",
+    ]);
+    for (const button of buttons) button.click();
+    expect(opened).toEqual(["p", "t", "w"]);
+  });
+
+  it("never calls the list empty when a source or the whole list couldn't be read", async () => {
+    expect((await mountPanel()).textContent).toContain("No work in progress.");
+    unmount?.();
+
+    const partial = await mountPanel({ wipUnavailable: ["jira (request failed)"] });
+    expect(partial.textContent).toContain("Couldn't read jira (request failed).");
+    expect(partial.textContent).not.toContain("No work in progress.");
+    unmount?.();
+
+    const failed = await mountPanel({ wipError: "offline" });
+    expect(failed.textContent).toContain("Couldn't load the list: offline");
+    expect(failed.textContent).not.toContain("No work in progress.");
   });
 });
 

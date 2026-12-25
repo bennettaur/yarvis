@@ -21,7 +21,25 @@ public enum FactoryLineRules {
         ("auto", "Auto: build once written"), ("ask", "Ask: I approve first"),
     ]
     public static let criteriaCheckerChoices: [(value: String, label: String)] = [
-        ("on", "On: review the criteria"), ("skip", "Skip"),
+        ("on", "On: review criteria and tickets"), ("skip", "Skip"),
+    ]
+    public static let breakdownChoices: [(value: String, label: String)] = [
+        ("whenTooBig", "When too big for one PR"), ("always", "Always"),
+    ]
+    public static let ticketApprovalChoices: [(value: String, label: String)] = [
+        ("auto", "Auto: build once split"), ("ask", "Ask: I approve first"),
+    ]
+    public static let finalCheckChoices: [(value: String, label: String)] = [
+        ("on", "On: read the merged code"), ("skip", "Skip"),
+    ]
+    public static let signOffChoices: [(value: String, label: String)] = [
+        ("auto", "Auto: finish once checked"), ("ask", "Ask: I sign off"),
+    ]
+    public static let mergeChoices: [(value: String, label: String)] = [
+        ("ask", "You merge every PR"), ("auto", "When its review and CI pass"),
+    ]
+    public static let trackerChoices: [(value: String, label: String)] = [
+        ("", "Nowhere: only in Yarvis"), ("github", "GitHub issues"), ("azureBoards", "Azure Boards"),
     ]
     /// Least isolated first.
     public static let isolationChoices: [(value: String, label: String)] = [
@@ -36,6 +54,14 @@ public enum FactoryLineRules {
         ("oauthToken", "Claude subscription (factory_claude_oauth_token, not yet verified)"),
         ("local", "A model server on this Mac"),
     ]
+
+    /// `choices` with the current value in it, so one a newer server added
+    /// shows as what it is rather than as blank.
+    public static func choices(_ choices: [(value: String, label: String)], current: String)
+        -> [(value: String, label: String)] {
+        choices.contains { $0.value == current }
+            ? choices : choices + [(current, "\(current) (not known to this version of the app)")]
+    }
 
     /// The harnesses a line may name: the built-in one and those the
     /// assistant may start. One the line already names stays in the list.
@@ -78,11 +104,41 @@ public struct FactoryLineDraft: Sendable, Equatable, Identifiable {
         didSet { line.feeder?.labels = FactoryLineRules.parseLabels(labelsText) }
     }
 
-    public init(_ line: FactoryLine, id: UUID = UUID()) {
+    /// The line as the server last sent it, or nil for a new one. A save starts
+    /// from this, so it keeps the fields this app doesn't know.
+    private let stored: JSONValue?
+
+    public init(_ line: FactoryLine, stored: JSONValue? = nil, id: UUID = UUID()) {
         self.id = id
         self.line = line
+        self.stored = stored
         authorsText = line.feeder?.authorIds.map(String.init).joined(separator: ", ") ?? ""
         labelsText = line.feeder?.labels.joined(separator: ", ") ?? ""
+    }
+
+    /// The lines to edit. A line in `previous` keeps its row.
+    public static func drafts(_ list: FactoryLineList, previous: [FactoryLineDraft] = []) -> [FactoryLineDraft] {
+        let rows = Dictionary(previous.map { ($0.line.id, $0.id) }, uniquingKeysWith: { a, _ in a })
+        var taken: Set<UUID> = []
+        return zip(list.lines, list.stored).map { line, stored in
+            let row = rows[line.id].flatMap { taken.insert($0).inserted ? $0 : nil }
+            return FactoryLineDraft(line, stored: stored, id: row ?? UUID())
+        }
+    }
+
+    func json() throws -> JSONValue { try line.json(over: stored) }
+
+    /// `""` for no tracker.
+    public var trackerKind: String {
+        get { line.tracker?.kind ?? "" }
+        set {
+            guard newValue != trackerKind else { return }
+            switch newValue {
+            case "": line.tracker = nil
+            case "azureBoards": line.tracker = FactoryTracker(kind: newValue, project: "", itemType: "Task")
+            default: line.tracker = FactoryTracker(kind: newValue)
+            }
+        }
     }
 
     /// A new line, under the first `line-N` id not taken.
@@ -131,9 +187,34 @@ public struct FactoryLineDraft: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Why the lines weren't saved. The command replaces the whole list, so a save
+/// that would drop what this app didn't read is refused.
+public enum FactoryLinesSaveError: Error, Equatable, LocalizedError {
+    case unreadable(Int)
+    case changedElsewhere
+
+    public var errorDescription: String? {
+        switch self {
+        case .unreadable(let count):
+            return "This version of the app can't read \(count) of your factory lines, and saving here would delete "
+                + "\(count == 1 ? "it" : "them"). Change your lines in the web UI, or update the app."
+        case .changedElsewhere:
+            return "Your factory lines were changed somewhere else since they were read here, so nothing was saved. "
+                + "Reload them, then make your changes again."
+        }
+    }
+}
+
 extension YarvisClient {
-    public func setFactoryLines(_ lines: [FactoryLine]) async throws -> CoreSettings {
-        try Self.decode(CoreSettings.self, await core("set_factory_lines", ["lines": .array(lines.map(\.json))]))
+    /// Saves the lines, unless this app can't read one or the saved ones
+    /// aren't those `opened` holds any more.
+    public func setFactoryLines(_ drafts: [FactoryLineDraft], opened: FactoryLineList) async throws -> CoreSettings {
+        let lines = try drafts.map { try $0.json() }
+        let current = try await coreSettings().factoryLines ?? FactoryLineList()
+        guard current.unreadable.isEmpty else { throw FactoryLinesSaveError.unreadable(current.unreadable.count) }
+        // The same lines may already be there when an earlier save's answer was lost.
+        guard current == opened || current.stored == lines else { throw FactoryLinesSaveError.changedElsewhere }
+        return try Self.decode(CoreSettings.self, await core("set_factory_lines", ["lines": .array(lines)]))
     }
 
     /// Nil turns the warning off.

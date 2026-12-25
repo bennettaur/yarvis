@@ -3,7 +3,8 @@ import Observation
 import YarvisClient
 
 /// The Repositories tab: the repo registry, the workspace agent with its
-/// harnesses, slash commands and channel switch, and the terminal cap.
+/// harnesses, slash commands and channel switch, the terminal cap, and disk
+/// space with its build folder cleanup.
 /// Each part saves on its own and keeps its own messages, so saving one
 /// never discards another's edits.
 @MainActor @Observable
@@ -17,6 +18,10 @@ final class ReposTabModel {
     var draft: ReposRules.Draft?
     private(set) var reposError: String?
     var deleting: Repo?
+    /// One save at a time: a second would compare against a signed-approval
+    /// setting the first is still changing. The card is disabled meanwhile.
+    private(set) var savingRepo = false
+    private(set) var envWarnings: [EnvTemplateWarning] = []
 
     // MARK: Core settings
 
@@ -57,6 +62,17 @@ final class ReposTabModel {
     private(set) var ptyError: String?
     private(set) var ptyNotice: String?
 
+    // Disk space
+    enum DiskBusy { case thresholds, cargo, scan, clean }
+    private(set) var diskStatus: DiskStatus?
+    var diskDrafts = DiskRules.Drafts()
+    private(set) var buildScan: BuildFolderScan?
+    private(set) var diskBusy: DiskBusy?
+    private(set) var diskError: String?
+    private(set) var diskNotice: String?
+    /// The cleanup waiting for the user's confirmation.
+    var pendingClean: DiskRules.CleanPlan?
+
     init(settings: SettingsModel) {
         self.settings = settings
     }
@@ -65,7 +81,8 @@ final class ReposTabModel {
         async let a: Void = refreshRepos()
         async let b: Void = loadCore()
         async let c: Void = refreshHarnessSecrets()
-        _ = await (a, b, c)
+        async let d: Void = refreshDiskStatus()
+        _ = await (a, b, c, d)
     }
 
     func stop() {
@@ -73,6 +90,16 @@ final class ReposTabModel {
     }
 
     // MARK: Repos
+
+    /// Checks the draft's template once typing pauses; the view restarts it on
+    /// each edit. A failed check shows nothing, since saving doesn't depend on it.
+    func checkEnvTemplate() async {
+        envWarnings = []
+        guard let template = draft?.envTemplate, !template.isEmpty else { return }
+        guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+        let found = (try? await client.checkEnvTemplate(template)) ?? []
+        if !Task.isCancelled { envWarnings = found }
+    }
 
     func refreshRepos() async {
         do {
@@ -88,22 +115,29 @@ final class ReposTabModel {
     func cancelEdit() { draft = nil }
 
     func saveDraft() async {
-        guard let d = draft else { return }
-        switch ReposRules.input(d) {
-        case .failure(let refusal):
-            reposError = refusal.message
-        case .success(let input):
-            do {
-                if let id = d.id {
-                    try await client.updateRepo(id: id, input)
-                } else {
-                    try await client.createRepo(input)
+        guard !savingRepo, let d = draft else { return }
+        savingRepo = true
+        defer { savingRepo = false }
+        do {
+            if let id = d.id {
+                guard let latest = try await client.repos().first(where: { $0.id == id }) else {
+                    throw SettingsFormError("This repo was removed somewhere else.")
                 }
-                await refreshRepos()
-                draft = nil
-            } catch {
-                reposError = error.localizedDescription
+                let input = try ReposRules.update(d, latest: latest).get()
+                try await client.updateRepo(
+                    id: id, input,
+                    signing: ReposRules.signingChange(d, saved: latest, cloneUrl: input.cloneUrl),
+                    code: { [app = settings.app] in await app.askForCode(refusal: $0) },
+                    stored: { self.draft?.signingStored($0) })
+            } else {
+                try await client.createRepo(try ReposRules.input(d).get())
             }
+            await refreshRepos()
+            draft = nil
+        } catch {
+            // Part of the save may have gone through.
+            await refreshRepos()
+            reposError = error.localizedDescription
         }
     }
 
@@ -126,9 +160,12 @@ final class ReposTabModel {
             adoptHarnesses(next)
             slashCommands = ReposRules.formatCommands(next.allowedSlashCommands)
             ptyCap = next.maxPtySessions.map(String.init) ?? ""
+            diskDrafts.adoptThresholds(next)
+            diskDrafts.adoptSharedCargo(next)
         } catch {
             agentError = error.localizedDescription
             ptyError = error.localizedDescription
+            diskError = error.localizedDescription
         }
     }
 
@@ -327,6 +364,77 @@ final class ReposTabModel {
             ptyNotice = "Saved. Applies to the next terminal you open."
         } catch {
             ptyError = error.localizedDescription
+        }
+    }
+
+    // MARK: Disk space
+
+    func diskEdited() {
+        diskNotice = nil
+        diskError = nil
+    }
+
+    private func refreshDiskStatus() async {
+        do {
+            diskStatus = try await client.diskStatus()
+        } catch {
+            diskError = error.localizedDescription
+        }
+    }
+
+    private func runDisk(_ kind: DiskBusy, _ action: () async throws -> String?) async {
+        diskError = nil
+        diskNotice = nil
+        diskBusy = kind
+        defer { diskBusy = nil }
+        do {
+            diskNotice = try await action()
+        } catch {
+            diskError = error.localizedDescription
+        }
+    }
+
+    func saveDiskThresholds() async {
+        await runDisk(.thresholds) {
+            let next = try await client.saveDiskThresholds(diskDrafts)
+            core = next
+            diskDrafts.adoptThresholds(next)
+            await refreshDiskStatus()
+            return "Saved. Applies to the next check and the next agent session."
+        }
+    }
+
+    func saveSharedCargo() async {
+        await runDisk(.cargo) {
+            let next = try await client.setSharedCargoTargetDir(DiskRules.cargoFolder(diskDrafts.sharedCargo))
+            core = next
+            diskDrafts.adoptSharedCargo(next)
+            return "Saved. Applies to terminals and agent sessions started from now on."
+        }
+    }
+
+    func scanBuildFolders() async {
+        await runDisk(.scan) {
+            let result = try await client.scanBuildFolders()
+            buildScan = result
+            return result.folders.isEmpty ? "No build folders found in any workspace." : nil
+        }
+    }
+
+    func clean(_ plan: DiskRules.CleanPlan) async {
+        await runDisk(.clean) {
+            do {
+                let (outcome, scan) = try await client.cleanAndRescan(plan) { await refreshDiskStatus() }
+                buildScan = scan
+                return DiskRules.cleanNotice(outcome)
+            } catch {
+                // The server may have deleted folders, or still be deleting
+                // them after a timeout, so the old list can't be trusted. The
+                // web keeps it.
+                buildScan = nil
+                await refreshDiskStatus()
+                throw error
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import type { PrDetail, PrRef } from "../../lib/pr/types";
 import { primeCache } from "../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../lib/reviewWorkspaces/api";
 import type { WorkspaceForPr } from "../../lib/workspaces";
+import { resetPrApi, stubPrApi } from "../../test/prApi";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewApi, stubReviewApi } from "../../test/reviewWorkspacesApi";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../../test/workspacesApi";
@@ -39,6 +40,7 @@ afterAll(resetWorkspacesApi);
 afterEach(() => {
   unmount();
   resetReviewApi();
+  resetPrApi();
   opened = [];
   sessions = [];
   changed = 0;
@@ -190,6 +192,21 @@ describe("ReviewPrBar", () => {
     button(mounted.host, "Mark reviewed here")?.click();
     await waitFor(() => mounted.host.textContent?.includes("Marked reviewed at") ?? false, "done");
     expect(marked).toEqual(["pr1"]);
+  });
+
+  it("refuses a review while the PR is still being cloned", async () => {
+    const reviews: string[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, action) => {
+        reviews.push(action);
+      },
+    });
+    const host = await mount();
+    button(host, "Approve")?.click();
+    await waitFor(() => host.querySelector('[role="dialog"]') !== null, "the comment box");
+    [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].pop()?.click();
+    await waitFor(() => host.textContent?.includes("still being fetched") ?? false, "the refusal");
+    expect(reviews).toEqual([]);
   });
 
   it("leaves a PR whose mergeability is unknown as it was", async () => {

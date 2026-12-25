@@ -166,12 +166,16 @@ struct PrLocatorField: View {
 }
 
 /// A confirm prompt whose action runs before it closes; a failure stays
-/// open with the error. Cancel is the default button.
+/// open with the error. Cancel is the default button. A prompt that opens
+/// after a wait passes `armed` false until it has been up a moment, so a click
+/// already on its way can't confirm it.
 struct ReviewConfirmSheet: View {
     let title: String
     let message: String
     let action: String
     let busyLabel: String
+    var link: (label: String, url: URL)?
+    var armed = true
     let run: () async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var busy = false
@@ -180,7 +184,13 @@ struct ReviewConfirmSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
-            Text(message).fixedSize(horizontal: false, vertical: true)
+            // Scrolls once it is too tall, so a long list can't push the buttons off screen.
+            ViewThatFits(in: .vertical) {
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                ScrollView { Text(message).frame(maxWidth: .infinity, alignment: .leading) }
+            }
+            .frame(maxHeight: 360)
+            if let link { Button(link.label) { openWebLink(link.url) }.buttonStyle(.link) }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 Spacer()
@@ -198,7 +208,7 @@ struct ReviewConfirmSheet: View {
                         }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || !armed)
             }
         }
         .padding(20)

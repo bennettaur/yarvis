@@ -1,39 +1,63 @@
-import { useMemo, useState } from "react";
+import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
 import { parsePatch } from "../../../lib/pr/diff";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
+import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
+import {
+  approachTarget,
+  attentionChanges,
+  CLAIM_LABEL,
+  changeTarget,
+  claimBadge,
+  claimCounts,
+  claimTarget,
+  type ItemTarget,
+  impactTarget,
+  isUnmetClaim,
+  LEVEL_FOR_BAND,
+  mutationTarget,
+  type NotCovered,
+  type PageItem,
+  type ReviewPage,
+  riskLevelTarget,
+  themeTarget,
+  unclaimedTarget,
+  VERDICT_LABEL,
+  type Verdict,
+  type VerdictReason,
+  verdictTarget,
+} from "../../../lib/reviewWorkspaces/reviewPage";
 import { rowsInRange } from "../../../lib/reviewWorkspaces/story";
 import {
   APPROACH_LABEL,
-  alsoInLabels,
   asMitigation,
   CHECK_LABEL,
   type ChangeKind,
+  type ChangeTheme,
   type ClaimStatus,
   changedUpstack,
+  claimsLabel,
   coverageKnown,
+  type EvidenceItem,
   type FindingOpinion,
   findingListLabel,
   type ImpactBand,
   type InstructedCheck,
   OPINION_LABEL,
+  REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
-  type ReportSection,
   type SecondOpinionCheck,
+  type SeenBehaviour,
   type Severity,
   sameModelWarning,
   secondOpinionSummary,
   THEME_RISK_LABEL,
   type ThemeCohesion,
   type ThemeRisk,
-  VERIFICATION_CHECKS,
-  type VerificationApproach,
   type VerificationChange,
   type VerificationChangeMap,
-  type VerificationCheck,
-  type VerificationCheckKey,
+  type VerificationClaim,
   type VerificationClaims,
-  type VerificationConcern,
   type VerificationCoverage,
   type VerificationImpact,
   type VerificationMitigation,
@@ -45,20 +69,13 @@ import {
 } from "../../../lib/reviewWorkspaces/verification";
 import { openExternal } from "../../../lib/url";
 import { rowClass } from "../../diff/DiffRow";
-import { type ReportActions, ReportItemActions } from "./ReportItemActions";
+import { RatingFeedback, type ReportActions, ReportItemActions } from "./ReportItemActions";
 import { useReviewFileDiff } from "./reviewData";
 
 export type { FindingPoster, Located, ReportActions } from "./ReportItemActions";
 
 /** What a must-read's flags are called, in the report and on the diff. */
 export const FLAG_LABEL = "Looks off";
-
-/** Which other sections reported the same problem, so it is listed only here. */
-function AlsoIn({ alsoIn }: { alsoIn?: string[] }) {
-  const labels = alsoInLabels(alsoIn);
-  if (!labels) return null;
-  return <span className="text-[11px] text-zinc-500">also reported by {labels}</span>;
-}
 
 const OPINION_CLASS: Record<FindingOpinion["verdict"], string> = {
   agree: "border-emerald-800 text-emerald-300",
@@ -82,13 +99,6 @@ function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: Op
       )}
     </p>
   );
-}
-
-/** Where the finding about an unmet claim's problem is listed. */
-function SeeSection({ coveredBy }: { coveredBy?: string }) {
-  const label = findingListLabel(coveredBy);
-  if (!label) return null;
-  return <span className="text-[11px] text-zinc-500">see {label}</span>;
 }
 
 const SEVERITY_CLASS: Record<Severity, string> = {
@@ -125,14 +135,6 @@ const COHESION_CLASS: Record<ThemeCohesion, string> = {
   outlier: "border-amber-700 text-amber-300",
 };
 
-export const CLAIM_LABEL: Record<ClaimStatus, string> = {
-  verified: "Verified",
-  partial: "Partial",
-  missing: "Missing",
-  contradicted: "Contradicted",
-  unverifiable: "Can't tell",
-};
-
 const CLAIM_CLASS: Record<ClaimStatus, string> = {
   verified: "border-emerald-800 text-emerald-300",
   partial: "border-amber-700 text-amber-300",
@@ -141,13 +143,8 @@ const CLAIM_CLASS: Record<ClaimStatus, string> = {
   unverifiable: "border-zinc-700 text-zinc-400",
 };
 
-/** Claims a reviewer may want to raise with the author: the code doesn't do what was said. */
-export const isUnmetClaim = (status: ClaimStatus) =>
-  status === "partial" || status === "missing" || status === "contradicted";
-
-// The band labels, kind names and attention band copy `scripts/verify/shared/impact.ts`, the
-// evidence text copies `scripts/verify/report.ts`, and `LEVEL_FOR_BAND` copies the server's
-// `server/crates/yarvis-server/src/features/review_workspaces/verification/report.rs`. The frontend can't import them, so change both together.
+// The band labels and kind names copy `scripts/verify/shared/impact.ts`, and the
+// evidence text copies `scripts/verify/report.ts`. The frontend can't import them, so change both together.
 const IMPACT_LABEL: Record<ImpactBand, string> = {
   1: "minimal",
   2: "low",
@@ -162,18 +159,6 @@ const IMPACT_CLASS: Record<ImpactBand, string> = {
   3: RISK_CLASS.medium,
   4: RISK_CLASS.high,
   5: RISK_CLASS.high,
-};
-
-/** Changes at or above this band are listed for attention; the server's `ATTENTION_BAND`. */
-const ATTENTION_BAND = 4;
-
-/** The risk level a band alone implies. */
-const LEVEL_FOR_BAND: Record<ImpactBand, VerificationRiskLevel> = {
-  1: "low",
-  2: "low",
-  3: "medium",
-  4: "high",
-  5: "high",
 };
 
 const KIND_NAMES: [ChangeKind, string, string][] = [
@@ -308,13 +293,6 @@ function Labelled({
   );
 }
 
-const APPROACH_CLASS: Record<VerificationApproach["rating"], string> = {
-  "much-simpler": RISK_CLASS.high,
-  simpler: RISK_CLASS.medium,
-  "no-simpler": RISK_CLASS.low,
-  unrated: "border-zinc-700 text-zinc-400",
-};
-
 /**
  * Opens a file of the PR at a line; the report's every location goes through
  * it. `canOpen` says whether a path is one of the PR's files: the report is
@@ -355,112 +333,6 @@ export function Location({
   );
 }
 
-const SEVERITY_RATINGS = ["low", "medium", "high"] as const;
-const RISK_RATINGS = ["none", "low", "medium", "high"] as const;
-
-/** A report section, with a line saying what it is for so a new reader knows what to judge. */
-function Section({
-  title,
-  purpose,
-  children,
-}: {
-  title: string;
-  purpose: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="space-y-2">
-      <div>
-        <h4 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{title}</h4>
-        <p className="text-[11px] text-zinc-500">{purpose}</p>
-      </div>
-      {children}
-    </section>
-  );
-}
-
-/**
- * The questions a review answers, in the order a reviewer asks them. Each
- * section of the report sits under the one it helps answer.
- */
-const QUESTIONS = {
-  intent: {
-    title: "What is it trying to do?",
-    purpose: "Read this first, so you know what you are reviewing and where to look.",
-  },
-  claims: {
-    title: "Does it do what it claims?",
-    purpose: "Each thing the PR says it does, and whether the code backs it.",
-  },
-  safety: {
-    title: "Is it safe to ship?",
-    purpose:
-      "What could break, and whether tests, error handling or a guard show it won't. Accept a risk you're fine with, or post what's missing.",
-  },
-  unrelated: {
-    title: "Anything malicious or unrelated?",
-    purpose: "Code that does something hidden, or changes the PR's goal doesn't need.",
-  },
-  quality: {
-    title: "Does it meet the quality bar?",
-    purpose: "Design, readability and maintainability, once it is correct and safe.",
-  },
-  repo: {
-    title: "Does it pass this repo's own checks?",
-    purpose:
-      "The verification the repo's instructions and your playbook for it ask for, with the steps a read-only run left for you.",
-  },
-} as const;
-
-type Question = keyof typeof QUESTIONS;
-
-/** Which question each check helps answer. */
-const CHECK_QUESTION: Record<VerificationCheckKey, Question> = {
-  malice: "unrelated",
-  tests: "safety",
-  bugs: "safety",
-  performance: "safety",
-  observability: "safety",
-  complexity: "quality",
-  comments: "quality",
-  quality: "quality",
-  improvements: "quality",
-  repoVerify: "repo",
-  playbookVerify: "repo",
-  secondOpinion: "safety",
-};
-
-const CHECK_PURPOSE: Record<VerificationCheckKey, string> = {
-  malice: "Hidden behaviour: backdoors, data sent out, weakened checks, tampered tests.",
-  tests: "Whether the tests would catch a mistake in this change.",
-  performance: "Slow paths, repeated work, or growth with no bound.",
-  observability: "Whether a failure here would show up in logs or metrics.",
-  complexity: "Code harder to follow than the problem needs.",
-  comments: "Comments that are wrong, stale, or missing where the code can't explain itself.",
-  quality: "Naming, duplication and structure that make the code harder to change.",
-  bugs: "Inputs or timing that make the changed code do the wrong thing, traps it sets for the next likely change, and existing bugs it now reaches.",
-  improvements:
-    "Refactors and design changes the PR points to, such as a root cause it works around, as follow-ups that never block.",
-  repoVerify:
-    "The PR verification the repo's own AGENTS.md and skills describe, read from its default branch.",
-  playbookVerify: "Your Verify a PR playbook for this repo.",
-  secondOpinion:
-    "What the other checks missed. Its verdict on each of their findings is shown beside that finding.",
-};
-
-function QuestionGroup({ question, children }: { question: Question; children: React.ReactNode }) {
-  const { title, purpose } = QUESTIONS[question];
-  return (
-    <section aria-label={title} className="space-y-3 border-t border-zinc-800 pt-3">
-      <div>
-        <h3 className="text-sm font-semibold text-zinc-200">{title}</h3>
-        <p className="text-xs text-zinc-500">{purpose}</p>
-      </div>
-      {children}
-    </section>
-  );
-}
-
 /** Paths the reviewer has marked viewed. */
 type Viewed = ReadonlySet<string>;
 
@@ -495,90 +367,41 @@ function UpstackNote({
   );
 }
 
-/**
- * A check passing is one line and nothing more: the reader's time goes to the
- * checks that found something, which open with their findings showing.
- */
-function CheckRow({
-  label,
-  purpose,
-  section,
-  kind = "finding",
-  check,
-  onOpen,
-  viewed,
+/** A report item's actions, less what an answer from an older commit can't do: its lines may have moved. */
+function ItemActions({
+  target,
+  current,
   actions,
-  upstack = null,
 }: {
-  label: string;
-  /** What the check looks for; absent where the section already says. */
-  purpose?: string;
-  section: ReportSection;
-  kind?: "finding" | "gap";
-  check: VerificationCheck;
-  onOpen: OpenLocation;
-  viewed: Viewed;
+  target: ItemTarget;
+  current: boolean;
   actions?: ReportActions;
-  /** What the layers above change; only for a result at the PR's head, whose lines match theirs. */
-  upstack?: VerificationUpstack | null;
 }) {
-  if (check.status === "pass" || check.findings.length === 0) {
-    return (
-      <div className="flex items-center gap-2 text-sm">
-        <span className="w-4 text-center text-emerald-400" aria-hidden="true">
-          ✓
-        </span>
-        <span className="text-zinc-300">{label}</span>
-        <span className="text-zinc-500">passes</span>
-        {purpose && <span className="text-[11px] text-zinc-600">· {purpose}</span>}
-      </div>
-    );
-  }
   return (
-    <details open className="group text-sm">
-      <summary className="flex cursor-pointer items-center gap-2">
-        <span className="w-4 text-center text-amber-400" aria-hidden="true">
-          !
-        </span>
-        <span className="text-zinc-200">{label}</span>
-        <span className="text-zinc-500">
-          {check.findings.length} {check.findings.length === 1 ? "finding" : "findings"}
-        </span>
-      </summary>
-      {purpose && <p className="pl-6 text-[11px] text-zinc-500">{purpose}</p>}
-      <ul className="mt-1 space-y-2 pl-5">
-        {check.findings.map((f) => (
-          <li
-            key={`${f.title}:${f.path}:${f.line}`}
-            className={`space-y-0.5 ${viewedClass(isViewed(viewed, f.path))}`}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`rounded border px-1 py-0.5 text-[10px] uppercase ${SEVERITY_CLASS[f.severity]}`}
-              >
-                {f.severity}
-              </span>
-              <span className="font-medium text-zinc-200">{f.title}</span>
-              <Location path={f.path} line={f.line} onOpen={onOpen} />
-              <AlsoIn alsoIn={f.alsoIn} />
-              <UpstackNote upstack={upstack} path={f.path} line={f.line} />
-            </div>
-            <p className="text-xs text-zinc-400">{f.detail}</p>
-            <OpinionNote opinion={f.secondOpinion} onOpen={onOpen} />
-            <ReportItemActions
-              section={section}
-              sectionLabel={label}
-              kind={kind}
-              item={{ ...f, rating: f.severity }}
-              actions={actions}
-              ratings={SEVERITY_RATINGS}
-            />
-          </li>
-        ))}
-      </ul>
-    </details>
+    <ReportItemActions
+      {...target}
+      actions={current ? actions : actions && { feedback: actions.feedback }}
+    />
   );
 }
+
+/** A stop for the next and previous shortcuts on an item with nothing to post. */
+function ItemStop({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle one line of buttons
+    <div
+      data-review-item="finding"
+      role="group"
+      aria-label={label}
+      tabIndex={-1}
+      className="flex flex-wrap items-center gap-1.5 text-[11px] outline-none"
+    >
+      {children}
+    </div>
+  );
+}
+
+const LINK = "text-sky-400 hover:text-sky-300";
 
 const TRIPWIRE_LABEL: Record<VerificationTripwire["kind"], string> = {
   build: "Runs code or sets rules",
@@ -590,10 +413,10 @@ const TRIPWIRE_LABEL: Record<VerificationTripwire["kind"], string> = {
 
 /**
  * The places Yarvis's fixed rules flagged for the malicious-intent check.
- * Shown whatever the check made of them, since the point is that a model's
+ * Listed whatever the check made of them, since the point is that a model's
  * reading can't make one disappear.
  */
-function Tripwires({
+function TripwireList({
   tripwires,
   omitted,
   onOpen,
@@ -602,25 +425,18 @@ function Tripwires({
   omitted: number;
   onOpen: OpenLocation;
 }) {
-  if (tripwires.length === 0) return null;
   return (
-    <details className="pl-6 text-xs">
-      <summary className="cursor-pointer text-zinc-400">
-        {tripwires.length + omitted} {tripwires.length + omitted === 1 ? "tripwire" : "tripwires"}{" "}
-        to confirm
-      </summary>
-      <ul className="mt-1 space-y-0.5">
-        {tripwires.map((t, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: two tripwires can share a kind, path and line
-          <li key={i} className="flex flex-wrap items-center gap-2">
-            <span className="text-zinc-500">{TRIPWIRE_LABEL[t.kind]}</span>
-            <Location path={t.path} line={t.line} onOpen={onOpen} />
-            <span className="text-zinc-400">{t.note}</span>
-          </li>
-        ))}
-        {omitted > 0 && <li className="text-zinc-500">{omitted} more not listed.</li>}
-      </ul>
-    </details>
+    <ul className="space-y-0.5 text-xs">
+      {tripwires.map((t, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: two tripwires can share a kind, path and line
+        <li key={i} className="flex flex-wrap items-center gap-2">
+          <span className="text-zinc-500">{TRIPWIRE_LABEL[t.kind]}</span>
+          <Location path={t.path} line={t.line} onOpen={onOpen} />
+          <span className="text-zinc-400">{t.note}</span>
+        </li>
+      ))}
+      {omitted > 0 && <li className="text-zinc-500">{omitted} more not listed.</li>}
+    </ul>
   );
 }
 
@@ -628,7 +444,7 @@ function Tripwires({
 function SecondOpinionNote({ second }: { second: SecondOpinionCheck }) {
   const warning = sameModelWarning(second.sameModelSections);
   return (
-    <div className="pl-6 text-[11px] text-zinc-500">
+    <div className="text-[11px] text-zinc-500">
       {secondOpinionSummary(second).map((line) => (
         <p key={line} className={line === warning ? "text-amber-300" : undefined}>
           {line}
@@ -642,6 +458,7 @@ const COMMAND_STATUS: Record<RepoCommand["status"], string> = {
   passed: "Passed",
   failed: "Failed",
   "not-run": "Not run",
+  "couldnt-run": "Couldn't run",
 };
 
 /**
@@ -649,10 +466,12 @@ const COMMAND_STATUS: Record<RepoCommand["status"], string> = {
  * from, how the commands they asked for ran, and the steps nobody could take.
  */
 function InstructedNote({
+  label,
   check,
   instructions,
   commands = [],
 }: {
+  label: string;
   check: InstructedCheck;
   instructions?: RepoInstructions;
   commands?: RepoCommand[];
@@ -660,7 +479,8 @@ function InstructedNote({
   const skipped = check.skipped ?? [];
   if (!instructions && skipped.length === 0 && commands.length === 0) return null;
   return (
-    <div className="space-y-1 pl-6 text-xs text-zinc-400">
+    <div className="space-y-1 text-xs text-zinc-400">
+      <p className="text-zinc-300">{label}</p>
       {instructions && (
         <p>
           Instructions from {instructions.branch} at{" "}
@@ -712,23 +532,12 @@ function InstructedNote({
   );
 }
 
-type Theme = VerificationChangeMap["themes"][number];
-
-/** What a theme's post says: the question for an outlier, else what the proofs leave uncovered. */
-function themePostText(theme: Theme): string {
-  if (theme.question) return theme.question;
-  if (theme.unmitigated) {
-    return [theme.riskWhy, `Not covered: ${theme.unmitigated}`].filter(Boolean).join("\n");
-  }
-  return theme.riskWhy || theme.description;
-}
-
 /**
  * Why a theme is risky and what shows the risk is handled. A report from
  * before themes carried proof has no `proofs`, so it says nothing either way
  * rather than "no proof found".
  */
-function ThemeRiskDetail({ theme, onOpen }: { theme: Theme; onOpen: OpenLocation }) {
+function ThemeRiskDetail({ theme, onOpen }: { theme: ChangeTheme; onOpen: OpenLocation }) {
   if (theme.risk === "none" || theme.proofs === undefined) return null;
   return (
     <>
@@ -763,115 +572,118 @@ function ThemeRiskDetail({ theme, onOpen }: { theme: Theme; onOpen: OpenLocation
   );
 }
 
-/**
- * The change by theme, core first. An outlier carries the question for its
- * author, which can go to the PR like a finding, anchored at its first file.
- */
-function ChangeMap({
-  map,
-  onOpen,
-  viewed,
-  actions,
-}: {
-  map: VerificationChangeMap;
-  onOpen: OpenLocation;
-  viewed: Viewed;
-  actions?: ReportActions;
-}) {
+/** What a theme changes, what shows its risk is handled, and its files. */
+function ThemeDetail({ theme, onOpen }: { theme: ChangeTheme; onOpen: OpenLocation }) {
   return (
-    <div className="space-y-2 text-sm">
-      <p className="text-zinc-200">{map.intent}</p>
-      <ul className="space-y-2.5">
-        {map.themes.map((theme) => {
-          const first = theme.files[0];
-          const done = theme.files.every((f) => isViewed(viewed, f.path));
-          return (
-            <li key={`${theme.title}:${first?.path}`} className="space-y-1">
-              <div className={`flex flex-wrap items-center gap-2 ${viewedClass(done)}`}>
-                <span
-                  className={`rounded border px-1 py-0.5 text-[10px] uppercase ${COHESION_CLASS[theme.cohesion]}`}
-                >
-                  {COHESION_LABEL[theme.cohesion]}
-                </span>
-                <span
-                  {...explained(THEME_RISK_LABEL[theme.risk], THEME_RISK_HELP)}
-                  className={`cursor-help rounded border px-1 py-0.5 text-[10px] ${THEME_RISK_CLASS[theme.risk]}`}
-                >
-                  {THEME_RISK_LABEL[theme.risk]}
-                </span>
-                <span className="font-medium text-zinc-200">{theme.title}</span>
-              </div>
-              <Labelled label="Change:">{theme.description}</Labelled>
-              <ThemeRiskDetail theme={theme} onOpen={onOpen} />
-              <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-                {theme.files.map((f) => (
-                  <Location
-                    key={f.path}
-                    path={f.path}
-                    line={f.lines?.start}
-                    label={f.lines ? `:${f.lines.start}-${f.lines.end}` : ""}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </div>
-              {/* The server keeps a question only on an outlier. */}
-              {theme.question && first && (
-                <div className="rounded border border-amber-900/60 bg-amber-950/20 p-2 text-xs">
-                  <p className="text-amber-100">
-                    <span className="text-amber-400">Ask the author: </span>
-                    {theme.question}
-                  </p>
-                </div>
-              )}
-              <ReportItemActions
-                section="changeMap"
-                sectionLabel="Change map"
-                kind="theme"
-                item={{
-                  title: theme.title,
-                  detail: themePostText(theme),
-                  rating: theme.risk,
-                  path: first?.path,
-                  line: first ? (first.lines?.start ?? 1) : undefined,
-                }}
-                lines={first?.lines}
-                actions={actions}
-                // Worth posting only when there is something to ask or add.
-                canPost={!!theme.question || !!theme.unmitigated}
-                risk={theme.risk !== "none"}
-                ratings={RISK_RATINGS}
-              />
-            </li>
-          );
-        })}
-      </ul>
-      {map.unmapped.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-zinc-500">
-          <span>In no theme:</span>
-          {map.unmapped.map((path) => (
-            <Location key={path} path={path} onOpen={onOpen} />
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <Labelled label="Change:">{theme.description}</Labelled>
+      <ThemeRiskDetail theme={theme} onOpen={onOpen} />
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+        {theme.files.map((f) => (
+          <Location
+            key={f.path}
+            path={f.path}
+            line={f.lines?.start}
+            label={f.lines ? `:${f.lines.start}-${f.lines.end}` : ""}
+            onOpen={onOpen}
+          />
+        ))}
+      </div>
+    </>
   );
 }
 
-/** Each claim with its verdict and the code behind it, then the unfinished work no claim covers. */
-function Claims({
-  claims,
+function ThemeChips({ theme }: { theme: ChangeTheme }) {
+  return (
+    <>
+      <span
+        className={`rounded border px-1 py-0.5 text-[10px] uppercase ${COHESION_CLASS[theme.cohesion]}`}
+      >
+        {COHESION_LABEL[theme.cohesion]}
+      </span>
+      <span
+        {...explained(THEME_RISK_LABEL[theme.risk], THEME_RISK_HELP)}
+        className={`cursor-help rounded border px-1 py-0.5 text-[10px] ${THEME_RISK_CLASS[theme.risk]}`}
+      >
+        {THEME_RISK_LABEL[theme.risk]}
+      </span>
+    </>
+  );
+}
+
+/** One verified, unclear or already raised claim, with the code behind it. */
+function ClaimItem({
+  claim: c,
   onOpen,
   viewed,
+  current,
   actions,
 }: {
-  claims: VerificationClaims;
+  claim: VerificationClaim;
   onOpen: OpenLocation;
   viewed: Viewed;
+  current: boolean;
   actions?: ReportActions;
 }) {
+  const covering = findingListLabel(c.coveredBy);
+  return (
+    <li className={`space-y-0.5 ${viewedClass(isViewed(viewed, c.path))}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`rounded border px-1 py-0.5 text-[10px] uppercase ${CLAIM_CLASS[c.status]}`}
+        >
+          {claimBadge(c)}
+        </span>
+        <span className="text-zinc-200">{c.claim}</span>
+        <span className="text-[11px] text-zinc-500">{c.source}</span>
+        <Location path={c.path} line={c.line} onOpen={onOpen} />
+        <Location path={c.test?.path} line={c.test?.line} onOpen={onOpen} />
+        {covering && <span className="text-[11px] text-zinc-500">see {covering}</span>}
+      </div>
+      <p className="text-xs text-zinc-400">{c.evidence}</p>
+      {c.behaviours?.map((b) => (
+        <p
+          key={`${b.behaviour}:${b.path}:${b.line}`}
+          className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-500"
+        >
+          <span>Covers: {b.behaviour}</span>
+          <Location path={b.path} line={b.line} onOpen={onOpen} />
+        </p>
+      ))}
+      <ItemActions target={claimTarget(c)} current={current} actions={actions} />
+    </li>
+  );
+}
+
+/** Something the code does that no claim covers. */
+function UnclaimedItem({
+  item,
+  label,
+  ctx: { onOpen, viewed, actions },
+  current,
+}: {
+  item: SeenBehaviour;
+  label: string;
+  ctx: ItemContext;
+  current: boolean;
+}) {
+  return (
+    <li className={`space-y-0.5 ${viewedClass(isViewed(viewed, item.path))}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-zinc-200">{item.behaviour}</span>
+        <Location path={item.path} line={item.line} onOpen={onOpen} />
+      </div>
+      <ItemActions target={unclaimedTarget(item, label)} current={current} actions={actions} />
+    </li>
+  );
+}
+
+/** What the claims were checked against. */
+function Tickets({ claims }: { claims: VerificationClaims }) {
   const { tickets } = claims;
   return (
-    <div className="space-y-2 text-sm">
+    <>
+      {claims.items.length === 0 && <p className="text-xs text-zinc-500">No claims to check.</p>}
       {tickets && (
         <p className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
           {tickets.length === 0 ? (
@@ -896,190 +708,43 @@ function Claims({
           )}
         </p>
       )}
-      {claims.ticketNotes?.map((note) => (
-        <p key={note} className="text-[11px] text-amber-300">
-          {note}
-        </p>
-      ))}
-      {claims.items.length === 0 ? (
-        <p className="text-zinc-500">No claims to check.</p>
-      ) : (
-        <ul className="space-y-1.5">
-          {claims.items.map((c) => (
-            <li
-              key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
-              className={`space-y-0.5 ${viewedClass(isViewed(viewed, c.path))}`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded border px-1 py-0.5 text-[10px] uppercase ${CLAIM_CLASS[c.status]}`}
-                >
-                  {CLAIM_LABEL[c.status]}
-                </span>
-                <span className="text-zinc-200">{c.claim}</span>
-                <span className="text-[11px] text-zinc-500">{c.source}</span>
-                <Location path={c.path} line={c.line} onOpen={onOpen} />
-                <SeeSection coveredBy={c.coveredBy} />
-              </div>
-              <p className="text-xs text-zinc-400">{c.evidence}</p>
-              <ReportItemActions
-                section="claims"
-                sectionLabel={`Claims: ${CLAIM_LABEL[c.status].toLowerCase()}`}
-                kind="claim"
-                item={{
-                  title: c.claim,
-                  detail: c.evidence,
-                  rating: c.status,
-                  path: c.path,
-                  line: c.line,
-                }}
-                actions={actions}
-                canPost={isUnmetClaim(c.status)}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-      {claims.gaps.length > 0 && (
-        <CheckRow
-          label="Unfinished work"
-          section="claims"
-          kind="gap"
-          check={{ status: "issues", findings: claims.gaps }}
-          onOpen={onOpen}
-          viewed={viewed}
-          actions={actions}
-        />
-      )}
-    </div>
-  );
-}
-
-/** The whole-PR rating: whether there is a simpler way, why, and what it is. */
-function Approach({ approach, onOpen }: { approach: VerificationApproach; onOpen: OpenLocation }) {
-  return (
-    <div className="space-y-1.5 text-sm">
-      <div className="flex items-start gap-2">
-        <span
-          className={`shrink-0 rounded border px-1.5 py-0.5 text-xs ${APPROACH_CLASS[approach.rating]}`}
-        >
-          {APPROACH_LABEL[approach.rating]}
-        </span>
-        <span className="text-zinc-300">{approach.reason}</span>
-      </div>
-      {approach.alternative && (
-        <div className="text-xs text-zinc-400">
-          <span className="text-zinc-500">Simpler way: </span>
-          {approach.alternative}{" "}
-          <Location path={approach.path} line={approach.line} onOpen={onOpen} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Not-examined files shown before the rest fold away. */
-const NOT_EXAMINED_SHOWN = 6;
-
-/**
- * Which changed files the checks didn't read, first and hard to miss: nothing
- * below says anything about them. A report from before coverage was counted
- * says it can't tell, rather than implying it read everything.
- */
-function Coverage({ report, onOpen }: { report: VerificationReport; onOpen: OpenLocation }) {
-  const { coverage } = report;
-  if (!coverage) {
-    return (
-      <p className="text-xs text-zinc-500">
-        This report doesn't record which files its checks read. Re-run it to find out.
-      </p>
-    );
-  }
-  if (!coverageKnown(coverage)) {
-    return (
-      <p className="text-xs text-amber-300">
-        Yarvis couldn't count which files the checks read, so this report may not cover every
-        changed file.
-      </p>
-    );
-  }
-  const item = (entry: VerificationCoverage["notExamined"][number]) => (
-    <li key={entry.path} className="text-sm">
-      <Location path={entry.path} label="" className="text-xs" onOpen={onOpen} />
-      <p className="text-xs text-amber-200/70">{entry.reason}</p>
-    </li>
-  );
-  const shown = coverage.notExamined.slice(0, NOT_EXAMINED_SHOWN);
-  const rest = coverage.notExamined.slice(NOT_EXAMINED_SHOWN);
-  const skimmed = coverage.skimmed.length > 0 && (
-    <details className="text-xs text-zinc-400">
-      <summary className="cursor-pointer">
-        Generated, skimmed: {files(coverage.skimmed.length)}
-      </summary>
-      <p className="mt-1 text-zinc-500">
-        Lockfiles and generated, vendored or minified files. The checks read only their first page.
-      </p>
-      <ul className="mt-1 space-y-1">
-        {coverage.skimmed.map((s) => (
-          <li key={s.path}>
-            <Location path={s.path} label="" className="text-xs" onOpen={onOpen} />{" "}
-            <span className="text-zinc-500">({s.kind})</span>
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
-  const gaps = coverage.laneGaps.length > 0 && (
-    <ul className="space-y-1 text-xs text-zinc-400">
-      {coverage.laneGaps.map((gap) => (
-        <li key={gap.check}>
-          Not examined by {gap.check}:{" "}
-          {gap.paths.map((path, i) => (
-            <span key={path}>
-              {i > 0 && ", "}
-              <Location path={path} label="" className="text-xs" onOpen={onOpen} />
-            </span>
-          ))}
-        </li>
-      ))}
-    </ul>
-  );
-  if (coverage.notExamined.length === 0) {
-    return (
-      <div className="space-y-1">
-        <p className="text-xs text-zinc-500">
-          At least one check read each of the {files(coverage.examined)} to read
-          {coverage.skimmed.length > 0 ? `, and skimmed ${files(coverage.skimmed.length)}` : ""}.
-        </p>
-        {gaps}
-        {skimmed}
-      </div>
-    );
-  }
-  return (
-    <section
-      aria-label="Not examined"
-      className="space-y-2 rounded-lg border border-amber-800 bg-amber-950/30 p-3"
-    >
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-300">Not examined</h3>
-      <p className="text-xs text-amber-200">
-        No check read {coverage.notExamined.length} of the {files(coverage.total)} changed. Nothing
-        in this report covers them; review them yourself.
-      </p>
-      <ul className="space-y-1.5">{shown.map(item)}</ul>
-      {rest.length > 0 && (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-amber-300">{rest.length} more</summary>
-          <ul className="mt-1.5 space-y-1.5">{rest.map(item)}</ul>
-        </details>
-      )}
-      {gaps}
-      {skimmed}
-    </section>
+    </>
   );
 }
 
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
+
+/** What the checks read, when they read it all, and the bulk they only skimmed. */
+function ReadFiles({ coverage, onOpen }: { coverage: VerificationCoverage; onOpen: OpenLocation }) {
+  const { skimmed, notExamined, examined } = coverage;
+  return (
+    <>
+      {notExamined.length === 0 && (
+        <p className="text-xs text-zinc-500">
+          At least one check read each of the {files(examined)} to read
+          {skimmed.length > 0 ? `, and skimmed ${files(skimmed.length)}` : ""}.
+        </p>
+      )}
+      {skimmed.length > 0 && (
+        <details className="text-xs text-zinc-400">
+          <summary className="cursor-pointer">Generated, skimmed: {files(skimmed.length)}</summary>
+          <p className="mt-1 text-zinc-500">
+            Lockfiles and generated, vendored or minified files. The checks read only their first
+            page.
+          </p>
+          <ul className="mt-1 space-y-1">
+            {skimmed.map((s) => (
+              <li key={s.path}>
+                <Location path={s.path} label="" className="text-xs" onOpen={onOpen} />{" "}
+                <span className="text-zinc-500">({s.kind})</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
 
 /** Where a must-read's diff comes from: the review PR, at the head its lines are for. */
 export interface DiffSource {
@@ -1162,13 +827,14 @@ function DiffSnippet({
   );
 }
 
-/** A must-read and what already looks off or unclear in it. */
+/** A place to read: its question, its lines, and what already looks off or unclear in it. */
 function MustReadItem({
   entry,
   onOpen,
   viewed,
   actions,
   diffSource,
+  raisedAbove,
 }: {
   entry: VerificationMustRead;
   onOpen: OpenLocation;
@@ -1176,10 +842,16 @@ function MustReadItem({
   actions?: ReportActions;
   /** Absent where the diff can't be read, or the must-reads are for an older head. */
   diffSource?: DiffSource;
+  /** Its lines hold a problem the page already lists. */
+  raisedAbove: boolean;
 }) {
   const flags = entry.flags ?? [];
   return (
-    <li className={`text-sm ${viewedClass(isViewed(viewed, entry.path))}`}>
+    <li className={`space-y-0.5 text-sm ${viewedClass(isViewed(viewed, entry.path))}`}>
+      <p className="text-zinc-200">{entry.reason}</p>
+      {raisedAbove && (
+        <p className="text-[11px] text-zinc-500">A problem above is about these lines.</p>
+      )}
       <Location
         path={entry.path}
         line={entry.lines?.start}
@@ -1187,15 +859,6 @@ function MustReadItem({
         className="text-xs"
         onOpen={onOpen}
       />
-      {entry.purpose && (
-        <Labelled label="What it does:" tone="text-zinc-300">
-          {entry.purpose}
-        </Labelled>
-      )}
-      <Labelled label="Answer while reading:" tone="text-zinc-300">
-        {entry.reason}
-      </Labelled>
-      {entry.why && <Labelled label="Why it matters:">{entry.why}</Labelled>}
       {diffSource && <DiffSnippet source={diffSource} path={entry.path} lines={entry.lines} />}
       {/* Must-reads are written by the summary run, so their feedback is filed under it. */}
       <ReportItemActions
@@ -1279,17 +942,6 @@ function MitigationList({
   );
 }
 
-/** A high concern is boxed, so the one that should block the merge isn't lost among the rest. */
-const HIGH_CONCERN_CLASS = "rounded border border-red-900/70 bg-red-950/20 p-2";
-
-/** What a concern's post says: what is wrong, then what to do about it. */
-const concernPostText = (c: VerificationConcern) =>
-  [c.detail, c.fix ? `Suggested fix: ${c.fix}` : ""].filter(Boolean).join("\n");
-
-/** What an attention change's post says: what to confirm, then what to add to prove it. */
-const changePostText = (c: VerificationChange) =>
-  [c.check, c.fix ? `To prove it: ${c.fix}` : ""].filter(Boolean).join("\n");
-
 /** The change map theme each path falls in, so scored changes can be read beside their theme. */
 function themeOfPath(map: VerificationChangeMap | undefined): (path?: string) => string | null {
   const byPath = new Map<string, string>();
@@ -1311,12 +963,28 @@ function themeOfPath(map: VerificationChangeMap | undefined): (path?: string) =>
  * The score: what the PR could break with nothing proven, and what is left
  * once its tests count. Older reports have only the second.
  */
-function Score({ impact, level }: { impact?: VerificationImpact; level: Risk["level"] }) {
+function Score({
+  risk,
+  actions,
+  levelNamed = false,
+}: {
+  risk: Risk;
+  actions?: ReportActions;
+  /** The item it is on already says the level. */
+  levelNamed?: boolean;
+}) {
+  const { impact, level } = risk;
+  const levelFeedback = <RatingFeedback target={riskLevelTarget(risk)} actions={actions} />;
   if (!impact) {
     return (
-      <span className={`shrink-0 rounded border px-1.5 py-0.5 text-xs ${RISK_CLASS[level]}`}>
-        {level} risk
-      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        {!levelNamed && (
+          <span className={`shrink-0 rounded border px-1.5 py-0.5 text-xs ${RISK_CLASS[level]}`}>
+            {level} risk
+          </span>
+        )}
+        {levelFeedback}
+      </div>
     );
   }
   const potential = impact.potentialBand;
@@ -1350,192 +1018,66 @@ function Score({ impact, level }: { impact?: VerificationImpact; level: Risk["le
       >
         {showsPotential ? "With its tests" : "Impact"} {impact.band}/5 · {IMPACT_LABEL[impact.band]}
       </span>
-      {/* The level shows beside the band only when the agent judged it stricter. */}
+      <RatingFeedback target={impactTarget(risk, impact)} actions={actions} />
+      {/* The level shows, and is asked about, only when the agent judged it stricter: otherwise the score says the same. */}
       {level !== LEVEL_FOR_BAND[impact.band] && (
-        <span
-          {...explained(
-            `${level} risk`,
-            "The risk agent judged the PR riskier than its changes score, from something the score can't see, such as a failing CI check.",
-          )}
-          className={`cursor-help rounded border px-1.5 py-0.5 ${RISK_CLASS[level]}`}
-        >
-          {level} risk
-        </span>
+        <>
+          <span
+            {...explained(
+              `${level} risk`,
+              "The risk agent judged the PR riskier than its changes score, from something the score can't see, such as a failing CI check.",
+            )}
+            className={`cursor-help rounded border px-1.5 py-0.5 ${RISK_CLASS[level]}`}
+          >
+            {level} risk
+          </span>
+          {levelFeedback}
+        </>
       )}
     </div>
   );
 }
 
-/**
- * The risk section: the score, the problems found with a fix for each, the
- * changes that need a reviewer's attention with their proof, and every scored
- * change grouped by the change map's themes. Each mitigation sits under the
- * risk it limits.
- */
-function RiskDetail({
-  risk,
-  changeMap,
+/** A change scored 4 or 5: what to confirm, what proves it, and what to add if nothing does. */
+function AttentionChange({
+  change: c,
+  mitigations,
   onOpen,
   viewed,
+  current,
   actions,
 }: {
-  risk: Risk;
-  changeMap?: VerificationChangeMap;
+  change: VerificationChange;
+  mitigations: readonly VerificationMitigation[];
   onOpen: OpenLocation;
   viewed: Viewed;
+  current: boolean;
   actions?: ReportActions;
 }) {
-  const mitigations = risk.mitigations.map(asMitigation);
-  const impact = risk.impact;
-  const attention = impact?.changes.filter((c) => c.band >= ATTENTION_BAND) ?? [];
-  const titles = [...risk.concerns.map((c) => c.title), ...attention.map((c) => c.title)];
-  const unplaced = mitigations.filter(
-    (m) => !m.addresses || !titles.some((t) => sameTitle(t, m.addresses)),
-  );
   return (
-    <div className="space-y-3 text-sm">
-      <div className="space-y-1">
-        <Score impact={impact} level={risk.level} />
-        {risk.clientImpact && (
-          <Labelled label="If it's wrong, users see:" tone="text-zinc-300">
-            {risk.clientImpact}
-          </Labelled>
-        )}
-        {impact && (
-          <p className="text-[11px] text-zinc-500">
-            {countsText(impact.counts)}
-            {impact.raisedByVolume > 0 &&
-              ` · raised from ${IMPACT_LABEL[impact.highestChangeBand]} by the number of changes, so splitting the PR would lower it`}
-          </p>
-        )}
+    <li className={`space-y-0.5 ${viewedClass(isViewed(viewed, c.path))}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-zinc-200">{c.title}</span>
+        <Location path={c.path} line={c.line} onOpen={onOpen} />
       </div>
-
-      {risk.concerns.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-xs text-zinc-500">Problems found</div>
-          <ul className="space-y-2">
-            {risk.concerns.map((c) => (
-              <li
-                key={`${c.title}:${c.path}:${c.line}`}
-                className={`space-y-0.5 ${c.severity === "high" ? HIGH_CONCERN_CLASS : ""} ${viewedClass(isViewed(viewed, c.path))}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {c.severity && (
-                    <span
-                      className={`rounded border px-1 py-0.5 text-[10px] uppercase ${SEVERITY_CLASS[c.severity]}`}
-                    >
-                      {c.severity}
-                    </span>
-                  )}
-                  <span className="font-medium text-zinc-200">{c.title}</span>
-                  <Location path={c.path} line={c.line} onOpen={onOpen} />
-                  <AlsoIn alsoIn={c.alsoIn} />
-                </div>
-                <p className="text-xs text-zinc-400">{c.detail}</p>
-                <OpinionNote opinion={c.secondOpinion} onOpen={onOpen} />
-                {c.fix && (
-                  <Labelled label="Suggested fix:" tone="text-sky-200/90">
-                    {c.fix}
-                  </Labelled>
-                )}
-                <MitigationList
-                  mitigations={mitigationsFor(mitigations, c.title)}
-                  onOpen={onOpen}
-                />
-                <ReportItemActions
-                  section="risk"
-                  sectionLabel="Risk"
-                  kind="concern"
-                  item={{
-                    title: c.title,
-                    detail: concernPostText(c),
-                    rating: c.severity,
-                    path: c.path,
-                    line: c.line,
-                  }}
-                  actions={actions}
-                  risk
-                  ratings={SEVERITY_RATINGS}
-                />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {attention.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-xs text-zinc-500">
-            Changes that need your attention · scored 4 or 5, where a mistake would spread furthest
-          </div>
-          <ul className="space-y-2">
-            {attention.map((c, i) => (
-              <li
-                // Folded entries can share a title and have no location, so the position keeps keys unique.
-                key={`${i}:${c.title}`}
-                className={`space-y-0.5 ${viewedClass(isViewed(viewed, c.path))}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-zinc-200">{c.title}</span>
-                  <Location path={c.path} line={c.line} onOpen={onOpen} />
-                </div>
-                <ChangeTraits change={c} />
-                {c.check && <Labelled label="Confirm:">{c.check}</Labelled>}
-                {c.proof ? (
-                  <div className="text-xs">
-                    <span {...explained("Proof", CLAIM_HELP)} className="cursor-help text-zinc-500">
-                      Proof:{" "}
-                    </span>
-                    <EvidenceLine proof={c.proof} onOpen={onOpen} />
-                  </div>
-                ) : null}
-                {c.fix && (
-                  <Labelled label="To prove it:" tone="text-sky-200/90">
-                    {c.fix}
-                  </Labelled>
-                )}
-                <MitigationList
-                  mitigations={mitigationsFor(mitigations, c.title)}
-                  onOpen={onOpen}
-                />
-                <ReportItemActions
-                  section="risk"
-                  sectionLabel="Impact"
-                  kind="change"
-                  item={{
-                    title: c.title,
-                    detail: changePostText(c),
-                    rating: `${c.band}/5`,
-                    path: c.path,
-                    line: c.line,
-                  }}
-                  actions={actions}
-                  // Worth posting only when it says what to add.
-                  canPost={!!c.fix}
-                  risk
-                />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {unplaced.length > 0 && (
+      <ChangeTraits change={c} />
+      {c.check && <Labelled label="Confirm:">{c.check}</Labelled>}
+      {c.proof ? (
         <div className="text-xs">
-          <span className="text-zinc-500">Other mitigations in the PR:</span>
-          <ul className="ml-3 list-disc space-y-0.5 pl-2">
-            {unplaced.map((m) => (
-              <li key={`${m.text}:${m.path}:${m.line}`}>
-                <EvidenceLine proof={m} onOpen={onOpen} />
-                {m.addresses && <span className="text-zinc-500"> (limits: {m.addresses})</span>}
-              </li>
-            ))}
-          </ul>
+          <span {...explained("Proof", CLAIM_HELP)} className="cursor-help text-zinc-500">
+            Proof:{" "}
+          </span>
+          <EvidenceLine proof={c.proof} onOpen={onOpen} />
         </div>
+      ) : null}
+      {c.fix && (
+        <Labelled label="To prove it:" tone="text-sky-200/90">
+          {c.fix}
+        </Labelled>
       )}
-
-      {impact && <EveryChange impact={impact} changeMap={changeMap} onOpen={onOpen} />}
-    </div>
+      <MitigationList mitigations={mitigationsFor(mitigations, c.title)} onOpen={onOpen} />
+      <ItemActions target={changeTarget(c)} current={current} actions={actions} />
+    </li>
   );
 }
 
@@ -1587,251 +1129,679 @@ function EveryChange({
   );
 }
 
+const VERDICT_CLASS: Record<Verdict, string> = {
+  changes_needed: "border-red-700 bg-red-950/40 text-red-300",
+  ready: "border-emerald-800 bg-emerald-950/30 text-emerald-300",
+  unknown: "border-amber-700 bg-amber-950/40 text-amber-300",
+};
+
+const TONE_TEXT: Record<EvidenceItem["tone"], string> = {
+  good: "text-emerald-300",
+  warn: "text-amber-300",
+  bad: "text-red-300",
+  muted: "text-zinc-400",
+};
+
+const HEADING = "text-xs font-semibold uppercase tracking-wide";
+
+/** What only this kind of problem has, one click away. */
+function MoreDetail({
+  item,
+  mitigations,
+  onOpen,
+}: {
+  item: PageItem;
+  mitigations: readonly VerificationMitigation[];
+  onOpen: OpenLocation;
+}) {
+  const { source, opinion } = item;
+  const limits = source.kind === "concern" ? mitigationsFor(mitigations, source.concern.title) : [];
+  const agreed = opinion?.verdict === "agree" ? opinion : undefined;
+  if (source.kind !== "theme" && limits.length === 0 && !agreed) return null;
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">More</summary>
+      <div className="mt-1 space-y-1">
+        {source.kind === "theme" && (
+          <div className="flex gap-2">
+            <ThemeChips theme={source.theme} />
+          </div>
+        )}
+        {source.kind === "theme" && <ThemeDetail theme={source.theme} onOpen={onOpen} />}
+        <MitigationList mitigations={limits} onOpen={onOpen} />
+        <OpinionNote opinion={agreed} onOpen={onOpen} />
+      </div>
+    </details>
+  );
+}
+
+/** What can be done with an item: its report actions, or a link to what raised it. */
+function ProblemActions({
+  item,
+  risk,
+  actions,
+  onOpenMutation,
+}: {
+  item: PageItem;
+  risk?: Risk;
+  actions?: ReportActions;
+  onOpenMutation?: () => void;
+}) {
+  const { source, target } = item;
+  if (target) return <ItemActions target={target} current={item.current} actions={actions} />;
+  if (source.kind === "risk" && risk) {
+    return (
+      <ItemStop label={item.title}>
+        <Score risk={risk} actions={actions} levelNamed />
+      </ItemStop>
+    );
+  }
+  const url = source.kind === "evidence" ? source.entry?.url : null;
+  const mutation = source.kind === "mutation" ? mutationTarget(source.run) : null;
+  return (
+    <ItemStop label={item.title}>
+      {url && (
+        <button type="button" onClick={() => openExternal(url)} className={LINK}>
+          Open on the PR
+        </button>
+      )}
+      {source.kind === "mutation" && onOpenMutation && (
+        <button type="button" onClick={onOpenMutation} className={LINK}>
+          Open mutation testing
+        </button>
+      )}
+      {mutation && <RatingFeedback target={mutation} actions={actions} />}
+    </ItemStop>
+  );
+}
+
+interface ItemContext {
+  report: VerificationReport | null;
+  onOpen: OpenLocation;
+  viewed: Viewed;
+  actions?: ReportActions;
+  upstack: VerificationUpstack | null;
+  onOpenMutation?: () => void;
+}
+
+/** One problem: its title and place, what goes wrong and the fix, who found it, and its actions. */
+function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
+  const { onOpen, viewed, actions, upstack } = ctx;
+  const { source, opinion } = item;
+  const risk = ctx.report?.risk;
+  const mitigations = risk?.mitigations.map(asMitigation) ?? [];
+  const changes = source.kind === "risk" ? source.changes : [];
+  return (
+    <li className={`space-y-0.5 text-sm ${viewedClass(isViewed(viewed, item.path))}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`rounded border px-1 py-0.5 text-[10px] uppercase ${SEVERITY_CLASS[item.severity]}`}
+        >
+          {item.badge}
+        </span>
+        <span className="font-medium text-zinc-200">{item.title}</span>
+        <Location path={item.path} line={item.line} onOpen={onOpen} />
+      </div>
+      {item.details.map((l) => (
+        <p key={l.label ?? ""} className="text-xs text-zinc-400">
+          {l.label && <span className="text-zinc-500">{l.label} </span>}
+          {l.text}
+        </p>
+      ))}
+      {item.claims.map((c) => (
+        <p key={`${c.source}:${c.claim}`} className="text-xs text-amber-200">
+          Claim {CLAIM_LABEL[c.status].toLowerCase()}: {c.claim}
+        </p>
+      ))}
+      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-500">
+        <span>{item.foundBy.join(", ")}</span>
+        {item.noLine && (
+          <span
+            className="text-amber-300"
+            title="Yarvis couldn't find the code this quotes, so check it before acting on it."
+          >
+            No line given
+          </span>
+        )}
+        {!item.current && <span className="text-amber-300">older head</span>}
+        {item.tests && (
+          <span title="From the risk check's score of this change.">{item.tests}</span>
+        )}
+        {opinion?.verdict === "agree" && <span>{OPINION_LABEL.agree}</span>}
+        <UpstackNote
+          upstack={item.current && source.kind === "finding" ? upstack : null}
+          path={item.path}
+          line={item.line}
+        />
+      </div>
+      {opinion?.verdict !== "agree" && <OpinionNote opinion={opinion} onOpen={onOpen} />}
+      <MoreDetail item={item} mitigations={mitigations} onOpen={onOpen} />
+      <ProblemActions
+        item={item}
+        risk={risk}
+        actions={actions}
+        onOpenMutation={ctx.onOpenMutation}
+      />
+      {changes.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">
+            {changes.length} {changes.length === 1 ? "change" : "changes"} scored 4 or 5
+          </summary>
+          <ul className="mt-1 space-y-2">
+            {changes.map((c, i) => (
+              <AttentionChange
+                // Folded entries can share a title and have no location, so the position keeps keys unique.
+                key={`${i}:${c.title}`}
+                change={c}
+                mitigations={mitigations}
+                onOpen={onOpen}
+                viewed={viewed}
+                current={item.current}
+                actions={actions}
+              />
+            ))}
+          </ul>
+        </details>
+      )}
+    </li>
+  );
+}
+
+/** Why the verdict isn't ready, as counts that open the section naming each one. */
+function VerdictReasons({
+  reasons,
+  onShow,
+}: {
+  reasons: readonly VerdictReason[];
+  onShow: (section: NonNullable<VerdictReason["listedIn"]>) => void;
+}) {
+  if (reasons.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 text-zinc-300">
+      <span className="text-zinc-500">Why:</span>
+      {reasons.map(({ text, listedIn }, i) => (
+        <Fragment key={text}>
+          {i > 0 && (
+            <span className="text-zinc-600" aria-hidden="true">
+              ·
+            </span>
+          )}
+          {listedIn ? (
+            <button type="button" onClick={() => onShow(listedIn)} className={LINK}>
+              {text}
+            </button>
+          ) : (
+            <span>{text}</span>
+          )}
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The report grouped by the questions a review answers: what the PR is for,
- * whether it does what it says, whether it is safe to ship, whether anything
- * is hidden or unrelated, and whether it meets the quality bar. Which files
- * the checks didn't read comes first, since it bounds everything below.
+ * Whether the suggested verdict was right. Any check may have settled it, so it
+ * is filed under the first one current, or under the one that already has an
+ * answer, which then doesn't vanish when an earlier check finishes.
+ */
+function VerdictFeedback({ page, actions }: { page: ReviewPage; actions?: ReportActions }) {
+  const feedback = actions?.feedback;
+  if (!feedback) return null;
+  const targets = REPORT_SECTIONS.filter((s) => page.currentSections.has(s)).map((s) =>
+    verdictTarget(page, s),
+  );
+  const answered = targets.find(({ section, kind, item }) => {
+    const runId = feedback.runFor(section);
+    return runId && feedback.get(section, runId, feedbackItemKey(kind, item))?.verdict;
+  });
+  const target = answered ?? targets[0];
+  // Keyed so a rejection being typed about one verdict isn't saved against the next.
+  return target ? <RatingFeedback key={page.verdict} target={target} actions={actions} /> : null;
+}
+
+/** What nothing here vouches for. Never folded: a long file list scrolls in place instead. */
+function NotCoveredSection({
+  ref,
+  gaps,
+  onOpen,
+  onShowChecks,
+}: {
+  ref: RefObject<HTMLElement | null>;
+  gaps: NotCovered[];
+  onOpen: OpenLocation;
+  onShowChecks: () => void;
+}) {
+  return (
+    <section
+      ref={ref}
+      tabIndex={-1}
+      aria-label="Not covered"
+      className="space-y-1.5 rounded border border-amber-800 bg-amber-950/30 p-3 outline-none"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 className={`${HEADING} text-amber-300`}>Not covered</h3>
+        <button type="button" onClick={onShowChecks} className={`text-[11px] ${LINK}`}>
+          Go to the checks
+        </button>
+      </div>
+      <ul className="space-y-1.5 text-xs text-amber-200">
+        {gaps.map((gap) => (
+          <li key={gap.id} className="break-words">
+            {gap.text}
+            {gap.files && (
+              <ul className="mt-0.5 max-h-40 space-y-0.5 overflow-y-auto">
+                {gap.files.map((f) => (
+                  <li key={f.path}>
+                    <Location path={f.path} label="" onOpen={onOpen} />
+                    {f.reason && <span className="text-amber-200/70"> {f.reason}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** A row that opens in place. Its count is what it holds, so nothing folds away unseen. */
+function Fold({
+  title,
+  count,
+  detail = String(count),
+  children,
+}: {
+  title: string;
+  count: number;
+  /** What to show for the count, when a number alone says too little. */
+  detail?: string;
+  children: React.ReactNode;
+}) {
+  if (count === 0) return null;
+  return (
+    <details className="py-1.5 text-sm">
+      <summary className="cursor-pointer text-zinc-300 hover:text-zinc-100">
+        {title} <span className="text-zinc-500">({detail})</span>
+      </summary>
+      <div className="mt-2 space-y-2 pl-4">{children}</div>
+    </details>
+  );
+}
+
+/** The claims counted, with the unmet ones last, as "raised above". */
+function claimsDetail(claims: readonly VerificationClaim[]): string {
+  const raised = claims.filter((c) => isUnmetClaim(c.status)).length;
+  return [
+    claimCounts(claims.filter((c) => !isUnmetClaim(c.status))),
+    raised > 0 && `${raised} raised above`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** The risk score and everything scored, less the changes already listed on a high-risk problem. */
+function Scores({ page, ctx }: { page: ReviewPage; ctx: ItemContext }) {
+  const { report, onOpen, viewed, actions } = ctx;
+  if (!report) return null;
+  const { risk, approach, secondOpinion, repoVerify, playbookVerify, claims, coverage } = report;
+  const riskItem = page.needsAnswer.find((n) => n.source.kind === "risk");
+  const attention = attentionChanges(report);
+  const mitigations = risk?.mitigations.map(asMitigation) ?? [];
+  const titles = [...(risk?.concerns ?? []), ...attention].map((r) => r.title);
+  const unplaced = mitigations.filter(
+    (m) => !m.addresses || !titles.some((t) => sameTitle(t, m.addresses)),
+  );
+  const simpler = page.needsAnswer.some((n) => n.source.kind === "approach");
+  return (
+    <div className="space-y-3">
+      {risk && (
+        <div className="space-y-1">
+          {!riskItem && <Score risk={risk} actions={actions} />}
+          {!riskItem && risk.clientImpact && (
+            <Labelled label="If it's wrong, users see:" tone="text-zinc-300">
+              {risk.clientImpact}
+            </Labelled>
+          )}
+          {risk.impact && (
+            <p className="text-[11px] text-zinc-500">
+              {countsText(risk.impact.counts)}
+              {risk.impact.raisedByVolume > 0 &&
+                ` · raised from ${IMPACT_LABEL[risk.impact.highestChangeBand]} by the number of changes, so splitting the PR would lower it`}
+            </p>
+          )}
+          {unplaced.length > 0 && (
+            <div className="text-xs">
+              <span className="text-zinc-500">Other mitigations in the PR:</span>
+              <ul className="ml-3 list-disc space-y-0.5 pl-2">
+                {unplaced.map((m) => (
+                  <li key={`${m.text}:${m.path}:${m.line}`}>
+                    <EvidenceLine proof={m} onOpen={onOpen} />
+                    {m.addresses && <span className="text-zinc-500"> (limits: {m.addresses})</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!riskItem && attention.length > 0 && (
+            <ul className="space-y-2">
+              {attention.map((c, i) => (
+                <AttentionChange
+                  // Position keeps keys unique, as on a high-risk problem.
+                  key={`${i}:${c.title}`}
+                  change={c}
+                  mitigations={mitigations}
+                  onOpen={onOpen}
+                  viewed={viewed}
+                  current={page.currentSections.has("risk")}
+                  actions={actions}
+                />
+              ))}
+            </ul>
+          )}
+          {risk.impact && (
+            <EveryChange impact={risk.impact} changeMap={report.changeMap} onOpen={onOpen} />
+          )}
+        </div>
+      )}
+      {approach && !simpler && (
+        <ul>
+          <li className="space-y-0.5 text-xs text-zinc-400">
+            <p>
+              <span className="text-zinc-300">{APPROACH_LABEL[approach.rating]}:</span>{" "}
+              {approach.reason}
+            </p>
+            <ItemActions
+              target={approachTarget(approach)}
+              current={page.currentSections.has("approach")}
+              actions={actions}
+            />
+          </li>
+        </ul>
+      )}
+      {claims && <Tickets claims={claims} />}
+      {secondOpinion && <SecondOpinionNote second={secondOpinion} />}
+      {repoVerify && (
+        <InstructedNote
+          label={CHECK_LABEL.repoVerify}
+          check={repoVerify}
+          instructions={repoVerify.instructions}
+          commands={repoVerify.commands}
+        />
+      )}
+      {playbookVerify && (
+        <InstructedNote label={CHECK_LABEL.playbookVerify} check={playbookVerify} />
+      )}
+      {coverageKnown(coverage) && <ReadFiles coverage={coverage} onOpen={onOpen} />}
+    </div>
+  );
+}
+
+/**
+ * The review on one page, each fact once: the verdict and what the PR is for,
+ * the problems to settle, the few places to read, and what nothing covered.
+ * The rest folds into counted rows. What goes where is decided in
+ * `lib/reviewWorkspaces/reviewPage`.
+ *
+ * The report is model-written from an outsider's code, so its text is shown
+ * as plain text and its paths link only to files the PR has.
  */
 export default function VerificationReportView({
+  page,
   report,
   onOpen,
   viewed = NONE_VIEWED,
   actions,
-  currentSections,
   upstack = null,
   diffSource,
+  onOpenMutation,
+  tools,
+  checks,
 }: {
-  report: VerificationReport;
+  page: ReviewPage;
+  report: VerificationReport | null;
   onOpen: OpenLocation;
   viewed?: Viewed;
   /** What the PRs stacked on this one change in it, read at the PR's head. */
   upstack?: VerificationUpstack | null;
   /** Absent where items can't be sent anywhere or judged. */
   actions?: ReportActions;
-  /**
-   * The sections whose result is for the PR's head now; absent when they all
-   * are. The others are marked, and their findings can't be posted or asked
-   * about, since their line numbers may point at different code now. They
-   * can still be judged.
-   */
-  currentSections?: ReadonlySet<string>;
   /** Where a must-read's diff snippet is read from. */
   diffSource?: DiffSource;
+  onOpenMutation?: () => void;
+  /** Buttons at the end of the verdict line. */
+  tools?: React.ReactNode;
+  /** The checklist and its run controls, folded with the scores. */
+  checks?: React.ReactNode;
 }) {
-  const { risk } = report;
-  const isCurrent = (section: string) => !currentSections || currentSections.has(section);
-  const actionsFor = (section: string): ReportActions | undefined =>
-    actions && (isCurrent(section) ? actions : { feedback: actions.feedback });
-  const titled = (title: string, section: string) =>
-    isCurrent(section) ? title : `${title} · older head`;
-  const mustReadViewed = report.mustRead.filter((entry) => isViewed(viewed, entry.path)).length;
-  const outliers = report.changeMap?.themes.filter((t) => t.cohesion === "outlier") ?? [];
-  const checksFor = (question: Question) =>
-    VERIFICATION_CHECKS.filter((key) => CHECK_QUESTION[key] === question && report[key]);
-
-  const checkRows = (question: Question) =>
-    checksFor(question).map((key) => {
-      // Filtered to present checks above.
-      const check = report[key] as VerificationCheck;
-      return (
-        <div key={key} className="space-y-1">
-          <CheckRow
-            label={titled(CHECK_LABEL[key], key)}
-            purpose={CHECK_PURPOSE[key]}
-            section={key}
-            check={check}
-            onOpen={onOpen}
-            viewed={viewed}
-            actions={actionsFor(key)}
-            upstack={isCurrent(key) ? upstack : null}
-          />
-          {key === "malice" && report.malice?.tripwires && (
-            <Tripwires
-              tripwires={report.malice.tripwires}
-              omitted={report.malice.tripwiresOmitted ?? 0}
-              onOpen={onOpen}
-            />
-          )}
-          {key === "secondOpinion" && report.secondOpinion && (
-            <SecondOpinionNote second={report.secondOpinion} />
-          )}
-          {key === "repoVerify" && report.repoVerify && (
-            <InstructedNote
-              check={report.repoVerify}
-              instructions={report.repoVerify.instructions}
-              commands={report.repoVerify.commands}
-            />
-          )}
-          {key === "playbookVerify" && report.playbookVerify && (
-            <InstructedNote check={report.playbookVerify} />
-          )}
-        </div>
-      );
-    });
-
-  const hasIntent =
-    report.summary !== undefined || report.mustRead.length > 0 || !!report.changeMap;
-  const hasSafety = !!risk || checksFor("safety").length > 0;
-  const hasUnrelated = outliers.length > 0 || checksFor("unrelated").length > 0;
-  const hasQuality = !!report.approach || checksFor("quality").length > 0;
-  const hasRepo = checksFor("repo").length > 0;
+  const ctx: ItemContext = { report, onOpen, viewed, actions, upstack, onOpenMutation };
+  const checksFold = useRef<HTMLDetailsElement>(null);
+  const needsAnswer = useRef<HTMLElement>(null);
+  const notCovered = useRef<HTMLElement>(null);
+  const showSection = (section: NonNullable<VerdictReason["listedIn"]>) => {
+    const target = (section === "needsAnswer" ? needsAnswer : notCovered).current;
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  };
+  // With nothing to show yet, running the checks is what the page is for.
+  const [checksOpenAtFirst] = useState(!page.anyResult);
+  const showChecks = () => {
+    const fold = checksFold.current;
+    if (!fold) return;
+    fold.open = true;
+    fold.scrollIntoView({ block: "start" });
+    fold.querySelector("summary")?.focus({ preventScroll: true });
+  };
+  const summaryIsCurrent = page.currentSections.has("summary");
+  const read = (entry: VerificationMustRead, raisedAbove = false) => (
+    <MustReadItem
+      key={entry.path}
+      entry={entry}
+      raisedAbove={raisedAbove}
+      onOpen={onOpen}
+      viewed={viewed}
+      actions={actions && (summaryIsCurrent ? actions : { feedback: actions.feedback })}
+      // The diff is read at the current head, so it matches only current must-reads.
+      diffSource={summaryIsCurrent ? diffSource : undefined}
+    />
+  );
+  const list = (items: PageItem[]) => (
+    <ul className="space-y-3">
+      {items.map((item) => (
+        <Problem key={item.id} item={item} ctx={ctx} />
+      ))}
+    </ul>
+  );
+  const unclaimed = (items: SeenBehaviour[]) => (
+    <ul className="space-y-1.5">
+      {items.map((u) => (
+        <UnclaimedItem
+          key={`${u.behaviour}:${u.path}:${u.line}`}
+          item={u}
+          label={page.unclaimedLabel}
+          ctx={ctx}
+          current={page.currentSections.has("claims")}
+        />
+      ))}
+    </ul>
+  );
+  const problems = page.needsAnswer;
+  const flaggedReads = page.moreReads.filter((m) => m.entry.flags?.length).length;
+  const tripwires = report?.malice?.tripwires ?? [];
+  const tripwiresOmitted = report?.malice?.tripwiresOmitted ?? 0;
+  const unmapped = report?.changeMap?.unmapped ?? [];
+  const otherFiles = new Set([
+    ...page.themes.flatMap((t) => t.files.map((f) => f.path)),
+    ...unmapped,
+  ]);
 
   return (
     <div className="space-y-5">
-      <Coverage report={report} onOpen={onOpen} />
-
-      {hasIntent && (
-        <QuestionGroup question="intent">
-          {report.summary !== undefined && (
-            <Section title={titled("Summary", "summary")} purpose="What the PR changes, in brief.">
-              <p className="text-sm leading-relaxed text-zinc-200">{report.summary}</p>
-              <ReportItemActions
-                section="summary"
-                sectionLabel="Summary"
-                kind="summary"
-                item={{ title: "Summary", detail: report.summary }}
-                actions={actionsFor("summary")}
-                canPost={false}
-              />
-            </Section>
-          )}
-
-          {report.mustRead.length > 0 && (
-            <Section
-              title={titled(
-                `Must read · ${mustReadViewed} of ${report.mustRead.length} viewed`,
-                "summary",
-              )}
-              purpose="The files where your reading can change the outcome. Each has a question to answer as you read it, and why a wrong answer matters."
-            >
-              <ul className="space-y-2.5">
-                {report.mustRead.map((entry) => (
-                  <MustReadItem
-                    key={entry.path}
-                    entry={entry}
-                    onOpen={onOpen}
-                    viewed={viewed}
-                    actions={actionsFor("summary")}
-                    // The diff is read at the current head, so it matches only current must-reads.
-                    diffSource={isCurrent("summary") ? diffSource : undefined}
-                  />
-                ))}
-              </ul>
-            </Section>
-          )}
-
-          {report.changeMap && (
-            <Section
-              title={titled("Change map", "changeMap")}
-              purpose="The changes grouped by reason. Each says what could go wrong and what in the PR shows it's handled: accept the risk, or reject the theme's rating and say why."
-            >
-              <ChangeMap
-                map={report.changeMap}
-                onOpen={onOpen}
-                viewed={viewed}
-                actions={actionsFor("changeMap")}
-              />
-            </Section>
-          )}
-        </QuestionGroup>
-      )}
-
-      {report.claims && (
-        <QuestionGroup question="claims">
-          <Section
-            title={titled("Claims", "claims")}
-            purpose="What the title, description and tickets say, each checked against the code, then unfinished work no claim covers."
+      <header className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <h2
+            className={`rounded border px-2 py-0.5 text-sm font-semibold ${VERDICT_CLASS[page.verdict]}`}
           >
-            <Claims
-              claims={report.claims}
-              onOpen={onOpen}
-              viewed={viewed}
-              actions={actionsFor("claims")}
-            />
-          </Section>
-        </QuestionGroup>
+            {VERDICT_LABEL[page.verdict]}
+          </h2>
+          <VerdictReasons reasons={page.reasons} onShow={showSection} />
+          {!page.reasons.some((r) => r.kind === "ci") && (
+            <span className={TONE_TEXT[page.ci.tone]}>{page.ci.text}</span>
+          )}
+          {page.ranAt && <span className="text-zinc-500">{page.ranAt}</span>}
+          <VerdictFeedback page={page} actions={actions} />
+          {tools && <span className="ml-auto">{tools}</span>}
+        </div>
+        {page.intent && <p className="text-sm text-zinc-200">{page.intent}</p>}
+      </header>
+
+      {(problems.length > 0 || page.anyResult) && (
+        <section
+          ref={needsAnswer}
+          tabIndex={-1}
+          aria-label="Needs an answer"
+          className="space-y-2 outline-none"
+        >
+          <h3 className={`${HEADING} text-zinc-300`}>Needs an answer ({problems.length})</h3>
+          {problems.length === 0 && (
+            <p className="text-xs text-zinc-400">
+              {page.verdict === "ready" && page.notCovered.length === 0
+                ? "Nothing."
+                : page.verdict === "ready"
+                  ? "Nothing found, but see what isn't covered below."
+                  : "Nothing found so far. That isn't a clean result until CI passes and every check has finished on this commit."}
+            </p>
+          )}
+          <ol className="list-decimal space-y-3 pl-6 text-sm marker:text-zinc-500">
+            {problems.map((item) => (
+              <Problem key={item.id} item={item} ctx={ctx} />
+            ))}
+          </ol>
+        </section>
       )}
 
-      {hasSafety && (
-        <QuestionGroup question="safety">
-          {risk && (
-            <Section
-              title={titled("Risk", "risk")}
-              purpose="How far a mistake could spread, before and after the PR's tests; the problems found, each with a fix; and what limits each risk."
-            >
-              <RiskDetail
-                risk={risk}
-                changeMap={report.changeMap}
+      {page.reads.length + page.moreReads.length > 0 && (
+        <section aria-label="Read these" className="space-y-2">
+          <h3 className={`${HEADING} text-zinc-300`}>
+            Read these ({page.reads.length}){!summaryIsCurrent && " · older head"}
+          </h3>
+          <ul className="space-y-2.5">{page.reads.map((entry) => read(entry))}</ul>
+          <Fold
+            title="More places to read"
+            count={page.moreReads.length}
+            detail={
+              flaggedReads > 0
+                ? `${page.moreReads.length}, ${flaggedReads} with something that looks off`
+                : undefined
+            }
+          >
+            <ul className="space-y-2.5">
+              {page.moreReads.map((m) => read(m.entry, m.raisedAbove))}
+            </ul>
+          </Fold>
+        </section>
+      )}
+
+      {page.notCovered.length > 0 && (
+        <NotCoveredSection
+          ref={notCovered}
+          gaps={page.notCovered}
+          onOpen={onOpen}
+          onShowChecks={showChecks}
+        />
+      )}
+
+      <div className="divide-y divide-zinc-800 border-y border-zinc-800">
+        <Fold title="Low findings" count={page.low.length}>
+          {list(page.low)}
+        </Fold>
+        <Fold title="Follow-ups" count={page.followUps.length}>
+          {list(page.followUps)}
+        </Fold>
+        <Fold title="Refuted or rejected" count={page.settled.length}>
+          {list(page.settled)}
+        </Fold>
+        <Fold
+          title={claimsLabel(report?.claims ?? {})}
+          count={page.claims.length}
+          detail={claimsDetail(page.claims)}
+        >
+          {report?.claims?.unclaimed && (
+            <p className="text-xs text-zinc-500">
+              Replaces Claims. Tested: a test checks it. Argued: only the code shows it. Unverified:
+              the code can't show it, or the line given for it isn't there. No tests were run for
+              this.
+            </p>
+          )}
+          <ul className="space-y-1.5">
+            {page.claims.map((c) => (
+              <ClaimItem
+                key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
+                claim={c}
                 onOpen={onOpen}
                 viewed={viewed}
-                actions={actionsFor("risk")}
+                current={page.currentSections.has("claims")}
+                actions={actions}
               />
-            </Section>
+            ))}
+          </ul>
+        </Fold>
+        <Fold title={page.unclaimedLabel} count={page.unclaimed.length}>
+          <p className="text-xs text-zinc-500">
+            {report?.claims?.claimsNotMatched
+              ? "The code does this. Some of the PR's claims weren't checked, and one of those may cover it."
+              : "The code does this and the PR doesn't say so."}{" "}
+            Worth a closer look, but it doesn't count towards the verdict.
+          </p>
+          {unclaimed(page.unclaimed.filter((u) => !u.minor))}
+          <Fold title="Minor" count={page.unclaimed.filter((u) => u.minor).length}>
+            {unclaimed(page.unclaimed.filter((u) => u.minor))}
+          </Fold>
+        </Fold>
+        <Fold title="Tripwires to confirm" count={tripwires.length + tripwiresOmitted}>
+          <TripwireList tripwires={tripwires} omitted={tripwiresOmitted} onOpen={onOpen} />
+        </Fold>
+        <Fold title="Other files, by theme" count={otherFiles.size}>
+          <ul className="space-y-2.5">
+            {page.themes.map((theme) => (
+              <li key={`${theme.title}:${theme.files[0]?.path}`} className="space-y-1">
+                <div
+                  className={`flex flex-wrap items-center gap-2 ${viewedClass(theme.files.every((f) => isViewed(viewed, f.path)))}`}
+                >
+                  <ThemeChips theme={theme} />
+                  <span className="font-medium text-zinc-200">{theme.title}</span>
+                </div>
+                <ThemeDetail theme={theme} onOpen={onOpen} />
+                <ItemActions
+                  target={themeTarget(theme)}
+                  current={page.currentSections.has("changeMap")}
+                  actions={actions}
+                />
+              </li>
+            ))}
+          </ul>
+          {unmapped.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-zinc-500">
+              <span>In no theme:</span>
+              {unmapped.map((path) => (
+                <Location key={path} path={path} onOpen={onOpen} />
+              ))}
+            </div>
           )}
-          {checksFor("safety").length > 0 && <div className="space-y-2">{checkRows("safety")}</div>}
-        </QuestionGroup>
-      )}
-
-      {hasUnrelated && (
-        <QuestionGroup question="unrelated">
-          {checkRows("unrelated")}
-          {outliers.length > 0 && (
-            <Section
-              title={titled("Unrelated changes", "changeMap")}
-              purpose="Themes from the change map that the PR's goal doesn't need. Judge or post each one there."
-            >
-              <ul className="space-y-1 text-xs">
-                {outliers.map((t) => (
-                  <li key={t.title}>
-                    <span className="text-amber-200">{t.title}</span>
-                    {t.question && <span className="text-zinc-400"> · {t.question}</span>}
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          )}
-        </QuestionGroup>
-      )}
-
-      {hasQuality && (
-        <QuestionGroup question="quality">
-          {report.approach && (
-            <Section
-              title={titled("Simpler approach", "approach")}
-              purpose="Whether a materially simpler design reaches the same goal."
-            >
-              <Approach approach={report.approach} onOpen={onOpen} />
-              <ReportItemActions
-                section="approach"
-                sectionLabel="Simpler approach"
-                kind="approach"
-                item={{
-                  title: APPROACH_LABEL[report.approach.rating],
-                  detail: [report.approach.reason, report.approach.alternative]
-                    .filter(Boolean)
-                    .join(" "),
-                  path: report.approach.path,
-                  line: report.approach.line,
-                }}
-                actions={actionsFor("approach")}
-                canPost={
-                  report.approach.rating === "simpler" || report.approach.rating === "much-simpler"
-                }
-              />
-            </Section>
-          )}
-          {checksFor("quality").length > 0 && (
-            <div className="space-y-2">{checkRows("quality")}</div>
-          )}
-        </QuestionGroup>
-      )}
-
-      {hasRepo && (
-        <QuestionGroup question="repo">
-          <div className="space-y-2">{checkRows("repo")}</div>
-        </QuestionGroup>
-      )}
+        </Fold>
+        <details ref={checksFold} open={checksOpenAtFirst} className="py-1.5 text-sm">
+          <summary className="cursor-pointer text-zinc-300 hover:text-zinc-100">
+            Checks and scores{" "}
+            <span className="text-zinc-500">
+              ({page.ran} of {page.total} run)
+            </span>
+          </summary>
+          <div className="mt-2 space-y-4 pl-4">
+            {checks}
+            <Scores page={page} ctx={ctx} />
+          </div>
+        </details>
+      </div>
     </div>
   );
 }

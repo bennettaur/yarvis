@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::answer::{FindingVerdict, MAX_JUDGED_FINDINGS, Opinion};
-use super::report::{CHECK_FAILED_TITLE, Report};
+use super::report::{CHECK_FAILED_TITLE, Report, findings_key};
 use super::{CHECK_SECTIONS, ReportSection, model_id, section_run_choice};
 use crate::features::agent_runs::service::spotlight;
 use crate::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
@@ -36,16 +36,18 @@ pub fn is_judged(section: ReportSection) -> bool {
 /// Largest cited file read to check that a line exists.
 const MAX_CITED_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Whether `path` is a file in the checkout that has a line `line`.
-pub fn line_exists(worktree: &Path, path: &str, line: u64) -> bool {
-    let Ok(file) = resolve_in_worktree(worktree, path) else {
-        return false;
-    };
+/// What the checkout has at `path`, when that is a file small enough to read.
+pub(crate) fn cited_file(worktree: &Path, path: &str) -> Option<Vec<u8>> {
+    let file = resolve_in_worktree(worktree, path).ok()?;
     let readable =
         std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_CITED_FILE_BYTES);
-    readable
-        && line > 0
-        && std::fs::read(&file).is_ok_and(|text| {
+    readable.then(|| std::fs::read(&file).ok()).flatten()
+}
+
+/// Whether `path` is a file in the checkout that has a line `line`.
+pub fn line_exists(worktree: &Path, path: &str, line: u64) -> bool {
+    line > 0
+        && cited_file(worktree, path).is_some_and(|text| {
             let lines = text.split(|b| *b == b'\n').count() as u64;
             // A final newline ends the last line rather than starting another.
             line <= lines - u64::from(text.is_empty() || text.ends_with(b"\n"))
@@ -154,19 +156,10 @@ pub struct FirstPass {
     findings: Vec<JudgedFinding>,
 }
 
-/// The report field a section keeps its findings in.
-fn list_key(section: ReportSection) -> &'static str {
-    match section {
-        ReportSection::Claims => "gaps",
-        ReportSection::Risk => "concerns",
-        _ => "findings",
-    }
-}
-
 fn items(report: &Report, section: ReportSection) -> &[Value] {
     report
         .get(section.as_str())
-        .and_then(|s| s.get(list_key(section)))
+        .and_then(|s| s.get(findings_key(section)?))
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
@@ -335,7 +328,7 @@ pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -
             .and_then(|t| {
                 let list = report
                     .get_mut(t.section.as_str())?
-                    .get_mut(list_key(t.section))?
+                    .get_mut(findings_key(t.section)?)?
                     .as_array_mut()?;
                 let field = |item: &Value, key: &str| item.get(key).cloned().unwrap_or_default();
                 list.iter_mut().find(|item| {
@@ -473,7 +466,7 @@ mod tests {
     fn the_findings_file_fences_each_finding_on_a_line_of_its_own() {
         let file = first_pass().findings_file();
         let (outside, fenced) = file.split_once("<findings-").unwrap();
-        assert!(outside.contains("First-pass checks that answered: Claims, Risk, Bugs."));
+        assert!(outside.contains("First-pass checks that answered: Claim ledger, Risk, Bugs."));
         assert!(!outside.contains("Locks the table"));
         let ids: Vec<String> = fenced
             .lines()

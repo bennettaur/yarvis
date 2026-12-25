@@ -35,7 +35,7 @@ use crate::features::attention::service::{
     NewAttention, clear_attention_scope, create_attention,
 };
 use crate::features::lib::keyed_lock::KeyedLock;
-use crate::features::pr::models::RunChoice;
+use crate::features::pr::models::{RunChoice, over_budget};
 use crate::features::pr::types::PrRef;
 use crate::features::workspaces::service::find_repo_for_pr;
 
@@ -56,6 +56,8 @@ pub struct KickoffOptions {
     pub quiet: bool,
     /// A model or effort for every section started, over the user's settings.
     pub choice: RunChoice,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 /// What a kickoff and the queue need beyond the state: the review and
@@ -155,7 +157,12 @@ pub struct SizeSummary {
     pub large: bool,
     pub over_budget: bool,
     pub estimated_cost_usd: f64,
-    pub budget_usd: f64,
+    /// How much of the estimate is the claim ledger's extra agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_ledger_extra_usd: Option<f64>,
+    /// Left out when the user set none, so the model has no budget to quote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 /// The size facts, with the estimate for the sections about to run, on the
@@ -170,13 +177,14 @@ fn summarize(
         files: size.files,
         changed_lines: size.changed_lines,
         large: size.large,
-        over_budget: estimated_cost_usd > size.budget_usd,
+        over_budget: over_budget(estimated_cost_usd, size.budget_usd),
         estimated_cost_usd,
+        claim_ledger_extra_usd: size.ledger_extra(sections, choice.model),
         budget_usd: size.budget_usd,
     }
 }
 
-/// Why a run waits for the user: a large PR, an estimate over the budget for
+/// Why a run waits for the user: a large PR, an estimate over their budget for
 /// the sections about to run, a PR that couldn't be sized, or a repo the user
 /// never registered, since the name may have come from text someone else
 /// wrote.
@@ -491,6 +499,7 @@ async fn start_report(
         StartVerificationOptions {
             sections: Some(pending),
             choice: options.choice,
+            user_asked: options.user_asked,
             ..StartVerificationOptions::default()
         },
     )
@@ -643,9 +652,17 @@ fn go_ahead_detail(reason: ConfirmReason, size: Option<&SizeSummary>) -> String 
     } else {
         "It's over your budget"
     };
+    let budget = size
+        .budget_usd
+        .map(|b| format!(" against a ${b:.2} budget"))
+        .unwrap_or_default();
+    let ledger = size
+        .claim_ledger_extra_usd
+        .map(|usd| format!(", ${usd:.2} of it for the claim ledger's extra agents"))
+        .unwrap_or_default();
     format!(
-        "{why}: {} files, {} changed lines, about ${:.2} against a ${:.2} budget. {ask}",
-        size.files, size.changed_lines, size.estimated_cost_usd, size.budget_usd
+        "{why}: {} files, {} changed lines, about ${:.2}{budget}{ledger}. {ask}",
+        size.files, size.changed_lines, size.estimated_cost_usd
     )
 }
 
@@ -757,4 +774,29 @@ async fn notify(
     .await
     .map_err(ReviewWorkspaceError::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_go_ahead_says_how_much_of_the_cost_is_the_claim_ledgers() {
+        let size = |claim_ledger_extra_usd| SizeSummary {
+            files: 3,
+            changed_lines: 40,
+            large: true,
+            over_budget: false,
+            estimated_cost_usd: 2.0,
+            claim_ledger_extra_usd,
+            budget_usd: None,
+        };
+        let with = go_ahead_detail(ConfirmReason::Large, Some(&size(Some(0.5))));
+        assert!(
+            with.contains("about $2.00, $0.50 of it for the claim ledger's extra agents."),
+            "{with}"
+        );
+        let without = go_ahead_detail(ConfirmReason::Large, Some(&size(None)));
+        assert!(without.contains("about $2.00. "), "{without}");
+    }
 }

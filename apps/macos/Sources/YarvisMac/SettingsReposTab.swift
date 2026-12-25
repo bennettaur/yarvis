@@ -2,7 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Repositories, as the web's `ReposSection`, `AgentSection`
-/// (with `AgentHarnessesField`), the factory sections and `TerminalSection`.
+/// (with `AgentHarnessesField`), the factory sections, `TerminalSection` and
+/// `DiskSection`.
 struct SettingsReposTab: View {
     @State private var model: ReposTabModel
 
@@ -18,6 +19,7 @@ struct SettingsReposTab: View {
             FactoryLinesCard(client: model.client, core: model.core, repos: model.repos)
             FactoryContainersCard(client: model.client, repos: model.repos)
             TerminalsCard(model: model)
+            DiskCard(model: model)
         }
         .task { await model.load() }
         .onDisappear { model.stop() }
@@ -44,6 +46,7 @@ private struct ReposCard: View {
                 if model.draft?.id != r.id { RepoCard(model: model, repo: r) }
             }
         }
+        .disabled(model.savingRepo)
         .confirmationDialog("Remove this repo from the registry? Existing clones on disk are left alone.",
                             isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
                             presenting: model.deleting) { r in
@@ -70,6 +73,20 @@ private struct RepoEditor: View {
             }
             script("Setup script", "Runs in each new worktree (e.g. install deps).", "bun install", field(\.setupScript, ""))
             script("Run script", "Command to start the service for testing.", "bun run dev", field(\.runScript, ""))
+            script("Env template",
+                   "One variable per line: KEY=op://vault/item/field is read from 1Password when you press Fill in a workspace, and KEY=value is written as it is. Plain values are saved and shown like any other setting, so use a reference for anything secret.",
+                   "PORT=3000\nAPI_KEY=op://Dev/my-service/api-key", field(\.envTemplate, ""))
+            ForEach(model.envWarnings) { w in
+                Text("Line \(w.line): \(w.message)").font(.caption).foregroundStyle(.orange)
+            }
+            HStack(alignment: .top) {
+                LabeledField(label: "Env file path") {
+                    TextField("", text: field(\.envPath, ""), prompt: Text(".env")).textFieldStyle(.roundedBorder)
+                }
+                LabeledField(label: "Remove env file after (minutes)") {
+                    TextField("", text: field(\.envTtlMinutes, ""), prompt: Text("blank keeps it until archive")).textFieldStyle(.roundedBorder)
+                }
+            }
             Toggle(isOn: field(\.pullIssues, false)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pull issues")
@@ -84,7 +101,6 @@ private struct RepoEditor: View {
                 .labelsHidden()
                 Text("Where the assistant files and updates this repo's tickets.").font(.caption).foregroundStyle(.secondary)
             }
-            if model.draft?.id != nil { factoryFields }
             if tracker == "azure-boards" {
                 HStack(alignment: .top) {
                     LabeledField(label: "Azure project") {
@@ -99,6 +115,21 @@ private struct RepoEditor: View {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
             }
+            if model.draft?.id != nil { factoryIdentity }
+            if model.draft?.id != nil && model.draft?.buildsAsApp == true {
+                Toggle(isOn: field(\.requireSignedApproval, false)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Require a signed approval")
+                        Text("Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may ask for a code from your authenticator app.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            if model.draft?.id != nil {
+                builderIsolation
+                protectedPaths
+            }
             playbooks
             verificationChecks
             HStack {
@@ -109,16 +140,20 @@ private struct RepoEditor: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
     }
 
-    @ViewBuilder private var factoryFields: some View {
+    private var factoryIdentity: some View {
         LabeledField(label: "Factory builds as") {
-            Picker("", selection: field(\.githubIdentity, "user")) {
+            Picker("Factory builds as", selection: field(\.githubIdentity, "user")) {
                 ForEach(ReposRules.githubIdentityChoices, id: \.value) { Text($0.label).tag($0.value) }
             }
             .labelsHidden()
             SettingsHint("With the app, Yarvis commits and opens the PR as the bot, and merges only once you approve it in Yarvis (Factory page or the bell) and CI passes. That protects the merge, not the build: the builder still runs as you, and can reach your credentials, above all the GitHub login in your login Keychain, or an SSH agent your setup lets it reach. Each publish also runs its code in CI, with the repo's secrets, before you approve. Needs the app's client ID and private key in Settings → Credentials, and the app installed on this repo.")
         }
+    }
+
+    @ViewBuilder private var builderIsolation: some View {
         VStack(alignment: .leading, spacing: 3) {
             IsolationPicker(label: "Least builder isolation", none: "No floor: the line decides",
                             selection: field(\.minBuilderIsolation, ""))
@@ -158,6 +193,18 @@ private struct RepoEditor: View {
         }
     }
 
+    private var protectedPaths: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("PROTECTED PATHS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            BorderedEditor(text: Binding(
+                get: { model.draft?.protectedPaths ?? "" },
+                set: { model.draft?.protectedPaths = $0 }),
+                placeholder: "src/billing\ndb/schema.sql", monospaced: true)
+            Text("One file or folder per line, from the repo's root. A factory PR that changes one always waits for you, whatever its reviewer says.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     /// The checks a PR here runs when a run names none. Repo verification
     /// follows the repo's own instructions, so it runs only once ticked.
     private var verificationChecks: some View {
@@ -174,7 +221,7 @@ private struct RepoEditor: View {
                 }
             }
             .font(.caption)
-            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. Playbook verification needs a Verify a PR playbook above.")
+            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. It runs the tests, linters and builds they name in a sandbox, without asking first if the repo has no setup script. Playbook verification needs a Verify a PR playbook above.")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]) {
                 ForEach(ReposRules.reportSections, id: \.key) { section in
@@ -207,6 +254,7 @@ private struct RepoCard: View {
             HStack(spacing: 12) {
                 Text(repo.setupScript == nil ? "no setup" : "setup ✓")
                 Text(repo.runScript == nil ? "no run" : "run ✓")
+                if repo.envTemplate != nil { Text("env ✓") }
                 if repo.pullIssues == true { Text("issues ✓").foregroundStyle(.indigo) }
                 if let tracker = repo.tracker { Text("tickets: \(ReposRules.trackerLabel(tracker))") }
                 if let count = repo.playbooks?.count, count > 0 { Text("playbooks: \(count)") }
@@ -455,6 +503,108 @@ private struct TerminalsCard: View {
                     Text("Blank uses the default of \(cap).").font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+// MARK: Disk space
+
+private struct DiskCard: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        SettingsCard(title: "Disk space", help: DiskRules.help) {
+            ErrorLine(text: model.diskError)
+            NoticeLine(text: model.diskNotice)
+            if let status = model.diskStatus {
+                ForEach(status.volumes) { v in
+                    let free = Text("\(DiskRules.formatGb(v.availableBytes)) free of \(DiskRules.formatGb(v.totalBytes))")
+                        .foregroundStyle(color(DiskRules.level(v.availableBytes, status.thresholds)))
+                    Text("\(free) \(Text("(\(v.path))").font(.caption).foregroundStyle(.secondary))")
+                        .textSelection(.enabled)
+                }
+            }
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Warn below (GB)") {
+                    TextField("", text: $model.diskDrafts.warning.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskWarningFreeGb.map(String.init) ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                }
+                .disabled(model.diskBusy == .thresholds)
+                LabeledField(label: "Pause agents below (GB)") {
+                    TextField("", text: $model.diskDrafts.critical.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                }
+                .disabled(model.diskBusy == .thresholds)
+                Button(model.diskBusy == .thresholds ? "Saving…" : "Save thresholds") { Task { await model.saveDiskThresholds() } }
+                    .disabled(model.core == nil || model.diskBusy != nil)
+                Text("Blank uses the default; 0 turns a check off.").font(.caption).foregroundStyle(.secondary)
+            }
+            LabeledField(label: "Shared Cargo build folder") {
+                TextField("", text: $model.diskDrafts.sharedCargo.onEdit(model.diskEdited), prompt: Text("Off: each worktree builds into its own target/"))
+                    .textFieldStyle(.roundedBorder)
+            }
+            .disabled(model.diskBusy == .cargo)
+            Text("An absolute path given to workspace terminals and agent sessions as CARGO_TARGET_DIR, so Rust worktrees share one build folder instead of one each. Builds in different workspaces then wait on each other's lock, and binaries at the same path overwrite each other.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button(model.diskBusy == .cargo ? "Saving…" : "Save folder") { Task { await model.saveSharedCargo() } }
+                .disabled(model.core == nil || model.diskBusy != nil)
+            Button(model.diskBusy == .scan ? "Scanning…" : "Scan build folders") { Task { await model.scanBuildFolders() } }
+                .disabled(model.diskBusy != nil)
+            if let scan = model.buildScan, !scan.folders.isEmpty { results(scan) }
+        }
+        .confirmationDialog(model.pendingClean?.confirmation ?? "",
+                            isPresented: Binding(get: { model.pendingClean != nil }, set: { if !$0 { model.pendingClean = nil } }),
+                            presenting: model.pendingClean) { plan in
+            Button("Delete", role: .destructive) { Task { await model.clean(plan) } }
+        }
+    }
+
+    @ViewBuilder private func results(_ scan: BuildFolderScan) -> some View {
+        let plan = DiskRules.CleanPlan(scan)
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
+            GridRow {
+                Text("Workspace")
+                Text("Folder")
+                Text("Size").gridColumnAlignment(.trailing)
+            }
+            .foregroundStyle(.secondary)
+            ForEach(scan.folders.prefix(DiskRules.listedFolders)) { f in
+                Divider()
+                GridRow {
+                    HStack(spacing: 6) {
+                        Text(f.workspaceName)
+                        if let reason = f.cleanReason {
+                            Text(reason)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
+                        }
+                    }
+                    Text(f.path)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(DiskRules.formatGb(f.bytes)).fixedSize()
+                }
+            }
+        }
+        .font(.caption)
+        if let shared = scan.sharedCargoTarget {
+            Text("Shared Cargo folder: \(DiskRules.formatGb(shared.bytes)) (\(shared.path))")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button(model.diskBusy == .clean ? "Cleaning…" : plan.buttonLabel) { model.pendingClean = plan }
+            .disabled(model.diskBusy != nil || plan.folderCount == 0)
+    }
+
+    private func color(_ level: DiskRules.Level) -> Color {
+        switch level {
+        case .ok: .primary
+        case .warning: .orange
+        case .critical: .red
         }
     }
 }

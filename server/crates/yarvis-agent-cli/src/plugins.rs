@@ -32,6 +32,10 @@ pub const INPUTS_AND_TRUST_MARKER: &str = "<!-- yarvis-review:inputs-and-trust -
 pub const REREVIEW_INPUTS_AND_TRUST_MARKER: &str =
     "<!-- yarvis-review:rereview-inputs-and-trust -->";
 
+/// Where the source of an agent that reports findings takes the shared rules for one.
+pub const FINDINGS_MARKER: &str = "<!-- yarvis-review:findings -->";
+
+const FINDINGS: &str = review_file!("shared/findings.md");
 const INPUTS_AND_TRUST: &str = review_file!("shared/inputs-and-trust.md");
 const REREVIEW_INPUTS_AND_TRUST: &str = review_file!("shared/rereview-inputs-and-trust.md");
 
@@ -48,12 +52,21 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 18] = [
+const REVIEW_AGENTS: [(&str, &str); 21] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
+    ("claims-lister", review_file!("agents/claims-lister.md")),
+    (
+        "behaviour-reader",
+        review_file!("agents/behaviour-reader.md"),
+    ),
     ("claims-verifier", review_file!("agents/claims-verifier.md")),
     ("intent-reviewer", review_file!("agents/intent-reviewer.md")),
+    (
+        "security-reviewer",
+        review_file!("agents/security-reviewer.md"),
+    ),
     ("bug-hunter", review_file!("agents/bug-hunter.md")),
     ("test-reviewer", review_file!("agents/test-reviewer.md")),
     (
@@ -93,6 +106,26 @@ const REVIEW_AGENTS: [(&str, &str); 18] = [
     ),
 ];
 
+/// The review agents that report findings, unfinished work or concerns, and so
+/// take the shared rules for one.
+const FINDING_AGENTS: [&str; 15] = [
+    "risk-reviewer",
+    "claims-verifier",
+    "intent-reviewer",
+    "security-reviewer",
+    "bug-hunter",
+    "test-reviewer",
+    "complexity-reviewer",
+    "performance-reviewer",
+    "comment-reviewer",
+    "observability-reviewer",
+    "quality-reviewer",
+    "improvement-reviewer",
+    "second-opinion",
+    "repo-verifier",
+    "playbook-verifier",
+];
+
 /// A shipped plugin's files: path inside the plugin folder, then contents.
 pub type PluginFiles = Vec<(String, String)>;
 
@@ -108,10 +141,11 @@ static YARVIS_REVIEW: LazyLock<PluginFiles> = LazyLock::new(|| {
         ("README.md".into(), review_file!("README.md").into()),
     ];
     files.extend(REVIEW_AGENTS.iter().map(|(name, source)| {
-        (
-            format!("agents/{name}.md"),
-            splice(source, INPUTS_AND_TRUST, INPUTS_AND_TRUST_MARKER),
-        )
+        let mut agent = splice(source, INPUTS_AND_TRUST, INPUTS_AND_TRUST_MARKER);
+        if FINDING_AGENTS.contains(name) {
+            agent = splice(&agent, FINDINGS, FINDINGS_MARKER);
+        }
+        (format!("agents/{name}.md"), agent)
     }));
     files.push((
         "agents/rereviewer.md".into(),
@@ -249,12 +283,15 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 18] = [
+    const SECTION_AGENTS: [&str; 21] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
+        "yarvis-review:claims-lister",
+        "yarvis-review:behaviour-reader",
         "yarvis-review:claims-verifier",
         "yarvis-review:risk-reviewer",
         "yarvis-review:intent-reviewer",
+        "yarvis-review:security-reviewer",
         "yarvis-review:test-reviewer",
         "yarvis-review:complexity-reviewer",
         "yarvis-review:performance-reviewer",
@@ -317,6 +354,7 @@ mod tests {
         let source = source();
         let shared = read(&source.join("shared/inputs-and-trust.md"));
         let rereview_shared = read(&source.join("shared/rereview-inputs-and-trust.md"));
+        let findings = read(&source.join("shared/findings.md"));
         let copy = write_plugin_copy(PluginName::YarvisReview, None).unwrap();
         let mut source_files = Vec::new();
         walk(&source, &source, &mut source_files);
@@ -327,7 +365,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 19);
+        assert_eq!(agents, 22);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));
@@ -341,7 +379,9 @@ mod tests {
             } else if path.starts_with("agents/") {
                 assert_eq!(
                     shipped,
-                    original.replacen(INPUTS_AND_TRUST_MARKER, shared.trim(), 1),
+                    original
+                        .replacen(INPUTS_AND_TRUST_MARKER, shared.trim(), 1)
+                        .replacen(FINDINGS_MARKER, findings.trim(), 1),
                     "{path}"
                 );
                 assert!(shipped.contains("## Inputs and trust"));
@@ -351,6 +391,22 @@ mod tests {
             }
         }
         assert!(!copy.dir.join("shared").exists());
+    }
+
+    #[test]
+    fn gives_every_agent_that_answers_with_findings_the_shared_rules_for_one() {
+        for (name, _) in REVIEW_AGENTS {
+            let prompt = plugin_agent_prompt(&format!("yarvis-review:{name}")).unwrap();
+            // The answer's own example shows whether an agent reports any.
+            let reports = prompt.contains(r#""quote": "…""#);
+            assert_eq!(reports, FINDING_AGENTS.contains(&name), "{name}");
+            assert_eq!(
+                prompt.contains("## What a finding holds"),
+                reports,
+                "{name}"
+            );
+            assert!(!prompt.contains("<!-- yarvis-review:"), "{name}");
+        }
     }
 
     #[test]

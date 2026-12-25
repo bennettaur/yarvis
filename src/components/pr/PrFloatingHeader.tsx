@@ -4,13 +4,17 @@ import {
   closePr,
   disableAutoMerge,
   enableAutoMerge,
+  mergePastRules,
   mergePr,
   type ReviewAction,
 } from "../../lib/pr/api";
+import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import { invalidate, invalidatePrReview, prDetailKey, prStackKey } from "../../lib/pr/cache";
+import { MERGE_METHOD_LABEL, NO_REVIEWED_COMMIT } from "../../lib/pr/mergeMethods";
 import { refDisplayRepo, refKey, refNumber, refProviderName } from "../../lib/pr/ref";
 import type {
   CheckItem,
+  MergeBypassOffer,
   MergeMethod,
   PrDetail,
   PrRef,
@@ -22,6 +26,7 @@ import { invalidateLastReview } from "../../lib/reviewWorkspaces/sinceReview";
 import { openExternal } from "../../lib/url";
 import CopyLinkButton from "../CopyLinkButton";
 import OpenInReviewWorkspace from "../review/OpenInReviewWorkspace";
+import MergePastRules from "./MergePastRules";
 import PrConflictBanner from "./PrConflictBanner";
 import PrWorkspaceAction from "./PrWorkspaceAction";
 import SignedApproveButton from "./SignedApproveButton";
@@ -117,7 +122,11 @@ function CommentPrompt({
   }, []);
   const disabled = pending || (required && !text.trim());
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
+    <div
+      role="dialog"
+      aria-label={label}
+      className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg"
+    >
       <textarea
         ref={textareaRef}
         value={text}
@@ -207,13 +216,6 @@ function actionsForStatus(status: PrUiStatus): ActionConfig[] {
   return [APPROVE, REQUEST_CHANGES];
 }
 
-/** Human labels for the merge strategies, mirroring GitHub's own wording. */
-const MERGE_METHOD_LABEL: Record<MergeMethod, string> = {
-  MERGE: "Create a merge commit",
-  SQUASH: "Squash and merge",
-  REBASE: "Rebase and merge",
-};
-
 /** Why a header button is greyed out: the only reason is another action in flight. */
 const BUSY_TITLE = "Another action on this PR is still in progress";
 
@@ -233,9 +235,16 @@ export interface MergeControls {
   enableAuto: boolean;
   /** Cancel an already-armed auto-merge. */
   disableAuto: boolean;
+  /** Merge past the branch rules blocking the PR, which GitHub says the viewer may do. */
+  pastRules: boolean;
 }
 
-const NO_MERGE_CONTROLS: MergeControls = { merge: false, enableAuto: false, disableAuto: false };
+const NO_MERGE_CONTROLS: MergeControls = {
+  merge: false,
+  enableAuto: false,
+  disableAuto: false,
+  pastRules: false,
+};
 
 /**
  * Decides which merge buttons are available for a PR. Terminal PRs and any PR
@@ -243,16 +252,29 @@ const NO_MERGE_CONTROLS: MergeControls = { merge: false, enableAuto: false, disa
  * already armed the only control is cancelling it. Otherwise "Merge" shows once
  * the PR is ready to merge, and "Enable auto-merge" shows when it isn't yet but
  * the viewer may arm it — the two are complementary, never both at once.
+ * GitHub merges past branch rules without a word when the viewer may, so a PR
+ * those rules block never gets the plain "Merge", only the one that says so.
  */
 export function mergeControlsFor(detail: PrDetail | null, status: PrUiStatus): MergeControls {
   if (!detail) return NO_MERGE_CONTROLS;
   if (status === "merged" || status === "closed") return NO_MERGE_CONTROLS;
+  const pastRules = detail.canBypassRules;
   if (detail.autoMergeEnabled) {
-    return { merge: false, enableAuto: false, disableAuto: detail.canDisableAutoMerge };
+    return {
+      merge: false,
+      enableAuto: false,
+      disableAuto: detail.canDisableAutoMerge,
+      pastRules,
+    };
   }
   if (detail.mergeMethods.length === 0) return NO_MERGE_CONTROLS;
-  const merge = status === "ready_to_merge";
-  return { merge, enableAuto: !merge && detail.canEnableAutoMerge, disableAuto: false };
+  const merge = status === "ready_to_merge" && !pastRules;
+  return {
+    merge,
+    enableAuto: !merge && detail.canEnableAutoMerge,
+    disableAuto: false,
+    pastRules,
+  };
 }
 
 /**
@@ -282,6 +304,17 @@ function MergeMenu({
   onToggle: () => void;
   onPick: (method: MergeMethod) => void;
 }) {
+  const toggleRef = useRef(onToggle);
+  toggleRef.current = onToggle;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
+
   return (
     <div className="relative">
       <button
@@ -294,7 +327,10 @@ function MergeMenu({
         {pending ? "…" : label}
       </button>
       {isOpen && (
-        <div className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+        <div
+          data-page-keys-off
+          className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg"
+        >
           {methods.map((m) => (
             <button
               key={m}
@@ -314,6 +350,9 @@ function MergeMenu({
 function reviewStateFor(action: Exclude<ReviewAction, "publish">): ReviewerState {
   return action === "approve" ? "approved" : "changes_requested";
 }
+
+const NO_DIFF_COMMIT =
+  "The commit of the diff on this page isn't known, so there's nothing to review yet. Wait for the diff, or reload it, then try again.";
 
 const TOO_MANY_FILES =
   "GitHub lists only the first 3,000 changed files, so not all of this PR is shown here. Merge it on GitHub.";
@@ -336,8 +375,11 @@ export function usePrActions(
   {
     mergeHeadSha = seen?.headSha,
     mergeRefusal,
+    reviewRefusal,
   }: {
     mergeHeadSha?: string | null;
+    /** Why there's no commit to review. Set, it stops approvals and requests for changes. */
+    reviewRefusal?: string;
     /** Why there's no commit to pin to, when it isn't that none is known yet. */
     mergeRefusal?: string;
   } = {},
@@ -355,6 +397,11 @@ export function usePrActions(
   // review in flight don't clobber each other's spinner.
   const [mergeMenu, setMergeMenu] = useState<null | "merge" | "auto_merge">(null);
   const [mergePending, setMergePending] = useState(false);
+  // Keyed by PR: this header stays mounted across a stack's layers, and one's
+  // confirmation mustn't open for another.
+  const [pastRulesFor, setPastRulesFor] = useState<string | null>(null);
+  const pastRulesOpen = pastRulesFor === refKey(prRef);
+  const setPastRulesOpen = (open: boolean) => setPastRulesFor(open ? refKey(prRef) : null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [closePending, setClosePending] = useState(false);
   // The verdict just submitted, keyed by PR, so the buttons reflect it while
@@ -367,6 +414,10 @@ export function usePrActions(
   const clearSubmittedReview = useCallback(() => setSubmittedReview(null), []);
 
   const run = async (action: ReviewAction, body?: string) => {
+    if (action !== "publish" && reviewRefusal) {
+      setError(reviewRefusal);
+      return;
+    }
     setPending(action);
     setError(null);
     try {
@@ -395,7 +446,7 @@ export function usePrActions(
     // loading) it refuses rather than merge unpinned.
     const headSha = mergeHeadSha;
     if (!headSha) {
-      setError(mergeRefusal ?? "There's no reviewed commit to merge yet.");
+      setError(mergeRefusal ?? NO_REVIEWED_COMMIT);
       return;
     }
     setMergePending(true);
@@ -407,6 +458,23 @@ export function usePrActions(
       setMergeMenu(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMergePending(false);
+    }
+  };
+
+  /** Answers whether it merged, so the confirmation can look again when it didn't. */
+  const runMergePastRules = async (method: MergeMethod, offer: MergeBypassOffer) => {
+    setMergePending(true);
+    setError(null);
+    try {
+      await mergePastRules(prRef, method, offer);
+      invalidatePr(prRef);
+      setPastRulesOpen(false);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setMergePending(false);
     }
@@ -451,6 +519,9 @@ export function usePrActions(
     mergeMenu,
     setMergeMenu,
     mergePending,
+    mergeHeadSha,
+    pastRulesOpen,
+    setPastRulesOpen,
     submittedReview: submittedReview?.prKey === refKey(prRef) ? submittedReview.state : undefined,
     clearSubmittedReview,
     closeOpen,
@@ -460,6 +531,7 @@ export function usePrActions(
     run,
     approvedWithKey,
     runMerge,
+    runMergePastRules,
     runDisableAutoMerge,
     runClose,
   };
@@ -477,6 +549,7 @@ export function PrActionButtons({
   detail,
   actions: state,
   reloading,
+  onRefresh = () => invalidatePrReview(pr.ref),
   leading,
 }: {
   pr: PrSummary;
@@ -484,6 +557,8 @@ export function PrActionButtons({
   actions: PrActionsState;
   /** Whether the detail is loading or reloading, which spins the refresh button. */
   reloading: boolean;
+  /** Replaces the refresh button's full reload, for a host that has a comment to protect. */
+  onRefresh?: () => void;
   leading?: ReactNode;
 }) {
   const prRef = pr.ref;
@@ -497,6 +572,7 @@ export function PrActionButtons({
     if (next) {
       state.setMergeMenu(null);
       state.setCloseOpen(false);
+      state.setPastRulesOpen(false);
     }
   };
   const setMergeMenu = (next: null | "merge" | "auto_merge") => {
@@ -504,14 +580,24 @@ export function PrActionButtons({
     if (next) {
       state.setOpen(null);
       state.setCloseOpen(false);
+      state.setPastRulesOpen(false);
     }
   };
   const toggleClose = () => {
     if (!state.closeOpen) {
       state.setOpen(null);
       state.setMergeMenu(null);
+      state.setPastRulesOpen(false);
     }
     state.setCloseOpen(!state.closeOpen);
+  };
+  const togglePastRules = () => {
+    if (!state.pastRulesOpen) {
+      state.setOpen(null);
+      state.setMergeMenu(null);
+      state.setCloseOpen(false);
+    }
+    state.setPastRulesOpen(!state.pastRulesOpen);
   };
   const viewerReview = state.submittedReview ?? detail?.viewerReview;
   // A newly loaded detail is the provider's answer, which outranks the verdict
@@ -622,6 +708,35 @@ export function PrActionButtons({
           {mergePending ? "…" : "Cancel auto-merge"}
         </button>
       )}
+      {mergeControls.pastRules && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={togglePastRules}
+            disabled={busy}
+            title={
+              busy ? BUSY_TITLE : "Branch rules block this PR. See which, and merge it without them"
+            }
+            className="rounded-md border border-red-700 px-3 py-1.5 text-xs font-medium text-red-300 transition-colors hover:bg-red-950/60 disabled:opacity-50"
+          >
+            Merge past branch rules…
+          </button>
+          {state.pastRulesOpen && (
+            <div className="absolute right-0 top-full z-20 mt-1">
+              <MergePastRules
+                key={refKey(prRef)}
+                prRef={prRef}
+                title={detail?.title || pr.title}
+                headSha={state.mergeHeadSha}
+                refusal={state.mergeRefusal}
+                pending={mergePending}
+                onConfirm={state.runMergePastRules}
+                onCancel={() => state.setPastRulesOpen(false)}
+              />
+            </div>
+          )}
+        </div>
+      )}
       {canClosePr(prRef, status) && (
         <div className="relative">
           <button
@@ -649,7 +764,7 @@ export function PrActionButtons({
       )}
       <button
         type="button"
-        onClick={() => invalidatePrReview(prRef)}
+        onClick={onRefresh}
         disabled={reloading}
         className="rounded-md border border-zinc-700 px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         title="Refresh this pull request"
@@ -696,8 +811,10 @@ export default function PrFloatingHeader({
   detail,
   diffHeadSha = null,
   diffIncomplete = false,
+  outdatedServer = false,
   loading = false,
   refreshing = false,
+  onRefresh,
   onBack,
   starred,
   onToggleStar,
@@ -705,12 +822,15 @@ export default function PrFloatingHeader({
   pr: PrSummary;
   detail: PrDetail | null;
   /**
-   * The commit the diff on screen was read at. Merge is pinned to it, and is
-   * refused while it's unknown (still loading, or a push landed mid-read).
+   * The commit the diff on screen was read at. Reviews and merges are pinned
+   * to it, and refused while it's unknown (still loading, or a push landed
+   * mid-read).
    */
   diffHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
+  /** Whether the diff's commit is unknown because the server is too old to send it. */
+  outdatedServer?: boolean;
   /**
    * Whether the detail behind this header is still on its way. Clicking a layer
    * of a stack swaps the pull request instantly and then waits on a provider
@@ -720,20 +840,25 @@ export default function PrFloatingHeader({
   loading?: boolean;
   /** Whether a reload is running behind a detail already on screen. */
   refreshing?: boolean;
+  /** See `PrActionButtons`. */
+  onRefresh?: () => void;
   onBack: () => void;
   starred: boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
 }) {
   const prRef: PrRef = pr.ref;
-  // Reviews record the diff's commit, or the detail's where the provider
-  // doesn't name one (Azure). Merge takes only the diff's, and only when the
-  // diff holds every file.
+  // Merge is GitHub-only, and needs a diff that holds every file.
   const actions = usePrActions(
     prRef,
-    { headSha: diffHeadSha ?? detail?.headSha },
-    diffIncomplete
-      ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
-      : { mergeHeadSha: diffHeadSha },
+    { headSha: diffHeadSha },
+    {
+      reviewRefusal: diffHeadSha ? undefined : outdatedServer ? OUTDATED_SERVER : NO_DIFF_COMMIT,
+      ...(prRef.provider !== "github"
+        ? { mergeHeadSha: null }
+        : diffIncomplete
+          ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
+          : { mergeHeadSha: diffHeadSha }),
+    },
   );
   const [starPending, setStarPending] = useState(false);
   // The summary's title can be empty when the entry came from the workspace
@@ -758,6 +883,7 @@ export default function PrFloatingHeader({
       <div className="flex items-center gap-3">
         <button
           onClick={onBack}
+          title="Back to the list (Esc)"
           className="rounded-md border border-zinc-700 px-2 py-1 text-sm hover:bg-zinc-800"
         >
           ← Back
@@ -795,6 +921,7 @@ export default function PrFloatingHeader({
           detail={detail}
           actions={actions}
           reloading={loading || refreshing}
+          onRefresh={onRefresh}
           leading={<OpenInReviewWorkspace pr={{ ...pr, title }} />}
         />
       </div>

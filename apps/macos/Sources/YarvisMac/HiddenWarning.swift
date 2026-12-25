@@ -8,7 +8,7 @@ struct HiddenWarning: View {
     var body: some View {
         let hidden = hiddenParts(text)
         if !hidden.isEmpty {
-            Text(verbatim: "This has \(showInvisible(hidden.joined(separator: ", "))).")
+            Text(verbatim: "This has \(hidden.joined(separator: ", ")).")
                 .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
         }
     }

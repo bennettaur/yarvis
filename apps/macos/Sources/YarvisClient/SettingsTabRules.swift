@@ -49,8 +49,6 @@ public enum CredentialsRules {
                    help: "OAuth client secret paired with the Google client id, set below under Settings."),
         SecretMeta(key: "parallel_api_key", label: "Parallel API key", placeholder: "Parallel API key",
                    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
-        SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
-                   help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
         SecretMeta(key: "factory_github_app_private_key", label: "Factory GitHub App private key",
                    placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
                    help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key."),
@@ -420,6 +418,9 @@ public enum ReposRules {
                       hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky."),
         PlaybookField(key: "tooling", label: "Tooling",
                       hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name."),
+        PlaybookField(key: "testEnvironment", label: "Test environment",
+                      hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. "
+                        + "Factory builders try each acceptance criterion there before they report done."),
         PlaybookField(key: "containerSetup", label: "Container setup",
                       hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
                       containerOnly: true),
@@ -456,6 +457,7 @@ public enum ReposRules {
         ("claims", "Claims"),
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
+        ("security", "Security"),
         ("bugs", "Bugs"),
         ("tests", "Test quality"),
         ("complexity", "Complexity"),
@@ -521,10 +523,33 @@ public enum ReposRules {
         /// "" for no floor.
         public var minBuilderIsolation = ""
         public var containerBuilds = false
+        /// The repo as it was when the form opened; nil for a new one.
+        fileprivate private(set) var opened: Repo?
+        /// Only a repo that builds as the yarvis GitHub App can require signatures.
+        public var buildsAsApp: Bool { githubIdentity == "app" }
+        public var requireSignedApproval = false
+        /// The server's value the user's choice started from. Another device
+        /// can change it while the form is open, so only a difference from
+        /// this counts as the user's edit. Nil when a change was sent and the
+        /// server may or may not have made it, so the next save sends it again.
+        fileprivate private(set) var openedRequireSignedApproval: Bool? = false
+
+        /// Records what the server now has, or nil when that isn't known.
+        public mutating func signingStored(_ required: Bool?) {
+            openedRequireSignedApproval = required
+        }
+
+        /// One path per line.
+        public var protectedPaths = ""
+        public var envTemplate = ""
+        public var envPath = ""
+        /// As typed; "" keeps the file until archive.
+        public var envTtlMinutes = ""
 
         public init() {}
 
         public init(_ r: Repo) {
+            opened = r
             id = r.id
             name = r.name
             cloneUrl = r.cloneUrl
@@ -540,6 +565,46 @@ public enum ReposRules {
             githubIdentity = r.githubIdentity ?? "user"
             minBuilderIsolation = r.minBuilderIsolation ?? ""
             containerBuilds = r.containerBuilds ?? false
+            requireSignedApproval = r.requireSignedApproval ?? false
+            openedRequireSignedApproval = requireSignedApproval
+            protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
+            envTemplate = r.envTemplate ?? ""
+            envPath = r.envPath ?? ""
+            envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
+        }
+    }
+
+    /// A change to a repo's signed-approval requirement, which has a route of its own.
+    public struct SigningChange: Sendable, Equatable {
+        public var required: Bool
+        /// Sent before the rest of the repo rather than after it.
+        public var beforeRepoUpdate: Bool
+    }
+
+    /// What Save does to the requirement, or nil when the user left it alone.
+    /// Taking the repo off the app turns it off. It changes last, so a failed
+    /// save keeps it, except that while signatures are required the server
+    /// refuses a clone URL for another repo and a move off the app, so turning
+    /// it off along with either goes first.
+    public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
+        guard d.buildsAsApp || d.opened?.githubIdentity == "app" else { return nil }
+        let required = d.buildsAsApp && d.requireSignedApproval
+        guard required != d.openedRequireSignedApproval else { return nil }
+        return SigningChange(required: required,
+                             beforeRepoUpdate: !required && (!d.buildsAsApp || cloneUrl != saved?.cloneUrl))
+    }
+
+    /// What saving an open repo sends: only what the user changed, so an old
+    /// form can't undo a change made elsewhere. `latest` is the repo as the
+    /// server has it now. A save replaces every playbook, so the ones the
+    /// user left alone come from there.
+    public static func update(_ d: Draft, latest: Repo) -> Result<RepoInput, SettingsFormError> {
+        input(d).map { edited in
+            guard let opened = d.opened, let before = try? input(Draft(opened)).get() else { return edited }
+            var changes = edited.leavingOut(unchangedFrom: before)
+            changes.playbooks = (latest.playbooks ?? [:])
+                .merging(edited.playbooks.filter { before.playbooks[$0.key] != $0.value }) { $1 }
+            return changes
         }
     }
 
@@ -566,9 +631,15 @@ public enum ReposRules {
         if d.verificationChecks?.isEmpty == true {
             return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
         }
+        let ttl = trim(d.envTtlMinutes)
+        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
+        if !ttl.isEmpty && minutes == nil {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
-        let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
+        // A save replaces every playbook, so one this form doesn't show is sent back as it was.
+        let playbooks = d.playbooks.merging(playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") }) { $1 }
         return .success(RepoInput(
             cloneUrl: trim(d.cloneUrl),
             name: trim(d.name).isEmpty ? nil : trim(d.name),
@@ -578,6 +649,10 @@ public enum ReposRules {
             tracker: tracker,
             playbooks: playbooks,
             verificationChecks: d.verificationChecks,
+            protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
+            envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
+            envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
+            envTtlMinutes: minutes,
             factory: d.id == nil ? nil : RepoFactoryInput(
                 githubIdentity: d.githubIdentity,
                 minBuilderIsolation: d.minBuilderIsolation.isEmpty ? nil : d.minBuilderIsolation,
@@ -725,5 +800,99 @@ public enum ReposRules {
         let preset = harnessPresets.first { $0.kind == kind } ?? harnessPresets[3]
         return HarnessDraft(id: harnessId(for: preset.label, taken: drafts.map(\.id) + stored.map(\.id)),
                             name: preset.label, kind: kind, command: preset.command)
+    }
+}
+
+// MARK: Disk space
+
+/// Mirrors `DiskSection.tsx`, except that a save keeps unsaved edits to the
+/// other fields, which the web resets.
+public enum DiskRules {
+    public static let help = "Each workspace builds in its own folders, so many agents at once can fill the disk. Below the warning line the attention bell tells you; below the pause line new agent sessions don't start until space recovers. Terminals always open."
+
+    /// How many of the largest build folders the scan lists.
+    public static let listedFolders = 15
+
+    public enum Level: Sendable, Equatable { case ok, warning, critical }
+
+    /// A volume's level against the thresholds; a zero threshold is off.
+    public static func level(_ availableBytes: Int64, _ thresholds: DiskStatus.Thresholds) -> Level {
+        if availableBytes < thresholds.criticalBytes { return .critical }
+        if availableBytes < thresholds.warningBytes { return .warning }
+        return .ok
+    }
+
+    public static func formatGb(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1e9)
+    }
+
+    /// A whole number of GB, or nil for a blank field.
+    public static func parseGb(_ raw: String, label: String) -> Result<Int?, SettingsFormError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .success(nil) }
+        guard let number = Double(trimmed), let value = Int(exactly: number), value >= 0 else {
+            return .failure(SettingsFormError("\(label): enter a whole number of GB, or leave it blank for the default."))
+        }
+        return .success(value)
+    }
+
+    /// The shared Cargo folder to save; a blank field turns it off.
+    public static func cargoFolder(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The section's fields as typed. Each save adopts only its own fields, so
+    /// it keeps an unsaved edit to the others.
+    public struct Drafts: Sendable, Equatable {
+        public var warning = ""
+        public var critical = ""
+        public var sharedCargo = ""
+
+        public init() {}
+
+        public mutating func adoptThresholds(_ saved: CoreSettings) {
+            warning = saved.diskWarningFreeGb.map(String.init) ?? ""
+            critical = saved.diskCriticalFreeGb.map(String.init) ?? ""
+        }
+
+        public mutating func adoptSharedCargo(_ saved: CoreSettings) {
+            sharedCargo = saved.sharedCargoTargetDir ?? ""
+        }
+    }
+
+    private static func countLabel(_ n: Int) -> String {
+        "\(n) build folder\(n == 1 ? "" : "s")"
+    }
+
+    /// What one Clean click asks to delete, as the scan found it. The request
+    /// names only the workspaces; the server finds their folders again, so
+    /// what it removes can differ from the count and size shown here.
+    public struct CleanPlan: Sendable, Equatable {
+        public var folderCount: Int
+        public var bytes: Int64
+        public var workspaceIds: [String]
+
+        /// Takes every cleanable folder of the scan, listed or not.
+        public init(_ scan: BuildFolderScan) {
+            let cleanable = scan.folders.filter { $0.cleanReason != nil }
+            folderCount = cleanable.count
+            bytes = cleanable.reduce(0) { $0 + $1.bytes }
+            var seen = Set<String>()
+            workspaceIds = cleanable.map(\.workspaceId).filter { seen.insert($0).inserted }
+        }
+
+        public var buttonLabel: String {
+            "Clean \(DiskRules.countLabel(folderCount)) of archived or merged workspaces (\(DiskRules.formatGb(bytes)))"
+        }
+
+        public var confirmation: String {
+            "Delete \(DiskRules.countLabel(folderCount)) (\(DiskRules.formatGb(bytes))) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them."
+        }
+    }
+
+    public static func cleanNotice(_ outcome: CleanOutcome) -> String {
+        let failed = outcome.errors.isEmpty ? "" : " \(outcome.errors.count) couldn't be removed."
+        return "Removed \(countLabel(outcome.removed.count)), freeing \(formatGb(outcome.freedBytes)).\(failed)"
     }
 }

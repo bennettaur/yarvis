@@ -233,6 +233,17 @@ let approvalArmingDelay: Duration = .milliseconds(400)
 /// As long as the web's pop-ups that open on their own ignore clicks.
 let popupArmingDelay: Duration = .milliseconds(1200)
 
+/// The decision model's verdict on a call waiting for the user.
+struct DecisionReviewNote: View {
+    let review: DecisionReview
+
+    var body: some View {
+        // Verbatim, since the reason is the model's own text.
+        Text(verbatim: review.label).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// The front of the approval queue. A and D answer it from the keyboard while no text field has focus; the bar is
 /// only on screen for the visible tab, so the keys can't answer a hidden one.
 struct ToolApprovalBar: View {
@@ -269,6 +280,7 @@ struct ToolApprovalBar: View {
                 }
             }
             .armedAfterAppearing(id: request.id, delay: shortcuts ? approvalArmingDelay : popupArmingDelay)
+            if request.toolId == "create_specialist" { specialistPreview }
             // A URL is shown in full, since where a call goes is what matters most.
             if let url = request.args?["url"]?.stringValue {
                 Text(url).font(.caption.monospaced()).textSelection(.enabled)
@@ -279,6 +291,7 @@ struct ToolApprovalBar: View {
             if hasReason, let reason = request.reason {
                 Text("The assistant says: \(reason)").font(.callout).foregroundStyle(.secondary)
             }
+            if let review = request.decisionReview { DecisionReviewNote(review: review) }
             // A stated reason is the model's claim, so the arguments it
             // describes stay in view to check it against.
             DisclosureGroup("Arguments", isExpanded: Binding(get: { showArgs || hasReason },
@@ -302,6 +315,27 @@ struct ToolApprovalBar: View {
             try? await Task.sleep(for: approvalArmingDelay)
             keys.armed = !Task.isCancelled
         }
+    }
+
+    /// Everything a new specialist's file would hold, laid out to be read before approving.
+    @ViewBuilder private var specialistPreview: some View {
+        if request.args?["fromOutsideContent"] == .bool(true) {
+            Text("This chat has read text other people wrote. Check that this is something you want.")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        Text("\(request.args?["name"]?.stringValue ?? "") · new specialist").font(.caption.monospaced())
+        Text(request.args?["description"]?.stringValue ?? "").font(.caption).foregroundStyle(.secondary)
+        Text("Tools: \(specialistTools.isEmpty ? "none" : specialistTools.joined(separator: ", "))").font(.caption)
+        ScrollView {
+            Text(request.args?["prompt"]?.stringValue ?? "").font(.caption).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 240)
+    }
+
+    private var specialistTools: [String] {
+        guard case .array(let tools)? = request.args?["tools"] else { return [] }
+        return tools.compactMap(\.stringValue)
     }
 }
 
@@ -328,7 +362,7 @@ private final class ApprovalKeys {
 
     /// True when the key answered the request.
     private func handle(_ event: NSEvent) -> Bool {
-        guard armed, !event.isARepeat, let window, event.window === window,
+        guard armed, !event.isARepeat, let window, event.window === window, !QuickSwitchKeys.areActive(in: window),
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !(event.window?.firstResponder is NSText) else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {
@@ -361,6 +395,28 @@ extension View {
     /// last one can't answer one the user never saw.
     func armedAfterAppearing(id: String, delay: Duration = approvalArmingDelay) -> some View {
         modifier(ArmedAfterAppearing(id: id, delay: delay))
+    }
+}
+
+/// Tells its content whether what it shows has stayed the same for `delay`, so
+/// a click aimed at something else can't answer what took its place. The content
+/// disables its own buttons, since disabling a whole card would drop the focus
+/// from an answer being typed in it.
+struct ArmedWhileUnchanged<Shown: Equatable & Sendable, Content: View>: View {
+    let shown: Shown
+    var delay: Duration = approvalArmingDelay
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var armedFor: Shown?
+
+    var body: some View {
+        // The comparison disarms in the same frame as a change. The reset in the
+        // task makes content that changes away and back wait again.
+        content(armedFor == shown)
+            .task(id: shown) {
+                armedFor = nil
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { armedFor = shown }
+            }
     }
 }
 

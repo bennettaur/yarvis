@@ -15,7 +15,7 @@ private struct ChoicePicker: View {
     var body: some View {
         LabeledField(label: label) {
             Picker(label, selection: $selection) {
-                ForEach(choices, id: \.value) { choice in
+                ForEach(FactoryLineRules.choices(choices, current: selection), id: \.value) { choice in
                     Text(choice.label).tag(choice.value)
                         .selectionDisabled(available.map { !$0.contains(choice.value) } ?? false)
                 }
@@ -67,6 +67,13 @@ struct FactoryLinesCard: View {
         SettingsCard(title: "Factory lines",
                      help: "Every ticket the factory builds is queued on a line. A line names the repos it builds in, the harness its builder starts with, its priority in the queue, and how many of its tickets build at once: **hold** waits for a slot, **warn** starts anyway and shows the line over its limit. A line can only use a harness you let the assistant start. Only you can change lines; the assistant and the factory's own sessions can't.") {
             ErrorLine(text: model.error)
+            // A refused save says the same in the error line.
+            if model.error == nil { NoticeLine(text: model.unreadable, color: .orange) }
+            if model.outOfDate || model.unreadable != nil {
+                Button("Discard my edits and reload") { Task { await model.reloadLines() } }
+                    .controlSize(.small)
+                    .disabled(model.busy)
+            }
             NoticeLine(text: model.notice)
             if model.loaded { editor }
         }
@@ -81,7 +88,7 @@ struct FactoryLinesCard: View {
             Button("Add line") { model.add() }
             Button(model.busy ? "Saving…" : "Save lines") { Task { await model.saveLines() } }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.busy)
+                .disabled(model.busy || model.unreadable != nil)
         }
         Divider()
         Text("Factory-wide warning").font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -136,13 +143,38 @@ private struct LineEditor: View {
                              selection: $draft.line.onVague)
                 ChoicePicker(label: "Criteria approval", choices: FactoryLineRules.criteriaApprovalChoices,
                              selection: $draft.line.gateA)
+                ChoicePicker(label: "Split into tickets", choices: FactoryLineRules.breakdownChoices,
+                             selection: Binding(get: { draft.line.breakdown ?? "whenTooBig" },
+                                                set: { draft.line.breakdown = $0 }))
+                ChoicePicker(label: "Ticket approval", choices: FactoryLineRules.ticketApprovalChoices,
+                             selection: Binding(get: { draft.line.gateB ?? draft.line.gateA },
+                                                set: { draft.line.gateB = $0 }))
                 ChoicePicker(label: "Criteria checker", choices: FactoryLineRules.criteriaCheckerChoices,
                              selection: $draft.line.criteriaReview)
+                ChoicePicker(label: "Final check", choices: FactoryLineRules.finalCheckChoices,
+                             selection: Binding(get: { draft.line.finalCheck ?? "on" },
+                                                set: { draft.line.finalCheck = $0 }))
+                ChoicePicker(label: "Sign-off", choices: FactoryLineRules.signOffChoices,
+                             selection: Binding(get: { draft.line.gateC ?? "auto" },
+                                                set: { draft.line.gateC = $0 }))
+                ChoicePicker(label: "File tickets in", choices: FactoryLineRules.trackerChoices,
+                             selection: $draft.trackerKind)
+                if draft.trackerKind == "azureBoards" {
+                    text("Boards project", Binding(get: { draft.line.tracker?.project ?? "" },
+                                                   set: { draft.line.tracker?.project = $0 }))
+                    text("Work item type", Binding(get: { draft.line.tracker?.itemType ?? "" },
+                                                   set: { draft.line.tracker?.itemType = $0 }))
+                    text("Area path (optional)", Binding(get: { draft.line.tracker?.areaPath ?? "" },
+                                                         set: { draft.line.tracker?.areaPath = $0.isEmpty ? nil : $0 }))
+                }
                 NumberField(label: "Checker rounds", value: $draft.line.criteriaReviewRounds,
                             range: FactoryLineRules.criteriaReviewRoundsRange)
                     .disabled(draft.line.criteriaReview == "skip")
                 NumberField(label: "PR fix rounds", value: $draft.line.fixRounds, range: FactoryLineRules.fixRoundsRange)
-                LabeledField(label: "Merge") { Text("You merge every PR") }
+                ChoicePicker(label: "Merge", choices: FactoryLineRules.mergeChoices, selection: $draft.line.merge)
+            }
+            if draft.line.merge == "auto" {
+                SettingsHint("Yarvis marks the PR ready and merges it as you. A PR its review sent to you, or one in a repo that builds as the GitHub App or is in Azure DevOps, still waits for you.")
             }
             if draft.criteriaUnchecked {
                 Text("With the checker off and gate A automatic, the build follows whatever criteria the planner writes from the ticket, so whoever writes the ticket defines the spec.")

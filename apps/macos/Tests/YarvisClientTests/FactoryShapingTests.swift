@@ -27,6 +27,11 @@ import Testing
             == [#"a link that reads "https://bank.test/login" but goes to https://evil.test/login"#])
     }
 
+    @Test func writesOutCharactersHiddenInTheLinkItNames() {
+        #expect(hiddenParts("[bank.test/\u{202E}a](https://evil.test/\u{202E}b)").last
+            == #"a link that reads "bank.test/⟦U+202E⟧a" but goes to https://evil.test/⟦U+202E⟧b"#)
+    }
+
     @Test func writesInvisibleCharactersOut() {
         #expect(showInvisible("a\u{200B}b\u{E0041}") == "a⟦U+200B⟧b⟦U+E0041⟧")
         #expect(showInvisible("one\r\n\ttwo ✔️") == "one\r\n\ttwo ✔️")
@@ -48,9 +53,9 @@ private let planJSON = #"""
 
     @Test func offersOnlyLinesThatBuildInEveryRepo() throws {
         var d = try draft()
-        #expect(d.lines.map(\.id) == ["any"] && d.lineId == "api" && d.line == "any")
+        #expect(d.lines.map(\.id) == ["any"] && d.lineId == "api" && d.effectiveLineId == "any")
         d.repos.removeLast()
-        #expect(d.lines.map(\.id) == ["api", "any"] && d.line == "api")
+        #expect(d.lines.map(\.id) == ["api", "any"] && d.effectiveLineId == "api")
     }
 
     @Test func sendsWhatThePageShowed() async throws {
@@ -71,6 +76,67 @@ private let planJSON = #"""
                          "buildAndTest": .string("make"), "tooling": .string("")]),
             ]),
         ]))
+    }
+
+    @Test func sendsTheUsersEditsAndTheLinePicked() throws {
+        var d = try draft()
+        d.title = "Mine"
+        d.repos[1].cloneUrl = "git@github.com:acme/other.git"
+        d.repos[1].buildAndTest = "bun test"
+        d.repos[1].tooling = "bun"
+        guard case .object(let body)? = d.body, case .array(let repos)? = body["repos"] else {
+            Issue.record("nothing sent")
+            return
+        }
+        #expect(body["title"] == .string("Mine"))
+        #expect(repos.last == .object([
+            "cloneUrl": .string("git@github.com:acme/other.git"), "criteria": .array([.string("three")]),
+            "buildAndTest": .string("bun test"), "tooling": .string("bun"),
+        ]))
+        d.drop(d.repos[1])
+        d.lineId = "any"
+        guard case .object(let picked)? = d.body else { Issue.record("nothing sent"); return }
+        #expect(picked["lineId"] == .string("any"))
+    }
+
+    @Test func aCriterionIsALineTheEditorDraws() throws {
+        var d = try draft()
+        d.repos.removeLast()
+        d.repos[0].criteria = "one\r\ntwo\rthree\n\nfour\u{2028}five"
+        guard case .object(let body)? = d.body, case .array(let repos)? = body["repos"],
+              case .object(let repo)? = repos.first else { Issue.record("no repo sent"); return }
+        #expect(repo["criteria"] == .array(["one", "two", "three", "four", "five"].map(JSONValue.string)))
+    }
+
+    @Test func anEditCannotBringBackADroppedRepo() throws {
+        var d = try draft()
+        var (api, new) = (d.repos[0], d.repos[1])
+        d.drop(new)
+        new.criteria = "late"
+        d.update(new)
+        #expect(d.repos == [api])
+        api.criteria = "changed"
+        d.update(api)
+        #expect(d.repos == [api])
+    }
+
+    @Test func acceptWaitsAgainWhenWhatItStartsOrSitsUnderChanges() throws {
+        let d = try draft()
+        let shown = PlanShown(d, above: [nil])
+        var typed = d
+        typed.title = "Other"
+        typed.repos[0].criteria = "typed"
+        #expect(PlanShown(typed, above: [nil]) == shown)
+        var review = d.review
+        review.hash = "h2"
+        var dropped = d
+        dropped.drop(d.repos[1])
+        #expect(PlanShown(PlanDraft(review), above: [nil]) != shown)
+        #expect(PlanShown(dropped, above: [nil]) != shown)
+        #expect(PlanShown(d, above: ["acme/api: queued"]) != shown)
+        var kept = dropped
+        kept.lineId = "any"
+        #expect(PlanShown(kept, above: [nil]) != PlanShown(dropped, above: [nil]))
     }
 
     @Test func nothingToAcceptWithoutADocOrARepo() throws {
@@ -102,10 +168,26 @@ private let planJSON = #"""
 
     @Test func startsARun() async throws {
         let (c, id) = client(#"{"run":\#(runJSON)}"#)
-        let run = try await c.startShapingRun(kind: .feature, title: "T", pitch: "P")
+        var form = ShapingForm()
+        form.kind = .feature
+        form.title = " T "
+        form.pitch = "P\n"
+        let run = try await c.startShapingRun(form)
         #expect(run.id == "s1" && run.isActive && run.workspaceId == nil)
         #expect(try sent(id) == ("POST \(path)", .object(["kind": .string("feature"), "title": .string("T"),
                                                           "pitch": .string("P")])))
+    }
+
+    @Test func listsRuns() async throws {
+        let (c, id) = client(#"{"runs":[\#(runJSON)]}"#)
+        #expect(try await c.shapingRuns().map(\.id) == ["s1"])
+        #expect(try sent(id).0 == "GET \(path)")
+    }
+
+    @Test func loadsThePlan() async throws {
+        let (c, id) = client(planJSON)
+        #expect(try await c.shapingPlan(id: "s1").hash == "h1")
+        #expect(try sent(id).0 == "GET \(path)/s1/plan")
     }
 
     @Test func loadsARunsPage() async throws {
@@ -135,6 +217,30 @@ private let planJSON = #"""
     }
 }
 
+@Suite struct ShapingFormTests {
+    @Test func startsOnlyWithATitleAndAPitch() {
+        var form = ShapingForm()
+        form.title = "T"
+        form.pitch = " \n"
+        #expect(!form.isReady)
+        form.pitch = "P"
+        #expect(form.isReady)
+        form.title = " "
+        #expect(!form.isReady)
+        form.kind = .feature
+        form.clear()
+        #expect(form.title.isEmpty && form.pitch.isEmpty && form.kind == .feature)
+    }
+
+    @Test func countsLengthAsTheServerDoes() {
+        var form = ShapingForm()
+        // Two scalars each.
+        form.title = String(repeating: "e\u{301}", count: 150)
+        form.pitch = String(repeating: "e\u{301}", count: 15_000)
+        #expect(form.title.unicodeScalars.count == 200 && form.pitch.unicodeScalars.count == 20_000)
+    }
+}
+
 @Suite struct ShapingRunTests {
     private func run(_ status: String, workspace: String?) -> ShapingRun {
         ShapingRun(id: "s", title: "T", pitch: "P", status: status, workspaceStatus: workspace, createdAt: "")
@@ -161,6 +267,8 @@ private let planJSON = #"""
         // A finished run's doc has no hash and can't be edited.
         #expect(ShapingDocEdit(ShapingDoc(content: "a")) == nil)
         #expect(ShapingDoc().emptyText(run("done", workspace: nil)) == "The run finished without a requirements doc.")
+        #expect(ShapingDoc().emptyText(run("active", workspace: nil)) == "The session writes the requirements here as you talk.")
+        #expect(ShapingDoc(problem: "too big").emptyText(run("active", workspace: nil)) == "too big")
     }
 
     @Test func aBuildReadsItsRunsId() throws {

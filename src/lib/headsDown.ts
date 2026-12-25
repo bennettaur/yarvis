@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch, streamSSE } from "./api";
 import type { ToolActivity } from "./chat";
+import type { DecisionReview } from "./decisionModel";
 
 /**
  * Client for heads-down mode (`/api/heads-down`) and the work streams it
@@ -59,6 +60,10 @@ export interface HeadsDownQuestion {
   options: string[];
   action: string | null;
   toolArgs: unknown;
+  /** The definition of the MCP tool the approval is for. Null when there was none to record. */
+  toolHash: string | null;
+  /** The decision model's verdict on an approval's call, when it was asked. */
+  decisionReview?: DecisionReview | null;
   status: "open" | "answered" | "dismissed";
   choice: string | null;
   answer: string | null;
@@ -190,6 +195,7 @@ export interface MergeReview {
    * merges, so the modal shows it.
    */
   instruction?: string;
+  decisionReview?: DecisionReview;
 }
 
 /** The held merge an attention item asks about, if it is one. */
@@ -631,9 +637,23 @@ export interface WorkStreamPatch {
 export const updateWorkStream = (id: string, patch: WorkStreamPatch) =>
   request<WorkStream>(`/api/work-streams/${id}`, "PATCH", patch);
 
-/** Marks a ship stream's PR safe to ship at the head commit GitHub shows now. */
-export const markSafeToShip = (id: string) =>
-  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST");
+/** A ship stream's PR's head commit now, to show before marking it. */
+export const getSafeToShipHead = (id: string) =>
+  request<{ headSha: string }>(`/api/work-streams/${id}/safe-to-ship`);
+
+/** Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit. */
+export const markSafeToShip = (id: string, headSha: string) =>
+  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST", { headSha });
+
+/** A PR commit's page, or null when `sha` isn't a commit's hash. */
+export const prCommitUrl = (prUrl: string, sha: string): string | null => {
+  if (!/^[0-9a-f]+$/i.test(sha)) return null;
+  // Azure DevOps shows a commit under its repo, not under the PR.
+  const azurePr = /\/pullrequest\/\d+$/;
+  return azurePr.test(prUrl)
+    ? `${prUrl.replace(azurePr, "/commit")}/${sha}`
+    : `${prUrl}/commits/${sha}`;
+};
 
 export const unmarkSafeToShip = (id: string) =>
   request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "DELETE");

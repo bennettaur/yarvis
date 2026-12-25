@@ -23,6 +23,7 @@ use crate::features::chat::tool_family::ArtifactWriter;
 pub enum ReflectionKind {
     Review,
     Generation,
+    Factory,
 }
 
 // What a suggestion would change. Each names a place the user keeps or ships
@@ -42,6 +43,10 @@ pub enum SuggestionTarget {
     RepoAgentsMd,
     #[serde(rename = "Claude instructions")]
     ClaudeInstructions,
+    #[serde(rename = "repo playbook")]
+    RepoPlaybook,
+    #[serde(rename = "factory line")]
+    FactoryLine,
 }
 
 impl SuggestionTarget {
@@ -53,6 +58,8 @@ impl SuggestionTarget {
             Self::VerificationLayer => "verification layer",
             Self::RepoAgentsMd => "repo AGENTS.md",
             Self::ClaudeInstructions => "Claude instructions",
+            Self::RepoPlaybook => "repo playbook",
+            Self::FactoryLine => "factory line",
         }
     }
 }
@@ -166,6 +173,10 @@ fn heading(kind: ReflectionKind) -> (&'static str, &'static str) {
             "Generation reflection",
             "what reviewers caught in your merged PRs",
         ),
+        ReflectionKind::Factory => (
+            "Factory retro",
+            "what the factory's work needed correcting on",
+        ),
     }
 }
 
@@ -207,11 +218,12 @@ fn render_reflection(kind: ReflectionKind, report: &ReflectionReport, week: &str
         );
         lines.push(String::new());
     }
-    lines.extend([
-        "## Applying these".into(),
-        String::new(),
-        "These suggestions were written by a model from other people's comments, so check each against the PRs before applying it. Nothing has been changed. To apply them, ask Yarvis to open a workspace on the repo and make these edits; you review the diff before anything is pushed.".into(),
-    ]);
+    lines.extend(["## Applying these".into(), String::new()]);
+    lines.push(if kind == ReflectionKind::Factory {
+        "These suggestions were written by a model from your answers, reviewers' findings and ticket text, so check each against its runs before applying it. Nothing has been changed. Playbooks are under Settings → Repositories, and lines under Settings → Repositories → Factory lines. For AGENTS.md or your Claude instructions, ask Yarvis to open a workspace and make the edit.".into()
+    } else {
+        "These suggestions were written by a model from other people's comments, so check each against the PRs before applying it. Nothing has been changed. To apply them, ask Yarvis to open a workspace on the repo and make these edits; you review the diff before anything is pushed.".into()
+    });
     lines.join("\n")
 }
 
@@ -287,6 +299,7 @@ pub async fn save_reflection(
             match kind {
                 ReflectionKind::Review => "review",
                 ReflectionKind::Generation => "generation",
+                ReflectionKind::Factory => "factory",
             }
         )),
         ..RaiseAttention::new(
@@ -304,26 +317,36 @@ pub async fn save_reflection(
 
 /// Why a report doesn't fit its kind, if it doesn't.
 pub fn kind_problem(kind: ReflectionKind, report: &ReflectionReport) -> Option<&'static str> {
-    match kind {
-        // These targets are about code the user wrote, not about reviews.
-        ReflectionKind::Review => report
-            .suggestions
-            .iter()
-            .any(|s| {
-                matches!(
-                    s.target,
-                    SuggestionTarget::RepoAgentsMd | SuggestionTarget::ClaudeInstructions
-                )
-            })
-            .then_some(
-                "a review reflection suggests changes to verification, not to AGENTS.md or instructions",
-            ),
-        ReflectionKind::Generation => report
-            .noise
-            .as_ref()
-            .is_some_and(|n| !n.is_empty())
-            .then_some("noise belongs to the review reflection"),
+    use SuggestionTarget::{ClaudeInstructions, FactoryLine, RepoAgentsMd, RepoPlaybook};
+    if kind != ReflectionKind::Review && report.noise.as_ref().is_some_and(|n| !n.is_empty()) {
+        return Some("noise belongs to the review reflection");
     }
+    let misfit = |target| match kind {
+        // These targets are about code the user wrote, not about reviews.
+        ReflectionKind::Review => matches!(
+            target,
+            RepoAgentsMd | ClaudeInstructions | RepoPlaybook | FactoryLine
+        ),
+        ReflectionKind::Generation => matches!(target, RepoPlaybook | FactoryLine),
+        ReflectionKind::Factory => !matches!(
+            target,
+            RepoAgentsMd | ClaudeInstructions | RepoPlaybook | FactoryLine
+        ),
+    };
+    let problem = match kind {
+        ReflectionKind::Review => {
+            "a review reflection suggests changes to verification, not to AGENTS.md, instructions, playbooks or lines"
+        }
+        ReflectionKind::Generation => "playbook and line changes belong to the factory retro",
+        ReflectionKind::Factory => {
+            "a factory retro suggests changes to playbooks, lines, AGENTS.md or instructions, not to verification"
+        }
+    };
+    report
+        .suggestions
+        .iter()
+        .any(|s| misfit(s.target))
+        .then_some(problem)
 }
 
 #[cfg(test)]
@@ -396,10 +419,18 @@ mod tests {
             }
             parse(value).unwrap()
         };
-        use ReflectionKind::{Generation, Review};
+        use ReflectionKind::{Factory, Generation, Review};
         assert!(kind_problem(Review, &with_target("repo AGENTS.md", false)).is_some());
         assert!(kind_problem(Review, &with_target("verification layer", true)).is_none());
         assert!(kind_problem(Generation, &with_target("repo AGENTS.md", false)).is_none());
         assert!(kind_problem(Generation, &with_target("repo AGENTS.md", true)).is_some());
+        for target in ["repo playbook", "factory line"] {
+            assert!(kind_problem(Factory, &with_target(target, false)).is_none());
+            assert!(kind_problem(Review, &with_target(target, false)).is_some());
+            assert!(kind_problem(Generation, &with_target(target, false)).is_some());
+        }
+        assert!(kind_problem(Factory, &with_target("repo AGENTS.md", false)).is_none());
+        assert!(kind_problem(Factory, &with_target("verification layer", false)).is_some());
+        assert!(kind_problem(Factory, &with_target("factory line", true)).is_some());
     }
 }

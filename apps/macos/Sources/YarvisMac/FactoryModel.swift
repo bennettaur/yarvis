@@ -25,6 +25,9 @@ final class FactoryModel {
     private(set) var repos: [Repo] = []
     /// Nil until Settings answered.
     private(set) var lines: [FactoryLine]?
+    /// Lines a newer server wrote in a shape this app can't read.
+    private(set) var unreadableLines = 0
+    var hasNoLines: Bool { lines?.isEmpty == true && unreadableLines == 0 }
     private(set) var warningAt: Int?
     private(set) var skips: [FactoryFeedSkip] = []
     private(set) var shapingRuns: [ShapingRun] = []
@@ -36,21 +39,16 @@ final class FactoryModel {
     private(set) var busy = false
     private(set) var actionError: String?
     var form = FactoryQueueForm()
-    var timeLimit = ""
+    var timeLimit = FactoryTimeLimitField()
 
-    var shapingKind = ShapingKind.pitch
-    var shapingTitle = "" {
-        didSet {
-            if shapingTitle.count > ShapingRun.maxTitle { shapingTitle = String(shapingTitle.prefix(ShapingRun.maxTitle)) }
-        }
-    }
-    var pitch = "" {
-        didSet { if pitch.count > ShapingRun.maxPitch { pitch = String(pitch.prefix(ShapingRun.maxPitch)) } }
-    }
+    var shapingForm = ShapingForm()
     private(set) var startingShaping = false
     private(set) var shapingError: String?
 
     private var generation = 0
+    private var shapingGeneration = 0
+    private var surroundingsGeneration = 0
+    private var configGeneration = 0
     private var started = false
 
     init(app: AppModel, client: YarvisClient) {
@@ -60,6 +58,8 @@ final class FactoryModel {
 
     func stop() {
         generation += 1
+        shapingGeneration += 1
+        surroundingsGeneration += 1
         refreshing = false
     }
 
@@ -72,12 +72,34 @@ final class FactoryModel {
     /// the board leaves the screen.
     func follow() async {
         started = true
-        await load()
+        // Side by side, so a slow config or repo read doesn't hold up the requests.
+        async let board: Void = followBoard()
+        async let shaping: Void = followShaping()
+        async let around: Void = followSurroundings()
+        _ = await (board, shaping, around)
+    }
+
+    private func followBoard() async {
+        while !Task.isCancelled {
+            await refresh()
+            do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+        }
+    }
+
+    private func followShaping() async {
+        while !Task.isCancelled {
+            await loadShaping()
+            do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+        }
+    }
+
+    /// Reads the config, lines and repos again only after a failure, since
+    /// without them there's no pause button or working queue form.
+    private func followSurroundings() async {
+        await loadSurroundings()
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
-            async let board: Void = refresh()
-            async let shaping: Void = loadShaping()
-            _ = await (board, shaping)
+            if surroundingsError != nil { await loadSurroundings() }
         }
     }
 
@@ -89,57 +111,81 @@ final class FactoryModel {
     }
 
     private func loadShaping() async {
+        shapingGeneration += 1
+        let (generation, client) = (shapingGeneration, client)
+        let runs = await outcome { try await client.shapingRuns() }
+        guard generation == shapingGeneration, !Task.isCancelled else { return }
         do {
-            shapingRuns = try await client.shapingRuns()
+            shapingRuns = try runs.get()
             shapingLoadError = nil
         } catch {
-            if !Task.isCancelled { shapingLoadError = error.localizedDescription }
+            shapingLoadError = error.localizedDescription
         }
     }
 
     /// The runs and the open requests.
     func refresh() async {
         generation += 1
-        let generation = generation
+        let (generation, client) = (generation, client)
         refreshing = true
-        do {
-            async let runs = client.factoryRuns()
-            async let requests = client.factoryRequests()
-            let loaded = try await (runs, requests)
-            guard generation == self.generation else { return }
-            (self.runs, self.requests) = loaded
-            loadError = nil
-        } catch {
-            guard generation == self.generation else { return }
-            // Leaving the board cancels its load, which isn't a failure to show.
-            if !Task.isCancelled { loadError = error.localizedDescription }
-        }
+        async let readRuns = outcome { try await client.factoryRuns() }
+        async let readRequests = outcome { try await client.factoryRequests() }
+        let (runs, requests) = await (readRuns, readRequests)
+        guard generation == self.generation else { return }
         refreshing = false
+        // Leaving the board cancels its load, which isn't a failure to show.
+        guard !Task.isCancelled else { return }
+        var failure: (any Error)?
+        do { self.runs = try runs.get() } catch { failure = error }
+        do { self.requests = try requests.get() } catch { failure = failure ?? error }
+        loadError = failure?.localizedDescription
     }
 
     /// The config, the lines and the repos, which change only when the user
-    /// changes them.
+    /// changes them, and the issues feeders passed over, which the web
+    /// doesn't poll either.
     private func loadSurroundings() async {
+        surroundingsGeneration += 1
+        let (generation, configGeneration, client) = (surroundingsGeneration, configGeneration, client)
+        async let readConfig = outcome { try await client.factoryConfig() }
+        async let readSettings = outcome { try await client.coreSettings() }
+        async let readRepos = outcome { try await client.repos() }
+        let (config, settings, repos) = await (readConfig, readSettings, readRepos)
+        guard generation == surroundingsGeneration, !Task.isCancelled else { return }
+        var failure: (any Error)?
         do {
-            async let config = client.factoryConfig()
-            async let settings = client.coreSettings()
-            async let repos = client.repos()
-            let loaded = try await (config, settings, repos)
-            show(loaded.0)
-            lines = loaded.1.factoryLines ?? []
-            warningAt = loaded.1.factoryInFlightWarning
-            self.repos = loaded.2
-            skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips()
-            surroundingsError = nil
-        } catch {
-            if !Task.isCancelled { surroundingsError = error.localizedDescription }
-        }
+            let config = try config.get()
+            if configGeneration == self.configGeneration { show(config) }
+        } catch { failure = error }
+        do {
+            let settings = try settings.get()
+            lines = settings.factoryLines?.lines ?? []
+            unreadableLines = settings.factoryLines?.unreadable.count ?? 0
+            warningAt = settings.factoryInFlightWarning
+        } catch { failure = failure ?? error }
+        do { self.repos = try repos.get() } catch { failure = failure ?? error }
+        let skips = fedLines.isEmpty ? .success([]) : await outcome { try await client.factoryFeedSkips() }
+        guard generation == surroundingsGeneration, !Task.isCancelled else { return }
+        do { self.skips = try skips.get() } catch { failure = failure ?? error }
+        surroundingsError = failure?.localizedDescription
     }
 
     private func show(_ config: FactoryConfig) {
-        timeLimit = factoryTimeLimitText(timeLimit, previous: self.config?.buildTimeoutMinutes,
-                                         saved: config.buildTimeoutMinutes)
+        timeLimit.show(saved: config.buildTimeoutMinutes)
         self.config = config
+    }
+
+    /// The counts above the board, once there are lines to count on.
+    var inFlight: FactoryInFlightSummary? {
+        guard let lines, !lines.isEmpty else { return nil }
+        return FactoryInFlightSummary(runs: runs ?? [], lines: lines, warningAt: warningAt)
+    }
+
+    func cardsShown(_ outcomes: [String: FactoryCardOutcome]) -> FactoryCardsShown {
+        FactoryCardsShown(requests: requests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
+                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form,
+                          shapingRuns: shapingRuns, shapingForm: shapingForm,
+                          shapingErrors: [shapingError, shapingLoadError])
     }
 
     /// The lines whose feeder may have passed over issues.
@@ -147,22 +193,19 @@ final class FactoryModel {
 
     // MARK: Shaping
 
-    var canStartShaping: Bool {
-        !startingShaping && !shapingTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !pitch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    var canStartShaping: Bool { !startingShaping && shapingForm.isReady }
 
     func startShaping() async {
         guard canStartShaping else { return }
         startingShaping = true
         shapingError = nil
         do {
-            let run = try await client.startShapingRun(
-                kind: shapingKind, title: shapingTitle.trimmingCharacters(in: .whitespacesAndNewlines),
-                pitch: pitch.trimmingCharacters(in: .whitespacesAndNewlines))
-            shapingTitle = ""
-            pitch = ""
-            openShapingId = run.id
+            let sent = shapingForm
+            let run = try await client.startShapingRun(sent)
+            // What was typed or opened while it started stays.
+            if shapingForm == sent { shapingForm.clear() }
+            if openRunId == nil, openShapingId == nil { openShapingId = run.id }
+            await loadShaping()
         } catch {
             shapingError = error.localizedDescription
         }
@@ -182,6 +225,12 @@ final class FactoryModel {
             actionError = error.localizedDescription
         }
         busy = false
+        if let minutes = timeLimit.submitWaiting() {
+            // Saving the limit clears the error, but this action's failure should still show.
+            let failure = actionError
+            await saveConfig { $0.buildTimeoutMinutes = minutes }
+            actionError = failure ?? actionError
+        }
     }
 
     var canQueue: Bool {
@@ -201,23 +250,32 @@ final class FactoryModel {
         await act { try await client.moveFactoryRun(id: run.id, up: up) }
     }
 
-    func togglePaused() async {
-        guard var next = config else { return }
-        next.paused.toggle()
-        await act { show(try await client.saveFactoryConfig(next)) }
+    private func saveConfig(_ change: @Sendable (inout FactoryConfig) -> Void) async {
+        await act {
+            // Drops a load that overlaps the save, since it may hold the config from before it.
+            configGeneration += 1
+            defer {
+                configGeneration += 1
+                timeLimit.finish()
+            }
+            do {
+                show(try await client.updateFactoryConfig(change))
+            } catch {
+                // The server may still have saved it.
+                if let saved = try? await client.factoryConfig() { show(saved) }
+                throw error
+            }
+        }
     }
 
-    /// Saves the typed time limit, or puts the saved one back when it isn't valid.
+    func togglePaused() async {
+        guard let config else { return }
+        await saveConfig { $0.paused = !config.paused }
+    }
+
     func saveTimeLimit() async {
-        guard var next = config else { return }
-        guard let minutes = factoryTimeLimit(timeLimit, saved: next.buildTimeoutMinutes) else {
-            timeLimit = String(next.buildTimeoutMinutes)
-            return
-        }
-        // Show the number as it is saved, so a typed "090" becomes "90".
-        timeLimit = String(minutes)
-        next.buildTimeoutMinutes = minutes
-        await act { show(try await client.saveFactoryConfig(next)) }
+        guard let minutes = timeLimit.submit(busy: busy) else { return }
+        await saveConfig { $0.buildTimeoutMinutes = minutes }
     }
 }
 
@@ -234,7 +292,7 @@ final class FactoryRunModel {
     private(set) var actionError: String?
 
     var note = "" {
-        didSet { if note.count > FactoryNote.maxChars { note = String(note.prefix(FactoryNote.maxChars)) } }
+        didSet { if note.unicodeScalars.count > FactoryNote.maxChars { note = FactoryNote.clip(note) } }
     }
     private(set) var sendingNote = false
     private(set) var noteResult: String?
@@ -299,13 +357,20 @@ final class FactoryRunModel {
         sendingNote = true
         noteError = nil
         noteResult = nil
+        let sent = note
         do {
-            noteResult = FactoryNote.outcome(delivered: try await client.tellFactoryRun(id: runId, text: note))
-            note = ""
+            noteResult = FactoryNote.outcome(delivered: try await client.tellFactoryRun(id: runId, text: sent))
+            // Anything typed while it was sending stays.
+            if note == sent { note = "" }
             await reload()
         } catch {
             noteError = error.localizedDescription
         }
         sendingNote = false
     }
+}
+
+/// Runs one read, so that its failure doesn't hide the others read beside it.
+private func outcome<Value: Sendable>(_ read: @Sendable () async throws -> Value) async -> Result<Value, any Error> {
+    do { return .success(try await read()) } catch { return .failure(error) }
 }

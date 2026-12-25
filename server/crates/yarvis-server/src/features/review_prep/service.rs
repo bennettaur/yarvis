@@ -939,6 +939,8 @@ async fn verify_prep(
         &deps.kickoff,
         VerifyAndWaitOptions {
             sections: tier.sections.clone(),
+            // Nobody is watching, so a PR's code may not run unasked.
+            user_asked: false,
             ..VerifyAndWaitOptions::default()
         },
         &|| false,

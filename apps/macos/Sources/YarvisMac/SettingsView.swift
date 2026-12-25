@@ -94,6 +94,8 @@ private struct DevicesSection: View {
                 deviceList
                 Divider()
                 PairDeviceForm(model: model)
+                Divider()
+                SecurityKeysSection(settings: model)
             }
             if let error = model.devicesError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)

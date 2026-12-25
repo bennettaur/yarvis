@@ -84,52 +84,48 @@ pub fn clip_quoted(text: &str) -> String {
     clip(text, QUOTED_CHARS)
 }
 
-/// Most calls listed back to a pass; past this only the count is given.
+/// Most calls listed back to a pass. The newest are kept, since those are the
+/// ones the next pass is most likely to repeat; the rest are only counted.
 const MAX_LISTED_CALLS: usize = 60;
 
 /// One line per call, for a pass picking up after a failure: what was
 /// called, with what, and how it ended. The arguments and errors can quote
 /// text other people wrote, so callers fence the result.
 pub fn describe_activity(activity: &[ToolActivity]) -> String {
-    let mut lines: Vec<String> = activity
-        .iter()
-        .take(MAX_LISTED_CALLS)
-        .map(|a| {
-            let args = match &a.args {
-                None => String::new(),
-                Some(Value::String(s)) => clip_quoted(s),
-                Some(v) => clip_quoted(&v.to_string()),
-            };
-            let server = a
-                .server
-                .as_deref()
-                .map_or(String::new(), |s| format!("{s}/"));
-            let call = format!("{server}{}({args})", a.name);
-            if a.status == ToolActivityStatus::Ok {
-                return format!("- done: {call}");
-            }
-            if has_no_result(a) {
-                return format!("- unknown (no result came back; check before repeating): {call}");
-            }
-            let outcome = a
-                .result
-                .as_deref()
-                .filter(|r| !r.is_empty())
-                .map_or(String::new(), |r| format!(" → {}", clip_quoted(r)));
-            // Queued for the user's approval, refused, or denied; the result says which.
-            if a.status == ToolActivityStatus::Denied {
-                format!("- not run: {call}{outcome}")
-            } else {
-                format!("- failed: {call}{outcome}")
-            }
-        })
-        .collect();
-    if activity.len() > MAX_LISTED_CALLS {
-        lines.push(format!(
-            "- and {} more calls",
-            activity.len() - MAX_LISTED_CALLS
-        ));
+    let left_out = activity.len().saturating_sub(MAX_LISTED_CALLS);
+    let mut lines: Vec<String> = Vec::new();
+    if left_out > 0 {
+        lines.push(format!("- {left_out} earlier calls not listed"));
     }
+    lines.extend(activity[left_out..].iter().map(|a| {
+        let args = match &a.args {
+            None => String::new(),
+            Some(Value::String(s)) => clip_quoted(s),
+            Some(v) => clip_quoted(&v.to_string()),
+        };
+        let server = a
+            .server
+            .as_deref()
+            .map_or(String::new(), |s| format!("{s}/"));
+        let call = format!("{server}{}({args})", a.name);
+        if a.status == ToolActivityStatus::Ok {
+            return format!("- done: {call}");
+        }
+        if has_no_result(a) {
+            return format!("- unknown (no result came back; check before repeating): {call}");
+        }
+        let outcome = a
+            .result
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .map_or(String::new(), |r| format!(" → {}", clip_quoted(r)));
+        // Queued for the user's approval, refused, or denied; the result says which.
+        if a.status == ToolActivityStatus::Denied {
+            format!("- not run: {call}{outcome}")
+        } else {
+            format!("- failed: {call}{outcome}")
+        }
+    }));
     lines.join("\n")
 }
 
@@ -210,17 +206,19 @@ mod tests {
     }
 
     #[test]
-    fn lists_at_most_60_calls_and_counts_the_rest() {
+    fn lists_the_newest_60_calls_and_counts_the_rest() {
         let calls: Vec<_> = (0..65)
             .map(|i| ToolActivity {
                 id: format!("c{i}"),
-                ..call("list_work_streams", ToolActivityStatus::Ok)
+                ..call(&format!("tool_{i}"), ToolActivityStatus::Ok)
             })
             .collect();
         let text = describe_activity(&calls);
         let lines: Vec<_> = text.split('\n').collect();
         assert_eq!(lines.len(), 61);
-        assert_eq!(lines.last(), Some(&"- and 5 more calls"));
+        assert_eq!(lines[0], "- 5 earlier calls not listed");
+        assert_eq!(lines[1], "- done: tool_5()");
+        assert_eq!(lines[60], "- done: tool_64()");
     }
 
     #[test]

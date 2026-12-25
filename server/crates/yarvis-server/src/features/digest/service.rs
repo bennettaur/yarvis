@@ -1,13 +1,14 @@
-//! Finding the work that fell off the user's radar, and deciding what to
-//! point them at next. It owns no table: it reads the PR provider, the
-//! workspace and task services, the agent's own todos and the event log, then
-//! ranks. Every item carries a `key`, the same one a dismissal is recorded
-//! against, so "not that one" sticks.
+//! What the user has in flight, and what to point them at next. The attention
+//! bell's In progress list, the Tasks page, the assistant's tools and the
+//! stalled-work reminders all read [`in_flight`]. It owns no table: it reads the
+//! PR and ticket providers, the workspace and task services, the agent's own
+//! todos and the event log, then ranks. Every item carries a `key`, the same
+//! one a dismissal is recorded against, so "not that one" sticks.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use futures_util::future::try_join_all;
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -17,11 +18,14 @@ use yarvis_forge::github::{GithubClient, PrNumberRef};
 use yarvis_forge::types::pr::{PrInvolvement, PrRef, PrSummary};
 
 use super::dismissals::dismissed_keys;
+use super::grouping::{group, stored_links};
+use super::sources::{
+    ask_github, azure_prs, boards_issues, guided_reviews, jira_issues, labeled_issues, pr_item,
+    read_failed, starred_issues, starred_prs, started_issues,
+};
 use crate::AppState;
 use crate::features::attention::category::stream_category;
-use crate::features::attention::nav_target::{
-    AttentionNavTarget, ReviewWorkspaceTab, pr_nav_target,
-};
+use crate::features::attention::nav_target::{AttentionNavTarget, ReviewWorkspaceTab};
 use crate::features::attention::service::AttentionCategory;
 use crate::features::events::{
     EventType, ListEvents, REVIEW_EVENT_TYPES, count_events_by_type, list_events,
@@ -29,29 +33,37 @@ use crate::features::events::{
 use crate::features::github::config::get_github_pr_config;
 use crate::features::github::github_client;
 use crate::features::github::reviewing::{
-    get_reviewing_list, is_review_complete, viewed_refs_from_events,
+    ReviewingError, get_reviewing_list, is_review_complete, viewed_refs_from_events,
 };
 use crate::features::heads_down::service::{
     HeadsDownQuestion, ListQuestionsOptions, QuestionKind, list_questions,
 };
 use crate::features::review_workspaces::kickoff::short_pr_name;
 use crate::features::review_workspaces::service::{ReviewWorkspaceSummary, list_review_workspaces};
-use crate::features::tasks::{TaskFilter, TaskStatus, list_tasks};
-use crate::features::todos::{ListTodos, TodoStatus, list_todos};
+use crate::features::tasks::{Task, TaskFilter, TaskStage, TaskStatus, list_tasks, local_day};
+use crate::features::todos::{ListTodos, Todo, TodoStatus, list_todos};
+use crate::features::wip::config::get_wip_config;
 use crate::features::workspaces::service::{
     CheckRollup, WorkspaceStatus, WorkspaceSummary, list_workspaces,
 };
 
-/// Where a dangling item came from, which is also its ranking bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where an item came from. Declared strongest claim first, which decides
+/// which entry stands for a PR found twice and which item leads a group: a
+/// review someone waits on beats the user's own PR, and a prepared one is the
+/// better place to send them. Suggestions rank by `weight` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DanglingKind {
-    MyPr,
+    ReviewReady,
     ReviewRequested,
     ReviewInProgress,
-    ReviewReady,
+    StarredPr,
+    MyPr,
+    GuidedReview,
     Question,
-    Workspace,
+    Issue,
+    StarredIssue,
     Task,
+    Workspace,
     Todo,
 }
 
@@ -59,6 +71,10 @@ impl DanglingKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MyPr => "my-pr",
+            Self::StarredPr => "starred-pr",
+            Self::GuidedReview => "guided-review",
+            Self::Issue => "issue",
+            Self::StarredIssue => "starred-issue",
             Self::ReviewRequested => "review-requested",
             Self::ReviewInProgress => "review-in-progress",
             Self::ReviewReady => "review-ready",
@@ -75,9 +91,11 @@ impl DanglingKind {
         match self {
             Self::ReviewInProgress | Self::Question => 5.0,
             Self::ReviewReady | Self::ReviewRequested => 4.0,
-            Self::Workspace => 3.0,
+            Self::Workspace | Self::Issue => 3.0,
             Self::MyPr => 2.0,
-            Self::Todo | Self::Task => 1.0,
+            Self::GuidedReview | Self::StarredPr | Self::StarredIssue | Self::Todo | Self::Task => {
+                1.0
+            }
         }
     }
 }
@@ -88,6 +106,10 @@ pub struct DanglingItem {
     pub key: String,
     pub kind: DanglingKind,
     pub title: String,
+    /// The title alone, when `title` leads with where the item lives.
+    pub name: Option<String>,
+    /// Where it lives or how far along it is, for a list row.
+    pub subtitle: Option<String>,
     /// Why this is outstanding, in words the agent can relay.
     pub reason: String,
     pub url: Option<String>,
@@ -100,6 +122,9 @@ pub struct DanglingItem {
     pub waiting_since: Option<DateTime<Utc>>,
     /// The attention category a reminder about it goes under.
     pub category: Option<AttentionCategory>,
+    /// The same piece of work's other parts, such as a PR's ticket and
+    /// workspace, by the links stored for them.
+    pub related: Vec<DanglingItem>,
 }
 
 impl DanglingItem {
@@ -113,12 +138,15 @@ impl DanglingItem {
             key: key.into(),
             kind,
             title: title.into(),
+            name: None,
+            subtitle: None,
             reason: reason.into(),
             url: None,
             nav_target: None,
             updated_at: None,
             waiting_since: None,
             category: None,
+            related: Vec::new(),
         }
     }
 }
@@ -126,8 +154,29 @@ impl DanglingItem {
 #[derive(Debug, Clone, Default)]
 pub struct DanglingWork {
     pub items: Vec<DanglingItem>,
-    /// Sources that couldn't be read, so the agent can say so.
+    /// Sources that couldn't be read, so the list can say it isn't complete.
+    /// Of those that aren't set up, only GitHub is here: without it the list
+    /// misses most reviews.
     pub unavailable: Vec<String>,
+}
+
+impl DanglingWork {
+    /// Adds what `source` returned. A source is named at most once, however
+    /// many of its reads failed. The read itself logged why.
+    fn add(&mut self, source: &str, read: Result<Vec<DanglingItem>, String>) {
+        match read {
+            Ok(items) => self.items.extend(items),
+            Err(e) => {
+                if !self
+                    .unavailable
+                    .iter()
+                    .any(|u| u.starts_with(&format!("{source} (")))
+                {
+                    self.unavailable.push(format!("{source} ({e})"));
+                }
+            }
+        }
+    }
 }
 
 fn pr_ref(pr: &PrSummary) -> PrRef {
@@ -138,19 +187,13 @@ fn pr_ref(pr: &PrSummary) -> PrRef {
     }
 }
 
-/// An item for a provider PR.
-fn pr_item(pr: &PrSummary, kind: DanglingKind, reason: String) -> DanglingItem {
-    let identity = pr_ref(pr);
+/// An item for a PR GitHub answered with. Its title names the owner too.
+fn github_item(pr: &PrSummary, kind: DanglingKind, reason: &str) -> DanglingItem {
     DanglingItem {
+        title: format!("{}/{}#{} {}", pr.owner, pr.repo, pr.number, pr.title),
         url: Some(pr.url.clone()),
-        nav_target: Some(pr_nav_target(&identity)),
         updated_at: Some(pr.updated_at.clone()),
-        ..DanglingItem::new(
-            identity.key(),
-            kind,
-            format!("{}/{}#{} {}", pr.owner, pr.repo, pr.number, pr.title),
-            reason,
-        )
+        ..pr_item(&pr_ref(pr), kind, Some(pr.title.clone()), reason)
     }
 }
 
@@ -174,10 +217,10 @@ fn review_workspace_target(
 }
 
 fn in_progress_item(item: &PrInvolvement, touch: Option<&ReviewTouch>) -> DanglingItem {
-    let mut out = pr_item(
+    let mut out = github_item(
         &item.summary,
         DanglingKind::ReviewInProgress,
-        "you looked at or commented on this but never signed it off".into(),
+        "you looked at or commented on this but never signed it off",
     );
     if let Some(workspace) = touch.and_then(|t| t.workspace) {
         out.nav_target = Some(review_workspace_target(workspace, None));
@@ -386,37 +429,55 @@ pub struct FindDanglingOptions {
     pub lookback_days: Option<i64>,
     /// Include items the user has dismissed. Off by default.
     pub include_dismissed: bool,
+    /// Ask the providers again, whatever they answered a moment ago.
+    pub refresh: bool,
 }
 
-/// The provider's part: reviews requested, reviews started and left, and the
-/// user's own open PRs.
-async fn provider_items(
+/// Why GitHub couldn't be read when nobody signed in to it.
+pub const NO_GITHUB_TOKEN: &str = "no token configured";
+
+/// The user's own open GitHub PRs.
+async fn my_github_prs(gh: &GithubClient) -> Result<Vec<DanglingItem>, ReviewingError> {
+    let mine = gh.search("is:pr is:open author:@me").await;
+    Ok(mine
+        .map_err(ReviewingError::Github)?
+        .iter()
+        .map(|pr| github_item(pr, DanglingKind::MyPr, my_pr_reason(pr.draft)))
+        .collect())
+}
+
+pub(super) fn my_pr_reason(draft: bool) -> &'static str {
+    if draft {
+        "your own PR, still a draft"
+    } else {
+        "your own PR, open and waiting on review or merge"
+    }
+}
+
+/// GitHub reviews requested of the user, and reviews they started and left.
+async fn github_reviews(
     db: &PgPool,
     gh: &GithubClient,
     review_query: &str,
     lookback_days: i64,
     review_workspaces: &[ReviewWorkspaceSummary],
-) -> Result<Vec<DanglingItem>, String> {
+) -> Result<Vec<DanglingItem>, ReviewingError> {
     let now = Utc::now();
     let since = now - Duration::days(lookback_days);
-    // Only the reviewing list needs the viewer's login, so the two searches
-    // don't wait on that round trip.
-    let (mine, requested, reviewing, touches) = tokio::join!(
-        gh.search("is:pr is:open author:@me"),
+    // Only the reviewing list needs the viewer's login, so the search
+    // doesn't wait on that round trip.
+    let (requested, reviewing, touches) = tokio::join!(
         gh.search(review_query),
         async {
-            let viewer = gh.viewer().await.map_err(|e| e.to_string())?;
-            let list = get_reviewing_list(db, gh, &viewer.login, lookback_days, now)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            Ok::<_, String>((viewer.login, list))
+            let viewer = gh.viewer().await.map_err(ReviewingError::Github)?;
+            let list = get_reviewing_list(db, gh, &viewer.login, lookback_days, now).await?;
+            Ok::<_, ReviewingError>((viewer.login, list))
         },
         review_touches(db, since, review_workspaces),
     );
-    let mine = mine.map_err(|e| e.to_string())?;
-    let requested = requested.map_err(|e| e.to_string())?;
+    let requested = requested.map_err(ReviewingError::Github)?;
     let (login, reviewing) = reviewing?;
-    let touches = touches.map_err(|e| e.to_string())?;
+    let touches = touches.map_err(ReviewingError::Db)?;
 
     // A PR opened only in a review workspace is a review started too, but only
     // the `pr.viewed` log feeds the reviewing list, so those are looked up.
@@ -450,17 +511,14 @@ async fn provider_items(
     in_progress.extend(
         gh.lookup_involvement(&unlisted, &login)
             .await
-            .map_err(|e| e.to_string())?,
+            .map_err(ReviewingError::Github)?,
     );
 
-    // Strongest claim first, because the dedupe keeps the first entry for a
-    // key: a PR someone is waiting on the user to review matters more than the
-    // same PR also being one of theirs.
     let mut items: Vec<DanglingItem> = requested
         .iter()
         .map(|pr| {
             let reason = format!("review requested from you, opened by {}", pr.author);
-            pr_item(pr, DanglingKind::ReviewRequested, reason)
+            github_item(pr, DanglingKind::ReviewRequested, &reason)
         })
         .collect();
     // The reviewing list is partly fed by the local `pr.viewed` log, which
@@ -472,14 +530,6 @@ async fn provider_items(
             .filter(|item| !is_review_complete(item) && item.summary.author != login)
             .map(|item| in_progress_item(item, touches.get(&pr_ref(&item.summary).key()))),
     );
-    items.extend(mine.iter().map(|pr| {
-        let reason = if pr.draft {
-            "your own PR, still a draft"
-        } else {
-            "your own PR, open and waiting on review or merge"
-        };
-        pr_item(pr, DanglingKind::MyPr, reason.into())
-    }));
     Ok(items)
 }
 
@@ -503,6 +553,7 @@ fn workspace_item(workspace: WorkspaceSummary) -> DanglingItem {
             workspace_id: workspace.id.to_string(),
         }),
         updated_at: Some(workspace.updated_at.to_js_string()),
+        subtitle: (!workspace.repo_names.is_empty()).then(|| workspace.repo_names.join(", ")),
         ..DanglingItem::new(
             format!("workspace:{}", workspace.id),
             DanglingKind::Workspace,
@@ -520,150 +571,282 @@ fn label(value: impl serde::Serialize) -> String {
     }
 }
 
-/// Everything in flight that nobody is currently looking at: the user's own
-/// open PRs, reviews requested of them, reviews they started and never
-/// finished, reviews prepared for them that they haven't opened, heads-down
-/// questions waiting on an answer, active workspaces, overdue tasks, and the
-/// assistant's own open todos.
-///
-/// A missing GitHub token degrades to the local sources rather than failing.
+fn todo_item(todo: Todo) -> DanglingItem {
+    let reason = if todo.status == TodoStatus::Blocked {
+        "your own todo, blocked".to_string()
+    } else {
+        format!(
+            "your own todo ({}, {})",
+            label(todo.status),
+            label(todo.priority)
+        )
+    };
+    DanglingItem {
+        updated_at: Some(todo.updated_at.to_js_string()),
+        ..DanglingItem::new(
+            format!("todo:{}", todo.id),
+            DanglingKind::Todo,
+            todo.title,
+            reason,
+        )
+    }
+}
+
+/// An open task that has slipped, is marked in progress or, with
+/// `due_today`, is due today. A later or undated one is a plan.
+fn task_item(task: Task, today: NaiveDate, due_today: bool) -> Option<DanglingItem> {
+    let scope = task.scope.as_str();
+    let reason = match task.target_date {
+        Some(due) if due < today => format!("{scope} task that was due {due} and is still open"),
+        _ if task.stage == Some(TaskStage::InProgress) => "task marked in progress".into(),
+        Some(due) if due == today && due_today => format!("{scope} task due today"),
+        _ => return None,
+    };
+    Some(DanglingItem {
+        nav_target: Some(AttentionNavTarget::Task {
+            task_id: task.id.to_string(),
+        }),
+        subtitle: Some(scope.into()),
+        updated_at: Some(task.created_at.to_js_string()),
+        ..DanglingItem::new(
+            format!("task:{}", task.id),
+            DanglingKind::Task,
+            task.title,
+            reason,
+        )
+    })
+}
+
+/// Which work to look for. One left off is never fetched.
+#[derive(Debug, Clone, Default)]
+pub struct InFlightSources {
+    /// Reviews requested on GitHub, started and left, or prepared and not
+    /// opened.
+    pub reviews: bool,
+    pub azure_reviews: bool,
+    pub guided_reviews: bool,
+    pub my_prs: bool,
+    pub starred_prs: bool,
+    /// Issues started from Yarvis, and tickets assigned and in progress.
+    pub issues: bool,
+    pub starred_issues: bool,
+    /// Open GitHub issues assigned to the user with any of these labels.
+    pub issue_labels: Vec<String>,
+    /// Tasks that have slipped or are marked in progress.
+    pub tasks: bool,
+    /// With `tasks`, the ones due today too.
+    pub tasks_due_today: bool,
+    pub workspaces: bool,
+    pub questions: bool,
+    pub todos: bool,
+}
+
+/// Everything in flight from `sources`, each piece of work once: entries for
+/// the same PR or issue are merged, and a PR leads the ticket, task and
+/// workspace linked to it. A source that fails is named in `unavailable`; only
+/// the database failing is an error.
+pub async fn in_flight(
+    state: &AppState,
+    sources: &InFlightSources,
+    options: &FindDanglingOptions,
+) -> Result<DanglingWork, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let today = local_day(Utc::now(), &Local);
+    let text = |e: sqlx::Error| e.to_string();
+
+    let review_workspaces = if sources.reviews {
+        list_review_workspaces(db, false).await.map_err(text)?
+    } else {
+        Vec::new()
+    };
+    let providers = async {
+        tokio::join!(
+            github_work(state, db, sources, options, &review_workspaces),
+            azure_prs(
+                state,
+                sources.my_prs,
+                sources.azure_reviews,
+                options.refresh
+            ),
+            jira_issues(state, sources.issues, options.refresh),
+            boards_issues(state, sources.issues, options.refresh),
+        )
+    };
+    let local = local_work(state, db, sources, &review_workspaces, today);
+    let ((github, azure, jira, boards), local) = tokio::join!(providers, local);
+    let mut work = DanglingWork::default();
+    for read in github {
+        work.add("github", read);
+    }
+    for read in azure {
+        work.add("azure devops", read);
+    }
+    work.add("jira", jira);
+    work.add("azure boards", boards);
+    if sources.guided_reviews {
+        // One guide this build can't read shouldn't take the list with it.
+        let guides = guided_reviews(db).await;
+        work.add("guided reviews", guides.map_err(|e| read_failed(&e)));
+    }
+    // Last, so a ticket's current title from its tracker is the one that stays.
+    work.items.extend(local?);
+
+    if !options.include_dismissed {
+        let dismissed = dismissed_keys(db).await.map_err(text)?;
+        work.items.retain(|item| !dismissed.contains(&item.key));
+    }
+    let links = stored_links(db).await.map_err(text)?;
+    work.items = group(dedupe(work.items), &links);
+    Ok(work)
+}
+
+/// What GitHub is asked, one result per question.
+async fn github_work(
+    state: &AppState,
+    db: &PgPool,
+    sources: &InFlightSources,
+    options: &FindDanglingOptions,
+    review_workspaces: &[ReviewWorkspaceSummary],
+) -> Vec<Result<Vec<DanglingItem>, String>> {
+    if !sources.reviews && !sources.my_prs && sources.issue_labels.is_empty() {
+        return Vec::new();
+    }
+    let gh = match github_client(state).await {
+        Ok(Some(gh)) => gh,
+        Ok(None) => return vec![Err(NO_GITHUB_TOKEN.into())],
+        Err(e) => return vec![Err(read_failed(&e))],
+    };
+    let reviews = async {
+        if !sources.reviews {
+            return Ok(Vec::new());
+        }
+        let config = get_github_pr_config(&state.settings)
+            .await
+            .map_err(|e| read_failed(&e))?;
+        let lookback = options
+            .lookback_days
+            .unwrap_or(config.reviewing_lookback_days);
+        let read = github_reviews(db, &gh, &config.review_query, lookback, review_workspaces);
+        ask_github(state, "reviews", read).await
+    };
+    let mine = async {
+        if sources.my_prs {
+            ask_github(state, "PRs", my_github_prs(&gh)).await
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    let (reviews, mine, mut results) = tokio::join!(
+        reviews,
+        mine,
+        labeled_issues(state, db, &gh, &sources.issue_labels, options.refresh)
+    );
+    results.extend([reviews, mine]);
+    results
+}
+
+/// The sources kept in Yarvis's own database.
+async fn local_work(
+    state: &AppState,
+    db: &PgPool,
+    sources: &InFlightSources,
+    review_workspaces: &[ReviewWorkspaceSummary],
+    today: NaiveDate,
+) -> Result<Vec<DanglingItem>, String> {
+    let text = |e: sqlx::Error| e.to_string();
+    let mut items = Vec::new();
+    if sources.reviews {
+        items.extend(
+            prepared_reviews(db, review_workspaces)
+                .await
+                .map_err(text)?,
+        );
+    }
+    if sources.starred_prs {
+        items.extend(starred_prs(db).await.map_err(text)?);
+    }
+    if sources.issues {
+        items.extend(started_issues(db).await.map_err(text)?);
+    }
+    if sources.starred_issues {
+        items.extend(starred_issues(db).await.map_err(text)?);
+    }
+    if sources.questions {
+        let questions = list_questions(db, &ListQuestionsOptions::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        items.extend(question_items(db, questions).await.map_err(text)?);
+    }
+    if sources.workspaces {
+        let workspaces = list_workspaces(state, false).await;
+        items.extend(
+            workspaces
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|w| w.status == WorkspaceStatus::Active)
+                .map(workspace_item),
+        );
+    }
+    if sources.tasks {
+        let open = TaskFilter {
+            status: Some(TaskStatus::Open),
+            ..TaskFilter::default()
+        };
+        let tasks = list_tasks(db, &open).await.map_err(text)?;
+        items.extend(
+            tasks
+                .into_iter()
+                .filter_map(|task| task_item(task, today, sources.tasks_due_today)),
+        );
+    }
+    if sources.todos {
+        let todos = list_todos(db, &ListTodos::default()).await;
+        items.extend(todos.map_err(|e| e.to_string())?.into_iter().map(todo_item));
+    }
+    Ok(items)
+}
+
+/// Everything the user has left in flight, for the assistant. Today's tasks
+/// are left out, since they are the plan rather than left over, and so are
+/// stars and guided reviews, which can outlive the PR they are about.
 pub async fn find_dangling_work(
     state: &AppState,
     options: &FindDanglingOptions,
 ) -> Result<DanglingWork, String> {
-    let db = state.db.pool().map_err(|e| e.to_string())?;
-    let today = Utc::now().date_naive();
-    let mut unavailable = Vec::new();
-
-    let review_workspaces = async {
-        list_review_workspaces(db, false)
-            .await
-            .map_err(|e| e.to_string())
-    };
-    let provider = async {
-        let review_workspaces = review_workspaces.await?;
-        let items = match github_client(state).await {
-            Ok(Some(gh)) => {
-                let config = get_github_pr_config(&state.settings)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let lookback = options
-                    .lookback_days
-                    .unwrap_or(config.reviewing_lookback_days);
-                provider_items(db, &gh, &config.review_query, lookback, &review_workspaces).await
-            }
-            Ok(None) => Err("no token configured".into()),
-            Err(e) => Err(e),
-        };
-        Ok::<_, String>((review_workspaces, items))
-    };
-    // The local reads are independent of GitHub, so they run alongside it.
-    let local = async {
-        let open_tasks = TaskFilter {
-            status: Some(TaskStatus::Open),
-            ..TaskFilter::default()
-        };
-        let todo_options = ListTodos::default();
-        let question_options = ListQuestionsOptions::default();
-        tokio::try_join!(
-            async {
-                list_workspaces(state, false)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            async { list_tasks(db, &open_tasks).await.map_err(|e| e.to_string()) },
-            async {
-                list_todos(db, &todo_options)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            async {
-                if options.include_dismissed {
-                    return Ok(HashSet::new());
-                }
-                dismissed_keys(db).await.map_err(|e| e.to_string())
-            },
-            async {
-                list_questions(db, &question_options)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-        )
-    };
-    let (provider, local) = tokio::join!(provider, local);
-    let (review_workspaces, provider) = provider?;
-    let (workspaces, tasks, todos, dismissed, questions) = local?;
-
-    // Prepared reviews go ahead of the provider's entries for the same PR:
-    // they are the more useful place to send the user.
-    let mut items = prepared_reviews(db, &review_workspaces)
+    let config = get_wip_config(&state.settings)
         .await
         .map_err(|e| e.to_string())?;
-    match provider {
-        Ok(found) => items.extend(found),
-        Err(e) => unavailable.push(format!("github ({e})")),
-    }
-    items.extend(
-        question_items(db, questions)
-            .await
-            .map_err(|e| e.to_string())?,
-    );
-    items.extend(
-        workspaces
-            .into_iter()
-            .filter(|w| w.status == WorkspaceStatus::Active)
-            .map(workspace_item),
-    );
-    // Only tasks that have slipped: today's list is the plan, not dangling
-    // work, and a task with no date can't be judged.
-    items.extend(tasks.into_iter().filter_map(|task| {
-        let due = task.target_date.filter(|date| *date < today)?;
-        Some(DanglingItem {
-            nav_target: Some(AttentionNavTarget::Task {
-                task_id: task.id.to_string(),
-            }),
-            updated_at: Some(task.created_at.to_js_string()),
-            ..DanglingItem::new(
-                format!("task:{}", task.id),
-                DanglingKind::Task,
-                task.title,
-                format!(
-                    "{} task that was due {due} and is still open",
-                    task.scope.as_str()
-                ),
-            )
-        })
-    }));
-    items.extend(todos.into_iter().map(|todo| {
-        let reason = if todo.status == TodoStatus::Blocked {
-            "your own todo, blocked".to_string()
-        } else {
-            format!(
-                "your own todo ({}, {})",
-                label(todo.status),
-                label(todo.priority)
-            )
-        };
-        DanglingItem {
-            updated_at: Some(todo.updated_at.to_js_string()),
-            ..DanglingItem::new(
-                format!("todo:{}", todo.id),
-                DanglingKind::Todo,
-                todo.title,
-                reason,
-            )
-        }
-    }));
-
-    let mut items = dedupe(items);
-    items.retain(|item| !dismissed.contains(&item.key));
-    Ok(DanglingWork { items, unavailable })
+    let sources = InFlightSources {
+        reviews: true,
+        azure_reviews: true,
+        my_prs: true,
+        issues: true,
+        issue_labels: config.issue_labels,
+        tasks: true,
+        workspaces: true,
+        questions: true,
+        todos: true,
+        ..InFlightSources::default()
+    };
+    in_flight(state, &sources, options).await
 }
 
-/// The first entry for a key wins, but the user's latest touch from any of
+/// The work that can stall (`stalled`), without asking the providers about
+/// anything else.
+pub async fn find_waiting_work(state: &AppState) -> Result<DanglingWork, String> {
+    let sources = InFlightSources {
+        reviews: true,
+        questions: true,
+        ..InFlightSources::default()
+    };
+    in_flight(state, &sources, &FindDanglingOptions::default()).await
+}
+
+/// The strongest entry for a key wins, but the user's latest touch from any of
 /// them is when it started waiting: a requested review the user opened and
 /// left can stall like any other.
-fn dedupe(items: Vec<DanglingItem>) -> Vec<DanglingItem> {
+fn dedupe(mut items: Vec<DanglingItem>) -> Vec<DanglingItem> {
+    items.sort_by_key(|item| item.kind);
     let mut kept: Vec<DanglingItem> = Vec::with_capacity(items.len());
     let mut at: HashMap<String, usize> = HashMap::new();
     for item in items {
@@ -740,16 +923,22 @@ fn rank(item: DanglingItem, low_activity: bool, now: DateTime<Utc>) -> Suggestio
         item.kind,
         DanglingKind::ReviewRequested | DanglingKind::ReviewInProgress | DanglingKind::ReviewReady
     );
+    // A group counts as its strongest part: a PR in a live workspace is
+    // started work.
+    let kinds = || std::iter::once(&item).chain(&item.related).map(|i| i.kind);
+    let weight = kinds().map(DanglingKind::weight).fold(0.0, f64::max);
     let boost = if low_activity && is_review { 3.0 } else { 0.0 };
     // Staleness is capped so a month-old draft can't outrank a review someone
     // is actively waiting on.
-    let score = item.kind.weight() + boost + stale_days.min(14.0) / 7.0;
+    let score = weight + boost + stale_days.min(14.0) / 7.0;
     let rationale = if boost > 0.0 {
         "raised because you have done little reviewing this week"
-    } else if matches!(
-        item.kind,
-        DanglingKind::ReviewInProgress | DanglingKind::Workspace
-    ) {
+    } else if kinds().any(|kind| {
+        matches!(
+            kind,
+            DanglingKind::ReviewInProgress | DanglingKind::Workspace | DanglingKind::Issue
+        )
+    }) {
         "already started — finishing it costs less than starting something new"
     } else {
         "outstanding and waiting on you"
@@ -791,4 +980,115 @@ pub async fn suggest_next_work(state: &AppState, limit: Option<usize>) -> Result
         cadence,
         unavailable: work.unavailable,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::FixedOffset;
+
+    use super::*;
+    use crate::features::tasks::{TaskOwner, TaskReporter, TaskScope};
+
+    fn task(due: Option<&str>, stage: Option<TaskStage>) -> Task {
+        let now = Timestamp::now();
+        Task {
+            id: Uuid::new_v4(),
+            title: "Task".into(),
+            scope: TaskScope::Daily,
+            status: TaskStatus::Open,
+            target_date: due.map(|d| d.parse().unwrap()),
+            notes: None,
+            source_session_id: None,
+            workspace_id: None,
+            project_id: None,
+            created_at: now,
+            completed_at: None,
+            owner: TaskOwner::User,
+            reporter: TaskReporter::User,
+            reporter_name: None,
+            reporter_workspace_id: None,
+            stage,
+            priority: None,
+            due_at: None,
+            progress: Json(Vec::new()),
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn todays_task_is_due_today_until_local_midnight_behind_utc() {
+        let toronto = FixedOffset::west_opt(5 * 3600).unwrap();
+        let reason = |now: &str| {
+            let today = local_day(now.parse().unwrap(), &toronto);
+            task_item(task(Some("2026-12-01"), None), today, true).map(|i| i.reason)
+        };
+        // Already December 2nd in UTC, still the evening of the 1st here.
+        assert_eq!(
+            reason("2026-12-02T01:00:00Z").unwrap(),
+            "daily task due today"
+        );
+        assert_eq!(
+            reason("2026-12-02T04:59:59Z").unwrap(),
+            "daily task due today"
+        );
+        assert_eq!(
+            reason("2026-12-02T05:00:00Z").unwrap(),
+            "daily task that was due 2026-12-01 and is still open"
+        );
+        assert_eq!(reason("2026-12-01T04:59:59Z"), None);
+    }
+
+    #[test]
+    fn a_task_marked_in_progress_is_in_flight_whatever_its_date() {
+        let today = "2026-12-01".parse().unwrap();
+        let listed = |due, stage| task_item(task(due, stage), today, false).is_some();
+        assert!(listed(None, Some(TaskStage::InProgress)));
+        assert!(listed(Some("2026-12-24"), Some(TaskStage::InProgress)));
+        assert!(!listed(None, None));
+        assert!(!listed(Some("2026-12-01"), None));
+    }
+
+    fn item(key: &str, kind: DanglingKind) -> DanglingItem {
+        DanglingItem::new(key, kind, key, "")
+    }
+
+    #[test]
+    fn the_strongest_claim_stands_for_work_found_twice() {
+        use DanglingKind::*;
+        let kept = dedupe(vec![
+            item("workspace", Workspace),
+            item("ticket", StarredIssue),
+            item("ticket", Issue),
+            item("mine", MyPr),
+            item("mine", StarredPr),
+            item("theirs", ReviewRequested),
+            item("theirs", ReviewReady),
+        ]);
+        let kinds: Vec<_> = kept.iter().map(|i| (i.key.as_str(), i.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("theirs", ReviewReady),
+                ("mine", StarredPr),
+                ("ticket", Issue),
+                ("workspace", Workspace),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_group_ranks_as_its_strongest_part() {
+        let alone = rank(item("pr", DanglingKind::MyPr), false, Utc::now());
+        let started = rank(
+            DanglingItem {
+                related: vec![item("w", DanglingKind::Workspace)],
+                ..item("pr", DanglingKind::MyPr)
+            },
+            false,
+            Utc::now(),
+        );
+        assert_eq!((alone.score, started.score), (2.0, 3.0));
+        assert!(started.rationale.starts_with("already started"));
+        assert!(!alone.rationale.starts_with("already started"));
+    }
 }

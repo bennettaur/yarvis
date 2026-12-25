@@ -82,38 +82,127 @@ private func repo(_ id: String) -> Repo {
 }
 
 @Suite struct FactorySettingsRequestTests {
-    @Test func savesLinesAndTheWarning() async throws {
-        let (c, id) = client(#"{"factoryLines":[{"id":"a","name":"A","priority":"high","repos":[],"harness":"claude","merge":"ask","inFlight":{"limit":2,"mode":"warn"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto","criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2}],"factoryInFlightWarning":4}"#)
-        let saved = try await c.setFactoryLines([FactoryLine(id: "a", name: "A")])
-        #expect(saved.factoryLines?.first?.priority == "high" && saved.factoryInFlightWarning == 4)
-        _ = try await c.setFactoryInFlightWarning(FactoryLineRules.warning(""))
-        let requests = StubProtocol.recorded(id)
-        #expect(requests[0].0.url?.path.hasSuffix("/set_factory_lines") == true)
-        #expect(requests[1].0.url?.path.hasSuffix("/set_factory_in_flight_warning") == true)
-        #expect(bodyJSON(requests[1].1)?["value"] == .null)
+    /// Every field set, plus ones this app doesn't know at each level.
+    private static let fullLine = #"""
+    {"id":"a","name":"A","priority":"urgent","repos":["r1","r2"],"harness":"pi","merge":"auto",
+     "inFlight":{"limit":4,"mode":"warn","burst":2},"maxQuestionRounds":5,"onVague":"ask","gateA":"ask",
+     "breakdown":"always","gateB":"ask","criteriaReview":"skip","finalCheck":"skip","gateC":"ask",
+     "tracker":{"kind":"azureBoards","project":"P","itemType":"Task","areaPath":"P\\Team","sprint":"next"},
+     "criteriaReviewRounds":4,"fixRounds":1,
+     "feeder":{"kind":"github-issues","repo":"r1","authorIds":[12,34],"keepQueued":6,"labels":["ready"],"milestone":"v2"},
+     "confirmFed":false,"builderIsolation":"locked","containerCredential":"local",
+     "localModelUrl":"http://127.0.0.1:1","retries":{"limit":3},"note":null}
+    """#
+    private static let otherLine = #"""
+    {"id":"b","name":"B","priority":"high","repos":[],"harness":"claude","merge":"ask","inFlight":{"limit":2,"mode":"warn"},
+     "maxQuestionRounds":3,"onVague":"stop","gateA":"auto","criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2,
+     "feeder":null}
+    """#
+
+    private func lines(_ body: String) throws -> FactoryLineList {
+        try JSONDecoder().decode(FactoryLineList.self, from: json(body))
     }
 
-    @Test func sendsEveryFieldOfALine() async throws {
+    private func raw(_ body: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: json(body)) }
+
+    /// The names of the core commands sent, in order.
+    private func commands(_ id: String) -> [String] {
+        StubProtocol.recorded(id).map { $0.0.url?.lastPathComponent ?? "" }
+    }
+
+    @Test func loadingAndSavingLinesChangesNothing() async throws {
+        let stored = "[\(Self.fullLine),\(Self.otherLine)]"
+        let (c, id) = client(#"{"factoryLines":\#(stored)}"#)
+        let opened = try #require(try await c.coreSettings().factoryLines)
+        _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+        #expect(commands(id) == ["get_settings", "get_settings", "set_factory_lines"])
+        #expect(bodyJSON(StubProtocol.recorded(id).last?.1) == .object(["lines": try raw(stored)]))
+    }
+
+    @Test func anEditChangesOnlyItsOwnField() throws {
+        var d = try #require(FactoryLineDraft.drafts(lines("[\(Self.fullLine)]")).first)
+        d.line.gateB = nil
+        d.line.tracker?.areaPath = nil
+        d.line.feeder?.keepQueued = 2
+        d.line.inFlight.limit = 1
+        let sent = try d.json(), stored = try raw(Self.fullLine)
+        #expect(sent["gateB"] == nil && sent["tracker"]?["areaPath"] == nil)
+        #expect(sent["tracker"]?["sprint"] == .string("next") && sent["retries"] == stored["retries"])
+        #expect(sent["feeder"]?["keepQueued"] == .number(2) && sent["feeder"]?["milestone"] == .string("v2"))
+        #expect(sent["inFlight"] == .object(["limit": .number(1), "mode": .string("warn"), "burst": .number(2)]))
+        #expect(sent["gateC"] == stored["gateC"] && sent["merge"] == stored["merge"])
+        d.setFeeder(on: false)
+        #expect(try d.json()["feeder"] == nil)
+    }
+
+    @Test func anotherTrackerKeepsNoneOfTheOldOnesFields() throws {
+        var d = try #require(FactoryLineDraft.drafts(lines("[\(Self.fullLine)]")).first)
+        d.trackerKind = "azureBoards"
+        #expect(d.line.tracker?.project == "P")
+        d.trackerKind = "github"
+        #expect(try d.json()["tracker"] == .object(["kind": .string("github")]))
+        d.trackerKind = ""
+        #expect(try d.json()["tracker"] == nil)
+        d.trackerKind = "azureBoards"
+        #expect(d.line.tracker?.itemType == "Task")
+    }
+
+    @Test func savesANewLine() async throws {
         let (c, id) = client("{}")
-        let line = FactoryLine(
-            id: "a", name: "A", priority: "urgent", repos: ["r1", "r2"], harness: "pi", merge: "auto",
-            inFlight: FactoryInFlight(limit: 4, mode: "warn"), maxQuestionRounds: 5, onVague: "ask", gateA: "ask",
-            criteriaReview: "skip", criteriaReviewRounds: 4, fixRounds: 1,
-            feeder: FactoryLineFeeder(kind: "other", repo: "r1", authorIds: [12, 34], keepQueued: 6, labels: ["ready"]),
-            confirmFed: false, builderIsolation: "locked", containerCredential: "local", localModelUrl: "http://127.0.0.1:1")
-        _ = try await c.setFactoryLines([line])
-        #expect(bodyJSON(try #require(StubProtocol.recorded(id).first).1) == .object(["lines": .array([.object([
-            "id": .string("a"), "name": .string("A"), "priority": .string("urgent"),
-            "repos": .array([.string("r1"), .string("r2")]), "harness": .string("pi"), "merge": .string("auto"),
-            "inFlight": .object(["limit": .number(4), "mode": .string("warn")]), "maxQuestionRounds": .number(5),
-            "onVague": .string("ask"), "gateA": .string("ask"), "criteriaReview": .string("skip"),
-            "criteriaReviewRounds": .number(4), "fixRounds": .number(1),
-            "feeder": .object(["kind": .string("other"), "repo": .string("r1"),
-                               "authorIds": .array([.number(12), .number(34)]), "keepQueued": .number(6),
-                               "labels": .array([.string("ready")])]),
-            "confirmFed": .bool(false), "builderIsolation": .string("locked"), "containerCredential": .string("local"),
-            "localModelUrl": .string("http://127.0.0.1:1"),
-        ])])]))
+        var d = FactoryLineDraft.new(after: [])
+        d.line.name = "A"
+        _ = try await c.setFactoryLines([d], opened: FactoryLineList())
+        let sent = bodyJSON(StubProtocol.recorded(id).last?.1)
+        guard case .array(let list)? = sent?["lines"] else { Issue.record("no lines sent"); return }
+        #expect(list.first?["id"] == .string("line-1") && list.first?["name"] == .string("A"))
+        // The server reads a missing one as its default and refuses null.
+        #expect(list.first?["gateC"] == nil && list.first?["breakdown"] == nil && list.first?["feeder"] == nil)
+    }
+
+    @Test func refusesToSaveOverALineItCantRead() async throws {
+        let stored = #"[\#(Self.otherLine),{"id":"new","gateA":{"mode":"x"}}]"#
+        let (c, id) = client(#"{"factoryLines":\#(stored)}"#)
+        let opened = try lines(stored)
+        await #expect(throws: FactoryLinesSaveError.unreadable(1)) {
+            _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+        }
+        #expect(commands(id) == ["get_settings"])
+        #expect(FactoryLinesSaveError.unreadable(1).localizedDescription.contains("saving here would delete it."))
+    }
+
+    @Test func refusesToSaveOverAChangeMadeElsewhere() async throws {
+        let (c, id) = client(#"{"factoryLines":[\#(Self.fullLine)]}"#)
+        let opened = try lines("[\(Self.otherLine)]")
+        await #expect(throws: FactoryLinesSaveError.changedElsewhere) {
+            _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+        }
+        #expect(commands(id) == ["get_settings"])
+    }
+
+    @Test func savesAgainWhenTheServerAlreadyHasTheSameLines() async throws {
+        let (c, id) = client(#"{"factoryLines":[\#(Self.fullLine)]}"#)
+        let sent = FactoryLineDraft.drafts(try lines("[\(Self.fullLine)]"))
+        _ = try await c.setFactoryLines(sent, opened: FactoryLineList())
+        #expect(commands(id) == ["get_settings", "set_factory_lines"])
+    }
+
+    @Test func aSavedLineKeepsItsRow() throws {
+        let before = FactoryLineDraft.drafts(try lines("[\(Self.otherLine)]"))
+        let after = FactoryLineDraft.drafts(try lines("[\(Self.fullLine),\(Self.otherLine)]"), previous: before)
+        #expect(after[1].id == before[0].id && after[0].id != before[0].id)
+    }
+
+    @Test func aChoiceItDoesntKnowStaysInTheList() {
+        let known = FactoryLineRules.mergeChoices
+        #expect(FactoryLineRules.choices(known, current: "auto").count == known.count)
+        #expect(FactoryLineRules.choices(known, current: "queue").last?.value == "queue")
+    }
+
+    @Test func clearsTheWarning() async throws {
+        let (c, id) = client(#"{"factoryInFlightWarning":4}"#)
+        #expect(try await c.setFactoryInFlightWarning(FactoryLineRules.warning("")).factoryInFlightWarning == 4)
+        #expect(commands(id) == ["set_factory_in_flight_warning"])
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1)?["value"] == .null)
     }
 
     @Test func theWarningTakesOnlyDigits() {
@@ -140,10 +229,48 @@ private func repo(_ id: String) -> Repo {
         #expect(try ReposRules.input(d).get().json["githubIdentity"] == nil)
     }
 
+    @Test func updatesOnlyWhatChangedInARepo() throws {
+        let opened = repo("r1")
+        var latest = opened
+        latest.minBuilderIsolation = "container"
+        latest.setupScript = "bun install"
+        #expect(try ReposRules.update(ReposRules.Draft(opened), latest: latest).get().json == .object([:]))
+        var d = ReposRules.Draft(opened)
+        d.containerBuilds = false
+        d.minBuilderIsolation = ""
+        #expect(try ReposRules.update(d, latest: latest).get().json
+            == .object(["containerBuilds": .bool(false), "minBuilderIsolation": .null]))
+    }
+
+    @Test func anEditedPlaybookKeepsTheOthersAsTheServerHasThem() throws {
+        var opened = repo("r1")
+        opened.playbooks = ["ci": "old", "merge": "squash", "future": "kept"]
+        var latest = opened
+        latest.playbooks = ["ci": "newer", "merge": "squash", "future": "kept", "deploy": "added"]
+        var d = ReposRules.Draft(opened)
+        d.playbooks["merge"] = "queue"
+        #expect(try ReposRules.update(d, latest: latest).get().json == .object(["playbooks": .object([
+            "ci": .string("newer"), "merge": .string("queue"), "future": .string("kept"), "deploy": .string("added"),
+        ])]))
+    }
+
+    @Test func takingARepoOffTheAppTurnsSignedApprovalOffFirst() {
+        var saved = repo("r1")
+        saved.requireSignedApproval = true
+        var d = ReposRules.Draft(saved)
+        d.githubIdentity = "user"
+        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl)
+            == .init(required: false, beforeRepoUpdate: true))
+        saved.requireSignedApproval = false
+        d = ReposRules.Draft(saved)
+        d.githubIdentity = "user"
+        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl) == nil)
+    }
+
     @Test func containerSetupShowsOnlyForARepoThatBuildsOnLinux() {
         #expect(!ReposRules.playbookFields(for: ReposRules.Draft()).contains { $0.key == "containerSetup" })
-        #expect(ReposRules.playbookFields(for: ReposRules.Draft(repo("r1"))).prefix(3).map(\.key)
-            == ["buildAndTest", "tooling", "containerSetup"])
+        #expect(ReposRules.playbookFields(for: ReposRules.Draft(repo("r1"))).prefix(4).map(\.key)
+            == ["buildAndTest", "tooling", "testEnvironment", "containerSetup"])
     }
 }
 

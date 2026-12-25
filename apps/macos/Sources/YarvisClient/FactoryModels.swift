@@ -30,13 +30,25 @@ public enum FactoryStage: String, OpenEnum {
     case refine
     case criteriaReview = "criteria_review"
     case gateA = "gate_a"
+    // The planner splits the work into tickets, the checker reviews them, and
+    // gate B is where the user approves them.
+    case breakdown
+    case breakdownReview = "breakdown_review"
+    case gateB = "gate_b"
     case buildQueued = "build_queued"
     case build
     case prReview = "pr_review"
+    // Every ticket has merged: a checker reads the result, then the user signs
+    // the run off at gate C.
+    case integration
+    case gateC = "gate_c"
     case unknown
+
+    /// Whether the run's builds are done, so it no longer counts toward a limit.
+    public var isPastBuilds: Bool { self == .integration || self == .gateC }
 }
 
-/// Where one repo's part of a run is: `waiting` until the criteria pass gate A.
+/// Where one ticket of a run is: `waiting` until the run's plan is approved.
 public enum FactoryTicketStatus: String, OpenEnum {
     case waiting
     case buildQueued = "build_queued"
@@ -52,6 +64,8 @@ public enum FactoryTicketStatus: String, OpenEnum {
 /// it is what to key behaviour on, not an option's label.
 public enum FactoryRequestPurpose: String, OpenEnum, CaseIterable {
     case question, blocked, unreported, gate
+    case gateB = "gate_b"
+    case gateC = "gate_c"
     case vagueRefine = "vague_refine"
     case reviewFailed = "review_failed"
     case publishFailed = "publish_failed"
@@ -74,8 +88,11 @@ public enum FactoryRequestPurpose: String, OpenEnum, CaseIterable {
 public enum FactoryStepKind: String, OpenEnum {
     case refine
     case criteriaReview = "criteria_review"
+    case breakdown
+    case breakdownReview = "breakdown_review"
     case build
     case prReview = "pr_review"
+    case integration
     case unknown
 }
 
@@ -94,7 +111,13 @@ public struct FactoryStep: Codable, Sendable, Equatable, Identifiable {
     public var workspaceId: String?
 }
 
-/// One reviewed criterion as the criteria checker judged it.
+/// What the criteria checker reviewed: the criteria, the run's tickets, or the
+/// merged code (the final check).
+public enum CriteriaReviewSubject: String, OpenEnum {
+    case criteria, breakdown, integration, unknown
+}
+
+/// One reviewed criterion, or ticket, as the criteria checker judged it.
 public struct CriterionEvidence: Codable, Sendable, Equatable {
     public var n: Int
     public var ok: Bool
@@ -104,14 +127,22 @@ public struct CriterionEvidence: Codable, Sendable, Equatable {
 /// One thing the criteria checker found, in its words.
 public struct CriteriaProblem: Codable, Sendable, Equatable {
     public var kind: String
-    /// 1-based; nil for the criteria as a whole.
+    /// The 1-based criterion, or ticket on a review of the tickets; nil for them all.
     public var criterion: Int?
+    /// The `owner/name` to fix it in, on the final check only.
+    public var repo: String?
     public var detail: String
 }
 
-/// One attempt by the criteria checker at reviewing a run's criteria.
+/// One attempt by the criteria checker at reviewing a run's criteria, its
+/// tickets or its merged code.
 public struct CriteriaReview: Codable, Sendable, Equatable, Identifiable {
     public var id: String
+    /// Nil means the criteria.
+    public var subject: CriteriaReviewSubject?
+    /// What it reviewed: the criteria, or the tickets' titles. The final check
+    /// adds the planner's checks.
+    public var criteria: [String]?
     public var round: Int
     /// `pass` or `revise`; nil while it runs and when it failed.
     public var verdict: String?
@@ -167,11 +198,21 @@ public struct FactoryTicket: Codable, Sendable, Equatable, Identifiable {
     public var repoId: String
     public var repoOwner: String
     public var repoName: String
+    /// Its number in the run's breakdown; nil when the run wasn't split.
+    public var number: Int?
+    /// The planner's name for it and what it said the ticket covers, or the
+    /// app's title on a fix for the final check. `titleLine` says which.
+    public var title: String?
+    public var scope: String?
+    /// Numbers of the run's tickets that have to merge before it is built.
+    public var dependsOn: [Int]?
     public var status: FactoryTicketStatus
-    /// The criteria this repo's PR has to meet.
+    /// The criteria this ticket's PR has to meet.
     public var criteria: [String] = []
     public var prNumber: Int?
     public var prUrl: String?
+    /// The issue or work item it is filed as in its line's tracker.
+    public var trackerUrl: String?
     public var shipStage: String?
     /// `host`, `locked` or `container`, once the build starts.
     public var builderIsolation: String?
@@ -183,10 +224,24 @@ public struct FactoryTicket: Codable, Sendable, Equatable, Identifiable {
     /// Yarvis took an approved `app` ticket's PR out of draft.
     public var markedReady = false
     public var error: String?
-    /// The user built this repo's part again, so a later ticket stands in for it.
+    /// The user built it again, so a later ticket stands in for it.
     public var replaced = false
 
     public var repoFullName: String { "\(repoOwner)/\(repoName)" }
+
+    /// What it is called among its run's tickets: its repo, and its number when
+    /// the run was split.
+    public var name: String { numbered(repoFullName) }
+    /// `name` without the repo's owner.
+    public var shortName: String { numbered(repoName) }
+
+    private func numbered(_ repo: String) -> String { number.map { "\(repo) ticket \($0)" } ?? repo }
+}
+
+/// The part of the planner's split into tickets that a run's page shows.
+public struct FactoryBreakdown: Codable, Sendable, Equatable {
+    /// How to check the finished whole once every ticket has merged.
+    public var checks: [String]
 }
 
 public struct FactoryRun: Codable, Sendable, Equatable, Identifiable {
@@ -211,6 +266,10 @@ public struct FactoryRun: Codable, Sendable, Equatable, Identifiable {
     public var refineNotes: String?
     /// `user`, `auto` or `auto_after_checker`; nil before gate A.
     public var gateAPassedBy: String?
+    /// As `gateAPassedBy`; nil on a run that wasn't split.
+    public var gateBPassedBy: String?
+    /// The split into tickets the planner last proposed.
+    public var breakdown: FactoryBreakdown?
     /// The criteria came with a shaped plan the user accepted.
     public var criteriaAccepted: Bool?
     public var tooBig = false
@@ -238,14 +297,14 @@ public struct FactoryRun: Codable, Sendable, Equatable, Identifiable {
     public var steps: [FactoryStep] = []
     public var criteriaReviews: [CriteriaReview] = []
     public var prReviews: [FactoryPrReview] = []
-    /// One per repo, and any that were built again. The run's own PR and
-    /// build fields are its first ticket's.
+    /// One per repo, or per ticket once the run is split, and any that were
+    /// built again. The run's own PR and build fields are its first ticket's.
     public var tickets: [FactoryTicket] = []
 
     /// The run's tickets, without those a later one stands in for.
     public var currentTickets: [FactoryTicket] { tickets.filter { !$0.replaced } }
 
-    /// Whether the run builds in several repos, so what it shows is per ticket.
+    /// Whether the run opens several PRs, so what it shows is per ticket.
     public var hasManyTickets: Bool { currentTickets.count > 1 }
 
     /// Still queued, building or shipping, so it can be cancelled or told something.
@@ -260,19 +319,20 @@ public struct FactoryRun: Codable, Sendable, Equatable, Identifiable {
     public var canPauseOrResume: Bool { isPaused || status == .queued || status == .building }
 
     /// `widget#7`, or `widget description 1a2b3c4d` when it has no issue. A
-    /// run in several repos names each.
-    public var ticketRef: String {
-        if hasManyTickets { return "\(currentTickets.map(\.repoName).joined(separator: " + ")) \(descriptionRef)" }
-        return sourceKind == "description" ? "\(repoName) \(descriptionRef)" : "\(repoName)#\(sourceNumber.map(String.init) ?? "")"
-    }
+    /// run with no issue in several repos names each.
+    public var ticketRef: String { ref(repoName, \.repoName) }
 
     /// `ticketRef` with each repo's owner, as the run's page names it.
-    public var fullTicketRef: String {
-        if hasManyTickets { return "\(currentTickets.map(\.repoFullName).joined(separator: " + ")) \(descriptionRef)" }
-        return "\(repoOwner)/\(ticketRef)"
-    }
+    public var fullTicketRef: String { ref("\(repoOwner)/\(repoName)", \.repoFullName) }
 
-    private var descriptionRef: String { "description \(id.prefix(8))" }
+    private func ref(_ repo: String, _ ticketRepo: (FactoryTicket) -> String) -> String {
+        guard sourceKind == "description" else { return "\(repo)#\(sourceNumber.map(String.init) ?? "")" }
+        var repos: [String] = []
+        for name in hasManyTickets ? currentTickets.map(ticketRepo) : [repo] where !repos.contains(name) {
+            repos.append(name)
+        }
+        return "\(repos.joined(separator: " + ")) description \(id.prefix(8))"
+    }
 }
 
 public struct FactoryRequestOption: Codable, Sendable, Equatable {
@@ -308,8 +368,11 @@ public struct FactoryRequest: Codable, Sendable, Equatable, Identifiable {
     public var repoOwner: String
     public var repoName: String
     public var sourceTitle: String
-    /// How many repos the run builds in.
+    /// How many tickets the run has.
     public var runTickets: Int?
+    /// How many unfinished tickets wait on the answer. The server lists the
+    /// request holding up the most first.
+    public var holdsUp: Int?
 }
 
 public struct FactoryEvent: Codable, Sendable, Equatable, Identifiable {

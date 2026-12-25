@@ -8,9 +8,14 @@ import YarvisClient
 struct HeadsDownQuestionCard: View {
     let model: HeadsDownModel
     let question: HeadsDownQuestion
+    /// False while a click may have been aimed at something else; the buttons wait for it.
+    let armed: Bool
     /// Called as an answer is sent, before it is known to have arrived.
     var onSending: () -> Void = {}
-    let onAnswered: () -> Void
+    /// The answer arrived. Given why the tool still asks, when the call was
+    /// approved but allowing the tool failed; the card may be gone by then, so
+    /// the caller shows it.
+    let onAnswered: (ToolAllowError?) -> Void
     @State private var answerText = ""
     @State private var directions = ""
     @State private var busy = false
@@ -33,6 +38,7 @@ struct HeadsDownQuestionCard: View {
                 .padding(8)
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
             }
+            if let review = question.decisionReview { DecisionReviewNote(review: review) }
             if question.isApproval {
                 TextField("If you deny it, what should heads down do instead? (optional)",
                           text: $directions, axis: .vertical)
@@ -50,19 +56,20 @@ struct HeadsDownQuestionCard: View {
                         .accessibilityLabel("Answer")
                     Button("Answer", action: answerInWords)
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || trimmed.isEmpty)
+                        .disabled(busy || !armed || trimmed.isEmpty)
                 }
             }
             HStack {
                 Button("Dismiss") { run { try await $0.dismissHeadsDownQuestion(id: question.id) } }
                     .buttonStyle(.link)
                     .font(.caption)
-                    .disabled(busy)
+                    .disabled(busy || !armed)
                 Spacer()
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
         }
         .headsDownCard(tint: .orange)
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail(question.id, error) }
     }
 
     @ViewBuilder private var buttons: some View {
@@ -74,12 +81,9 @@ struct HeadsDownQuestionCard: View {
                     run { try await $0.answerHeadsDownQuestion(id: id, choice: "deny", answer: denyWith) }
                 }
                 Spacer()
-                if let tool = question.mcpTool {
+                if let tool = question.mcpTool, let hash = question.toolHash {
                     Button("Always allow \(question.mcpToolName ?? tool) in heads-down mode") {
-                        run {
-                            try await $0.setHeadsDownToolAllowed(tool, allowed: true)
-                            try await $0.answerHeadsDownQuestion(id: id, choice: "approve")
-                        }
+                        runReporting { try await $0.approveAndAlwaysAllow(tool, hash: hash, questionId: id) }
                     }
                     .help("Lets heads-down mode call \(tool) without asking, and approves this call")
                 }
@@ -91,21 +95,28 @@ struct HeadsDownQuestionCard: View {
                 }
             }
         }
-        .disabled(busy)
+        .disabled(busy || !armed)
     }
 
     private var trimmed: String { answerText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func answerInWords() {
         let text = trimmed
-        guard !busy, !text.isEmpty else { return }
+        guard !busy, armed, !text.isEmpty else { return }
         let id = question.id
         run { try await $0.answerHeadsDownQuestion(id: id, answer: text) }
     }
 
+    private func run(_ action: @escaping @Sendable (YarvisClient) async throws -> Void) {
+        runReporting {
+            try await action($0)
+            return nil
+        }
+    }
+
     /// Calls the client itself rather than `perform`, since what to read
     /// again is the caller's: the page reads its lists, the dialog its next question.
-    private func run(_ action: @escaping @Sendable (YarvisClient) async throws -> Void) {
+    private func runReporting(_ action: @escaping @Sendable (YarvisClient) async throws -> ToolAllowError?) {
         busy = true
         error = nil
         onSending()
@@ -113,8 +124,7 @@ struct HeadsDownQuestionCard: View {
         Task {
             defer { busy = false }
             do {
-                try await action(client)
-                onAnswered()
+                onAnswered(try await action(client))
             } catch {
                 self.error = error.localizedDescription
             }

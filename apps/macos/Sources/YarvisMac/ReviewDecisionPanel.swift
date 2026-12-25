@@ -128,7 +128,7 @@ private struct ReviewApproveForm: View {
 
 /// A TextEditor takes the height it is offered and scrolls inside it, which hides
 /// most of a drafted comment, so a hidden copy of the text sets the height.
-private struct GrowingTextEditor: View {
+struct GrowingTextEditor: View {
     @Binding var text: String
     let font: Font
     let minHeight: CGFloat

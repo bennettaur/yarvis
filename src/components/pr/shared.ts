@@ -31,6 +31,14 @@ export function prFileAnchorId(ref: PrRef, path: string): string {
  */
 export const JUMP_TO_FILE_EVENT = "yarvis:pr-jump-to-file";
 
+/** Dispatched the same way to mark that file viewed, or unviewed, and fold or open it. */
+export const TOGGLE_FILE_VIEWED_EVENT = "yarvis:pr-toggle-file-viewed";
+
+/** Sends one of the events above to a file's diff, if it is on the page. */
+export function askFileDiff(ref: PrRef, path: string, event: string): void {
+  document.getElementById(prFileAnchorId(ref, path))?.dispatchEvent(new Event(event));
+}
+
 /**
  * A place in the diff the review wants the reader's eyes on — currently the
  * step of a guided review. The file is opened, scrolled to, and the lines are

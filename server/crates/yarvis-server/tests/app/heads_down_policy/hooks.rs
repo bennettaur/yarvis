@@ -6,6 +6,9 @@ use yarvis_server::features::heads_down::attention::{
     MergeAnnouncement, MergeRisk, announce_merge,
 };
 use yarvis_server::features::heads_down::policy::AnnouncedMerges;
+use yarvis_server::features::heads_down::service::{
+    last_user_activity_at, undelivered_replies, unspent_approvals,
+};
 
 use super::*;
 
@@ -52,6 +55,203 @@ async fn turns_a_call_that_needs_the_user_into_an_approval_question_and_doesnt_r
         (kind.as_str(), action.as_str(), status.as_str()),
         ("approval", "archive_workspace", "open")
     );
+}
+
+/// An answer to a prompt still on the user's screen must not approve a
+/// definition they never saw.
+#[tokio::test]
+async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let deps = FakeDeps::new(false);
+    let opts = PassHookOptions {
+        review: Some(review_context(api.db(), deps.clone())),
+        ..PassHookOptions::default()
+    };
+    let hooks = Hooks::new(&api, &run, opts);
+    let raise = async |hash: &str| {
+        (hooks.hooks.on_request)(ApprovalRequest {
+            tool_call_id: hash.into(),
+            id: "mcp:slack:post_message".into(),
+            args: json!({ "text": "hello" }),
+            reason: None,
+            description: None,
+            content_hash: Some(hash.into()),
+            messages: Arc::default(),
+            decision_review: None,
+        })
+        .await;
+        let open: Vec<(Uuid, Option<String>)> =
+            sqlx::query_as("SELECT id, tool_hash FROM heads_down_questions WHERE status = 'open'")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].1.as_deref(), Some(hash));
+        open[0].0
+    };
+    let first = raise("h1").await;
+    assert_eq!(raise("h1").await, first);
+    let second = raise("h2").await;
+    assert_ne!(second, first);
+    // Reviewed for the new question, and not again while the first one waited.
+    assert_eq!(deps.calls().len(), 2);
+    let pending = "SELECT count(*) FROM attention_items WHERE status = 'pending'";
+    assert_eq!(count(api.db(), pending).await, 1);
+
+    answer(api.db(), second, "approve").await;
+    let third = raise("h3").await;
+    assert!(!approved(&api, "h3").await);
+    assert_ne!(third, second);
+}
+
+/// Otherwise every later pass is told the user approved a call it already made.
+#[tokio::test]
+async fn an_approval_of_an_older_definition_is_retired_once_the_call_comes_up_again() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let since = run.started_at.0;
+    let tool = "mcp:slack:post_message";
+    let outdated = async |args: &Value, hash: Option<&str>| {
+        user_answers(api.db(), "approve", tool, args.clone()).await;
+        sqlx::query("UPDATE heads_down_questions SET tool_hash = $1 WHERE used_at IS NULL")
+            .bind(hash)
+            .execute(api.db())
+            .await
+            .unwrap();
+    };
+    let unspent = async || unspent_approvals(api.db(), since).await.unwrap().len();
+
+    // Asked again. An approval from before hashes were stored has none.
+    for (n, hash) in [Some("older"), None].into_iter().enumerate() {
+        let args = json!({ "text": n });
+        outdated(&args, hash).await;
+        assert_eq!(unspent().await, 1);
+        hooks.request("ask", tool, args.clone()).await;
+        assert!(!approved(&api, "ask").await);
+        assert_eq!(unspent().await, 0);
+        let replies = undelivered_replies(api.db(), since).await.unwrap();
+        assert!(replies.iter().all(|q| q.used_at.is_some()));
+        // The user was still here to give it.
+        assert!(last_user_activity_at(api.db(), &run).await.unwrap() > since);
+
+        let open = "SELECT id FROM heads_down_questions WHERE status = 'open'";
+        let open: Uuid = sqlx::query_scalar(open).fetch_one(api.db()).await.unwrap();
+        answer(api.db(), open, "approve").await;
+        hooks.request("run", tool, args).await;
+        assert!(approved(&api, "run").await);
+        assert_eq!(unspent().await, 0);
+    }
+
+    // Allowed since, so it runs without a new question.
+    let args = json!({ "text": "allowed" });
+    outdated(&args, Some("older")).await;
+    allow_unattended(api.db(), tool).await;
+    hooks.request("allowed", tool, args).await;
+    assert!(approved(&api, "allowed").await);
+    assert_eq!(unspent().await, 0);
+}
+
+/// Raising the question retires them by itself, for an answer that lands
+/// while the pass is deciding.
+#[tokio::test]
+async fn raising_an_approval_retires_only_outdated_approvals_of_the_same_call() {
+    let api = Api::new().await;
+    let since = chrono::Utc::now() - chrono::Duration::hours(1);
+    let tool = "mcp:slack:post_message";
+    for text in ["same", "other"] {
+        user_answers(api.db(), "approve", tool, json!({ "text": text })).await;
+    }
+    let question = QuestionInput {
+        kind: QuestionKind::Approval,
+        action: Some(tool.into()),
+        tool_args: Some(json!({ "text": "same" })),
+        tool_hash: Some("newer".into()),
+        ..QuestionInput::question("Post it?")
+    };
+    ask_question(api.db(), &question).await.unwrap();
+    let left = unspent_approvals(api.db(), since).await.unwrap();
+    let left: Vec<_> = left
+        .iter()
+        .map(|q| q.tool_args.as_ref().unwrap().0.clone())
+        .collect();
+    assert_eq!(left, [json!({ "text": "other" })]);
+}
+
+/// Another instance can sync the server to a definition this pass isn't using.
+#[tokio::test]
+async fn what_the_user_set_counts_only_for_the_definition_the_pass_is_calling() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let tool = "mcp:slack:update_status";
+    allow_unattended(api.db(), tool).await;
+    hooks.request("same", tool, json!({ "a": 1 })).await;
+    assert!(approved(&api, "same").await);
+    sqlx::query("UPDATE agent_tools SET content_hash = 'synced elsewhere'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    hooks.request("other", tool, json!({ "a": 2 })).await;
+    assert!(!approved(&api, "other").await);
+}
+
+/// The user may not have read the waiting call, so allowing its tool must not
+/// run it, and asking again must not stack a second question.
+#[tokio::test]
+async fn a_waiting_call_repeated_after_its_tool_is_allowed_keeps_its_one_question() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let tool = "mcp:slack:post_message";
+    let waiting = json!({ "text": "hello" });
+    hooks.request("post-1", tool, waiting.clone()).await;
+    assert!(!approved(&api, "post-1").await);
+
+    allow_unattended(api.db(), tool).await;
+    hooks.request("post-2", tool, waiting.clone()).await;
+    assert!(!approved(&api, "post-2").await);
+    hooks
+        .request("post-3", tool, json!({ "text": "bye" }))
+        .await;
+    assert!(approved(&api, "post-3").await);
+
+    let questions: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, status::text FROM heads_down_questions")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].1, "open");
+    answer(api.db(), questions[0].0, "approve").await;
+    hooks.request("post-4", tool, waiting).await;
+    assert!(approved(&api, "post-4").await);
+    // Spent, or every later pass would be told to make the call again.
+    let unspent = "SELECT count(*) FROM heads_down_questions WHERE used_at IS NULL";
+    assert_eq!(count(api.db(), unspent).await, 0);
+}
+
+#[tokio::test]
+async fn denying_a_waiting_call_holds_though_its_tool_was_allowed() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let tool = "mcp:slack:post_message";
+    let waiting = json!({ "text": "hello" });
+    hooks.request("post-1", tool, waiting.clone()).await;
+    allow_unattended(api.db(), tool).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM heads_down_questions")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    answer(api.db(), id, "deny").await;
+    hooks.request("post-2", tool, waiting).await;
+    assert!(!approved(&api, "post-2").await);
+    hooks
+        .request("post-3", tool, json!({ "text": "bye" }))
+        .await;
+    assert!(approved(&api, "post-3").await);
 }
 
 #[tokio::test]

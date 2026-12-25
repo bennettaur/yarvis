@@ -17,6 +17,10 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
     @Test func reviewingIsGitHubOnly() {
         #expect(prsTabs(for: .github) == [.mine, .review, .reviewing, .filters])
         #expect(prsTabs(for: .azure) == [.mine, .review, .filters])
+        #expect(mergeQueueShows(on: .mine, provider: .github, available: [.github, .azure]))
+        #expect(!mergeQueueShows(on: .mine, provider: .azure, available: [.github, .azure]))
+        #expect(!mergeQueueShows(on: .review, provider: .github, available: [.github]))
+        #expect(!mergeQueueShows(on: .mine, provider: .github, available: []))
     }
 
     @Test func groupsAreNewestFirstWithinAndAcross() {
@@ -181,12 +185,93 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         func files(_ incomplete: Bool) throws -> PrFileSet {
             try JSONDecoder().decode(PrFileSet.self, from: Data(#"{"headSha":"abc","files":[],"incomplete":\#(incomplete)}"#.utf8))
         }
-        let whole = prsMergePin(try files(false))
+        let whole = prsMergePin(try files(false), provider: .github)
         #expect(whole.head == "abc" && whole.refusal == nil)
-        let partial = prsMergePin(try files(true))
+        let partial = prsMergePin(try files(true), provider: .github)
         #expect(partial.head == nil && partial.refusal == tooManyFilesToMerge)
-        let none = prsMergePin(nil)
+        let none = prsMergePin(nil, provider: .github)
         #expect(none.head == nil && none.refusal == nil)
+    }
+
+    private func diff(at head: String?) -> PrDiffCommit {
+        var diff = PrDiffCommit()
+        diff.loaded(PrFileSet(headSha: head, files: [], incomplete: false))
+        return diff
+    }
+
+    @Test func aPushLeavesTheDiffsCommitUntilTheNewOnesAreLoaded() {
+        var diff = diff(at: "old")
+        let current = diff.admits(polled: "old", shown: "old")
+        #expect(current)
+        #expect(diff.newCommitsText(shown: "old", provider: .github) == nil)
+
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        #expect(diff.head == "old")
+        let text = diff.newCommitsText(shown: "old", provider: .github)
+        #expect(text?.contains("stays at old until") == true)
+        #expect(text?.contains("checks") == false)
+
+        diff.loaded(PrFileSet(headSha: "new", files: [], incomplete: false))
+        #expect(diff.head == "new")
+        #expect(diff.newCommitsText(shown: "new", provider: .github) == nil)
+    }
+
+    @Test func aDetailReadAfterAReviewIsLabelledAsNewer() {
+        var diff = diff(at: "old")
+        #expect(diff.differs(from: "new"))
+        #expect(diff.newCommitsText(shown: "new", provider: .github)?
+            .contains("checks and reviews shown are for the new commits") == true)
+        // Polls go on updating a detail that is already for the new commit.
+        let sameAsShown = diff.admits(polled: "new", shown: "new")
+        #expect(sameAsShown)
+        let newerStill = diff.admits(polled: "newer", shown: "new")
+        #expect(!newerStill)
+        #expect(diff.head == "old")
+    }
+
+    @Test func anAzureVoteIsSaidToCoverTheNewCommits() {
+        let text = diff(at: "old").newCommitsText(shown: "new", provider: .azure)
+        #expect(text?.contains("diff stays at old") == true)
+        #expect(text?.contains("your vote covers the whole PR") == true)
+        #expect(text?.contains("anything you approve") == false)
+    }
+
+    @Test func aDiffWithNoCommitCantBeReviewed() {
+        #expect(diff(at: "old").reviewRefusal == nil)
+        let unknown = diff(at: nil)
+        #expect(unknown.reviewRefusal != nil)
+        for provider in [PrProvider.github, .azure] {
+            #expect(unknown.newCommitsText(shown: "new", provider: provider)?.contains("Reload it") == true)
+        }
+        // Still loading: nothing to reload yet, and nothing to review.
+        #expect(PrDiffCommit().reviewRefusal != nil)
+        #expect(PrDiffCommit().newCommitsText(shown: "new", provider: .github) == nil)
+    }
+
+    @Test func aServerThatCantNameTheCommitIsToBeUpdatedNotReloaded() {
+        var old = PrDiffCommit()
+        old.loaded(PrFileSet(headSha: nil, files: [], incomplete: false, outdatedServer: true))
+        #expect(old.reviewRefusal == outdatedServerRefusal)
+        #expect(old.newCommitsText(shown: "new", provider: .azure) == outdatedServerRefusal)
+        #expect(old.loadLabel == nil)
+        #expect(diff(at: nil).loadLabel == "Reload the diff")
+        #expect(diff(at: "old").loadLabel == "Load new commits")
+    }
+
+    @Test func aPushUndoneByAForcePushClearsTheLine() {
+        var diff = diff(at: "old")
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        let undone = diff.admits(polled: "old", shown: "old")
+        #expect(undone)
+        #expect(diff.newCommitsText(shown: "old", provider: .github) == nil)
+    }
+
+    @Test func azureNeverHasACommitToMerge() {
+        let files = PrFileSet(headSha: "abc", files: [], incomplete: false)
+        #expect(prsMergePin(files, provider: .github).head == "abc")
+        #expect(prsMergePin(files, provider: .azure).head == nil)
     }
 
     @Test func fileLinksComeFromThePrsOwnLink() {
@@ -315,5 +400,146 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         let prs = try recentPrs(from: events(rows))
         #expect(prs.count == recentPrsLimit)
         #expect(prs.first?.title == "PR 1")
+    }
+}
+
+@Suite struct PrFilterSearchTests {
+    @Test func eachStateSaysWhatIsShowing() {
+        var search = PrFilterSearch()
+        #expect(search.message == "Pick a filter to list its PRs.")
+        let run = search.start("a")
+        #expect(search.activeId == "a")
+        #expect(search.message == "Searching…")
+        search.finish(run, [])
+        #expect(search.message == "No PRs match this filter.")
+        #expect(search.results == nil)
+        search.finish(search.start("a"), [pr(1)])
+        #expect(search.message == nil)
+        #expect(search.results == [pr(1)])
+    }
+
+    @Test func anotherFiltersResultsAreHiddenWhileSearching() {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        _ = search.start("b")
+        #expect(search.results == nil)
+        #expect(search.message == "Searching…")
+    }
+
+    @Test func aSlowEarlierSearchCannotReplaceANewerOne() {
+        var search = PrFilterSearch()
+        let slow = search.start("a")
+        let quick = search.start("b")
+        search.finish(slow, [pr(1)])
+        #expect(search.isSearching)
+        search.finish(quick, [pr(2)])
+        search.finish(slow, [pr(1)])
+        search.fail(slow, "late")
+        #expect(search.activeId == "b")
+        #expect(search.results == [pr(2)])
+        #expect(search.error == nil)
+    }
+
+    @Test func clearingDropsTheSearchInFlight() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        search.clear()
+        search.finish(run, [pr(1)])
+        #expect(search.activeId == nil)
+        #expect(search.message == "Pick a filter to list its PRs.")
+    }
+
+    @Test func onlyDeletingTheShownFilterClearsIt() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        search.deleted("b")
+        #expect(search.activeId == "a")
+        search.deleted("a")
+        search.finish(run, [pr(1)])
+        #expect(search.activeId == nil)
+        #expect(search.results == nil)
+    }
+
+    @Test func aFailureShowsInPlaceOfResultsUntilTheNextSearch() {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        search.fail(search.start("b"), "Bad query")
+        #expect(search.error == "Bad query")
+        #expect(search.message == nil)
+        #expect(search.results == nil)
+        search.finish(search.start("a"), [pr(1)])
+        #expect(search.error == nil)
+        #expect(search.results == [pr(1)])
+    }
+
+    @Test func anAddedFilterIsSearchedFor() throws {
+        var search = PrFilterSearch()
+        search.finish(search.start("a"), [pr(1)])
+        let adding = search.startAdd()
+        let started = search.added("new", since: adding)
+        let run = try #require(started)
+        #expect(search.activeId == "new")
+        #expect(search.message == "Searching…")
+        search.finish(run, [pr(2)])
+        #expect(search.results == [pr(2)])
+    }
+
+    @Test func anAddedFilterIsNotSearchedForOnceTheUserMovedOn() {
+        var picked = PrFilterSearch()
+        var adding = picked.startAdd()
+        let run = picked.start("b")
+        var started = picked.added("new", since: adding)
+        #expect(started == nil)
+        picked.finish(run, [pr(1)])
+        #expect(picked.activeId == "b")
+        #expect(picked.results == [pr(1)])
+
+        var switched = PrFilterSearch()
+        adding = switched.startAdd()
+        switched.clear()
+        started = switched.added("new", since: adding)
+        #expect(started == nil)
+        #expect(switched.activeId == nil)
+    }
+
+    @Test func aFailedAddLeavesTheResultsUp() {
+        var search = PrFilterSearch()
+        let run = search.start("a")
+        let adding = search.startAdd()
+        search.failToAdd("Name taken", since: adding)
+        search.finish(run, [pr(1)])
+        #expect(search.addError == "Name taken")
+        #expect(search.error == nil)
+        #expect(search.results == [pr(1)])
+        _ = search.startAdd()
+        #expect(search.addError == nil)
+    }
+
+    @Test func aFailedAddShowsAfterPickingOrDeletingAnotherFilter() {
+        var search = PrFilterSearch()
+        let adding = search.startAdd()
+        search.finish(search.start("b"), [pr(1)])
+        search.failToAdd("Name taken", since: adding)
+        #expect(search.addError == "Name taken")
+        #expect(search.results == [pr(1)])
+
+        let again = search.startAdd()
+        search.deleted("b")
+        search.failToAdd("Name taken", since: again)
+        #expect(search.addError == "Name taken")
+    }
+
+    @Test func aFailedAddIsDroppedOnceTheProviderChanged() {
+        var search = PrFilterSearch()
+        let adding = search.startAdd()
+        search.clear()
+        search.failToAdd("Name taken", since: adding)
+        #expect(search.addError == nil)
+
+        let again = search.startAdd()
+        search.failToAdd("Name taken", since: again)
+        #expect(search.addError == "Name taken")
+        _ = search.start("b")
+        #expect(search.addError == nil)
     }
 }

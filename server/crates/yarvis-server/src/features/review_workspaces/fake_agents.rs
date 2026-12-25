@@ -24,8 +24,38 @@ fn later_group(name: &str) -> Value {
         "risk-reviewer" => json!({
             "level": "low", "clientImpact": "", "mitigations": [], "concerns": []
         }),
+        "behaviour-reader" => json!({ "behaviours": [] }),
         _ => json!({ "status": "pass", "findings": [] }),
     }
+}
+
+/// The claim ledger's three agents' answers, the matcher's last, that come to
+/// the report's `claims`.
+fn ledger_answers(claims: &Value) -> [(&'static str, Value); 3] {
+    let none = json!([]);
+    let items = claims["items"].as_array().cloned().unwrap_or_default();
+    let matched: Vec<Value> = items
+        .iter()
+        .zip(1..)
+        .map(|(item, i)| {
+            let mut matched = json!({ "id": format!("C{i}") });
+            for (key, value) in item.as_object().into_iter().flatten() {
+                matched[key] = value.clone();
+            }
+            matched
+        })
+        .collect();
+    [
+        ("claims-lister", json!({ "claims": items })),
+        (
+            "behaviour-reader",
+            json!({ "behaviours": claims.get("unclaimed").unwrap_or(&none) }),
+        ),
+        (
+            "claims-verifier",
+            json!({ "claims": matched, "gaps": claims.get("gaps").unwrap_or(&none) }),
+        ),
+    ]
 }
 
 /// A Claude Code stream-json result line carrying `answer` as its structured
@@ -69,6 +99,13 @@ pub fn write_agent_answers(dir: &Path, report: &Value) -> io::Result<()> {
             report.get(section_key(section)).cloned()
         };
         let Some(answer) = answer else { continue };
+        if section == ReportSection::Claims {
+            for (name, answer) in ledger_answers(&answer) {
+                write(format!("{name}.jsonl"), &answer)?;
+                write(format!("{name}.later.jsonl"), &later_group(name))?;
+            }
+            continue;
+        }
         let name = agent_name(section.agent());
         write(format!("{name}.jsonl"), &answer)?;
         write(format!("{name}.later.jsonl"), &later_group(name))?;

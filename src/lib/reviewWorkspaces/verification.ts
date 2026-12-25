@@ -46,17 +46,26 @@ export interface VerificationFinding {
   title: string;
   detail: string;
   severity: Severity;
+  /** What would put it right. Absent on older reports, which say it in `detail`. */
+  fix?: string;
   path?: string;
   line?: number;
+  /** The text of the line it cites, as the server found it there. */
+  quote?: string;
+  /** Set when the server found no line for what it quotes, so it has none. */
+  noLine?: true;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
 }
 
-/** One check's verdict; `pass` exactly when it has no findings. */
+/**
+ * One check's verdict: `issues` when it has findings. With none, `pass`, or
+ * `incomplete` when a command it asked for didn't run.
+ */
 export interface VerificationCheck {
-  status: "pass" | "issues";
+  status: "pass" | "issues" | "incomplete";
   findings: VerificationFinding[];
 }
 
@@ -75,12 +84,20 @@ export interface InstructedCheck extends VerificationCheck {
 export interface RepoCommand {
   argv: string[];
   why: string;
-  status: "passed" | "failed" | "not-run";
+  /**
+   * `not-run`: Yarvis didn't start it. `couldnt-run`: a tool or package is
+   * missing or it needed the network, going by output the PR's code writes.
+   */
+  status: "passed" | "failed" | "not-run" | "couldnt-run";
   exitCode: number | null;
   reason: string | null;
   /** Written by the PR's code: shown as text, never as markup. */
   output: string;
 }
+
+/** The commands with no result either way, so they say nothing for the PR. */
+export const commandsWithoutResult = (commands: readonly RepoCommand[] | undefined) =>
+  (commands ?? []).filter((c) => c.status === "not-run" || c.status === "couldnt-run");
 
 /** Mirrors the server's `RepoInstructions`: where the repo check's instructions came from. */
 export interface RepoInstructions {
@@ -106,6 +123,10 @@ export interface VerificationConcern {
   fix?: string;
   path?: string;
   line?: number;
+  /** The text of the line it cites, as the server found it there. */
+  quote?: string;
+  /** Set when the server found no line for what it quotes, so it has none. */
+  noLine?: true;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
@@ -288,14 +309,23 @@ export const MAX_NAMED_TICKETS = 5;
 
 export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | "unverifiable";
 
+/** How well a claim is backed. No run proves one yet, so there is no level above `tested`. */
+export type ClaimSupport = "tested" | "argued" | "unverified";
+
 export interface VerificationClaim {
   claim: string;
   /** "title", "description", or a ticket's key. */
   source: string;
   status: ClaimStatus;
+  /** Absent on a report from before the claim ledger. */
+  support?: ClaimSupport;
   evidence: string;
   path?: string;
   line?: number;
+  /** The test that checks it, on a `tested` claim. */
+  test?: { path: string; line?: number };
+  /** What the code does that this claim accounts for. */
+  behaviours?: SeenBehaviour[];
   /**
    * For an unmet claim, the list holding a finding about the same problem
    * (see `findingListLabel`). That finding is the one drafted as a comment.
@@ -303,11 +333,29 @@ export interface VerificationClaim {
   coveredBy?: string;
 }
 
-/** The PR's claims checked against the code, and what they were checked against. */
+/** Something the code does, from an agent that hasn't seen what the PR says. */
+export interface SeenBehaviour {
+  behaviour: string;
+  path: string;
+  line?: number;
+  /** A reviewer wouldn't need to be told. */
+  minor?: boolean;
+}
+
+/** The claim ledger: the PR's claims matched against what the code does. */
 export interface VerificationClaims {
   items: VerificationClaim[];
   /** Unfinished work no claim covers. */
   gaps: VerificationFinding[];
+  /**
+   * What no claim accounts for: a place to look deeper, not a problem. Absent on
+   * a report from before the claim ledger.
+   */
+  unclaimed?: SeenBehaviour[];
+  /** Claims past the limit or passed over, any of which could cover something in `unclaimed`. */
+  claimsNotMatched?: number;
+  /** What the ledger missed, left out or saw too much of. */
+  blindNotes?: string[];
   /** The tickets the claims run read; absent on a run that read none. */
   tickets?: { key: string; title: string; url: string }[];
   /** Tickets named but not read, and why. */
@@ -337,6 +385,7 @@ export interface VerificationReport {
     tripwires?: VerificationTripwire[];
     tripwiresOmitted?: number;
   };
+  security?: VerificationCheck;
   tests?: VerificationCheck;
   complexity?: VerificationCheck;
   performance?: VerificationCheck;
@@ -378,6 +427,7 @@ export interface VerificationTripwire {
 /** The checks shown as one row each, in the order the report lists them. */
 export const VERIFICATION_CHECKS = [
   "malice",
+  "security",
   "bugs",
   "tests",
   "complexity",
@@ -395,6 +445,7 @@ export type VerificationCheckKey = (typeof VERIFICATION_CHECKS)[number];
 /** What each check is called, in the report, on the diff and in drafted comments. */
 export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   malice: "Malicious intent",
+  security: "Security",
   tests: "Test quality",
   complexity: "Complexity",
   performance: "Performance",
@@ -473,12 +524,22 @@ export type ReportSection = (typeof REPORT_SECTIONS)[number];
 export const SECTION_LABEL: Record<ReportSection, string> = {
   summary: "Summary and must-read files",
   changeMap: "Change map",
-  claims: "Claims",
+  claims: "Claim ledger",
   risk: "Risk",
   ...CHECK_LABEL,
   approach: "Simpler approach",
   flow: "Flow diagram",
 };
+
+/** What a claim, or a report's claims, came from: the claim ledger, or the Claims check it replaced. */
+export function claimsLabel(from: { support?: unknown; unclaimed?: unknown }): string {
+  return from.support || from.unclaimed ? SECTION_LABEL.claims : "Claims";
+}
+
+/** What `unclaimed` can say it is. With claims left unmatched, one of them may cover it. */
+export function unclaimedLabel(claims: VerificationClaims | undefined): string {
+  return claims?.claimsNotMatched ? "No listed claim covers this" : "Not in the description";
+}
 
 /** The checks that follow instructions written for the repo; mirrors the server's `ReportSection::is_repo_section`. */
 export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookVerify"];
@@ -534,6 +595,8 @@ export interface ChecklistRun {
   costUsd: number | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Why its answer covers only part of the change, on a result where it does. */
+  incomplete?: string;
 }
 
 export type ChecklistThemeId = "understand" | "correctness" | "risk" | "maintainability" | "repo";

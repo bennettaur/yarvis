@@ -67,6 +67,19 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `an artifact stays open while the user keeps chatting, until it's closed`() = runTest {
+        val vm = thread(sessionId = null)
+        advanceUntilIdle()
+        vm.openArtifact("a1")
+        vm.send("change it")
+        advanceUntilIdle()
+        assertEquals("a1", vm.state.value.openArtifact)
+
+        vm.closeArtifact()
+        assertNull(vm.state.value.openArtifact)
+    }
+
+    @Test
     fun `a first message creates the session, streams the reply and reloads the saved thread`() = runTest {
         val vm = thread(sessionId = null)
         advanceUntilIdle()

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import type { FeedbackInput } from "../../../lib/reviewWorkspaces/feedback";
 import type { VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../../test/render";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
-import VerificationReportView from "./VerificationReportView";
+import { stepFinding } from "../reviewItems";
+import { reportView } from "./reviewPageFixture";
 
 const pass = { status: "pass" as const, findings: [] };
 
@@ -42,14 +43,14 @@ const report: VerificationReport = {
 };
 
 describe("VerificationReportView", () => {
-  it("puts bugs under whether it is safe to ship, and improvements under the quality bar", async () => {
+  it("lists a bug as needing an answer, and folds improvements under follow-ups with a count", async () => {
     const finding = (title: string) => ({
       status: "issues" as const,
       findings: [{ title, detail: "d", severity: "medium" as const, path: "src/a.ts", line: 1 }],
     });
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             bugs: finding("A second save drops the first"),
@@ -59,15 +60,147 @@ describe("VerificationReportView", () => {
         }),
       ),
     );
-    const safety = text.indexOf("Is it safe to ship?");
-    const quality = text.indexOf("Does it meet the quality bar?");
-    const bug = text.indexOf("A second save drops the first");
-    const idea = text.indexOf("Capture the selection, not the screen");
-    expect(safety).toBeGreaterThanOrEqual(0);
-    expect(bug).toBeGreaterThan(safety);
-    expect(bug).toBeLessThan(quality);
-    expect(idea).toBeGreaterThan(quality);
-    expect(text).toContain("Refactors and design changes the PR points to");
+    const at = (s: string) => {
+      const i = text.indexOf(s);
+      expect(i, s).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(at("A second save drops the first")).toBeGreaterThan(at("Needs an answer (3)"));
+    expect(at("A second save drops the first")).toBeLessThan(at("Follow-ups (1)"));
+    expect(at("Capture the selection, not the screen")).toBeGreaterThan(at("Follow-ups (1)"));
+  });
+
+  it("says an unmet claim on the finding about it, and counts each fold's items", async () => {
+    const at = { path: "src/a.ts", line: 4 };
+    const theme = {
+      title: "Cache",
+      description: "",
+      risk: "low" as const,
+      cohesion: "core" as const,
+      question: "",
+      files: [{ path: "src/a.ts" }, { path: "src/b.ts" }],
+    };
+    const claim = { claim: "Evicts", source: "description", evidence: "", ...at };
+    const mounted = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          bugs: {
+            status: "issues",
+            findings: [{ title: "Never evicts", detail: "d", severity: "high", ...at }],
+          },
+          claims: {
+            items: [
+              { ...claim, status: "missing", coveredBy: "bugs" },
+              { ...claim, claim: "Caches", status: "verified" },
+            ],
+            gaps: [],
+          },
+          changeMap: { intent: "", unmapped: ["src/c.ts"], themes: [theme] },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const needs = mounted.host.querySelector('section[aria-label="Needs an answer"]');
+      expect(needs?.textContent).toContain("Needs an answer (1)");
+      expect(needs?.textContent).toContain("Claim missing: Evicts");
+      const folds = [...mounted.host.querySelectorAll("summary")].map((s) => s.textContent);
+      expect(folds).toContain("Claims (1 verified, 1 raised above)");
+      expect(folds).toContain("Other files, by theme (3)");
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("says by the verdict why it isn't ready, and goes to the section that lists it", async () => {
+    const mounted = await mountForInteraction(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        currentSections: new Set(["tests", "risk"]),
+      }),
+    );
+    try {
+      const header = mounted.host.querySelector("header") as HTMLElement;
+      const button = (label: string) =>
+        [...header.querySelectorAll("button")].find((b) => b.textContent?.includes(label));
+      // The concern below isn't counted: it doesn't hold the verdict.
+      button("1 finding to answer")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Needs an answer");
+      button("out of date")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Not covered");
+      expect(header.textContent).not.toContain("Eviction is untested");
+      expect(header.textContent?.split("CI: no results for this commit")).toHaveLength(2);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("says once in the header that CI is still running", async () => {
+    const running = {
+      source: "lint",
+      title: "lint: running",
+      detail: "",
+      severity: "info" as const,
+      path: null,
+      line: null,
+      url: null,
+    };
+    const ci = {
+      id: "ci-checks" as const,
+      theme: "correctness" as const,
+      label: "CI checks",
+      description: "",
+      summary: "1 of 2 still running",
+      tone: "muted" as const,
+      entries: [running],
+      hiddenEntries: 0,
+      note: null,
+    };
+    const host = await renderToHtml(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        input: { evidence: [ci] },
+      }),
+    );
+    const header = textOf(host.slice(0, host.indexOf("</header>")));
+    expect(header).toContain("CI: 1 check without a result");
+    expect(header).not.toContain("still running");
+  });
+
+  it("steps in reading order, into a fold only once it is open", async () => {
+    const finding = (title: string, severity: "high" | "low") => ({
+      status: "issues" as const,
+      findings: [{ title, detail: "d", severity }],
+    });
+    const mounted = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [{ path: "src/read.ts", reason: "Is the order right?" }],
+          tests: finding("Worst", "high"),
+          quality: finding("Small", "low"),
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+        actions: { feedback: { runFor: () => "r", get: () => undefined, save: async () => {} } },
+      }),
+    );
+    try {
+      const step = (from: HTMLElement | null) => stepFinding(mounted.host, from, 1);
+      const itemText = (el: HTMLElement | null) => el?.closest("li")?.textContent ?? "";
+      const first = step(null);
+      expect(itemText(first)).toContain("Worst");
+      const second = step(first);
+      expect(itemText(second)).toContain("Is the order right?");
+      expect(step(second)).toBe(first);
+      for (const fold of mounted.host.querySelectorAll("details")) {
+        if (fold.textContent?.startsWith("Low findings")) fold.open = true;
+      }
+      expect(itemText(step(second))).toContain("Small");
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it("shows the second opinion's verdict on the finding it judged, and says when it shares a model", async () => {
@@ -76,7 +209,7 @@ describe("VerificationReportView", () => {
     if (!finding || !concern || !report.risk) throw new Error("fixture has no findings");
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             tests: {
@@ -126,41 +259,40 @@ describe("VerificationReportView", () => {
     };
     // The disputed finding keeps its place and rating.
     expect(at("Second opinion disagrees")).toBeGreaterThan(at("Eviction is untested"));
-    expect(at("src/lru.test.ts:9")).toBeLessThan(at("Two tabs race"));
+    expect(at("src/lru.test.ts:9")).toBeLessThan(at("No invalidation on write"));
     expect(at("Second opinion agrees")).toBeGreaterThan(at("No invalidation on write"));
-    expect(at("same model as this check")).toBeLessThan(at("Eviction is untested"));
+    expect(at("same model as this check")).toBeGreaterThan(at("No invalidation on write"));
     at("Ran on openai/gpt-6 with the oc harness.");
     at("Same model as Risk, so it may share their blind spots.");
     at("2 of its verdicts are about results that have been replaced since.");
   });
 
-  it("groups the sections under the questions a review answers, each saying what it is for", async () => {
+  it("reads from the verdict to the folds, each fact once", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report,
           onOpen: { open: () => {}, canOpen: () => true },
         }),
       ),
     );
     const order = [
-      "What is it trying to do?",
-      "Summary",
-      "Must read",
-      "Is it safe to ship?",
-      "Risk",
-      "Test quality",
-      "Does it meet the quality bar?",
-      "Complexity",
+      "Changes needed",
+      "CI: no results for this commit",
+      "Checks ran at head123",
+      "Adds a cache in front of the user lookup.",
+      "Needs an answer (2)",
+      "Eviction is untested",
+      "Read these (0)",
+      "Not covered",
+      "Checks and scores",
     ].map((h) => text.indexOf(h));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // No claims or malice result, so neither question is shown.
-    expect(text).not.toContain("Does it do what it claims?");
-    expect(text).not.toContain("Anything malicious or unrelated?");
-    expect(text).toContain("The files where your reading can change the outcome.");
-    expect(text).toContain("Whether the tests would catch a mistake in this change.");
-    expect(text).toContain("src/cache.ts:10–40");
+    expect(text.split("Eviction is untested")).toHaveLength(2);
+    // Its lines hold the risk concern, so it isn't one more thing to read.
+    expect(text).toContain("More places to read (1)");
+    expect(text).toContain("A problem above is about these lines.src/cache.ts:10–40");
     expect(text).toContain("medium risk");
     // A report from before mitigations named a risk still shows its bare one.
     expect(text).toContain("Other mitigations in the PR:Short TTL");
@@ -210,7 +342,7 @@ describe("VerificationReportView", () => {
 
     afterEach(() => resetReviewApi());
 
-    it("asks the question, says why it matters, and shows only the hunks for its lines", async () => {
+    it("asks only the question, and shows only the hunks for its lines", async () => {
       const asked: string[] = [];
       stubReviewApi({
         reviewFileDiff: async (_ws, _pr, path) => {
@@ -219,7 +351,7 @@ describe("VerificationReportView", () => {
         },
       });
       const { host, unmount } = await mountForInteraction(
-        createElement(VerificationReportView, {
+        reportView({
           report: mustRead,
           onOpen: { open: () => {}, canOpen: () => true },
           diffSource: source(),
@@ -227,11 +359,9 @@ describe("VerificationReportView", () => {
       );
       try {
         const text = textOf(host.innerHTML);
-        expect(text).toContain("What it does: Caches profile reads.");
-        expect(text).toContain("Answer while reading: Does a write evict the cached profile?");
-        expect(text).toContain(
-          "Why it matters: Users would see their old profile after editing it.",
-        );
+        expect(text).toContain("Does a write evict the cached profile?");
+        expect(text).not.toContain("Caches profile reads.");
+        expect(text).not.toContain("Users would see their old profile after editing it.");
         // Nothing is read until the snippet is opened.
         expect(asked).toEqual([]);
         const details = snippetOf(host);
@@ -261,7 +391,7 @@ describe("VerificationReportView", () => {
         },
       });
       const { host, unmount } = await mountForInteraction(
-        createElement(VerificationReportView, {
+        reportView({
           report: mustRead,
           onOpen: { open: () => {}, canOpen: () => true },
           diffSource: source(),
@@ -294,7 +424,7 @@ describe("VerificationReportView", () => {
           }),
         });
         const { host, unmount } = await mountForInteraction(
-          createElement(VerificationReportView, {
+          reportView({
             report: mustRead,
             onOpen: { open: () => {}, canOpen: () => true },
             diffSource: source(),
@@ -322,7 +452,7 @@ describe("VerificationReportView", () => {
         }),
       });
       const { host, unmount } = await mountForInteraction(
-        createElement(VerificationReportView, {
+        reportView({
           report: { ...mustRead, mustRead: [{ ...mustRead.mustRead[0], lines: undefined }] },
           onOpen: { open: () => {}, canOpen: () => true },
           diffSource: source(),
@@ -344,7 +474,7 @@ describe("VerificationReportView", () => {
     it("offers no snippet for must-reads from an older head", async () => {
       const text = textOf(
         await renderToHtml(
-          createElement(VerificationReportView, {
+          reportView({
             report: mustRead,
             onOpen: { open: () => {}, canOpen: () => true },
             diffSource: source(),
@@ -415,15 +545,16 @@ describe("VerificationReportView", () => {
       },
     };
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report: scored,
         onOpen: { open: () => {}, canOpen: () => true },
       }),
     );
     const text = textOf(html);
     expect(text).toContain("Impact 4/5 · high");
-    // The agent's level matches the band's, so it isn't shown twice.
-    expect(text).not.toContain("high risk");
+    // The agent's level matches the band's, so it shows only as the problem's badge.
+    expect(text.split("high risk")).toHaveLength(2);
+    expect(text).toContain("1 change scored 4 or 5");
     expect(text).toContain("4 passive, 2 logic changes");
     expect(text).toContain("raised from moderate by the number of changes");
     expect(text).toContain("Confirm: A write evicts the cached profile");
@@ -465,7 +596,7 @@ describe("VerificationReportView", () => {
     const risk = report.risk as NonNullable<VerificationReport["risk"]>;
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             risk: {
@@ -513,7 +644,7 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Potential 4/5→With its tests 3/5 · moderate");
     expect(text).toContain("Suggested fix: Evict the profile in the write path.");
     expect(text).toContain(
-      "Edits stay stale.Suggested fix: Evict the profile in the write path.Limited by:Short TTLsrc/cache.ts:3",
+      "Edits stay stale.Suggested fix: Evict the profile in the write path.RiskMoreLimited by:Short TTLsrc/cache.ts:3",
     );
     expect(text).toContain(
       "Other mitigations in the PR:Behind the cache flag (limits: Something else)",
@@ -524,7 +655,7 @@ describe("VerificationReportView", () => {
     const risk = report.risk as NonNullable<VerificationReport["risk"]>;
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             risk: {
@@ -564,7 +695,7 @@ describe("VerificationReportView", () => {
     );
     expect(text).toContain("Impact 2/5 · low");
     expect(text).toContain("high risk");
-    expect(text).not.toContain("Changes that need your attention");
+    expect(text).not.toContain("scored 4 or 5");
     expect(text).toContain("Every scored change (1)");
   });
 
@@ -580,7 +711,7 @@ describe("VerificationReportView", () => {
     };
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             risk: {
@@ -605,7 +736,7 @@ describe("VerificationReportView", () => {
     expect(text).not.toContain("raised from");
   });
 
-  it("gives each theme its change, risk and proof, and lists outliers under unrelated changes", async () => {
+  it("gives each theme its change, risk and proof, and asks about an outlier once", async () => {
     const theme = {
       cohesion: "core" as const,
       question: "",
@@ -613,7 +744,7 @@ describe("VerificationReportView", () => {
     };
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             changeMap: {
@@ -675,16 +806,18 @@ describe("VerificationReportView", () => {
     expect(text).toContain("no riskDocument the cacheChange: Adds a README section.src/cache.ts");
     // A report from before proofs says nothing either way.
     expect(text).toContain("Change: From a report before proofs.src/cache.ts");
-    expect(text).toContain("Anything malicious or unrelated?");
-    expect(text).toContain("Unrelated changes");
-    expect(text).toContain("Bump the linter · Why bump the linter here?");
+    const ask = text.indexOf("askWhy bump the linter here?");
+    expect(ask).toBeGreaterThanOrEqual(0);
+    expect(ask).toBeLessThan(text.indexOf("Other files, by theme"));
+    expect(text.split("Bump the linter")).toHaveLength(2);
+    expect(text.split("Why bump the linter here?")).toHaveLength(2);
   });
 
   it("posts what to add: a theme's uncovered risk, a concern's fix, and an attention change's proof to add", async () => {
     const posted: { title: string; detail: string; section: string }[] = [];
     const risk = report.risk as NonNullable<VerificationReport["risk"]>;
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           changeMap: {
@@ -828,7 +961,7 @@ describe("VerificationReportView", () => {
 
   it("shows no severity on a concern from before concerns had one", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: () => true },
       }),
@@ -836,10 +969,9 @@ describe("VerificationReportView", () => {
     const host = document.createElement("div");
     host.innerHTML = html;
     const li = [...host.querySelectorAll("li")].find((l) =>
-      l.textContent?.startsWith("No invalidation on write"),
+      l.textContent?.includes("No invalidation on write"),
     );
-    expect(li).toBeDefined();
-    expect(li?.textContent).not.toMatch(/^(high|medium|low)/);
+    expect(li?.textContent).toStartWith("unrated");
   });
 
   it("lists every scored change under the change map theme its file is in", async () => {
@@ -855,7 +987,7 @@ describe("VerificationReportView", () => {
     const risk = report.risk as NonNullable<VerificationReport["risk"]>;
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             changeMap: {
@@ -918,7 +1050,7 @@ describe("VerificationReportView", () => {
 
   it("links only paths the PR has, and shows any other as plain text", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: (path) => path !== "src/cache.ts" },
       }),
@@ -930,14 +1062,14 @@ describe("VerificationReportView", () => {
     expect(host.textContent).toContain("src/cache.ts:10–40");
   });
 
-  it("leads with the files the checks didn't read, each opening its diff", async () => {
+  it("names every file the checks didn't read, unfolded, each opening its diff", async () => {
     const notExamined = Array.from({ length: 8 }, (_, i) => ({
       path: `zz/f${i}.ts`,
       reason: i === 0 ? "only 800 of its patch's 2400 lines were read" : "its patch wasn't opened",
     }));
     const opened: string[] = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           coverage: {
@@ -956,16 +1088,15 @@ describe("VerificationReportView", () => {
     );
     try {
       const text = textOf(host.innerHTML);
-      expect(text.indexOf("Not examined")).toBeLessThan(text.indexOf("Summary"));
-      expect(text).toContain("No check read 8 of the 20 files changed.");
+      const section = host.querySelector('section[aria-label="Not covered"]');
+      expect(text).toContain("No check read 8 of the 20 changed files.");
       expect(text).toContain("only 800 of its patch's 2400 lines were read");
-      // Past six, the rest fold away behind a count.
-      expect(
-        host.querySelector('section[aria-label="Not examined"] details')?.textContent,
-      ).toContain("2 more");
+      expect(section?.querySelector("details")).toBeNull();
+      expect(section?.closest("details")).toBeNull();
+      expect(section?.textContent).toContain("zz/f7.ts");
+      expect(section?.textContent).toContain("Not examined by Performance: 1 file.src/cache.ts");
       // Skimmed bulk is its own folded group, with a count.
       expect(text).toContain("Generated, skimmed: 2 files");
-      expect(text).toContain("Not examined by Performance: src/cache.ts");
       const first = [...host.querySelectorAll("button")].find((b) => b.textContent === "zz/f0.ts");
       first?.click();
       expect(opened).toEqual(["zz/f0.ts"]);
@@ -977,7 +1108,7 @@ describe("VerificationReportView", () => {
   it("says plainly when every file was read, and when it can't tell", async () => {
     const all = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             ...report,
             coverage: {
@@ -995,10 +1126,10 @@ describe("VerificationReportView", () => {
     expect(all).toContain(
       "At least one check read each of the 19 files to read, and skimmed 1 file.",
     );
-    expect(all).not.toContain("Not examined");
+    expect(all).not.toContain("Not covered");
     const unknown = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: { ...report, coverage: { unknown: true } },
           onOpen: { open: () => {}, canOpen: () => true },
         }),
@@ -1007,7 +1138,7 @@ describe("VerificationReportView", () => {
     expect(unknown).toContain("couldn't count which files the checks read");
     const old = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report,
           onOpen: { open: () => {}, canOpen: () => true },
         }),
@@ -1020,7 +1151,7 @@ describe("VerificationReportView", () => {
   it("lists what already looks off in a must-read, each linking its line", async () => {
     const opened: [string, number | undefined][] = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           mustRead: [
@@ -1046,9 +1177,37 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("marks only the finding whose quoted code wasn't found", async () => {
+    const finding = { detail: "d", severity: "high" as const, path: "src/cache.ts" };
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              { ...finding, title: "Placed", line: 3 },
+              { ...finding, title: "Unplaced", noLine: true },
+            ],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const marked = [...host.querySelectorAll("li")].filter((li) =>
+        li.textContent?.includes("No line given"),
+      );
+      expect(marked).toHaveLength(1);
+      expect(marked[0]?.textContent).toContain("Unplaced");
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows no flag list for a must-read with nothing flagged", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report: { ...report, mustRead: [{ ...report.mustRead[0], flags: [] }] },
         onOpen: { open: () => {}, canOpen: () => true },
       }),
@@ -1058,7 +1217,7 @@ describe("VerificationReportView", () => {
 
   it("shows a must-read from an older report, with no flags or range, as just its path", async () => {
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: { ...report, mustRead: [{ path: "src/cache.ts", reason: "Eviction" }] },
         onOpen: { open: () => {}, canOpen: () => true },
       }),
@@ -1072,48 +1231,26 @@ describe("VerificationReportView", () => {
     }
   });
 
-  it("gives a passing check one line and a failing one its findings", async () => {
-    const text = textOf(
-      await renderToHtml(
-        createElement(VerificationReportView, {
-          report,
-          onOpen: { open: () => {}, canOpen: () => true },
-        }),
-      ),
+  it("says a check is incomplete in plain view when one of its commands didn't run", async () => {
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: { mustRead: [], repoVerify: { status: "incomplete", findings: [] } },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
     );
-    expect(text).toContain("Complexitypasses");
-    expect(text).toContain("Performancepasses");
-    expect(text).toContain("Test quality1 finding");
-    expect(text).toContain("Eviction is untested");
-    expect(text).not.toContain("Test qualitypasses");
-  });
-
-  it("shows the observability and quality checks, and leaves them out of a report without them", async () => {
-    const withChecks = textOf(
-      await renderToHtml(
-        createElement(VerificationReportView, {
-          report: { ...report, observability: pass, quality: pass },
-          onOpen: { open: () => {}, canOpen: () => true },
-        }),
-      ),
-    );
-    expect(withChecks).toContain("Observabilitypasses");
-    expect(withChecks).toContain("Code qualitypasses");
-    const withoutChecks = textOf(
-      await renderToHtml(
-        createElement(VerificationReportView, {
-          report,
-          onOpen: { open: () => {}, canOpen: () => true },
-        }),
-      ),
-    );
-    expect(withoutChecks).not.toContain("Observability");
-    expect(withoutChecks).not.toContain("Code quality");
+    try {
+      const gaps = host.querySelector('section[aria-label="Not covered"]');
+      expect(gaps?.textContent).toContain("Repo verification is incomplete.");
+      expect(gaps?.closest("details")).toBeNull();
+      expect(host.querySelector("h2")?.textContent).not.toBe("Ready");
+    } finally {
+      unmount();
+    }
   });
 
   it("shows where the repo's instructions came from, how each command ran, and the steps left", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           repoVerify: {
@@ -1141,8 +1278,16 @@ describe("VerificationReportView", () => {
                 why: "lint",
                 status: "not-run",
                 exitCode: null,
-                reason: "not an allowed test runner",
+                reason: "not an allowed command",
                 output: "",
+              },
+              {
+                argv: ["bun", "run", "lint"],
+                why: "lint",
+                status: "couldnt-run",
+                exitCode: 127,
+                reason: "`biome` isn't installed",
+                output: "sh: biome: command not found",
               },
             ],
             skipped: [{ step: "Check the staging deploy", reason: "Needs the network." }],
@@ -1155,7 +1300,9 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Instructions from main at abcdef1");
     expect(text).toContain("AGENTS.md, .claude/skills/verify-pr/SKILL.md, and 2 more left out.");
     expect(text).toContain("Failed bun test (it exited with code 1)");
-    expect(text).toContain("Not run make lint (not an allowed test runner)");
+    expect(text).toContain("Not run make lint (not an allowed command)");
+    expect(text).toContain("Couldn't run bun run lint (`biome` isn't installed)");
+    expect(text).toContain("sh: biome: command not found");
     expect(text).toContain("1 step left for you");
     // The PR's test output is shown as text, never as markup.
     expect(html).not.toContain("<img");
@@ -1165,7 +1312,7 @@ describe("VerificationReportView", () => {
   it("lists the malicious-intent check's tripwires even when it passes, each opening its line", async () => {
     const opened: unknown[] = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           malice: {
@@ -1182,8 +1329,7 @@ describe("VerificationReportView", () => {
     );
     try {
       const text = textOf(host.innerHTML);
-      expect(text).toContain("Malicious intentpasses");
-      expect(text).toContain("5 tripwires to confirm");
+      expect(text).toContain("Tripwires to confirm (5)");
       expect(text).toContain("Hidden text");
       expect(text).toContain("3 more not listed.");
       const link = [...host.querySelectorAll("button")].find(
@@ -1213,7 +1359,7 @@ describe("VerificationReportView", () => {
     const render = async (currentSections?: Set<string>) =>
       textOf(
         await renderToHtml(
-          createElement(VerificationReportView, {
+          reportView({
             report,
             upstack,
             currentSections,
@@ -1227,7 +1373,7 @@ describe("VerificationReportView", () => {
 
   it("crosses off must-reads and findings in files the reviewer has viewed", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           ...report,
           mustRead: [...report.mustRead, { path: "src/other.ts", reason: "Calls the cache" }],
@@ -1238,7 +1384,6 @@ describe("VerificationReportView", () => {
     );
     const host = document.createElement("div");
     host.innerHTML = html;
-    expect(host.textContent).toContain("Must read · 1 of 2 viewed");
     const struck = [...host.querySelectorAll("li.line-through")].map((li) => li.textContent ?? "");
     // The must-read and the risk concern are in the viewed file; the test finding isn't.
     expect(struck.some((t) => t.includes("Holds the eviction logic"))).toBe(true);
@@ -1249,7 +1394,7 @@ describe("VerificationReportView", () => {
 
   it("crosses off a check's finding once its file is viewed", async () => {
     const html = await renderToHtml(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: () => true },
         viewed: new Set(["src/cache.test.ts"]),
@@ -1264,7 +1409,7 @@ describe("VerificationReportView", () => {
   it("posts a finding with a location to the PR or the linked workspace, once each", async () => {
     const sent: string[] = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: () => true },
         actions: {
@@ -1303,7 +1448,7 @@ describe("VerificationReportView", () => {
   it("holds the button while the post is in flight", async () => {
     let release = () => {};
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: () => true },
         actions: {
@@ -1331,7 +1476,7 @@ describe("VerificationReportView", () => {
 
   it("says when GitHub put a finding on the whole file", async () => {
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report,
         onOpen: { open: () => {}, canOpen: () => true },
         actions: { poster: { toPr: async () => "file" as const } },
@@ -1353,10 +1498,10 @@ describe("VerificationReportView", () => {
     }
   });
 
-  it("shows only the sections a run was asked for, and leaves the flow to its own tab", async () => {
+  it("leaves the flow to its own tab, and shows nothing for a section with no result", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             summary: "Adds a cache.",
             mustRead: [],
@@ -1372,7 +1517,7 @@ describe("VerificationReportView", () => {
       ),
     );
     expect(text).not.toContain("How a lookup is cached");
-    expect(text).toContain("Test quality");
+    expect(text).toContain("Nothing found so far. That isn't a clean result");
     expect(text).not.toContain("Risk");
     expect(text).not.toContain("Performance");
     expect(text).not.toContain("Simpler approach");
@@ -1381,7 +1526,7 @@ describe("VerificationReportView", () => {
   it("rates the approach as a whole, with the simpler way and where it builds on", async () => {
     const opened: [string, number | undefined][] = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: {
           summary: "Adds a cache.",
           mustRead: [],
@@ -1410,38 +1555,27 @@ describe("VerificationReportView", () => {
     }
   });
 
-  it("tells a simpler way apart from a much simpler one, by label and colour", async () => {
-    const badgeFor = async (rating: "simpler" | "much-simpler") => {
-      const { host, unmount } = await mountForInteraction(
-        createElement(VerificationReportView, {
-          report: {
-            summary: "Adds a cache.",
-            mustRead: [],
-            approach: { rating, reason: "Two caches.", alternative: "Reuse the client cache." },
-          },
-          onOpen: { open: () => {}, canOpen: () => true },
-        }),
+  it("tells a simpler way apart from a much simpler one", async () => {
+    const textFor = async (rating: "simpler" | "much-simpler") =>
+      textOf(
+        await renderToHtml(
+          reportView({
+            report: {
+              mustRead: [],
+              approach: { rating, reason: "Two caches.", alternative: "Reuse the client cache." },
+            },
+            onOpen: { open: () => {}, canOpen: () => true },
+          }),
+        ),
       );
-      try {
-        const badge = [...host.querySelectorAll("span")].find((s) =>
-          s.textContent?.endsWith("simpler way exists"),
-        );
-        return { label: badge?.textContent, className: badge?.className };
-      } finally {
-        unmount();
-      }
-    };
-    const simpler = await badgeFor("simpler");
-    const much = await badgeFor("much-simpler");
-    expect(simpler.label).toBe("A simpler way exists");
-    expect(much.label).toBe("A much simpler way exists");
-    expect(simpler.className).not.toBe(much.className);
+    expect(await textFor("simpler")).toContain("A simpler way exists");
+    expect(await textFor("much-simpler")).toContain("A much simpler way exists");
   });
 
   it("says in a line when there is no simpler way", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             summary: "Adds a cache.",
             mustRead: [],
@@ -1458,7 +1592,7 @@ describe("VerificationReportView", () => {
   it("shows a failed rating as not rated, not as a verdict", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: {
             summary: "Adds a cache.",
             mustRead: [],
@@ -1472,7 +1606,7 @@ describe("VerificationReportView", () => {
         }),
       ),
     );
-    expect(text).toContain("Not rated");
+    expect(text).toContain("Simpler approach not rated: The approach agent failed to answer");
     expect(text).not.toContain("simpler way exists");
   });
 });
@@ -1540,7 +1674,7 @@ describe("the change map and claims", () => {
   it("lists each theme with how it fits, and the files no theme names", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: withMap,
           onOpen: { open: () => {}, canOpen: () => true },
         }),
@@ -1549,8 +1683,9 @@ describe("the change map and claims", () => {
     expect(text).toContain("Caches user lookups.");
     expect(text).toContain("Coremedium riskCache the lookup");
     expect(text).toContain("src/cache.ts:3-40");
-    expect(text).toContain("Outlierlow riskBump the timeout");
-    expect(text).toContain("Ask the author: Why does this PR change the HTTP timeout?");
+    expect(text).toContain("askWhy does this PR change the HTTP timeout?");
+    expect(text).toContain("Unrelated change: Bump the timeout");
+    expect(text).toContain("Outlierlow riskChange: The HTTP timeout goes from 5s to 30s.");
     expect(text).toContain("In no theme:README.md");
   });
 
@@ -1558,7 +1693,7 @@ describe("the change map and claims", () => {
     const posted: { title: string; detail: string; path: string; line: number; section: string }[] =
       [];
     const { host, unmount } = await mountForInteraction(
-      createElement(VerificationReportView, {
+      reportView({
         report: withMap,
         onOpen: { open: () => {}, canOpen: () => true },
         actions: {
@@ -1591,10 +1726,95 @@ describe("the change map and claims", () => {
     unmount();
   });
 
+  it("folds the ledger behind counts, with its own row for what the PR doesn't mention", async () => {
+    const saved: FeedbackInput[] = [];
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          claims: {
+            items: [
+              {
+                claim: "Caches user lookups",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "e",
+                path: "src/cache.ts",
+                line: 12,
+                test: { path: "src/cache.test.ts", line: 7 },
+                behaviours: [{ behaviour: "Keeps users for an hour", path: "src/ttl.ts", line: 4 }],
+              },
+              {
+                claim: "Is fast",
+                source: "title",
+                status: "unverifiable",
+                support: "unverified",
+                evidence: "e",
+              },
+            ],
+            gaps: [],
+            unclaimed: [
+              { behaviour: "Drops the audit log", path: "src/audit.ts", line: 3 },
+              { behaviour: "Renames a log line", path: "src/cache.ts", line: 9, minor: true },
+            ],
+            blindNotes: ["The blind reader didn't finish reading src/big.ts."],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+        actions: {
+          feedback: {
+            runFor: () => "run-1",
+            get: () => undefined,
+            save: async (input) => {
+              saved.push(input);
+            },
+          },
+        },
+      }),
+    );
+    try {
+      const folds = [...host.querySelectorAll("details")];
+      const fold = (name: string) =>
+        folds.find((f) => f.querySelector("summary")?.textContent?.startsWith(name));
+      const summary = (name: string) => fold(name)?.querySelector("summary")?.textContent;
+      expect(summary("Claim ledger")).toBe("Claim ledger (1 tested, 1 unverified)");
+      const ledger = fold("Claim ledger")?.textContent;
+      expect(ledger).toContain("Replaces Claims.");
+      expect(ledger).toContain("Unverified: the code can't show it");
+      expect(ledger).toContain("Covers: Keeps users for an hour");
+      expect(ledger).toContain("src/ttl.ts:4");
+      expect(fold("Claim ledger")?.textContent).toContain("src/cache.test.ts:7");
+      expect(summary("Not in the description")).toBe("Not in the description (2)");
+      expect(summary("Minor")).toBe("Minor (1)");
+      expect(fold("Minor")?.textContent).toContain("Renames a log line");
+      expect(fold("Minor")?.textContent).not.toContain("Drops the audit log");
+      expect(host.textContent?.split("Renames a log line")).toHaveLength(2);
+      const needs = host.querySelector('section[aria-label="Needs an answer"]');
+      expect(needs?.textContent ?? "").not.toContain("Drops the audit log");
+      expect(host.textContent).toContain("didn't finish reading src/big.ts");
+
+      const item = [...host.querySelectorAll("li")].find((li) =>
+        li.textContent?.startsWith("Drops the audit log"),
+      );
+      [...(item?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Agree")?.click();
+      await waitFor(() => saved.length === 1, "the feedback to save");
+      expect(saved[0]).toMatchObject({
+        runId: "run-1",
+        section: "claims",
+        kind: "unclaimed",
+        verdict: "accepted",
+        item: { title: "Drops the audit log", path: "src/audit.ts", line: 3 },
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows each claim's verdict, what it was checked against, and the unfinished work", async () => {
     const text = textOf(
       await renderToHtml(
-        createElement(VerificationReportView, {
+        reportView({
           report: withMap,
           onOpen: { open: () => {}, canOpen: () => true },
         }),
@@ -1603,7 +1823,8 @@ describe("the change map and claims", () => {
     expect(text).toContain("Checked against the title, description andABC-12");
     expect(text).toContain("Couldn't read XY-1: not found");
     expect(text).toContain("VerifiedCaches user lookupsdescription");
-    expect(text).toContain("MissingInvalidates on writeABC-12");
-    expect(text).toContain("Unfinished work1 finding");
+    expect(text).toContain("claim missingInvalidates on writesrc/users.ts:30");
+    expect(text).toContain("Claims, from ABC-12");
+    expect(text).toContain("TODO left in evictionsrc/cache.ts:50dUnfinished work");
   });
 });

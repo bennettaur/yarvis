@@ -13,9 +13,33 @@ final class FactoryLinesModel {
     private(set) var busy = false
     private(set) var error: String?
     private(set) var notice: String?
+    /// The lines as last read or saved here, which a save checks against the server's.
+    private(set) var opened = FactoryLineList()
+    /// A save was refused because of what the server has now, so only a reload helps.
+    private(set) var outOfDate = false
 
     init(client: YarvisClient) {
         self.client = client
+    }
+
+    /// Why Save is off, when this app can't read every line.
+    var unreadable: String? {
+        opened.unreadable.isEmpty
+            ? nil : FactoryLinesSaveError.unreadable(opened.unreadable.count).localizedDescription
+    }
+
+    /// Reads the lines again, dropping what was edited here.
+    func reloadLines() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            adoptLines(try await client.coreSettings())
+            error = nil
+            notice = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func load() async {
@@ -32,8 +56,9 @@ final class FactoryLinesModel {
 
     /// Saved rows keep their identity, so a login lookup still under way finds its line.
     private func adoptLines(_ settings: CoreSettings) {
-        let rows = Dictionary(drafts.map { ($0.line.id, $0.id) }, uniquingKeysWith: { a, _ in a })
-        drafts = (settings.factoryLines ?? []).map { FactoryLineDraft($0, id: rows[$0.id] ?? UUID()) }
+        opened = settings.factoryLines ?? FactoryLineList()
+        drafts = FactoryLineDraft.drafts(opened, previous: drafts)
+        outOfDate = false
     }
 
     private func adoptWarning(_ settings: CoreSettings) {
@@ -56,9 +81,18 @@ final class FactoryLinesModel {
     func saveLines() async {
         let sent = drafts
         await save("Lines saved.") {
-            let settings = try await self.client.setFactoryLines(sent.map(\.line))
+            let settings: CoreSettings
+            do {
+                settings = try await self.client.setFactoryLines(sent, opened: self.opened)
+            } catch let refusal as FactoryLinesSaveError {
+                self.outOfDate = true
+                throw refusal
+            }
             // Lines edited while the save ran stay as edited.
-            guard self.drafts == sent else { return false }
+            guard self.drafts == sent else {
+                self.opened = settings.factoryLines ?? FactoryLineList()
+                return false
+            }
             self.adoptLines(settings)
             return true
         }

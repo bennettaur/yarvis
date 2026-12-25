@@ -383,6 +383,50 @@ describe("PrModelSection", () => {
     );
   });
 
+  it("shows no budget as an empty field, and clears one by emptying it", async () => {
+    verification = { ...verification, maxBudgetUsd: 3 };
+    const mounted = await mountForInteraction(createElement(PrModelSection));
+    unmount = mounted.unmount;
+    await settle();
+
+    const budget = mounted.host.querySelector(
+      '[aria-label="Verification report budget in US dollars"]',
+    ) as HTMLInputElement;
+    expect(budget.value).toBe("3");
+    enter(budget, "", "input");
+    budget.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    await settle();
+
+    const saves = calls
+      .filter((c) => c.url === "/api/pr-models/verification" && c.method === "PATCH")
+      .map((c) => JSON.parse(c.body ?? "{}"));
+    expect(saves).toEqual([{ maxBudgetUsd: 0 }]);
+    expect(budget.value).toBe("");
+    expect(mounted.host.textContent).not.toContain("The budget must be");
+  });
+
+  it("keeps a budget when its field holds text that isn't a number", async () => {
+    verification = { ...verification, maxBudgetUsd: 3 };
+    const mounted = await mountForInteraction(createElement(PrModelSection));
+    unmount = mounted.unmount;
+    await settle();
+
+    const budget = mounted.host.querySelector(
+      '[aria-label="Verification report budget in US dollars"]',
+    ) as HTMLInputElement;
+    // A browser reports "" for text like "1e", with `badInput` set.
+    enter(budget, "", "input");
+    Object.defineProperty(budget, "validity", { value: { badInput: true } });
+    budget.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    await waitFor(
+      () => !!mounted.host.textContent?.includes("The budget must be at least $0.25."),
+      "the refusal",
+    );
+
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+    expect(budget.value).toBe("3");
+  });
+
   it("refuses a budget below the minimum without saving it", async () => {
     const mounted = await mountForInteraction(createElement(PrModelSection));
     unmount = mounted.unmount;

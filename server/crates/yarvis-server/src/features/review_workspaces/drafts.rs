@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_forge::azure::{AzureRef, is_allowed_azure_org_url, org_from_org_url};
+use yarvis_forge::azure::{AzureRef, ClientError, is_allowed_azure_org_url, org_from_org_url};
 use yarvis_forge::github::{CommentReview, ReviewLineComment, review_external_id};
 
 use super::checklist::{checklist_entry, report_at_head};
@@ -306,6 +306,8 @@ struct Cited<'a> {
     line: Option<i64>,
     title: &'a str,
     detail: Option<&'a str>,
+    /// What would fix it, for a finding or gap that keeps it apart from `detail`.
+    fix: Option<&'a str>,
     severity: Option<&'a str>,
     /// The other sections that reported the same problem.
     also_in: Vec<&'static str>,
@@ -319,6 +321,7 @@ impl<'a> Cited<'a> {
             line: item["line"].as_i64(),
             title: item["title"].as_str().unwrap_or_default(),
             detail: item["detail"].as_str(),
+            fix: item["fix"].as_str().filter(|f| !f.is_empty()),
             severity: item["severity"].as_str(),
             also_in: items(item, "alsoIn")
                 .iter()
@@ -359,13 +362,21 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
         } else {
             format!("{label} (also {})", item.also_in.join(", "))
         };
+        let detail = match (item.detail, item.fix) {
+            (detail, None) => detail.map(str::to_string),
+            (detail, Some(fix)) => Some(
+                format!("{}\n\nSuggested fix: {fix}", detail.unwrap_or_default())
+                    .trim_start()
+                    .to_string(),
+            ),
+        };
         drafts.push(DraftInput {
             source_key: format!("{kind}:{path}:{}", title_key(item.title)),
             label: shown,
             path: path.to_string(),
             line,
             title: item.title.to_string(),
-            body: draft_comment_body(item.title, item.detail, item.severity, label),
+            body: draft_comment_body(item.title, detail.as_deref(), item.severity, label),
         });
     };
     let report = Value::Object(report.clone());
@@ -378,6 +389,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     line: flag["line"].as_i64(),
                     title: flag["note"].as_str().unwrap_or_default(),
                     detail: None,
+                    fix: None,
                     severity: None,
                     also_in: Vec::new(),
                 },
@@ -387,7 +399,13 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     }
     let risk_label = checklist_entry(ReportSection::Risk).label;
     for concern in items(&report["risk"], "concerns") {
-        add("risk", Cited::finding(concern), risk_label);
+        // Older reports have a concern's fix and drafts made without it, which
+        // putting it in the comment would reopen. No older finding has one.
+        let concern = Cited {
+            fix: None,
+            ..Cited::finding(concern)
+        };
+        add("risk", concern, risk_label);
     }
     for claim in items(&report["claims"], "items") {
         let status = claim["status"].as_str().unwrap_or_default();
@@ -400,6 +418,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     line: claim["line"].as_i64(),
                     title: claim["claim"].as_str().unwrap_or_default(),
                     detail: claim["evidence"].as_str(),
+                    fix: None,
                     severity: None,
                     also_in: Vec::new(),
                 },
@@ -452,12 +471,47 @@ pub async fn list_review_drafts(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<
         .await
 }
 
+/// A draft as the page showed it. A push or a verification that finished
+/// meanwhile can have moved the draft or reworded it, and its id stays the same.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownDraft {
+    pub id: Uuid,
+    pub path: String,
+    pub line: i32,
+    pub head_sha: String,
+    /// The text it would post with.
+    pub text: String,
+}
+
+impl ShownDraft {
+    fn of(row: &ReviewDraft) -> Self {
+        Self {
+            id: row.id,
+            path: row.path.clone(),
+            line: row.line,
+            head_sha: row.head_sha.clone(),
+            text: row.edited_body.clone().unwrap_or_else(|| row.body.clone()),
+        }
+    }
+}
+
+/// Whether the drafts about to post are the ones shown, in any order.
+fn posts_as_shown(shown: &[ShownDraft], accepted: &[ReviewDraft]) -> bool {
+    let current: BTreeSet<ShownDraft> = accepted.iter().map(ShownDraft::of).collect();
+    shown.iter().cloned().collect::<BTreeSet<_>>() == current
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum DraftAction {
     Accept {
         #[serde(default)]
         body: Option<String>,
+        /// `None` from a client that doesn't say what it showed, which accepts
+        /// the draft as it is now.
+        #[serde(default)]
+        shown: Option<ShownDraft>,
     },
     Drop,
     Reopen,
@@ -465,8 +519,9 @@ pub enum DraftAction {
 
 /// Records the reviewer's answer to a draft. Accepting with text that differs
 /// from the proposal counts as an edit. A posted draft can't change, a stale
-/// one can only be dropped (its line may point at other code now), and only
-/// an accepted one can be reopened.
+/// one can only be dropped (its line may point at other code now), only an
+/// accepted one can be reopened, and an accept is refused when the draft
+/// changed since it was shown.
 pub async fn answer_review_draft(
     state: &AppState,
     ref_key: &str,
@@ -483,15 +538,24 @@ pub async fn answer_review_draft(
             .await?
             .ok_or_else(|| ReviewWorkspaceError::not_found("draft not found"))?;
     if row.status == "posted" {
-        return Err(ReviewWorkspaceError::conflict("draft already posted"));
+        return Err(ReviewWorkspaceError::conflict(
+            "This draft was already posted.",
+        ));
     }
     if row.stale && !matches!(answer, DraftAction::Drop) {
         return Err(ReviewWorkspaceError::conflict(
-            "the finding is gone from the latest verification",
+            "The latest verification no longer reports this finding, so its draft can only be dropped.",
         ));
     }
     let (status, outcome, edited_body) = match answer {
-        DraftAction::Accept { body } => {
+        DraftAction::Accept { body, shown } => {
+            // Even with the reviewer's own text: a rewording they haven't seen may
+            // change what they want to say.
+            if shown.is_some_and(|shown| shown != ShownDraft::of(&row)) {
+                return Err(ReviewWorkspaceError::conflict(
+                    "This draft changed since it was shown, so it wasn't accepted. Read it again.",
+                ));
+            }
             let text = body
                 .filter(|b| !b.trim().is_empty())
                 .or_else(|| row.edited_body.clone())
@@ -507,7 +571,7 @@ pub async fn answer_review_draft(
         DraftAction::Reopen => {
             if row.status != ACCEPTED {
                 return Err(ReviewWorkspaceError::conflict(
-                    "only an accepted draft can be reopened",
+                    "Only an accepted draft can be reopened.",
                 ));
             }
             (OPEN, None, None)
@@ -732,6 +796,7 @@ impl DraftPoster for DefaultDraftPoster {
                     pr_id: *pr_id,
                 };
                 let mut posted = Vec::new();
+                let mut refused = None;
                 for d in &review.drafts {
                     let comment = NewComment {
                         path: d.path.clone(),
@@ -741,18 +806,28 @@ impl DraftPoster for DefaultDraftPoster {
                         start_line: None,
                         start_side: None,
                     };
-                    if let Err(e) = client.post_comment(&azure_ref, &comment).await {
-                        return DraftPostResult {
-                            posted,
-                            error: Some(e.to_string()),
-                            review_node_id: None,
-                        };
+                    match client
+                        .post_comment(&azure_ref, &comment, Some(&review.head_sha))
+                        .await
+                    {
+                        Ok(()) => posted.push(d.id),
+                        // A retry would refuse it again, so it mustn't hold up the rest.
+                        Err(e @ ClientError::Refused(_)) => {
+                            refused.get_or_insert(e.to_string());
+                        }
+                        Err(e) => {
+                            return DraftPostResult {
+                                posted,
+                                error: Some(e.to_string()),
+                                review_node_id: None,
+                            };
+                        }
                     }
-                    posted.push(d.id);
                 }
                 DraftPostResult {
                     posted,
-                    ..DraftPostResult::default()
+                    error: refused,
+                    review_node_id: None,
                 }
             }
         }
@@ -766,6 +841,10 @@ pub struct PostDraftsRequest {
     pub summary: String,
     #[serde(default)]
     pub seen: SeenCommits,
+    /// The accepted drafts the page showed. `None` from a client that doesn't
+    /// say, which posts whatever is accepted.
+    #[serde(default)]
+    pub shown: Option<Vec<ShownDraft>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -778,7 +857,8 @@ pub struct PostDraftsResult {
 /// Posts every accepted draft at the PR's current head as one review, then
 /// marks them posted. Only the reviewer's click gets here: nothing a source
 /// writes is ever posted on its own. The drafts are synced first, so a draft
-/// whose finding moved since the reviewer accepted it isn't sent.
+/// whose finding moved since the reviewer accepted it isn't sent, and nothing
+/// is when the accepted drafts aren't the ones the page showed.
 pub async fn post_accepted_drafts(
     state: &AppState,
     workspace_id: Uuid,
@@ -791,7 +871,7 @@ pub async fn post_accepted_drafts(
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let Some(head_sha) = pr.head_sha.clone() else {
         return Err(ReviewWorkspaceError::conflict(
-            "the pull request is still being fetched",
+            "The pull request is still being fetched.",
         ));
     };
     let is_github = matches!(pr.pr_ref, PrRef::Github { .. });
@@ -807,6 +887,14 @@ pub async fn post_accepted_drafts(
         .into_iter()
         .filter(|d| d.status == ACCEPTED && !d.stale && d.head_sha == head_sha)
         .collect();
+    if let Some(shown) = &request.shown
+        && !posts_as_shown(shown, &accepted)
+    {
+        return Err(ReviewWorkspaceError::conflict(
+            "The accepted drafts changed since they were shown, so nothing was posted. \
+             Check them, then post again.",
+        ));
+    }
     if accepted.is_empty() {
         return Err(ReviewWorkspaceError::bad_request(
             "no accepted drafts to post",

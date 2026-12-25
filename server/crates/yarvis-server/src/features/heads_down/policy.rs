@@ -12,7 +12,7 @@
 //! link, never when the pass did. A link the factory made is not the user's
 //! go-ahead either: acting on a PR only the factory linked always asks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -28,7 +28,8 @@ use super::attention::{
     merge_key, was_announced,
 };
 use super::auto_approve::{
-    AutoApproveCall, PassReviewContext, approval_question, approval_situation, auto_approve_reason,
+    AutoApproveCall, PassReview, PassReviewContext, approval_question, approval_situation,
+    review_pass_call,
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
@@ -36,13 +37,22 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    is_tool_unattended, may_run_passes, record_auto_approval, spend_approval,
+    keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
+    retire_outdated_approvals, spend_approval,
 };
 use crate::AppState;
+use crate::features::agent_tools::risk::{
+    self, CHAINING_WORDS, DEPLOY_WORDS, READ_VERBS, REVERT_WORDS, ToolRisk, effective_risk,
+    runs_by_rating,
+};
+use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
 use crate::features::chat::tool_family::ToolFamily;
-use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::mcp::chat_tools::{
+    ApprovalHooks, ApprovalRequest, ApprovalRequested, ToolReviewOutcome,
+};
+use crate::features::mcp::trust::trusted_server_ids;
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
@@ -51,6 +61,7 @@ use crate::features::work_streams::types::{
     PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
 };
 use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
 /// Tools a pass never runs, so asking the user about them would be noise.
@@ -58,7 +69,7 @@ use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 /// pause or schedule itself; and memory is kept out of reach of a turn that
 /// spends its time reading other people's text, since a planted "fact" would
 /// outlive the pass.
-pub const PASS_REFUSED_TOOLS: [&str; 17] = [
+pub const PASS_REFUSED_TOOLS: [&str; 18] = [
     "record_decision",
     "start_heads_down",
     "stop_heads_down",
@@ -68,6 +79,8 @@ pub const PASS_REFUSED_TOOLS: [&str; 17] = [
     // A pass proposes routines with its own create_routine instead.
     "save_heads_down_routine",
     "set_heads_down_routine_enabled",
+    // A pass can suggest a specialist, which waits in Settings for the user.
+    "create_specialist",
     "remember",
     "correct_memory",
     "confirm_memory",
@@ -139,8 +152,9 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 /// name any PR. The review-scout specialist only reads, so it runs without
 /// asking unless the user's own definition of it grants tools that act
 /// unattended. Preparing a review clones and verifies a PR without running
-/// its code, only in a repo the user registered and within their verification
-/// budget, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past that asks.
+/// its code, only in a repo the user registered and within any verification
+/// budget they set, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past
+/// that asks.
 async fn is_review_prep_call(
     state: &AppState,
     db: &PgPool,
@@ -321,13 +335,47 @@ impl Default for DecideOptions {
     }
 }
 
+fn is_high_risk(listed: &ManagedTool) -> bool {
+    effective_risk(&listed.tool) == Some(ToolRisk::High)
+}
+
+/// The registry's row for the definition the pass is calling. `None` when the
+/// two differ, since another instance can sync the server while a pass runs.
+async fn listed_as_called(
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<Option<ManagedTool>> {
+    let listed = get_managed_tool(db, tool).await?;
+    Ok(listed.filter(|t| content_hash == Some(t.tool.content_hash.as_str())))
+}
+
+/// Whether the user's settings let a pass call this MCP tool without asking:
+/// they allowed it here, or it runs by its rating. A high-risk tool always asks.
+async fn may_run_unasked(
+    state: &AppState,
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    let Some(listed) = listed_as_called(db, tool, content_hash).await? else {
+        return Ok(false);
+    };
+    if is_high_risk(&listed) {
+        return Ok(false);
+    }
+    Ok(listed.heads_down || runs_by_rating(&listed.tool, &trusted_server_ids(state).await))
+}
+
 /// Whether a pass may make this call now. `tool` is a built-in's name or an
-/// MCP tool's registry id.
+/// MCP tool's registry id, and `content_hash` is of the definition an MCP call
+/// is for.
 pub async fn decide_call(
     state: &AppState,
     db: &PgPool,
     run: &HeadsDownRun,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
     opts: DecideOptions,
 ) -> sqlx::Result<CallDecision> {
@@ -352,7 +400,7 @@ pub async fn decide_call(
     // Review prep and planned work above only read a PR or start on a ticket.
     // Anything past here that acts on a factory PR waits for the user, even
     // through a tool allowed unattended or a session the loop may steer: the
-    // user merges every factory PR, and the factory's links aren't their
+    // user or the factory itself merges it, and the factory's links aren't their
     // go-ahead. Their own approval of the exact call below still is.
     let factory_pr = touches_factory_pr(db, tool, args).await?;
     // Marking the PR safe to ship was the user's go-ahead for what shipping
@@ -378,17 +426,28 @@ pub async fn decide_call(
     {
         return Ok(CallDecision::Run);
     }
-    if tool.starts_with("mcp:") && !needs_user && is_tool_unattended(db, tool).await? {
-        return Ok(CallDecision::Run);
-    }
     // Grants are good for this run only, and for a day: what was approved may
     // not hold later. The user's own approval is their go-ahead at any hour.
     let since = run.started_at.0.max(Utc::now() - APPROVAL_TTL);
-    if spend_approval(db, tool, args, since).await? {
+    if spend_approval(db, tool, content_hash, args, since).await? {
         return Ok(CallDecision::Run);
+    }
+    // Here too, since a call that runs without asking raises no question.
+    if let Some(tool_hash) = content_hash {
+        retire_outdated_approvals(db, tool, tool_hash, args).await?;
     }
     if denied_approval_exists(db, tool, args, run.started_at.0).await? {
         return Ok(CallDecision::Denied);
+    }
+    // Checked after the user's answers to this exact call, which outrank what
+    // they allowed for the tool. One still waiting for an answer keeps waiting,
+    // since the user may not have read it.
+    if tool.starts_with("mcp:")
+        && !needs_user
+        && may_run_unasked(state, db, tool, content_hash).await?
+        && !open_approval_exists(db, tool, args).await?
+    {
+        return Ok(CallDecision::Run);
     }
     Ok(CallDecision::Ask)
 }
@@ -591,74 +650,9 @@ fn session_text(tool: &str, args: &Value) -> Option<Option<String>> {
     }
 }
 
-/// Read verbs an MCP tool's name can start with, as in `get_revert_status` or `listRollbacks`.
-const READ_VERBS: [&str; 9] = [
-    "get", "list", "search", "describe", "view", "show", "read", "fetch", "find",
-];
-
-/// Words in a tool's name that chain a second action, as in `check_and_rollback`.
-const CHAINING_WORDS: [&str; 2] = ["and", "then"];
-
-const REVERT_WORDS: [&str; 6] = [
-    "revert",
-    "reverts",
-    "rollback",
-    "rollbacks",
-    "undo",
-    "backout",
-];
-
-const DEPLOY_WORDS: [&str; 9] = [
-    "deploy",
-    "deploys",
-    "redeploy",
-    "deployment",
-    "deployments",
-    "release",
-    "promote",
-    "rollout",
-    "publish",
-];
-
-/// A tool name's words, lower-cased: `cancelAndRoll-back` is `cancel and rollback`.
+/// The words in the name of an MCP tool given by its id.
 fn name_words(tool: &str) -> Vec<String> {
-    let name = tool_name(tool);
-    // Split camelCase: a space before an upper-case letter that follows a
-    // lower-case letter or a digit.
-    let mut spaced = String::with_capacity(name.len() + 8);
-    let mut prev: Option<char> = None;
-    for c in name.chars() {
-        if c.is_ascii_uppercase()
-            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
-        {
-            spaced.push(' ');
-        }
-        spaced.push(c);
-        prev = Some(c);
-    }
-    let words: Vec<String> = spaced
-        .to_lowercase()
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
-        .filter(|w| !w.is_empty())
-        .map(String::from)
-        .collect();
-    // "roll back" and "back out" as two words mean the same as one.
-    let mut out = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let next = words.get(i + 1).map(String::as_str);
-        match (words[i].as_str(), next) {
-            ("roll", Some("back")) | ("back", Some("out")) => {
-                out.push(format!("{}{}", words[i], words[i + 1]));
-                i += 2;
-            }
-            _ => {
-                out.push(words[i].clone());
-                i += 1;
-            }
-        }
-    }
-    out
+    risk::name_words(tool_name(tool))
 }
 
 /// Whether an MCP tool only reads: it starts with a read verb and chains no other action.
@@ -679,12 +673,12 @@ fn names_action(tool: &str, action_words: &[&str]) -> bool {
 
 /// An MCP tool named like a revert or rollback that isn't only reading about one.
 fn is_revert_tool(tool: &str) -> bool {
-    names_action(tool, &REVERT_WORDS)
+    names_action(tool, REVERT_WORDS)
 }
 
 /// An MCP tool named like a deploy or release that isn't only reading about one.
 fn is_deploy_tool(tool: &str) -> bool {
-    names_action(tool, &DEPLOY_WORDS)
+    names_action(tool, DEPLOY_WORDS)
 }
 
 static REVERT_VERB: LazyLock<Regex> = LazyLock::new(|| {
@@ -746,8 +740,8 @@ fn is_revert_call(tool: &str, args: &Value) -> bool {
 /// A call that reverts shipped work or deploys: an MCP revert or rollback
 /// tool, or telling a workspace's session to revert, roll back or deploy.
 /// These wait for the user every time, even on a workspace the loop may steer
-/// or with a tool allowed for heads-down mode. An MCP deploy tool the user
-/// allowed for heads-down mode isn't one: allowing it was their go-ahead.
+/// or with a tool allowed for heads-down mode. An MCP deploy tool isn't one: its
+/// high rating makes it ask, until the user rates it a write and allows it.
 pub fn reverts_or_deploys(tool: &str, args: &Value) -> bool {
     match session_text(tool, args) {
         Some(told) => is_revert_or_deploy_instruction(told.as_deref()),
@@ -965,10 +959,40 @@ impl PrId {
     }
 }
 
-/// The PR a GitHub PR link points at.
-fn github_pr_of(url: &str) -> Option<PrId> {
-    let m = PR_URL_RE.captures(url)?;
-    Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?))
+/// The owner an Azure DevOps PR's id has here.
+const AZURE_OWNER: &str = "_git";
+
+/// An Azure DevOps PR, by its number alone: numbers are unique across an
+/// organization, and calls name the repo by a GUID as often as by name.
+fn azure_pr(number: i64) -> PrId {
+    PrId::new(AZURE_OWNER, "", number)
+}
+
+/// The end of an Azure DevOps PR's web link or REST path.
+static AZURE_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bpullrequests?/(\d+)\b"));
+
+fn azure_prs_in(text: &str) -> impl Iterator<Item = PrId> {
+    AZURE_PR
+        .captures_iter(text)
+        .filter_map(|m| Some(azure_pr(m[1].parse().ok()?)))
+}
+
+/// Whether an argument's key says its value is an Azure DevOps PR's number:
+/// `pullRequestId`, `pull_request_id` and the like.
+fn is_pr_id_key(key: &str) -> bool {
+    let key: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    matches!(
+        key.to_lowercase().as_str(),
+        "pullrequestid" | "prid" | "pullrequestnumber" | "prnumber"
+    )
+}
+
+/// The PR a GitHub or Azure DevOps link points at.
+fn pr_of(url: &str) -> Option<PrId> {
+    if let Some(m) = PR_URL_RE.captures(url) {
+        return Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?));
+    }
+    azure_prs_in(url).next()
 }
 
 /// A PR heads-down mode only watches, because the factory made it.
@@ -982,13 +1006,20 @@ struct FactoryPr {
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
 /// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
-/// so closing the ship stream doesn't lift it. The user merges every factory
-/// PR, and nothing the factory did is them handing it over; a chat link to an
+/// so closing the ship stream doesn't lift it. The user or the factory itself
+/// merges it, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    type TicketRow = (
+        String,
+        String,
+        String,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+    );
     let tickets: Vec<TicketRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+        "SELECT repos.owner, repos.repo, repos.clone_url, factory_tickets.pr_number, factory_tickets.pr_url,
                 factory_tickets.pr_node_id
          FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
          WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
@@ -1002,11 +1033,17 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
     .await?;
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
-    let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id) in tickets {
+    // Each with the key a stream links it by.
+    let mut protected: BTreeMap<PrId, String> = BTreeMap::new();
+    for (owner, repo, clone_url, number, url, node_id) in tickets {
+        let azure = matches!(
+            parse_repo_remote(&clone_url),
+            Some(RepoRemote::Azure { .. })
+        );
         let id = match number {
+            Some(n) if azure => azure_pr(i64::from(n)),
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
-            None => match url.as_deref().and_then(github_pr_of) {
+            None => match url.as_deref().and_then(pr_of) {
                 Some(id) => id,
                 None => continue,
             },
@@ -1017,26 +1054,33 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
         {
             node_ids.insert(id.clone(), node_id);
         }
-        protected.insert(id);
+        let key = match url {
+            Some(url) if azure => ref_key_of(&WorkStreamLinkRef::Pr {
+                provider: PrProvider::Azure,
+                url,
+            }),
+            _ => id.ref_key(),
+        };
+        protected.insert(id, key);
     }
     for key in linked {
         // A PR's ref key is `["pr", "<its canonical URL>"]`.
         if let Ok((kind, url)) = serde_json::from_str::<(String, String)>(&key)
             && kind == "pr"
-            && let Some(id) = github_pr_of(&url)
+            && let Some(id) = pr_of(&url)
         {
-            protected.insert(id);
+            protected.insert(id, key);
         }
     }
     if protected.is_empty() {
         return Ok(Vec::new());
     }
-    let keys: Vec<String> = protected.iter().map(PrId::ref_key).collect();
+    let keys: Vec<String> = protected.values().cloned().collect();
     let handed_over = chat_linked_to_open_streams(db, &keys).await?;
     Ok(protected
         .into_iter()
-        .filter(|id| !handed_over.contains(&id.ref_key()))
-        .map(|id| FactoryPr {
+        .filter(|(_, key)| !handed_over.contains(key))
+        .map(|(id, _)| FactoryPr {
             node_id: node_ids.remove(&id),
             id,
         })
@@ -1126,11 +1170,21 @@ impl ArgFacts {
                         self.refs.insert(PrId::new(&caps[1], &caps[2], number));
                     }
                 }
+                self.refs.extend(azure_prs_in(&text));
                 self.lowered.push(trimmed.to_lowercase());
                 self.strings.push(text);
             }
             Value::Array(items) => items.iter().for_each(|v| self.add(v)),
-            Value::Object(map) => map.values().for_each(|v| self.add(v)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let mut given = Self::default();
+                    if is_pr_id_key(key) {
+                        given.add(value);
+                    }
+                    self.refs.extend(given.numbers.into_iter().map(azure_pr));
+                    self.add(value);
+                }
+            }
             _ => {}
         }
     }
@@ -1150,7 +1204,8 @@ impl ArgFacts {
         {
             return true;
         }
-        self.numbers.contains(&pr.id.number)
+        pr.id.owner != AZURE_OWNER
+            && self.numbers.contains(&pr.id.number)
             && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
     }
 
@@ -1233,7 +1288,7 @@ async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Resu
     Ok(workspace_pr_urls(db, workspace_id)
         .await?
         .iter()
-        .filter_map(|url| github_pr_of(url))
+        .filter_map(|url| pr_of(url))
         .any(|id| prs.iter().any(|pr| pr.id == id)))
 }
 
@@ -1581,7 +1636,7 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
 /// Everything a pass's approval hooks need; see [`pass_approval_hooks`].
 #[derive(Clone)]
 pub struct PassHookOptions {
-    /// Absent when the user said nothing this run to judge a call against.
+    /// Asks the decision model about a call. Absent, no call is reviewed.
     pub review: Option<PassReviewContext>,
     pub announced_merges: AnnouncedMerges,
     pub within_working_hours: bool,
@@ -1662,6 +1717,7 @@ impl PassHooks {
         approved: &mut bool,
     ) -> sqlx::Result<ApprovalRequested> {
         let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
+        let content_hash = request.content_hash.as_deref();
         // Read live from the provider, so skipped for a call decide_call's
         // first checks will refuse or stop anyway.
         let feedback = match &self.opts.merge_feedback {
@@ -1684,6 +1740,7 @@ impl PassHooks {
             db,
             &self.run,
             tool,
+            content_hash,
             args,
             DecideOptions {
                 within_working_hours: self.opts.within_working_hours,
@@ -1702,40 +1759,26 @@ impl PassHooks {
             CallDecision::Ask => {}
         }
         if let Some(feedback) = feedback.filter(|_| held) {
-            let answer = self
-                .hold_merge(tool, args, request.reason.as_deref(), feedback)
-                .await?;
+            let answer = self.hold_merge(request, feedback).await?;
             (self.on_changed)();
             return Ok(answer);
         }
         let question = call_question(tool, args);
         let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
-        // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert, a deploy and anything acting
-        // on a factory PR are never the decision model's to allow.
-        let reviewable = self.opts.review.is_some()
-            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+        // A merge outside working hours, a revert, a deploy, a high-risk tool and
+        // anything acting on a factory PR are never the decision model's to allow.
+        let may_auto_approve = (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
+            && listed_as_called(db, tool, content_hash)
+                .await?
+                .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
-        let reason = match &self.opts.review {
-            Some(review) if reviewable => {
-                let call = AutoApproveCall {
-                    tool: tool.to_string(),
-                    args: args.clone(),
-                    description: request.description.clone(),
-                    messages: request.messages.clone(),
-                };
-                auto_approve_reason(review, &call)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("[heads-down] auto approval failed: {e}");
-                        None
-                    })
-            }
-            _ => None,
-        };
-        let auto_approved = match reason {
-            Some(reason) => {
+        let review = self.review(request, may_auto_approve).await?;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
+        let auto_approved = match review.outcome {
+            Some(ToolReviewOutcome { reason, .. }) if review.approved => {
                 record_auto_approval(
                     db,
                     &AutoApprovalInput {
@@ -1749,8 +1792,9 @@ impl PassHooks {
                 .await?;
                 true
             }
-            None => {
-                ask_user(db, &approval_input(question, situation, tool, args), None).await?;
+            outcome => {
+                let input = approval_input(question, situation, request, outcome);
+                ask_user(db, &input, None).await?;
                 false
             }
         };
@@ -1760,18 +1804,60 @@ impl PassHooks {
         Ok(ApprovalRequested::default())
     }
 
+    /// Whether the pass ended while a call was being reviewed. Queued then, the
+    /// question would outlive the run, or keep a verdict the stop cut short.
+    async fn stopped(&self) -> sqlx::Result<bool> {
+        let cancelled = |review: &PassReviewContext| review.cancel.is_cancelled();
+        Ok(self.opts.review.as_ref().is_some_and(cancelled)
+            || !may_run_passes(&self.db, self.run.id).await?)
+    }
+
+    /// The decision model's review of a call about to be queued for the user.
+    /// A failed one is a no with nothing to show, never a reason to drop the
+    /// question. A call already waiting keeps the verdict it was queued with.
+    async fn review(
+        &self,
+        request: &ApprovalRequest,
+        may_auto_approve: bool,
+    ) -> sqlx::Result<PassReview> {
+        let Some(review) = &self.opts.review else {
+            return Ok(PassReview::default());
+        };
+        if keeps_open_approval(
+            &self.db,
+            &request.id,
+            &request.args,
+            request.content_hash.as_deref(),
+        )
+        .await?
+        {
+            return Ok(PassReview::default());
+        }
+        let call = AutoApproveCall {
+            tool: request.id.clone(),
+            content_hash: request.content_hash.clone(),
+            args: request.args.clone(),
+            description: request.description.clone(),
+            messages: request.messages.clone(),
+        };
+        Ok(review_pass_call(review, &call, may_auto_approve)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("[heads-down] reviewing a call failed: {e}");
+                PassReview::default()
+            }))
+    }
+
     /// A merge held for open feedback: hands the feedback to the PR's
     /// workspace the first time, and otherwise asks the user, with the
     /// feedback attached for the merge review modal. Never the decision
     /// model's to allow.
     async fn hold_merge(
         &self,
-        tool: &str,
-        args: &Value,
-        pass_reason: Option<&str>,
+        request: &ApprovalRequest,
         feedback: MergeFeedbackResult,
     ) -> sqlx::Result<ApprovalRequested> {
-        let db = &self.db;
+        let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
         // The handoff steers a session unasked, so only where a pass may
         // already steer one: a workspace it is pushing, within working hours.
         let may_hand_off = feedback.unchecked.is_none() && self.opts.within_working_hours;
@@ -1837,7 +1923,7 @@ impl PassHooks {
         };
         let situation = with_reason(
             format!("{why} {}", approval_situation(tool, args)),
-            pass_reason,
+            request.reason.as_deref(),
         );
         let review = MergeReview {
             prs: prs
@@ -1847,9 +1933,13 @@ impl PassHooks {
             unchecked: feedback.unchecked.clone(),
             instruction: displayed_session_text(tool, args),
         };
+        let outcome = self.review(request, false).await?.outcome;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         ask_user(
             db,
-            &approval_input(question, situation, tool, args),
+            &approval_input(question, situation, request, outcome),
             Some(review),
         )
         .await?;
@@ -1928,15 +2018,22 @@ pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
     }
 }
 
-fn approval_input(question: String, situation: String, tool: &str, args: &Value) -> QuestionInput {
+fn approval_input(
+    question: String,
+    situation: String,
+    request: &ApprovalRequest,
+    decision_review: Option<ToolReviewOutcome>,
+) -> QuestionInput {
     QuestionInput {
         kind: QuestionKind::Approval,
         question,
         stream_id: None,
         situation: Some(situation),
         options: vec!["approve".into(), "deny".into()],
-        action: Some(tool.to_string()),
-        tool_args: Some(args.clone()),
+        action: Some(request.id.clone()),
+        tool_args: Some(request.args.clone()),
+        tool_hash: request.content_hash.clone(),
+        decision_review,
     }
 }
 

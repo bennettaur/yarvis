@@ -24,8 +24,9 @@ use yarvis_server::features::scheduled_tasks::job::{
 };
 use yarvis_server::features::scheduled_tasks::service::{
     ChatScheduledTask, MAX_PENDING_PER_SESSION, MAX_PENDING_WAKES, MAX_SCHEDULED_TASK_ATTEMPTS,
-    ScheduleError, ScheduleTaskInput, cancel_scheduled_task, claim_due_scheduled_tasks,
-    claim_due_wakes, list_pending_scheduled_tasks, list_pending_wakes, schedule_task,
+    ScheduleError, ScheduleTaskInput, cancel_pending_wakes, cancel_scheduled_task,
+    claim_due_scheduled_tasks, claim_due_wakes, list_pending_scheduled_tasks, list_pending_wakes,
+    mark_wakes_delivered, schedule_task,
 };
 use yarvis_server::features::scheduled_tasks::tools::tools;
 use yarvis_server::settings::SectionUpdate;
@@ -915,7 +916,31 @@ mod heads_down_wake_ups {
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].status, "fired");
         assert!(claimed[0].wakes_pass);
-        assert!(claim_due_wakes(api.db(), now).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn come_back_until_a_pass_finishes_but_only_so_many_times() {
+        let api = Api::new().await;
+        let db = api.db();
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let claim = || async { claim_due_wakes(db, now).await.unwrap() };
+        wake(&api).await;
+        // Never marked delivered, as when each pass crashes the server.
+        for delivery in 1..=3 {
+            assert_eq!(claim().await[0].wake_deliveries, delivery);
+        }
+        assert!(claim().await.is_empty());
+
+        wake(&api).await;
+        let given = claim().await;
+        assert_eq!(given.len(), 1);
+        mark_wakes_delivered(db, &[given[0].id]).await.unwrap();
+        assert!(claim().await.is_empty());
+
+        wake(&api).await;
+        assert_eq!(claim().await.len(), 1);
+        cancel_pending_wakes(db).await.unwrap();
+        assert!(claim().await.is_empty());
     }
 
     #[tokio::test]

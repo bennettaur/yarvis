@@ -5,7 +5,11 @@ import type { NewComment, SeenCommits } from "../../../lib/pr/types";
 import { invalidate, primeCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { changedFilesKey } from "../../../lib/reviewWorkspaces/cache";
-import type { FeedbackInput, ReportFeedback } from "../../../lib/reviewWorkspaces/feedback";
+import {
+  type FeedbackInput,
+  feedbackItemKey,
+  type ReportFeedback,
+} from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import {
   type ChecklistItem,
@@ -26,6 +30,7 @@ import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../../test/reviewCommentsApi";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
+import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
 import { evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
 import type { TabContext, TabSpec } from "./types";
 import VerificationTab, { findingPoster, resultVerdict } from "./VerificationTab";
@@ -107,6 +112,7 @@ let unmount = () => {};
 afterEach(() => {
   unmount();
   resetReviewApi();
+  resetSidecarApi();
 });
 
 const check = { status: "pass" as const, findings: [] };
@@ -136,6 +142,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   observability: { theme: "correctness", label: "Observability" },
   risk: { theme: "risk", label: "Risk" },
   malice: { theme: "risk", label: "Malicious intent" },
+  security: { theme: "risk", label: "Security" },
   complexity: { theme: "maintainability", label: "Complexity" },
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },
@@ -212,7 +219,7 @@ const button = (host: Element, label: string) =>
 
 /** The checklist row for a section, by its label. */
 const row = (host: HTMLElement, label: string) =>
-  [...host.querySelectorAll("li")].find((li) =>
+  [...host.querySelectorAll('section[aria-label="Checklist"] li')].find((li) =>
     [...li.querySelectorAll("span")].some((s) => s.textContent === label),
   ) as HTMLElement;
 
@@ -252,6 +259,82 @@ describe("VerificationTab", () => {
     expect(text).toContain("No test for eviction");
   });
 
+  /** What a section or row of the page says, by its accessible name. */
+  const area = (host: Element, label: string) =>
+    textOf(host.querySelector(`section[aria-label="${label}"]`)?.innerHTML ?? "");
+  const foldTitles = (host: Element) =>
+    [...host.querySelectorAll("summary")].map((s) => s.textContent);
+
+  it("opens the checks and gives no verdict before anything has run", async () => {
+    const host = await mount(checklist());
+    expect(host.querySelector("h2")?.textContent).toBe("Can't tell yet");
+    expect(area(host, "Not covered")).toContain("No check has run on this PR yet.");
+    expect(row(host, "Bugs").closest("details")?.open).toBe(true);
+  });
+
+  it("lists a repo's never-run check, weak mutation testing and a stale count", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "mixed", survived: 2, valid: 8 },
+      } as MutationRun,
+    };
+    const items = answered(goodReport);
+    const host = await mount({
+      ...checklist({
+        items: {
+          ...items,
+          tests: { latest: run(), result: run({ headSha: older, current: false }) },
+        },
+        report: goodReport,
+      }),
+      defaultSections: ["playbookVerify"],
+    });
+    await waitFor(
+      () => area(host, "Needs an answer").includes("missed 2 deliberate bugs of 8"),
+      "the mutation result",
+    );
+    expect(area(host, "Not covered")).toContain("Playbook verification");
+    const checks = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.startsWith("Checks and scores"),
+    ) as HTMLDetailsElement;
+    expect(checks.querySelector("summary")?.textContent).toContain(
+      `(${Object.keys(items).length - 1} of `,
+    );
+    expect(checks.open).toBe(false);
+    button(host, "Go to the checks")?.click();
+    expect(checks.open).toBe(true);
+  });
+
+  it("folds a low finding the reviewer rejected, with a count", async () => {
+    invalidate("");
+    const finding = { title: "Mocks the cache", detail: "d", severity: "low" as const };
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: { status: "issues", findings: [finding] },
+    };
+    feedbackRows = [
+      {
+        id: "f1",
+        runId: run().id,
+        section: "tests",
+        kind: "finding",
+        itemKey: feedbackItemKey("finding", finding),
+        verdict: "rejected",
+        rating: null,
+        reason: "no",
+        actions: [],
+        updatedAt: "",
+      },
+    ];
+    const host = await mount(checklist({ items: answered(report), report }));
+    await waitFor(() => foldTitles(host).includes("Refuted or rejected (1)"), "the fold");
+    expect(foldTitles(host).join()).not.toContain("Low findings");
+  });
+
   it("copies the whole report as Markdown", async () => {
     const report: VerificationReport = {
       ...goodReport,
@@ -289,7 +372,9 @@ describe("VerificationTab", () => {
     expect(testRow).toContain("Last run failed");
     expect(testRow).toContain("Pass");
     expect(testRow).toContain("older head (ggggggg)");
-    expect(textOf(host.innerHTML)).toContain("Test quality · older head");
+    const gaps = textOf(host.querySelector('section[aria-label="Not covered"]')?.innerHTML ?? "");
+    expect(gaps).toContain("Last run failed (budget exceeded): Test quality.");
+    expect(gaps).toContain("Checked at ggggggg, but the PR is now at hhhhhhh: Test quality.");
   });
 
   // Its line numbers are for the head it read, which may be different code now.
@@ -341,13 +426,41 @@ describe("VerificationTab", () => {
         report: mixed,
       }),
     );
-    expect(textOf(checks.innerHTML)).toContain("Test quality · older head");
+    expect(textOf(checks.innerHTML)).toContain("Test qualityolder head");
     const posts = [...checks.querySelectorAll("button")].filter(
       (b) => b.textContent === "Post to PR",
     );
     // The one left is the current check's finding, not the older head's.
     expect(posts).toHaveLength(1);
     expect(posts[0]?.closest("li")?.textContent).toContain("Misses the delete path");
+  });
+
+  it("asks a follow-up at the head the report read, and shows why it was refused", async () => {
+    let asked: Record<string, unknown> | null = null;
+    stubSidecarApi({
+      sidecarFetch: async (_path: string, init?: RequestInit) => {
+        asked = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ error: "New commits were pushed" }), { status: 409 });
+      },
+    });
+    const report: VerificationReport = {
+      ...goodReport,
+      quality: {
+        status: "issues",
+        findings: [
+          { title: "Long name", detail: "d", severity: "medium", path: "src/a.ts", line: 4 },
+        ],
+      },
+    };
+    const host = await mount(checklist({ items: answered(report), report }));
+    button(host, "Ask a follow-up")?.click();
+    const box = () => host.querySelector<HTMLInputElement>('[aria-label="Follow-up question"]');
+    await waitFor(() => box() !== null, "the question box");
+    typeInto(box() as HTMLInputElement, "Is this real?");
+    await waitFor(() => button(host, "Ask")?.disabled === false, "ask enabled");
+    button(host, "Ask")?.click();
+    await waitFor(() => textOf(host.innerHTML).includes("New commits were pushed"), "the refusal");
+    expect(asked).toMatchObject({ path: "src/a.ts", startLine: 4, headSha: HEAD });
   });
 
   it("shows the verdicts saved on the run the report shows, and saves new ones against it", async () => {
@@ -679,7 +792,7 @@ describe("VerificationTab", () => {
     expect(notices).toContain(
       "1 file is bulk (a lockfile, or generated, vendored or minified code)",
     );
-    // Nothing asks first: picking the checks is the budget.
+    // Nothing asks first: the user picks which checks run.
     button(row(host, "Risk"), "Run")?.click();
     await waitFor(() => started.length > 0, "the run to start");
     expect(textOf(host.innerHTML)).not.toContain("Run anyway");
@@ -732,6 +845,19 @@ describe("findingPoster", () => {
     });
     await findingPoster(pr.ref, seen, null).toPr(finding, "Tests");
     expect(posted).toEqual([{ comment: { path: "src/cache.ts", line: 12, body: quoted }, seen }]);
+  });
+
+  it("refuses while the PR is still being cloned", async () => {
+    let posts = 0;
+    stubPrApi({
+      postPrComment: async () => {
+        posts++;
+        return { ok: true };
+      },
+    });
+    const poster = findingPoster(pr.ref, { headSha: null }, null);
+    await expect(poster.toPr(finding, "Tests")).rejects.toThrow("still being fetched");
+    expect(posts).toBe(0);
   });
 
   it("passes on where GitHub put the comment", async () => {
@@ -866,6 +992,11 @@ describe("resultVerdict", () => {
       ],
       ["tests", { ...base, tests: check }, { text: "Pass", tone: "good" }],
       [
+        "repoVerify",
+        { ...base, repoVerify: { status: "incomplete", findings: [] } },
+        { text: "Incomplete", tone: "warn" },
+      ],
+      [
         "tests",
         { ...base, tests: { status: "issues", findings: [finding("low"), finding("high")] } },
         { text: "2 findings", tone: "bad" },
@@ -935,6 +1066,43 @@ describe("resultVerdict", () => {
         },
         { text: "1 of 1 verified", tone: "warn" },
       ],
+      ...(
+        [
+          [["tested", "tested"], [], { text: "2 tested", tone: "good" }],
+          // Nothing was run or tested, so it isn't a clean result.
+          [["tested", "argued"], [], { text: "1 tested, 1 argued", tone: "muted" }],
+          [
+            ["tested"],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "1 tested, 1 not covered by a claim", tone: "muted" },
+          ],
+          [
+            [],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "No claims, 1 not covered by a claim", tone: "muted" },
+          ],
+        ] as const
+      ).map(
+        ([supports, unclaimed, chip]) =>
+          [
+            "claims",
+            {
+              ...base,
+              claims: {
+                items: supports.map((support) => ({
+                  claim: "a",
+                  source: "title",
+                  status: "verified" as const,
+                  support,
+                  evidence: "",
+                })),
+                gaps: [],
+                unclaimed: [...unclaimed],
+              },
+            },
+            chip,
+          ] as [ReportSection, VerificationReport, typeof chip],
+      ),
       [
         "claims",
         { ...base, claims: { items: [], gaps: [] } },
@@ -1092,6 +1260,33 @@ describe("evidence from CI, scanners and bots", () => {
     expect(row(mounted.host, "Test quality")).toBeDefined();
   });
 
+  it("takes feedback on a mutation result that needs no answer, beside it in the checklist", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        id: "m1",
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "strong", killed: 9, survived: 0, uncovered: 0, valid: 9 },
+      } as MutationRun,
+    };
+    const host = await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    const inRow = () => button(row(host, "Mutation testing"), "Agree");
+    await waitFor(() => !!inRow(), "the question");
+    inRow()?.click();
+    await waitFor(
+      () => textOf(row(host, "Mutation testing").innerHTML).includes("You agreed"),
+      "the answer",
+    );
+    expect(savedFeedback[0]).toMatchObject({
+      runId: "m1",
+      section: "tests",
+      kind: "mutation",
+      item: { rating: "strong" },
+    });
+  });
+
   it("shows mutation testing with the checks, and opens its tab to run it", async () => {
     const opened: unknown[] = [];
     mutationState = {
@@ -1229,10 +1424,13 @@ describe("the decision panel on the tab", () => {
     );
     expect(textOf(host.innerHTML)).toContain("Changes needed");
     button(host, "Request changes")?.click();
-    await waitFor(() => textOf(host.innerHTML).includes("No eviction test"), "the draft");
-    const draft = [...host.querySelectorAll("li")].find((li) =>
-      textOf(li.innerHTML).includes("No eviction test"),
-    ) as HTMLElement;
+    await waitFor(
+      () => !!host.querySelector('input[type="checkbox"][aria-label^="Include"]'),
+      "the draft",
+    );
+    const draft = host
+      .querySelector('input[aria-label="Include No eviction test"]')
+      ?.closest("li") as HTMLElement;
     expect(textOf(draft.innerHTML)).toContain("in the summary");
   });
 });

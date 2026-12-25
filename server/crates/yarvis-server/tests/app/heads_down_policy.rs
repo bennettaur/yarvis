@@ -17,9 +17,9 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
-use yarvis_llm::decision::DecisionModelConfig;
+use yarvis_llm::decision::{DecisionMode, DecisionModelConfig};
 use yarvis_llm::types::Message;
-use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
+use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::heads_down::auto_approve::{
     PassReviewContext, ReviewDeps, approval_question, approval_situation,
 };
@@ -28,9 +28,9 @@ use yarvis_server::features::heads_down::service::{
     AnswerInput, HeadsDownRun, QuestionInput, QuestionKind, StopAtChange, answer_question,
     ask_question, start_run,
 };
-use yarvis_server::features::mcp::chat_tools::{ApprovalRequest, ApprovalRequested, ReviewCall};
-use yarvis_server::features::memory::embedder::Embedder;
-use yarvis_server::features::memory::store::MemoryStore;
+use yarvis_server::features::mcp::chat_tools::{
+    ApprovalRequest, ApprovalRequested, ReviewCall, ReviewDecision, ToolReviewOutcome,
+};
 use yarvis_server::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, create_stream, link_to_stream,
 };
@@ -57,6 +57,7 @@ pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
             situation: Some(approval_situation(tool, &args)),
             action: Some(tool.into()),
             tool_args: Some(args),
+            tool_hash: Some("h".into()),
             ..QuestionInput::question(approval_question(tool))
         },
     )
@@ -68,8 +69,6 @@ pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
 async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     answer_question(
         db,
-        &MemoryStore::new(db.clone()),
-        &Embedder::Hash,
         id,
         &AnswerInput {
             choice: Some(choice.into()),
@@ -80,14 +79,28 @@ async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     .unwrap();
 }
 
+/// Allows the tool in heads-down mode. It counts there because the user also
+/// rated the tool no riskier than a write.
 async fn allow_unattended(db: &PgPool, tool: &str) {
-    let name = tool.rsplit(':').next().unwrap();
+    list_tool(db, tool, true, Some(ToolRisk::Write)).await;
+}
+
+/// A listed MCP tool with the user's settings for it, replacing any it had.
+async fn list_tool(db: &PgPool, tool: &str, unattended: bool, confirmed: Option<ToolRisk>) {
+    let mut parts = tool.splitn(3, ':').skip(1);
+    let server = parts.next().and_then(|id| Uuid::parse_str(id).ok());
     sqlx::query(
-        "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
-         VALUES ($1, 'mcp', $2, 'h', true)",
+        "INSERT INTO agent_tools
+             (id, source, server_id, name, content_hash, unattended, risk_confirmed)
+         VALUES ($1, 'mcp', $2, $3, 'h', $4, $5)
+         ON CONFLICT (id) DO UPDATE
+         SET unattended = EXCLUDED.unattended, risk_confirmed = EXCLUDED.risk_confirmed",
     )
     .bind(tool)
-    .bind(name)
+    .bind(server)
+    .bind(parts.next().unwrap())
+    .bind(unattended)
+    .bind(confirmed)
     .execute(db)
     .await
     .unwrap();
@@ -133,8 +146,10 @@ async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLink
 #[derive(Clone)]
 pub struct FakeDeps {
     pub approves: bool,
-    pub enabled: bool,
+    pub mode: DecisionMode,
     pub usable: bool,
+    /// The pass is stopped while the review runs.
+    pub stops_the_pass: bool,
     /// The verdict on a call shown without the conversation.
     pub approves_request_alone: bool,
     /// The comment check's answer.
@@ -151,8 +166,9 @@ impl FakeDeps {
     pub fn new(approves: bool) -> Self {
         Self {
             approves,
-            enabled: true,
+            mode: DecisionMode::On,
             usable: true,
+            stops_the_pass: false,
             approves_request_alone: approves,
             comments_object: false,
             calls: Arc::default(),
@@ -175,7 +191,7 @@ impl FakeDeps {
 impl ReviewDeps for FakeDeps {
     async fn settings(&self) -> DecisionModelConfig {
         DecisionModelConfig {
-            auto_approve_heads_down: self.enabled,
+            auto_approve_heads_down: self.mode,
             ..DecisionModelConfig::default()
         }
     }
@@ -193,8 +209,11 @@ impl ReviewDeps for FakeDeps {
         _selection: &ModelSelection,
         call: &ReviewCall,
         user_request: &str,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> ToolReviewOutcome {
+        if self.stops_the_pass {
+            cancel.cancel();
+        }
         self.calls.lock().unwrap().push(call.id.clone());
         self.messages.lock().unwrap().push(call.messages.to_vec());
         self.user_requests.lock().unwrap().push(user_request.into());
@@ -204,7 +223,11 @@ impl ReviewDeps for FakeDeps {
             self.approves
         };
         ToolReviewOutcome {
-            approved,
+            decision: if approved {
+                ReviewDecision::Approve
+            } else {
+                ReviewDecision::Ask
+            },
             reason: if approved {
                 "posts the review request asked for".into()
             } else {
@@ -273,7 +296,9 @@ impl Hooks {
             args,
             reason: reason.map(String::from),
             description: None,
+            content_hash: Some("h".into()),
             messages: Arc::default(),
+            decision_review: None,
         })
         .await
     }

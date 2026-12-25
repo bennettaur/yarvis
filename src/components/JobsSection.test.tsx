@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { renderToHtml, textOf } from "../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 const JOBS = [
@@ -29,9 +29,11 @@ const JOBS = [
 ];
 
 const CONFIG = {
-  config: { ccDigestEnabled: false, ccDigestProjectDirs: [] },
+  config: { ccDigestEnabled: false, ccDigestProjectDirs: [], ccDigestAllWorkspaces: false },
   availableProjectDirs: [{ dir: "-Users-me-dev-app", path: "/Users/me/dev/app" }],
 };
+
+let stored = CONFIG.config;
 
 stubSidecarApi({
   getHealth: async () => ({
@@ -48,11 +50,14 @@ stubSidecarApi({
   }),
   getDbHealth: async () => ({ configured: true, reachable: true }),
   streamSSE: async function* streamSSE() {},
-  sidecarFetch: async (path: string) =>
-    new Response(JSON.stringify(path.includes("/config") ? CONFIG : { jobs: JOBS }), {
+  sidecarFetch: async (path: string, init?: RequestInit) => {
+    if (init?.method === "PUT") stored = JSON.parse(String(init.body));
+    const body = path.includes("/config") ? { ...CONFIG, config: stored } : { jobs: JOBS };
+    return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "content-type": "application/json" },
-    }),
+    });
+  },
 });
 
 const JobsSection = (await import("./JobsSection")).default;
@@ -79,6 +84,32 @@ describe("JobsSection", () => {
     // Off, so the project list stays hidden until it is enabled.
     expect(text).not.toContain("/Users/me/dev/app");
     expect(html).toContain("checkbox");
+  });
+
+  it("offers all workspaces as a separate choice that says it covers future ones", async () => {
+    stored = { ...CONFIG.config, ccDigestEnabled: true };
+    const { host, unmount } = await mountForInteraction(createElement(JobsSection));
+    try {
+      const choice = [...host.querySelectorAll("label")].find((label) =>
+        label.textContent?.includes("All Yarvis workspaces, including new ones"),
+      );
+      const box = choice?.querySelector("input");
+      expect(box?.checked).toBe(false);
+      expect(choice?.textContent).toContain("every workspace you create from now on");
+      expect(host.textContent).toContain("none chosen, so nothing is digested");
+
+      box?.click();
+      await waitFor(() => box?.checked === true, "the choice to be saved");
+      expect(stored).toEqual({
+        ccDigestEnabled: true,
+        ccDigestProjectDirs: [],
+        ccDigestAllWorkspaces: true,
+      });
+      expect(host.textContent).not.toContain("nothing is digested");
+    } finally {
+      unmount();
+      stored = CONFIG.config;
+    }
   });
 });
 

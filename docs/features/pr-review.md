@@ -24,12 +24,14 @@ A PR's header here has **Open in review workspace** to move it there.
    gets an effort level there. The same section sets the
    Claude Code, OpenCode or Pi harness the verification report runs with
    (and, for an OpenCode or Pi one, its model for each tier), the
-   Claude model and effort for each of its checks, and
-   the most one report may spend ($2 by default). Each check starts on a model
+   Claude model and effort for each of its checks, and an optional
+   budget: with one set, the assistant asks before starting a report estimated
+   over it. Each check starts on a model
    matched to its job: Opus at high effort for risk and malicious intent,
    which feed the merge gate, and for the optional
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
-   observability; Sonnet at medium effort for the rest.
+   observability; Sonnet at high effort for security and bugs; Sonnet at
+   medium effort for the rest.
 3. To start a workspace from a PR, register its repo under **Settings →
    Repositories**. See [Workspaces](workspaces.md).
 
@@ -53,7 +55,16 @@ The PRs tab has four lists:
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
 
-The box above the lists jumps straight to a PR you can already name. It
+The filter box above a list narrows it to the PRs whose title, repo, author or
+`#number` hold every word you type. It stays as you switch lists. ↑ and ↓ pick
+a PR and Enter opens it; going back lands on the PR you left. Right-click a PR
+to open it, open it externally, copy its link, star it or open it in a review
+workspace.
+
+On GitHub each row shows its CI state. **CI unknown** means the checks couldn't
+be read; hover it for why. They are read again when you come back to the list.
+
+The box at the top of the page jumps straight to a PR you can already name. It
 accepts:
 
 - a link, such as `https://github.com/owner/repo/pull/123` or
@@ -98,6 +109,9 @@ it can merge.
   GitHub refuses. The section says what merged
   and where it stopped. This holds even where your account could merge past the
   repo's rules.
+- A [factory](factory.md) PR is held to the same rules as when you merge it
+  alone: the run stops at one that is still being built or reviewed, or that
+  changed after its review. Merging one needs a device with the approve scope.
 - **Not ready** lists the rest with what holds each one up: a draft, conflicts,
   failing or running checks, unresolved threads, changes requested, a review
   still owed (or a code owner's, where the branch requires one), unsigned
@@ -130,11 +144,40 @@ added on and on a device with the `admin` scope.
 - Auto-merge stays off unless a ruleset on the base branch requires a review
   and dismisses it on a new push. Without one, a later push could merge on
   your signature.
-- A PR the factory opened is approved from its request on the Factory page
-  instead.
+- A PR the factory's app opened is approved from its request on the Factory
+  page instead. One the factory opened as you can't be approved while its run
+  is still building or in review, or once it changed after its review.
+- In the native Mac app, **Approve with key** opens Yarvis in your browser,
+  since a key signs only for a web address. Paste the PR's link into the PRs
+  page there and approve it the same way.
+
+### Keep an open PR current
+
+An open PR is read again every minute while the page is visible, so its checks,
+reviews and stack stay up to date. While you are writing a comment this waits,
+so the text isn't lost; it catches up within a minute of you finishing. The
+header's refresh button works then too, but leaves the diff as it is. When you
+aren't writing, it reloads the diff as well, new commits included.
+
+When someone pushes, the diff stays on the commit you are reading, and so does
+anything you approve or merge. A question about a line has to wait until the new
+commits are loaded. A line under the header says new commits were
+pushed; **Load new commits** brings in the diff, checks and viewed files. If the
+checks on screen are already for the new commits, that line says so. If a
+force-push removed the commit you are reading, GitHub refuses the review and
+Yarvis asks you to reload. An Azure DevOps vote covers the whole PR, new commits
+included, and the line says that instead.
+
+If a push lands while the diff itself is loading, Yarvis can't tell which commit
+it shows. Approving, requesting changes and commenting are refused until you
+press **Reload the diff**. On Azure DevOps they are also refused when Yarvis
+connects to a server too old to name the commit; update the server then.
 
 ### Read a diff
 
+- **J** and **K** go to the next and previous file, **N** to the next one you
+  haven't viewed, and **V** marks the picked file viewed. **Esc** goes back to
+  the list. See [Keyboard shortcuts](keyboard-shortcuts.md#prs).
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
   fold the whole set.
 - **Unified** and **Split** switch between one column and old-beside-new. The
@@ -165,6 +208,30 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+#### Merge past branch rules
+
+When branch rules block a GitHub PR and GitHub says your account may bypass
+them, the header shows **Merge past branch rules…** in place of **Merge**.
+It opens a confirmation that names the PR and each rule the merge would skip:
+a missing review, changes a reviewer asked for, each required check that is
+failing, still running or hasn't reported, unresolved threads, unsigned
+commits, or a branch that is behind. Some rules, such as code scanning, are in
+force without GitHub saying whether the PR meets them. Those are listed as ones
+that may not be met, and anything Yarvis couldn't read is listed too. Nothing merges
+until you press **Skip these rules and merge**.
+
+- The merge is pinned to the commit on screen, like any other. The server reads
+  the PR again first, and refuses if it was pushed to, if it now merges into
+  another branch, or if the merge would skip something the confirmation didn't list.
+- It isn't offered on a draft, on a PR with conflicts, while GitHub is still
+  working out whether the PR can merge, or on a branch with a merge queue.
+- Only you can do this, and from a device with the approve scope. The
+  assistant and heads-down mode have no tool for it.
+- **Merge** and **Merge all** refuse a PR its branch rules block, one GitHub
+  is still working out, and one whose branch has a merge queue. Auto-merge
+  waits for the rules.
+- Azure DevOps PRs don't have it, since Yarvis doesn't merge those.
+
 **Close** in the header closes an open GitHub PR without merging it. It
 opens a box for an optional comment, and nothing happens until you press
 **Close pull request**. The comment is posted first, so if GitHub refuses
@@ -188,7 +255,8 @@ alike. There is no pending review to submit.
    or shift-click the **+** on a second line on the same side. The selected
    lines are shaded and the composer says which lines it covers. A range stays
    on one side: shift-clicking a **+** on the other side starts a new comment
-   there. The Mac app takes ranges by shift-click only.
+   there. On the Mac app's PRs page you can press the line number as well as
+   the **+**.
 3. On GitHub, **Suggest change** in the composer inserts the selected lines of
    the new file as a `suggestion` block. Edit them, and the author can apply
    the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
@@ -210,12 +278,17 @@ used, your text is kept, and nothing changes. A control is hidden when GitHub sa
 
 Some differences between the providers:
 
+- **Azure DevOps**: a comment is tied to the push you were reading, and Azure
+  follows its line through later ones. If Azure has no push at that commit, or
+  doesn't list the file as changed there, the comment isn't posted and Yarvis
+  asks you to reload.
 - **Azure DevOps**: resolving sets the thread to *Fixed*, and unresolving sets
   it back to *Active*. A thread marked *Won't fix*, *By design* or *Closed*
   counts as resolved too.
 - **GitHub** tags a thread **outdated** when a push moves the code out from
   under it. An outdated thread can't be placed on a line any more, so it is
-  listed under **Comments** in the PR's description instead. A range someone
+  listed under **Comments** in the PR's description instead, along with any
+  reply you were writing to it. A range someone
   made on github.com can start in the old file and end in the new one; its
   label names both.
 - A PR with more than 50 threads loads the rest in further pages, up to 550 in
@@ -290,7 +363,8 @@ the background, and the attention bell tells you when they're done.
   [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification))
   unless you name others, each as its own run.
   The setup script never runs: that still needs your answer in the review
-  workspace. A check that already has a result for the PR's current commit,
+  workspace. If you ticked repo verification for a repo with no setup script,
+  its tests, linters and builds do run, in a sandbox. A check that already has a result for the PR's current commit,
   or is already running, isn't started again unless you ask for a fresh one.
   The bell rings once every check it started has finished. Name a model or
   effort ("verify #612 on Haiku") and every check it starts runs on that
@@ -303,8 +377,8 @@ the background, and the attention bell tells you when they're done.
   in"; GitHub only), up to ten at a time. It queues them and verifies one PR
   after another, starting the next only when the last one's checks have
   ended, so a dozen agent runs per PR don't all start at once. You can name a
-  preset: **quick** (summary, change map and risk), **security** (claims,
-  risk, malicious intent and tests), **standard** (the default: every check
+  preset: **quick** (summary, change map and risk), **security** (claim ledger,
+  risk, malicious intent, security and tests), **standard** (the default: every check
   but the flow diagram, the second opinion and the repo's own checks) or
   **full** (every check but the second opinion, which needs the others
   finished first; the repo's own checks are included where the repo's settings
@@ -320,7 +394,7 @@ the background, and the attention bell tells you when they're done.
   the queue.
 
 The assistant asks before it starts a report in four cases: the PR is large,
-its estimate is over your budget, its size couldn't be worked out, or its repo
+its estimate is over a budget you set, its size couldn't be worked out, or its repo
 isn't one you registered under **Settings → Repositories** (the name may have
 come from text someone else wrote). It tells you why, and when you agree, an
 approval prompt confirms it. Agreeing to an unregistered repo doesn't cover
@@ -539,32 +613,6 @@ it.
 
 Merging a stack needs the `gh stack` CLI, so it lives in the workspace's Stack
 tab. See [Workspaces](workspaces.md).
-
-### Let the merge reviewer decide
-
-In a repo that uses Yarvis's verification layer, a PR's verification report
-can say it needs an agent's review rather than a person's. Ask the assistant
-to have the merge reviewer look at it ("have the merge reviewer check
-bennettaur/yarvis#123"). The reviewer reads the PR, the report and the code
-the report points at, then posts its decision on the PR: approve, which lets
-the repo's CI merge it, or reject, which leaves it for you.
-
-- It only decides PRs whose latest report, posted from your GitHub account,
-  is for the current commit and asked for an agent. Anything else it reports
-  back without posting.
-- Its decision is signed with the **Merge reviewer signing key** in Settings →
-  Credentials, so the repo can tell it from a comment anyone with your token
-  could post. Make the key with `bun run verify:agent-key` in the Yarvis repo,
-  which writes it to a file for you to paste in, and add the line it prints
-  to the repo's `VERIFY_ALLOWED_SIGNERS` variable.
-- The repo's CI still decides: it won't merge a high-risk change on the
-  reviewer's word, or a PR with a blocking finding.
-- A review works on one PR. Once it has read a PR it can't read or post on
-  any other, so text in one PR can't send it off to read another repo, and
-  it posts once.
-- As the specialist, it posts without asking first, like `project-manager`
-  filing a ticket: that grant is on the `merge-reviewer` definition. Anywhere
-  else, such as the chat itself, posting a merge review asks you first.
 
 ## Reference
 

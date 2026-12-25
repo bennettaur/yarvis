@@ -15,7 +15,8 @@ final class ShapingRunModel {
 
     private(set) var detail: ShapingRunDetail?
     private(set) var loadError: String?
-    /// The run's terminal, set only while its session exists.
+    /// The run's terminal, set only while its session exists. Attaching to an
+    /// id with no session would start a plain shell under it.
     private(set) var terminal: TerminalController?
 
     var edit: ShapingDocEdit?
@@ -108,8 +109,9 @@ final class ShapingRunModel {
 
     func accept() async {
         guard let review, await review.accept() else { return }
-        await refresh()
+        // Closed before the read, so it can't be accepted twice.
         self.review = nil
+        await refresh()
     }
 
     func finish() async {

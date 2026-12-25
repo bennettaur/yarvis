@@ -196,6 +196,28 @@ public struct ProviderInfo: Codable, Sendable, Identifiable, Equatable, Hashable
     public var custom: Bool?
 }
 
+/// The decision model's verdict on a call waiting for the user.
+public struct DecisionReview: Codable, Sendable, Equatable {
+    /// `approve`, `ask` or `no-answer`.
+    public var decision: String
+    /// The model's reason, or why it gave no answer.
+    public var reason: String
+
+    public init(decision: String, reason: String) {
+        self.decision = decision
+        self.reason = reason
+    }
+
+    public var label: String {
+        let verdict = switch decision {
+        case "approve": "would approve this"
+        case "ask": "would leave this to you"
+        default: "gave no answer"
+        }
+        return "The decision model \(verdict)" + (reason.isEmpty ? "" : ": \(reason)")
+    }
+}
+
 /// A tool call waiting for the user inside a chat turn.
 public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     /// The tool call's id, which the answer route takes.
@@ -208,6 +230,8 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var args: JSONValue?
     /// The assistant's own stated reason for the call. Its claim, not the user's.
     public var reason: String?
+    /// Nil when the decision model wasn't asked.
+    public var decisionReview: DecisionReview?
 
     /// A delegated run that asks to read the user's signed-in browser.
     public var readsBrowser: Bool {
