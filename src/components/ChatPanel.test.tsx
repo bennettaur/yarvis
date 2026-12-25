@@ -151,6 +151,11 @@ stubChatApi({
         await new Promise((resolve) => setTimeout(resolve, 200));
         continue;
       }
+      // Lets what has streamed so far render, as separate network reads would.
+      if ((event as { type?: string }).type === "tick") {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        continue;
+      }
       // A pause the test ends itself, for a test that has to know the turn is still running.
       if ((event as { type?: string }).type === "gate") {
         await new Promise<void>((resolve) => gates.push(resolve));
@@ -706,6 +711,31 @@ describe("ChatPanel", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
     expect(mounted.host.textContent).toContain("search_pages");
+  });
+
+  it("redraws a streaming reply in steps rather than on every token", async () => {
+    const tokens = Array.from({ length: 30 }, (_, i) => `t${i} `);
+    scripted = [
+      ...tokens.flatMap((text) => [{ type: "delta", text }, { type: "tick" }]),
+      { type: "gate" },
+      { type: "done", finishReason: "stop" },
+    ];
+    const mounted = await mountForInteraction(createElement(TogglingHost));
+    unmount = mounted.unmount;
+
+    const paints = new Set<string>();
+    const observer = new MutationObserver(() => {
+      const reply = mounted.host.textContent?.match(/t0( t\d+)*/)?.[0];
+      if (reply) paints.add(reply);
+    });
+    observer.observe(mounted.host, { childList: true, subtree: true, characterData: true });
+
+    await say(mounted.host, "go");
+    await waitFor(() => mounted.host.textContent?.includes("t29") ?? false, "the last token");
+    observer.disconnect();
+
+    expect(paints.size).toBeLessThan(10);
+    gates.shift()?.();
   });
 
   it("keeps the turn running while the host keeps it off screen", async () => {
