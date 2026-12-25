@@ -755,7 +755,8 @@ commit without asking you:
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
 **Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it.
+and heads-down passes have no tool for it. A device needs the `approve`
+[scope](devices.md#scopes) to mark or unmark one.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying

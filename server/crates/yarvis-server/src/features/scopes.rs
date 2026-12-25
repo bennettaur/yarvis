@@ -51,7 +51,8 @@ enum Methods {
 ///
 /// `approve`: answers to tool approvals, permission prompts and agent
 /// questions, signed approvals of pull requests, a merge past a branch's
-/// rules, and the grant that lets a PR's setup script run.
+/// rules, marking a PR safe to ship, and the grant that lets a PR's setup
+/// script run.
 const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/mcp-endpoint/connection", Methods::All, Scope::Admin),
     ("/api/mcp/tools/search", Methods::Writes, Scope::Chat),
@@ -79,6 +80,12 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/signed-approvals", Methods::Writes, Scope::Approve),
     (
         "/api/github/pr/*/*/*/merge-bypass",
+        Methods::Writes,
+        Scope::Approve,
+    ),
+    // The mark lets heads-down mode merge and deploy the PR without asking.
+    (
+        "/api/work-streams/*/safe-to-ship",
         Methods::Writes,
         Scope::Approve,
     ),
@@ -480,6 +487,7 @@ mod tests {
             "/api/factory/requests/r1/answer",
             "/api/review-workspaces/w1/prs/p1/setup",
             "/api/github/pr/o/r/7/merge-bypass",
+            "/api/work-streams/s1/safe-to-ship",
         ] {
             assert_eq!(
                 required_scope(&Method::POST, path),
