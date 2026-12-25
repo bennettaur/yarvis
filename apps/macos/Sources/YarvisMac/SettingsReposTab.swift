@@ -43,6 +43,7 @@ private struct ReposCard: View {
                 if model.draft?.id != r.id { RepoCard(model: model, repo: r) }
             }
         }
+        .disabled(model.savingRepo)
         .confirmationDialog("Remove this repo from the registry? Existing clones on disk are left alone.",
                             isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
                             presenting: model.deleting) { r in
@@ -110,6 +111,16 @@ private struct RepoEditor: View {
                 LabeledField(label: "JIRA project key") {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
+            }
+            if model.draft?.buildsAsApp == true {
+                Toggle(isOn: field(\.requireSignedApproval, false)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Require a signed approval")
+                        Text("Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may ask for a code from your authenticator app.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
             }
             if model.draft?.id != nil { protectedPaths }
             playbooks

@@ -108,6 +108,10 @@ remove it there too. Adding and revoking need the `admin` scope
 and a recent code. **Copy public keys** gives the active keys as JSON, for a
 repo whose CI checks the signatures itself.
 
+The native Mac app lists and revokes keys and copies the public ones. Its
+**Add key in browser** opens Yarvis in your browser, since a key belongs to a
+web address.
+
 To use a key, see [Approve with a security key](pr-review.md#approve-with-a-security-key).
 
 ## Approvals

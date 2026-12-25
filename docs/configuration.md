@@ -44,7 +44,6 @@ The UI can save and clear a secret, but it never reads one back.
 | JIRA API token | JIRA issues | `jira_api_token` |
 | Google client secret | Google Calendar | `google_client_secret` |
 | Parallel API key | Web search through [parallel.ai](https://parallel.ai) | `parallel_api_key` |
-| Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
 | Factory GitHub App private key | Factory builds on repos set to build as the app | `factory_github_app_private_key` |
 | Factory container API key | Model calls of container builders on lines using the API key | `factory_anthropic_api_key` |
 | Factory container Claude token | Model calls of container builders on lines using a Claude subscription (`claude setup-token`; not yet checked against the API) | `factory_claude_oauth_token` |

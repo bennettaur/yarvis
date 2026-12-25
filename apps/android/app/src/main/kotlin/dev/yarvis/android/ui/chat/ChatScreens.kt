@@ -73,11 +73,15 @@ import com.mikepenz.markdown.m3.Markdown
 import dev.yarvis.android.api.ArtifactsApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
+import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
+import dev.yarvis.android.ui.voice.VoiceControls
+import dev.yarvis.android.ui.voice.VoiceSession
+import dev.yarvis.android.ui.voice.VoiceStatus
 import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
@@ -190,7 +194,12 @@ private fun DeleteChatDialog(deletion: ChatDeletion, onDelete: () -> Unit, onDis
 }
 
 @Composable
-fun ChatThreadScreen(viewModel: ChatThreadViewModel, artifacts: ArtifactsApi, modifier: Modifier = Modifier) {
+fun ChatThreadScreen(
+    viewModel: ChatThreadViewModel,
+    voice: VoiceSession,
+    artifacts: ArtifactsApi,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
@@ -202,46 +211,54 @@ fun ChatThreadScreen(viewModel: ChatThreadViewModel, artifacts: ArtifactsApi, mo
     Column(modifier.fillMaxSize().imePadding()) {
         ModelChip(state, viewModel::chooseModel)
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (itemCount == 0 && !state.loading) {
-                Text(
-                    "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                state = listState,
-                // Covered by an open artifact, so a screen reader shouldn't read it.
-                modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.messages) { message -> MessageBubble(message.role, message.content, message.toolCalls, viewModel::openArtifact) }
-                if (pending != null) item { MessageBubble("user", pending, emptyList(), viewModel::openArtifact) }
-                if (turn != null) {
-                    item {
-                        if (turn.running) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                    MessageBubble("assistant", turn.reply, turn.activity, viewModel::openArtifact)
+        // Grouped so the approval bar gets its height first and the status takes its own from the messages.
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (itemCount == 0 && !state.loading) {
+                    Text(
+                        "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
+                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    // Covered by an open artifact, so a screen reader shouldn't read it.
+                    modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(state.messages) { message ->
+                        MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact)
+                    }
+                    if (pending != null) {
+                        item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact) }
+                    }
+                    if (turn != null) {
+                        item {
+                            if (turn.running) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
+                                        MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact)
+                                    }
+                                    WaitingLine(turn)
                                 }
-                                WaitingLine(turn)
+                            } else {
+                                FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                             }
-                        } else {
-                            FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                         }
                     }
                 }
-            }
-            // Over the messages only, so the user can keep talking and answer approvals while reading.
-            state.openArtifact?.let { id ->
-                BackHandler(onBack = viewModel::closeArtifact)
-                Surface(Modifier.fillMaxSize()) {
-                    ArtifactPane(artifacts, id, onOpenArtifact = viewModel::openArtifact, onClose = viewModel::closeArtifact)
+                // Over the messages only, so the user can keep talking and answer approvals while reading.
+                state.openArtifact?.let { id ->
+                    BackHandler(onBack = viewModel::closeArtifact)
+                    Surface(Modifier.fillMaxSize()) {
+                        ArtifactPane(artifacts, id, onOpenArtifact = viewModel::openArtifact, onClose = viewModel::closeArtifact)
+                    }
                 }
             }
+            VoiceStatus(voice)
         }
         (state.error ?: state.notice)?.let { text ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -261,7 +278,16 @@ fun ChatThreadScreen(viewModel: ChatThreadViewModel, artifacts: ArtifactsApi, mo
                 onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
             )
         }
-        Composer(running = state.running, onSend = viewModel::send, onStop = viewModel::stop)
+        Composer(
+            running = state.running,
+            onSend = { viewModel.send(it) },
+            onStop = {
+                // Otherwise the rest of a reply the user stopped would still be read out.
+                voice.silenceReply()
+                viewModel.stop()
+            },
+        )
+        VoiceControls(voice)
     }
 }
 
@@ -367,15 +393,24 @@ private fun ModelChip(state: ThreadState, onChoose: (String, String) -> Unit) {
 
 /** The user's messages are bubbles on the right; replies take the full width, without a card. */
 @Composable
-private fun MessageBubble(role: String, content: String, toolCalls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
+private fun MessageBubble(
+    role: String,
+    content: String,
+    toolCalls: List<ToolActivity>,
+    spoken: Boolean,
+    onOpenArtifact: (String) -> Unit,
+) {
     if (role == "user") {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.widthIn(max = 320.dp),
             ) {
                 Text(content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            }
+            if (spoken) {
+                Text("spoken", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     } else {
@@ -388,7 +423,7 @@ private fun MessageBubble(role: String, content: String, toolCalls: List<ToolAct
 
 /** One compact line per tool call; tapping it shows the result. */
 @Composable
-private fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
+internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (call in calls) {
             var expanded by rememberSaveable(call.id) { mutableStateOf(false) }

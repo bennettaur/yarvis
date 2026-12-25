@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 17;
+    const BUILTIN_COUNT: usize = 16;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -362,7 +362,6 @@ mod the_catalogue {
                 "deep-researcher",
                 "memory-replace",
                 "memory-save",
-                "merge-reviewer",
                 "offload-agent",
                 "planner",
                 "project-manager",
@@ -395,7 +394,6 @@ mod the_catalogue {
                     "deep-researcher",
                     &["web_search".to_string(), "read_web_page".to_string()][..]
                 ),
-                ("merge-reviewer", &["post_merge_review".to_string()][..]),
                 ("project-manager", &["jira_create_issue".to_string()][..]),
             ]
         );
@@ -785,7 +783,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 12);
+        assert_eq!(search("").await.len(), 11);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.
@@ -978,24 +976,22 @@ pub mod decision_model {
             agents::reload_catalog(self.state()).await;
         }
 
-        /// User files standing in for the shipped `planner`, `project-manager`
-        /// and `merge-reviewer`. Same shape where it matters: `planner`
-        /// names no model or tier, and the other two hold an `unattended`
-        /// grant on a tool that writes where others can see it.
+        /// User files standing in for the shipped `planner` and
+        /// `project-manager`. Same shape where it matters: `planner` names no
+        /// model or tier, and `project-manager` holds an `unattended` grant on
+        /// a tool that writes where others can see it.
         pub async fn stand_ins(&self) {
             self.write_agent("planner", &["tools: [recall]"], "Plan.")
                 .await;
-            for name in ["project-manager", "merge-reviewer"] {
-                self.write_agent(
-                    name,
-                    &[
-                        "tools: [recall, create_calendar_event]",
-                        "unattended: [create_calendar_event]",
-                    ],
-                    "Act.",
-                )
-                .await;
-            }
+            self.write_agent(
+                "project-manager",
+                &[
+                    "tools: [recall, create_calendar_event]",
+                    "unattended: [create_calendar_event]",
+                ],
+                "Act.",
+            )
+            .await;
         }
 
         pub async fn ctx(&self) -> ProviderContext {
@@ -1467,7 +1463,6 @@ mod specialist_picking {
         pick_specialist(app.state(), "File tickets for these items", cancel()).await;
         let offered = app.offered();
         assert!(!offered.contains(&"project-manager".to_string()));
-        assert!(!offered.contains(&"merge-reviewer".to_string()));
     }
 
     #[tokio::test]

@@ -30,6 +30,10 @@ public struct CoreSettings: Codable, Sendable, Equatable {
     public var allowedSlashCommands: [String]?
     public var defaultAllowedSlashCommands: [String]?
     public var channelMessaging: Bool?
+    public var factoryLines: FactoryLineList?
+    /// Runs building across every line past which the Factory page warns; nil
+    /// means no warning.
+    public var factoryInFlightWarning: Int?
     public var diskWarningFreeGb: Int?
     public var diskCriticalFreeGb: Int?
     public var defaultDiskWarningFreeGb: Int?

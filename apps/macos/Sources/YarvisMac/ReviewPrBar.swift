@@ -132,6 +132,8 @@ struct ReviewPrActionsRow: View {
                     Button("Request changes") { bar.prompt = bar.prompt == .requestChanges ? nil : .requestChanges }
                         .disabled(bar.busy).help(blocked)
                 }
+                SignedApproveButton(pr: pr, bar: bar, status: status)
+                    .id(pr.ref.key)
                 if detail?.autoMergeEnabled == true {
                     Chip(text: "Auto-merge on", color: .green)
                 }
@@ -165,6 +167,12 @@ struct ReviewPrActionsRow: View {
             .controlSize(.small)
             if let prompt = bar.prompt { promptRow(prompt) }
             if let error = bar.workspaceError { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .task(id: pr.ref.key) { await bar.loadSigningPage() }
+        .onChange(of: bar.canReadKeys) { _, _ in Task { await bar.loadSigningPage() } }
+        // Keys are added and revoked in the browser too.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await bar.loadSigningPage() }
         }
         .sheet(item: $bar.pendingMerge) { pending in
             let ask = mergeConfirmation(pending.op, method: pending.method, pr: prLabel(pr.ref),

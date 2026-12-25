@@ -747,9 +747,11 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 ### Mark a PR safe to ship
 
 When you already know a PR is fine to go out, press **Mark safe to ship** on
-its ship stream on the Heads down page. Yarvis reads the PR's head commit from
-GitHub and pins the mark to it, and from then on heads-down mode ships that
-commit without asking you:
+its ship stream on the Heads down page. Yarvis reads the PR's latest commit from
+GitHub or Azure DevOps and asks you to confirm it, with a link to look at it. If a newer commit
+lands before you confirm, nothing is marked and you're told to look again. The
+mark is pinned to the commit you confirmed, and from then on heads-down mode
+ships that commit without asking you:
 
 - It doesn't ask about the merge's risk, and the stream moves into the merge
   stage without the **Review before merge** check.
@@ -915,6 +917,12 @@ Opening one from the bell answers it in a window over the page you're on,
 rather than taking you to the Heads down page. The window then shows the next
 open question or approval, until none are left. **Open Heads down** goes to the
 page instead.
+
+In the Android app nothing opens on its own. Questions, approvals, held merges
+and merge alerts are cards at the top of its **Heads down** tab, and opening one
+from the bell goes there. An approval there can allow a tool in heads-down mode,
+but not in chat, and doesn't show the tool's risk or whether you trust its
+server.
 
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
