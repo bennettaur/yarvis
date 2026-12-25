@@ -60,7 +60,7 @@ private struct BrowserSigningSheet: View {
     /// commit on purpose, so it can't say whether the PR has moved.
     @State private var latest: PrDetail?
     @State private var readError: String?
-    @State private var checking = false
+    @State private var checking = true
     @State private var opening: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
 
@@ -126,7 +126,12 @@ private struct BrowserSigningSheet: View {
                 if moved == nil {
                     Button(checking ? "Checking…" : "Open in browser") { openBrowser() }.disabled(checking)
                 }
-                Button(opened ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(opened ? "Done" : "Cancel") {
+                    // `onDisappear` can wait for the closing animation.
+                    opening?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
             }
         }
         .padding(20)
