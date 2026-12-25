@@ -549,7 +549,7 @@ and checks straight away. See
 It answers with the PR's `url` and `state`. It refuses a repo that isn't in
 the workspace and a number the repo has no PR for. A repo can have any number
 of linked PRs, so each call adds one. It refuses a PR you unlinked (only you
-can link it again), a PR from a fork, and a PR past the 20th for one repo. You
+can link it again), a PR from a fork, and a PR past the 100th for one repo. You
 can link either of the last two from the workspace's status line.
 
 Like the other workspace tools, it acts on the workspace the header names. A

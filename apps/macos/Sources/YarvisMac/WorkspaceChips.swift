@@ -99,6 +99,26 @@ struct PrGlanceBadge: View {
     }
 }
 
+/// A list row's PR badges, or a count per state once there are too many to show.
+struct PrGlanceBadges: View {
+    let prs: [WorkspaceSummaryPr]
+
+    var body: some View {
+        if prs.count <= maxPrBadges {
+            ForEach(Array(prs.enumerated()), id: \.offset) { PrGlanceBadge(pr: $0.element) }
+        } else {
+            ForEach(prGlanceCounts(prs), id: \.glance) { state in
+                Text("\(state.glance.icon) \(state.count)")
+                    .font(.caption)
+                    .foregroundStyle(prGlanceColor(state.glance))
+                    .fixedSize()
+                    .help("\(state.glance.label): \(state.count)")
+                    .accessibilityLabel("\(state.glance.label): \(state.count)")
+            }
+        }
+    }
+}
+
 func prStateColor(_ state: String?) -> Color {
     switch (state ?? "open").lowercased() {
     case "merged": return .purple
