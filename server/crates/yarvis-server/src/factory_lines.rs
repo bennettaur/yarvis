@@ -186,7 +186,8 @@ pub enum BreakdownMode {
     Always,
 }
 
-/// Whether the criteria checker reviews what the planner wrote.
+/// Whether a checker runs: the criteria checker on what the planner wrote, or
+/// the final check on the merged code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CriteriaReviewMode {
@@ -227,6 +228,31 @@ pub enum FeederKind {
     /// Open issues on one of the line's GitHub repos.
     GithubIssues,
 }
+
+/// Where a line's tickets are also filed, for people who follow the work there.
+/// The factory never reads them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Tracker {
+    /// An issue in the ticket's own repo.
+    Github,
+    AzureBoards {
+        project: String,
+        /// The work item type, such as `Task` or `User Story`.
+        item_type: String,
+        /// The project's root area when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area_path: Option<String>,
+    },
+}
+
+/// The longest project, type or area path a tracker takes. Azure's own limits
+/// are lower.
+const MAX_TRACKER_NAME_CHARS: usize = 256;
 
 /// Keeps a line's queue topped up from a tracker, with no model involved.
 /// What it feeds becomes a builder's task, so who may have written it is
@@ -284,6 +310,14 @@ pub struct FactoryLine {
     /// line saved without it.
     #[serde(default, rename = "gateB", skip_serializing_if = "Option::is_none")]
     pub gate_b: Option<GateMode>,
+    /// Whether a checker reads the merged code once every ticket of a run with
+    /// several has merged. What it finds goes to the user at gate C whatever
+    /// the line says.
+    #[serde(default)]
+    pub final_check: CriteriaReviewMode,
+    /// Run gate C, where the user signs off a run with several tickets.
+    #[serde(default, rename = "gateC")]
+    pub gate_c: GateMode,
     #[serde(default)]
     pub criteria_review: CriteriaReviewMode,
     /// How many times the checker may send the criteria back to the planner,
@@ -297,6 +331,8 @@ pub struct FactoryLine {
     pub fix_rounds: u32,
     #[serde(default)]
     pub feeder: Option<Feeder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<Tracker>,
     /// Whether a fed ticket waits for the user to start it. On unless the
     /// user turns it off, since a feeder can't tell who really wrote an issue
     /// filed with their login.
@@ -373,6 +409,19 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
     for line in lines.iter_mut() {
         line.name = line.name.trim().to_string();
         line.harness = line.harness.trim().to_string();
+        if let Some(Tracker::AzureBoards {
+            project,
+            item_type,
+            area_path,
+        }) = &mut line.tracker
+        {
+            *project = project.trim().to_string();
+            *item_type = item_type.trim().to_string();
+            *area_path = area_path
+                .take()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+        }
     }
     for line in lines.iter() {
         if !is_valid_id(&line.id) {
@@ -438,6 +487,7 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
             validate_feeder(line, feeder)?;
         }
         validate_local_model(line)?;
+        validate_tracker(line)?;
         if !line.builder_isolation.is_available() {
             return Err(format!(
                 "line \"{}\": {}",
@@ -445,6 +495,29 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.builder_isolation.unavailable_message()
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_tracker(line: &FactoryLine) -> Result<(), String> {
+    let Some(Tracker::AzureBoards {
+        project,
+        item_type,
+        area_path,
+    }) = &line.tracker
+    else {
+        return Ok(());
+    };
+    let usable = |name: &str| {
+        !name.is_empty()
+            && name.chars().count() <= MAX_TRACKER_NAME_CHARS
+            && !name.chars().any(char::is_control)
+    };
+    if !usable(project) || !usable(item_type) || !area_path.as_deref().is_none_or(usable) {
+        return Err(format!(
+            "line \"{}\": filing tickets in Azure Boards needs a project and a work item type, each at most {MAX_TRACKER_NAME_CHARS} characters, as is an area path",
+            line.id
+        ));
     }
     Ok(())
 }

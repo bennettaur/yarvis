@@ -6,26 +6,28 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use yarvis_llm::url_safety::{OutboundUrlOptions, validate_outbound_url};
 
 use super::service::{
-    AuthorizeError, DeleteError, McpServerInput, McpServerRow, McpServerUpdate, RefreshResult,
-    Transport, begin_authorization, complete_authorization, create_mcp_server, delete_mcp_server,
+    AuthorizeError, McpServerInput, McpServerUpdate, RefreshResult, ServerChangeError, Transport,
+    begin_authorization, complete_authorization, create_mcp_server, delete_mcp_server,
     get_mcp_server, list_mcp_servers, oauth_provider_for, refresh_server, revoke_authorization,
     update_mcp_server,
 };
+use super::trust::{McpServerView, set_server_trust, view, with_trust};
 use super::{done_page, oauth_error_code};
 use crate::AppState;
 use crate::custom_providers::validate_header_name;
 use crate::error::{ApiError, ApiResult};
 use crate::features::agent_tools::registry::sync_builtins;
 use crate::features::agent_tools::store::{
-    ConsentChange, ConsentOutcome, ManagedTool, RegistryHit, RegistryTool, SeenTool, ToolApproval,
-    ToolSettings, list_managed_tools, search_registry_in, set_tool_settings, set_tools_consent,
+    ConsentChange, ConsentOutcome, ManagedTool, RatedTool, RegistryHit, RegistryTool, SeenTool,
+    ToolApproval, ToolSettings, get_managed_tool, list_managed_tools, search_registry_in,
+    set_tool_settings, set_tools_consent, set_tools_risk,
 };
 use crate::features::chat::tool_family::ToolPolicy;
 use crate::features::memory::embedder::choose_embedder;
@@ -44,6 +46,7 @@ pub fn router() -> Router<AppState> {
             "/servers/{id}",
             get(get_route).patch(patch_route).delete(delete_route),
         )
+        .route("/servers/{id}/trust", put(trust_route))
         .route("/servers/{id}/refresh", post(refresh_route))
         .route("/servers/{id}/status", get(status_route))
         .route("/servers/{id}/authorize", post(authorize_route))
@@ -51,7 +54,8 @@ pub fn router() -> Router<AppState> {
         .route("/tools", get(list_tools_route))
         .route("/tools/search", post(search_tools_route))
         .route("/tools/consent", put(tools_consent_route))
-        .route("/tools/{id}", patch(tool_settings_route))
+        .route("/tools/risk", put(tools_risk_route))
+        .route("/tools/{id}", get(tool_route).patch(tool_settings_route))
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -207,33 +211,63 @@ fn update_input(body: UpdateBody) -> Result<McpServerUpdate, ApiError> {
     })
 }
 
-async fn list_route(State(state): State<AppState>) -> ApiResult<Json<Vec<McpServerRow>>> {
-    Ok(Json(list_mcp_servers(&state).await?))
+async fn list_route(State(state): State<AppState>) -> ApiResult<Json<Vec<McpServerView>>> {
+    let servers = list_mcp_servers(&state).await?;
+    Ok(Json(with_trust(&state, servers).await))
 }
 
 async fn get_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<McpServerRow>> {
-    get_mcp_server(&state, &id)
+) -> ApiResult<Json<McpServerView>> {
+    let server = get_mcp_server(&state, &id)
         .await?
-        .map(Json)
-        .ok_or_else(ApiError::not_found)
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(view(&state, server).await))
 }
 
 async fn create_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let input = create_input(json_body(&body)?)?;
     let row = create_mcp_server(&state, input).await?;
-    Ok((StatusCode::CREATED, Json(row)).into_response())
+    Ok((StatusCode::CREATED, Json(view(&state, row).await)).into_response())
 }
 
 async fn patch_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,
-) -> ApiResult<Json<McpServerRow>> {
+) -> ApiResult<Json<McpServerView>> {
     let patch = update_input(json_body(&body)?)?;
-    update_mcp_server(&state, &id, patch)
+    let row = update_mcp_server(&state, &id, patch)
+        .await
+        .map_err(server_change_error)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(view(&state, row).await))
+}
+
+fn server_change_error(error: ServerChangeError) -> ApiError {
+    match error {
+        ServerChangeError::Settings(e) => ApiError::from(e),
+        ServerChangeError::Db(e) => ApiError::from(e),
+        ServerChangeError::DbUnavailable(e) => ApiError::from(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustBody {
+    trusted: bool,
+    #[serde(default)]
+    endpoint_hash: Option<String>,
+}
+
+async fn trust_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<McpServerView>> {
+    let body: TrustBody = json_body(&body)?;
+    set_server_trust(&state, &id, body.trusted, body.endpoint_hash.as_deref())
         .await?
         .map(Json)
         .ok_or_else(ApiError::not_found)
@@ -243,11 +277,9 @@ async fn delete_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let deleted = delete_mcp_server(&state, &id).await.map_err(|e| match e {
-        DeleteError::Settings(e) => ApiError::from(e),
-        DeleteError::Db(e) => ApiError::from(e),
-        DeleteError::DbUnavailable(e) => ApiError::from(e),
-    })?;
+    let deleted = delete_mcp_server(&state, &id)
+        .await
+        .map_err(server_change_error)?;
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -330,6 +362,57 @@ async fn list_tools_route(State(state): State<AppState>) -> ApiResult<Json<Vec<M
     Ok(Json(list_managed_tools(db).await?))
 }
 
+/// One tool with its server, for a prompt that shows how the tool is rated.
+#[derive(Serialize)]
+struct ToolWithServer {
+    #[serde(flatten)]
+    tool: ManagedTool,
+    server: Option<McpServerView>,
+}
+
+async fn tool_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<ToolWithServer>> {
+    let tool = get_managed_tool(state.db.pool()?, &id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let server = match &tool.tool.server_id {
+        Some(server_id) => match get_mcp_server(&state, server_id).await? {
+            Some(server) => Some(view(&state, server).await),
+            None => None,
+        },
+        None => None,
+    };
+    Ok(Json(ToolWithServer { tool, server }))
+}
+
+fn check_tools<'a>(mut ids: impl ExactSizeIterator<Item = &'a str>) -> ApiResult<()> {
+    if !(1..=MAX_CONSENT_TOOLS).contains(&ids.len()) {
+        return Err(bad(format!("give between 1 and {MAX_CONSENT_TOOLS} tools")));
+    }
+    if ids.any(|id| !id.starts_with("mcp:")) {
+        return Err(bad("only an MCP tool has consent or a risk to set"));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct RiskBody {
+    tools: Vec<RatedTool>,
+}
+
+/// Saves the ratings the user confirmed or changed. It never answers a call
+/// that is waiting for approval.
+async fn tools_risk_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<Json<ConsentOutcome>> {
+    let body: RiskBody = json_body(&body)?;
+    check_tools(body.tools.iter().map(|t| t.seen.id.as_str()))?;
+    Ok(Json(set_tools_risk(state.db.pool()?, &body.tools).await?))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConsentBody {
@@ -350,12 +433,7 @@ async fn tools_consent_route(
     if body.chat.is_none() && body.heads_down.is_none() {
         return Err(bad("provide chat, headsDown, or both"));
     }
-    if !(1..=MAX_CONSENT_TOOLS).contains(&body.tools.len()) {
-        return Err(bad(format!("give between 1 and {MAX_CONSENT_TOOLS} tools")));
-    }
-    if body.tools.iter().any(|t| !t.id.starts_with("mcp:")) {
-        return Err(bad("consent can only be set on an MCP tool"));
-    }
+    check_tools(body.tools.iter().map(|t| t.id.as_str()))?;
     let change = ConsentChange {
         chat: body.chat,
         heads_down: body.heads_down,

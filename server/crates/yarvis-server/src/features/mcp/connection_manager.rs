@@ -32,6 +32,9 @@ use yarvis_llm::types::ToolSpec;
 use super::chat_tools::{McpLiveTool, McpToolSource};
 use super::oauth::{CoreOAuthWriter, OAuthProviders, OAuthWriter, check_off_server};
 use crate::AppState;
+use crate::features::agent_tools::store::{
+    ToolDescriptor as RegistryDescriptor, ToolSource, content_hash,
+};
 use crate::features::core::Core;
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
@@ -52,9 +55,9 @@ type Service = RunningService<RoleClient, ClientConfig>;
 struct Connection {
     service: Service,
     tools: Vec<McpLiveTool>,
-    /// False until the registry describes these tools, since consent is read
-    /// from there.
-    offered: bool,
+    /// The endpoint hash it was made to, set once the registry describes these
+    /// tools, since consent is read from there. Until then none is callable.
+    offered: Option<String>,
 }
 
 #[derive(Default)]
@@ -69,6 +72,8 @@ struct Inner {
     writer_override: RwLock<Option<Arc<dyn OAuthWriter>>>,
     /// Whether the tool routes have seeded the built-ins into the registry.
     builtins_synced: AtomicBool,
+    /// Held while the decision model rates a server's tools.
+    rating: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -98,6 +103,23 @@ pub struct ToolDescriptor {
     pub name: String,
     pub description: Option<String>,
     pub input_schema: Value,
+    pub annotations: Option<Value>,
+}
+
+impl ToolDescriptor {
+    /// The tool as the registry stores it.
+    pub fn for_registry(&self, server_id: &str) -> RegistryDescriptor {
+        RegistryDescriptor {
+            id: format!("mcp:{server_id}:{}", self.name),
+            source: ToolSource::Mcp,
+            server_id: Some(server_id.to_string()),
+            name: self.name.clone(),
+            description: self.description.clone().unwrap_or_default(),
+            input_schema: Some(self.input_schema.clone()),
+            annotations: self.annotations.clone(),
+            default_policy: None,
+        }
+    }
 }
 
 /// Why a connect failed.
@@ -166,6 +188,10 @@ impl McpManager {
         &self.inner.builtins_synced
     }
 
+    pub(crate) async fn lock_rating(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.inner.rating.clone().lock_owned().await
+    }
+
     /// Where OAuth bundles are written: the core, scoped to one server's
     /// `oauth` subtree, unless a test set its own writer.
     pub fn oauth_writer(&self, state: &AppState) -> Arc<dyn OAuthWriter> {
@@ -205,14 +231,15 @@ impl McpManager {
     }
 
     /// Makes a connected server's tools callable, once the registry has them.
-    pub fn offer(&self, server_id: &str) {
+    /// `endpoint_hash` says what the connection was made to.
+    pub fn offer(&self, server_id: &str, endpoint_hash: String) {
         let mut connections = self
             .inner
             .connections
             .write()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(conn) = connections.get_mut(server_id) {
-            conn.offered = true;
+            conn.offered = Some(endpoint_hash);
             self.rebuild_live(&connections);
         }
     }
@@ -253,13 +280,21 @@ impl McpManager {
                 name: tool.name.to_string(),
                 description: tool.description.as_ref().map(|d| d.to_string()),
                 input_schema: Value::Object((*tool.input_schema).clone()),
+                annotations: tool
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| serde_json::to_value(a).ok()),
             })
             .collect();
         let tools = descriptors
             .iter()
-            .map(|d| McpLiveTool {
-                registry_id: format!("mcp:{server_id}:{}", d.name),
-                tool: Arc::new(LiveTool::new(d, peer.clone())) as Arc<dyn Tool>,
+            .map(|d| {
+                let registered = d.for_registry(server_id);
+                McpLiveTool {
+                    content_hash: content_hash(&registered),
+                    registry_id: registered.id,
+                    tool: Arc::new(LiveTool::new(d, peer.clone())) as Arc<dyn Tool>,
+                }
             })
             .collect();
 
@@ -274,7 +309,7 @@ impl McpManager {
                 Connection {
                     service,
                     tools,
-                    offered: false,
+                    offered: None,
                 },
             );
             self.rebuild_live(&connections);
@@ -308,16 +343,21 @@ impl McpManager {
     fn rebuild_live(&self, connections: &HashMap<String, Connection>) {
         let tools: Vec<McpLiveTool> = connections
             .values()
-            .filter(|conn| conn.offered)
+            .filter(|conn| conn.offered.is_some())
             .flat_map(|conn| conn.tools.iter().cloned())
             .collect();
         *self.inner.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(tools);
     }
 
+    /// What this process's connection to a server was made to, if it has one.
+    pub fn connected_endpoint(&self, server_id: &str) -> Option<String> {
+        self.connections().get(server_id)?.offered.clone()
+    }
+
     /// Whether a server's tools can be called, and how many it offers.
     pub fn status(&self, server_id: &str) -> (bool, usize) {
         match self.connections().get(server_id) {
-            Some(conn) if conn.offered => (true, conn.tools.len()),
+            Some(conn) if conn.offered.is_some() => (true, conn.tools.len()),
             _ => (false, 0),
         }
     }

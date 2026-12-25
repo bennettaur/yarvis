@@ -206,7 +206,10 @@ the message box. It shows one call at a time, with a count of how many are waiti
 - **Arguments** shows exactly what the tool will be called with.
 - **Always allow in chat** (MCP tools only) saves your consent for that tool, so
   it stops asking in chat. **Always allow in chat and heads-down** also lets
-  [heads-down mode](heads-down.md) call it without asking.
+  [heads-down mode](heads-down.md) call it without asking. It isn't offered for
+  a high-risk tool, which always asks there.
+- The tool's risk and whether you trust its server are shown under the buttons,
+  and you can [change both there](mcp.md#risk-and-trust) (MCP tools only).
 
 See [What it asks before doing](assistant.md#what-it-asks-before-doing) for
 which calls ask.

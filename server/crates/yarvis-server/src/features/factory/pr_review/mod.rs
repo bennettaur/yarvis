@@ -30,7 +30,7 @@
 //! once; a second failure asks the user.
 
 mod floor;
-mod reviewer;
+pub(super) mod reviewer;
 pub(super) mod snapshot;
 
 use std::path::Path;
@@ -507,21 +507,22 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.ticket.pr_number.ok_or("the run has no PR")?;
-    type Row = (String, String, String, String, bool);
-    let (worktree, clone, target_branch, remote_url, code_in_container): Row = sqlx::query_as(
-        "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
-                    w.code_in_container
+    type Row = (String, String, String, String, bool, Vec<String>);
+    let (worktree, clone, target_branch, remote_url, code_in_container, protected_paths): Row =
+        sqlx::query_as(
+            "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
+                    w.code_in_container, r.protected_paths
              FROM workspace_repos wr
              JOIN repos r ON r.id = wr.repo_id
              JOIN workspaces w ON w.id = wr.workspace_id
              WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
-    )
-    .bind(workspace)
-    .bind(run.ticket.repo_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("the build workspace has no checkout")?;
+        )
+        .bind(workspace)
+        .bind(run.ticket.repo_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the build workspace has no checkout")?;
 
     // Kept until the run ends; a crash leaves it for the startup sweep.
     let context = tempfile::Builder::new()
@@ -534,6 +535,7 @@ async fn launch(
         repo: &repo,
         remote_url: &remote_url,
         target_branch: &target_branch,
+        protected_paths: &protected_paths,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
         code_in_container,

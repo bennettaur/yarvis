@@ -27,6 +27,8 @@ export const BOARD_COLUMNS = [
   { id: "pr_review", label: "PR review" },
   { id: "fixing", label: "Fix rounds" },
   { id: "shipping", label: "Shipping" },
+  { id: "integration", label: "Final check" },
+  { id: "gate_c", label: "Gate C" },
   { id: "finished", label: "Done or failed" },
 ] as const;
 
@@ -65,6 +67,8 @@ export const STAGE_LABEL: Record<FactoryStage, string> = {
   build_queued: "Starting build",
   build: "Building",
   pr_review: "Reviewing the PR",
+  integration: "Final check",
+  gate_c: "Ready to sign off",
 };
 
 /** What an `app` run with an open PR is waiting on, from its open request. */
@@ -203,6 +207,8 @@ export function columnOf(run: FactoryRun): BoardColumn {
         case "breakdown":
         case "gate_b":
         case "pr_review":
+        case "integration":
+        case "gate_c":
           return run.stage;
         case "breakdown_review":
           return "breakdown";
@@ -224,6 +230,7 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   unreported: "No report",
   gate: "Gate A",
   gate_b: "Gate B",
+  gate_c: "Gate C",
   vague_refine: "Vague ticket",
   review_failed: "Plan check failed",
   pr_review_unresolved: "PR review",
@@ -284,6 +291,10 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
       return run.shipStage && !hasManyTickets(run)
         ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}`
         : "Shipping";
+    case "integration":
+      return "Checker reading the merged code";
+    case "gate_c":
+      return "Gate C";
     case "finished":
       return STATUS_LABEL[run.status];
   }

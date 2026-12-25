@@ -309,6 +309,8 @@ struct UpdateRepoBody {
     min_builder_isolation: Patch<BuilderIsolation>,
     /// Whether the repo builds and tests on Linux.
     container_builds: Option<bool>,
+    /// Files and folders whose changes a person always looks at.
+    protected_paths: Option<Vec<String>>,
     /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
@@ -346,6 +348,11 @@ async fn update_repo(
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,
+        protected_paths: body
+            .protected_paths
+            .map(|paths| service::normalize_protected_paths(&paths))
+            .transpose()
+            .map_err(ApiError::bad_request)?,
         env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let Some(id) = parse_uuid(&id) else {

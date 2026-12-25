@@ -11,6 +11,7 @@ use super::config::get_factory_config;
 use super::containers;
 use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
+use super::integration::{advance_all as advance_final_checks, close_finished_issues};
 use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
 use super::metrics::record_ended_runs;
@@ -81,6 +82,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = follow_shipping_runs(state, db).await {
         tracing::warn!("[factory] couldn't follow the shipping runs: {e}");
+    }
+    if let Err(e) = advance_final_checks(state, db).await {
+        tracing::warn!("[factory] couldn't move the final checks on: {e}");
+    }
+    if let Err(e) = close_finished_issues(state, db).await {
+        tracing::warn!("[factory] couldn't close the finished runs' issues: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
@@ -232,7 +239,9 @@ fn judge(
             | Stage::BreakdownReview
             | Stage::GateB
             | Stage::BuildQueued
-            | Stage::PrReview,
+            | Stage::PrReview
+            | Stage::Integration
+            | Stage::GateC,
         ) => {
             return Judgement::StillBuilding;
         }
@@ -371,18 +380,20 @@ async fn settle(
 
 /// Names a ticket's build workspace, which its branch is named after. A ticket
 /// built again gets a name of its own: archiving the first build's workspace
-/// frees its name, but its branch may still be on GitHub. The id comes first
-/// because a long name is cut at the end to make the branch.
+/// frees its name, but its branch may still be on GitHub. So does a fix ticket,
+/// since they all have one title. The id comes first because a long name is cut
+/// at the end to make the branch.
 fn build_workspace_name(run: &FactoryRun) -> String {
     let again = run
         .tickets
         .iter()
         .any(|t| t.replaced && (t.repo_id, t.number) == (run.ticket.repo_id, run.ticket.number));
-    if !again {
-        return run.build_title().to_string();
-    }
     let id = run.ticket.id.simple().to_string();
-    format!("Rebuild {}: {}", &id[..8], run.build_title())
+    match (again, run.is_fix()) {
+        (true, _) => format!("Rebuild {}: {}", &id[..8], run.build_title()),
+        (false, true) => format!("Fix {}: {}", &id[..8], run.source_title),
+        (false, false) => run.build_title().to_string(),
+    }
 }
 
 /// Opens a ticket's workspace and starts its builder session in the
@@ -617,11 +628,21 @@ to carry a pull request further. The user reviews every factory PR.
     )
 }
 
+/// What the builder does with the repo's test environment notes. What it
+/// reports is its own claim. The done summary is on the run's page, and in the
+/// PR's description when the engine opens the PR.
+const TEST_ENVIRONMENT_BRIEF: &str = "\
+Once your checks pass, try the change here before you report done. In your done summary, say
+for each acceptance criterion what you did and what you saw. If you can't reach the
+environment, or it doesn't have your change, say that instead of guessing. Leave out addresses
+and account names: the summary can end up on the pull request.";
+
 /// The repo's playbook text a builder needs, from the user's Settings.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct RepoNotes {
     build_and_test: Option<String>,
     tooling: Option<String>,
+    test_environment: Option<String>,
 }
 
 async fn repo_notes(db: &PgPool, repo_id: uuid::Uuid) -> sqlx::Result<RepoNotes> {
@@ -642,6 +663,7 @@ async fn repo_notes(db: &PgPool, repo_id: uuid::Uuid) -> sqlx::Result<RepoNotes>
     Ok(RepoNotes {
         build_and_test: text("buildAndTest"),
         tooling: text("tooling"),
+        test_environment: text("testEnvironment"),
     })
 }
 
@@ -656,6 +678,11 @@ fn repo_notes_section(notes: &RepoNotes) -> String {
     }
     if let Some(text) = &notes.tooling {
         parts.push(format!("## Tools for this repo\n\n{text}\n"));
+    }
+    if let Some(text) = &notes.test_environment {
+        parts.push(format!(
+            "## Test environment\n\n{TEST_ENVIRONMENT_BRIEF}\n\n{text}\n"
+        ));
     }
     if parts.is_empty() {
         return String::new();
@@ -709,6 +736,22 @@ fn part_section(run: &FactoryRun, fence: &TicketTextFence) -> String {
     let Some(number) = run.ticket.number.filter(|_| run.is_split()) else {
         return String::new();
     };
+    if run.is_fix() {
+        return format!(
+            "## Your part of it
+
+The ticket above was built as several pull requests, and they have merged. A
+checker then read the merged code and found what is below. You fix that in
+{}/{}, and nothing else.
+
+{}
+
+",
+            run.ticket.repo_owner,
+            run.ticket.repo_name,
+            fence.fence_text(run.ticket.scope.as_deref().unwrap_or_default()),
+        );
+    }
     let others: Vec<String> = run
         .current_tickets()
         .filter(|t| t.id != run.ticket.id)
@@ -1106,6 +1149,7 @@ mod tests {
             &run(),
             &RepoNotes {
                 build_and_test: Some("Run `just test`; the e2e suite is flaky.".into()),
+                test_environment: Some("Use Playwright against staging".into()),
                 tooling: Some("Use the `staging-db` MCP server.".into()),
             },
             GithubIdentity::User,
@@ -1118,6 +1162,9 @@ mod tests {
         assert!(build < text && text < tools);
         assert!(!brief[..ticket].contains("<ticket"));
         assert!(brief.contains("Use the `staging-db` MCP server."));
+        let environment = brief.find("## Test environment").unwrap();
+        assert!(tools < environment && environment < ticket);
+        assert!(brief.contains("Use Playwright against staging"));
     }
 
     #[test]

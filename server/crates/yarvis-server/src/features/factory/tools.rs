@@ -159,6 +159,12 @@ fn place(status: &str, stage: Option<&str>, ship: Option<&str>, reviews: &[PrRev
         ("building", Some("breakdown_review")) => "the checker is reviewing the tickets".into(),
         ("building", Some("gate_b")) => "the tickets wait at gate B".into(),
         ("building", Some("build_queued")) => "approved, waiting to be built".into(),
+        ("building", Some("integration")) => {
+            "everything has merged, and the final check is reading the result".into()
+        }
+        ("building", Some("gate_c")) => {
+            "everything has merged, and the run waits at gate C to be signed off".into()
+        }
         ("building", Some("build")) if !reviews.is_empty() => format!(
             "the builder is fixing what the PR reviewer found (round {})",
             reviews.iter().map(|r| r.round).max().unwrap_or(1)
@@ -299,7 +305,9 @@ fn factory_queue(state: AppState) -> Arc<dyn Tool> {
                         let building = runs
                             .iter()
                             .filter(|r| {
-                                r.status == "building" && r.line_id.as_deref() == Some(&line.id)
+                                r.status == "building"
+                                    && !r.stage().is_some_and(Stage::after_builds)
+                                    && r.line_id.as_deref() == Some(&line.id)
                             })
                             .count();
                         json!({

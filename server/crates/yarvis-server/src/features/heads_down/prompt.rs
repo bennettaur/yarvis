@@ -632,6 +632,7 @@ mod tests {
             action: None,
             tool_args: None,
             args_hash: None,
+            tool_hash: None,
             status: QuestionStatus::Answered,
             choice: Some("#billing-reviews".into()),
             answer: None,

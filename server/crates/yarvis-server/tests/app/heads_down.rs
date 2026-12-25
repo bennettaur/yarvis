@@ -409,19 +409,19 @@ mod questions {
         let since = chrono::DateTime::UNIX_EPOCH;
         let other = json!({ "workspaceId": WORKSPACE_ID, "archiveBranches": false });
         assert!(
-            !spend_approval(db, "archive_workspace", &other, since)
+            !spend_approval(db, "archive_workspace", None, &other, since)
                 .await
                 .unwrap()
         );
         // Key order doesn't make it a different call.
         let reordered = json!({ "archiveBranches": true, "workspaceId": WORKSPACE_ID });
         assert!(
-            spend_approval(db, "archive_workspace", &reordered, since)
+            spend_approval(db, "archive_workspace", None, &reordered, since)
                 .await
                 .unwrap()
         );
         assert!(
-            !spend_approval(db, "archive_workspace", &args, since)
+            !spend_approval(db, "archive_workspace", None, &args, since)
                 .await
                 .unwrap()
         );
@@ -438,7 +438,7 @@ mod questions {
         answer(db, question.id, choice("approve")).await.unwrap();
         let later = Utc::now() + Duration::minutes(1);
         assert!(
-            !spend_approval(db, "archive_workspace", &args, later)
+            !spend_approval(db, "archive_workspace", None, &args, later)
                 .await
                 .unwrap()
         );
@@ -2225,8 +2225,8 @@ mod routes {
         let tool = "mcp:slack:post_message";
         let waiting = json!({ "text": "hello" });
         sqlx::query(
-            "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
-             VALUES ($1, 'mcp', 'post_message', 'h', true)",
+            "INSERT INTO agent_tools (id, source, name, content_hash, unattended, risk_confirmed)
+             VALUES ($1, 'mcp', 'post_message', 'h', true, 'write')",
         )
         .bind(tool)
         .execute(db)
@@ -2245,9 +2245,17 @@ mod routes {
         let decide = |args: Value| {
             let (api, run) = (&api, &run);
             async move {
-                decide_call(&api.state, db, run, tool, &args, DecideOptions::default())
-                    .await
-                    .unwrap()
+                decide_call(
+                    &api.state,
+                    db,
+                    run,
+                    tool,
+                    Some("h"),
+                    &args,
+                    DecideOptions::default(),
+                )
+                .await
+                .unwrap()
             }
         };
         assert_eq!(decide(waiting.clone()).await, CallDecision::Ask);

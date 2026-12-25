@@ -144,6 +144,13 @@ export default function McpServerSection() {
     setDraft(blankDraft());
   }, []);
 
+  const forgetStatus = useCallback((id: string) => {
+    setStatuses((prev) => {
+      const { [id]: _dropped, ...rest } = prev;
+      return rest;
+    });
+  }, []);
+
   const saveDraft = useCallback(async () => {
     try {
       const input = toInput(draft);
@@ -159,15 +166,20 @@ export default function McpServerSection() {
         setError("Stdio servers need a command.");
         return;
       }
-      if (draft.id) await updateMcpServer(draft.id, input);
-      else await createMcpServer(input);
+      if (draft.id) {
+        const { id, endpointHash } = await updateMcpServer(draft.id, input);
+        // Moving a server ends its connection, so the badge would be wrong.
+        if (servers.find((s) => s.id === id)?.endpointHash !== endpointHash) forgetStatus(id);
+      } else {
+        await createMcpServer(input);
+      }
       await refresh();
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [draft, refresh]);
+  }, [draft, servers, forgetStatus, refresh]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -250,16 +262,13 @@ export default function McpServerSection() {
         return;
       try {
         await disconnectMcpOAuth(id);
-        setStatuses((prev) => {
-          const { [id]: _dropped, ...rest } = prev;
-          return rest;
-        });
+        forgetStatus(id);
         await loadStatus(id);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [loadStatus],
+    [forgetStatus, loadStatus],
   );
 
   const saveSecret = useCallback(

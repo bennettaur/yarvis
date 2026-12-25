@@ -79,6 +79,7 @@ const repo: WorkspaceRepoDetail = {
     githubIdentity: "user",
     minBuilderIsolation: null,
     containerBuilds: false,
+    protectedPaths: [],
     envTemplate: null,
     envPath: null,
     envTtlMinutes: null,

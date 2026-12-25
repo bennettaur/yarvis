@@ -4,7 +4,6 @@ import {
   HEADS_DOWN_CACHE_PREFIX,
   type HeadsDownQuestion,
   listOpenQuestions,
-  setToolAllowed,
 } from "../../lib/headsDown";
 import { invalidatePrefix } from "../../lib/resourceCache";
 import { useArmed } from "../../lib/useArmed";
@@ -171,9 +170,6 @@ export default function HeadsDownQuestionDialog({
               onAnswered={() => {
                 onSending?.(false);
                 void showNextQuestion();
-              }}
-              onAllowTool={async (toolId) => {
-                await setToolAllowed(toolId, true);
               }}
             />
           </div>

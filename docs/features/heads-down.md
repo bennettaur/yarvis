@@ -251,7 +251,8 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   work needs, such as an answer you already gave it that someone is waiting
   on, and asks you before each one, with the exact message: **Send it** or
   **Don't send**. It sends only on **Send it**, and the post itself still waits
-  for your approval unless you allowed that tool for heads-down mode.
+  for your approval unless you rated that tool **Write** and allowed it for
+  heads-down mode.
 - **offer-help**, once a day in working hours: leaves you one note in the bell
   with up to three things it could take on, such as a brief for a meeting
   coming up or a reply to draft. It doesn't do any of them; tell it which ones
@@ -338,7 +339,7 @@ answers:
 - **Reply with…**: type your reply in the box. A later pass posts your words,
   as you wrote them, in that thread, and only after your answer to that
   question: an earlier answer doesn't count for a new message. The post waits for your approval unless
-  you allowed that tool for heads-down mode.
+  you rated that tool **Write** and allowed it for heads-down mode.
 - **I'll reply myself**: it closes the stream and leaves the thread to you.
 
 A request for work that doesn't need your answer becomes a ticket instead. It
@@ -372,8 +373,8 @@ read the same channels. Otherwise the Messages step reads Slack as before.
 
 When it asks you, the pass that acts on your answer is shown the question and
 the situation it gave, and is told to post exactly that. That is an
-instruction to the pass, not a check in code: if you allowed the posting tool
-for heads-down mode, nothing compares the post with what you were shown.
+instruction to the pass, not a check in code: if you rated the posting tool
+**Write** and allowed it for heads-down mode, nothing compares the post with what you were shown.
 Leave the posting tool on asking if you want to see each post first.
 
 ### The Routines tab
@@ -587,9 +588,19 @@ nothing up. A pass can't create a specialist itself.
   setup script, runs the PR's code only where you already agreed to on that
   commit, and posts nothing. Any other pass asks first.
 
+- Calling an MCP tool you allowed for heads-down mode, or one you confirmed as
+  **Read** on a server you trust (see
+  [Risk and trust](mcp.md#risk-and-trust)).
+
+A high-risk MCP tool, one that deletes, deploys, merges, runs commands or
+messages people, always asks, even if you allowed it for heads-down mode. That
+goes for a rating Yarvis only suggested too. If it is wrong about a tool, rate
+the tool **Write** yourself, and allowing it counts again. The one exception is
+a PR you marked safe to ship: your go-ahead covers merging that PR.
+
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
-instructions, and any MCP tool you haven't listed for heads-down mode. Text it
+instructions, and any other MCP tool. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
@@ -693,9 +704,10 @@ elsewhere in heads-down mode. On top of that:
   back shipped work, or any MCP tool named like a revert or rollback. That
   holds even for a workspace it may steer, a tool you allowed for heads-down
   mode, or with auto mode on.
-- Telling a workspace's session to deploy always asks you too. An MCP deploy
-  tool you allowed for heads-down mode still runs without asking, since
-  allowing it was your go-ahead, but auto mode never approves one.
+- Telling a workspace's session to deploy always asks you too, and so does an
+  MCP deploy tool, which is rated high risk. If you rated one **Write** and
+  allowed it for heads-down mode, it runs without asking, since that was your
+  go-ahead, but auto mode never approves one.
 - Once a ship stream has merged its PR, every instruction to that PR's
   workspace session asks you, whatever it says.
 
@@ -744,8 +756,8 @@ and heads-down passes have no tool for it.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying
-through an MCP tool still needs the tool allowed for heads-down mode, since
-the mark is for the PR's own workspace. A paused stream isn't shipped at all.
+through an MCP tool still asks, unless you rated the tool **Write** and allowed
+it for heads-down mode, since the mark is for the PR's own workspace. A paused stream isn't shipped at all.
 A [factory](factory.md) PR still asks you even when marked, until you link it
 to an open work stream in a chat yourself.
 
@@ -757,6 +769,11 @@ names. It doesn't ask a workspace's session to merge, turn on auto-merge or
 queue a PR, even the session's own PR. When a PR needs more work first, it
 tells the session to do that work and push, and makes the merge itself on a
 later pass. If it has no tool that can merge the PR, it asks you to merge it.
+
+An MCP merge tool is rated [high risk](mcp.md#risk-and-trust), so each merge
+asks you, unless you marked the PR [safe to ship](#mark-a-pr-safe-to-ship), or
+rated the tool **Write** and allowed it for heads-down mode. The rest of this
+section is about merges it may make on its own.
 
 It doesn't merge outside your working hours. A merge it tries then, through an
 MCP tool or, against its instructions, by telling a workspace's session to
@@ -892,7 +909,12 @@ page instead.
   can also press **Always allow this tool in heads-down mode**, or **Always
   allow in heads-down mode and chat**. To change several tools at once, use the
   [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls: one
-  that is already waiting here still needs your answer.
+  that is already waiting here still needs your answer. The card also shows the
+  tool's risk and whether you trust its server, and you can
+  [change both there](mcp.md#risk-and-trust), which doesn't answer the call
+  either. A high-risk tool has no **Always allow** button, since it always asks.
+  If the tool changed on its server since the approval was raised, nothing is
+  saved.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP
@@ -902,7 +924,8 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
   approvals of that tool, in the last 90 days, were all approvals. So the more
   often you approve the same kind of call, the less it needs to ask, and one
   denial puts it back to asking. Only your answers to approvals here count, not
-  answers in a chat or to its other questions.
+  answers in a chat or to its other questions. Once a server changes a tool,
+  your earlier approvals of it no longer count.
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
@@ -915,7 +938,7 @@ waits too, so a message saying "yes" can't stand in for your answer.
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
-archiving a workspace, always ask you.
+archiving a workspace, and high-risk MCP tools always ask you.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
 recorded as a decision or a denial, so a later pass may ask again. The next
@@ -1082,8 +1105,9 @@ On the page's **Settings** tab:
 - **Always on**, night shift, and the daily pass limit, described above.
 - The MCP tools it may use without asking. You add one from its approval
   card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
-  here or there. A tool whose description or schema changes has to be allowed
-  again.
+  here or there. A high-risk tool asks even when it is listed, and a tool you
+  confirmed as read on a trusted server doesn't need to be. A tool that changes
+  on its server has to be allowed again.
 
 The guidance, pace, routines per pass, ship monitoring, working hours,
 always-on, night shift and pass limit are stored in
@@ -1095,7 +1119,8 @@ use is kept in the database with the tool's other consent, not in that file.
 
 - It only acts through the tools Yarvis has. Reading Slack through the Chrome
   extension works, but the extension can't post, so asking for a review on
-  Slack needs a Slack MCP server that you allow for heads-down mode.
+  Slack needs a Slack MCP server. Posting is rated high risk, so each post asks
+  you, unless you rate that tool **Write** and allow it for heads-down mode.
 - Passes run on the model you picked on the **Settings** tab, or your
   default chat model, and cost what a chat turn of that size costs. A cheaper
   model, the sleep settings and the daily pass limit are how you control

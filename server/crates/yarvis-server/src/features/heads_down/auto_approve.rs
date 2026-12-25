@@ -65,13 +65,15 @@ pub const CONSISTENT_APPROVALS: i64 = 3;
 const PRECEDENT_WINDOW_DAYS: i64 = 90;
 
 // The user's own answers to approvals of one tool, newest first. Answers by
-// the decision model, and questions that aren't approvals, never count.
+// the decision model, and questions that aren't approvals, never count. Nor
+// does an approval of another definition of the tool, though a denial does.
 macro_rules! user_answers {
     ($extra:literal) => {
         concat!(
             "SELECT choice FROM heads_down_questions
              WHERE kind = 'approval' AND status = 'answered' AND action = $1
-               AND answered_by IS DISTINCT FROM 'decision-model' AND answered_at >= $2",
+               AND answered_by IS DISTINCT FROM 'decision-model' AND answered_at >= $2
+               AND (choice IS DISTINCT FROM 'approve' OR tool_hash IS NOT DISTINCT FROM $4)",
             $extra,
             " ORDER BY answered_at DESC LIMIT $3"
         )
@@ -82,13 +84,19 @@ macro_rules! user_answers {
 /// newest answer for these exact arguments was an approval, or, with none,
 /// their last few answers for the tool were all approvals. Any denial among
 /// those answers is a no.
-pub async fn user_approved_before(db: &PgPool, tool: &str, args: &Value) -> sqlx::Result<bool> {
+pub async fn user_approved_before(
+    db: &PgPool,
+    tool: &str,
+    tool_hash: Option<&str>,
+    args: &Value,
+) -> sqlx::Result<bool> {
     let since = Utc::now() - Duration::days(PRECEDENT_WINDOW_DAYS);
     let same_call: Option<Option<String>> =
-        sqlx::query_scalar(user_answers!(" AND args_hash = $4"))
+        sqlx::query_scalar(user_answers!(" AND args_hash = $5"))
             .bind(tool)
             .bind(since)
             .bind(1_i64)
+            .bind(tool_hash)
             .bind(hash_args(args))
             .fetch_optional(db)
             .await?;
@@ -99,6 +107,7 @@ pub async fn user_approved_before(db: &PgPool, tool: &str, args: &Value) -> sqlx
         .bind(tool)
         .bind(since)
         .bind(CONSISTENT_APPROVALS)
+        .bind(tool_hash)
         .fetch_all(db)
         .await?;
     Ok(latest.len() as i64 == CONSISTENT_APPROVALS
@@ -205,6 +214,8 @@ pub struct PassReviewContext {
 #[derive(Debug, Clone)]
 pub struct AutoApproveCall {
     pub tool: String,
+    /// Of the definition the call is for.
+    pub content_hash: Option<String>,
     pub args: Value,
     pub description: Option<String>,
     pub messages: Arc<Vec<Message>>,
@@ -214,6 +225,7 @@ impl AutoApproveCall {
     pub fn new(tool: impl Into<String>, args: Value) -> Self {
         Self {
             tool: tool.into(),
+            content_hash: None,
             args,
             description: None,
             messages: Arc::default(),
@@ -240,7 +252,14 @@ pub async fn auto_approve_reason(
         return Ok(None);
     };
     // Precedent first: it is a local query, and without it there is nothing to ask the model.
-    if !user_approved_before(&ctx.db, &call.tool, &call.args).await? {
+    if !user_approved_before(
+        &ctx.db,
+        &call.tool,
+        call.content_hash.as_deref(),
+        &call.args,
+    )
+    .await?
+    {
         return Ok(None);
     }
     // The user's messages are part of what the review judges, so a "yes" sent

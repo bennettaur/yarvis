@@ -36,13 +36,20 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    is_tool_unattended, may_run_passes, open_approval_exists, record_auto_approval, spend_approval,
+    may_run_passes, open_approval_exists, record_auto_approval, retire_outdated_approvals,
+    spend_approval,
 };
 use crate::AppState;
+use crate::features::agent_tools::risk::{
+    self, CHAINING_WORDS, DEPLOY_WORDS, READ_VERBS, REVERT_WORDS, ToolRisk, effective_risk,
+    runs_by_rating,
+};
+use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
 use crate::features::chat::tool_family::ToolFamily;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::mcp::trust::trusted_server_ids;
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
@@ -324,13 +331,47 @@ impl Default for DecideOptions {
     }
 }
 
+fn is_high_risk(listed: &ManagedTool) -> bool {
+    effective_risk(&listed.tool) == Some(ToolRisk::High)
+}
+
+/// The registry's row for the definition the pass is calling. `None` when the
+/// two differ, since another instance can sync the server while a pass runs.
+async fn listed_as_called(
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<Option<ManagedTool>> {
+    let listed = get_managed_tool(db, tool).await?;
+    Ok(listed.filter(|t| content_hash == Some(t.tool.content_hash.as_str())))
+}
+
+/// Whether the user's settings let a pass call this MCP tool without asking:
+/// they allowed it here, or it runs by its rating. A high-risk tool always asks.
+async fn may_run_unasked(
+    state: &AppState,
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    let Some(listed) = listed_as_called(db, tool, content_hash).await? else {
+        return Ok(false);
+    };
+    if is_high_risk(&listed) {
+        return Ok(false);
+    }
+    Ok(listed.heads_down || runs_by_rating(&listed.tool, &trusted_server_ids(state).await))
+}
+
 /// Whether a pass may make this call now. `tool` is a built-in's name or an
-/// MCP tool's registry id.
+/// MCP tool's registry id, and `content_hash` is of the definition an MCP call
+/// is for.
 pub async fn decide_call(
     state: &AppState,
     db: &PgPool,
     run: &HeadsDownRun,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
     opts: DecideOptions,
 ) -> sqlx::Result<CallDecision> {
@@ -384,8 +425,12 @@ pub async fn decide_call(
     // Grants are good for this run only, and for a day: what was approved may
     // not hold later. The user's own approval is their go-ahead at any hour.
     let since = run.started_at.0.max(Utc::now() - APPROVAL_TTL);
-    if spend_approval(db, tool, args, since).await? {
+    if spend_approval(db, tool, content_hash, args, since).await? {
         return Ok(CallDecision::Run);
+    }
+    // Here too, since a call that runs without asking raises no question.
+    if let Some(tool_hash) = content_hash {
+        retire_outdated_approvals(db, tool, tool_hash, args).await?;
     }
     if denied_approval_exists(db, tool, args, run.started_at.0).await? {
         return Ok(CallDecision::Denied);
@@ -395,7 +440,7 @@ pub async fn decide_call(
     // since the user may not have read it.
     if tool.starts_with("mcp:")
         && !needs_user
-        && is_tool_unattended(db, tool).await?
+        && may_run_unasked(state, db, tool, content_hash).await?
         && !open_approval_exists(db, tool, args).await?
     {
         return Ok(CallDecision::Run);
@@ -601,74 +646,9 @@ fn session_text(tool: &str, args: &Value) -> Option<Option<String>> {
     }
 }
 
-/// Read verbs an MCP tool's name can start with, as in `get_revert_status` or `listRollbacks`.
-const READ_VERBS: [&str; 9] = [
-    "get", "list", "search", "describe", "view", "show", "read", "fetch", "find",
-];
-
-/// Words in a tool's name that chain a second action, as in `check_and_rollback`.
-const CHAINING_WORDS: [&str; 2] = ["and", "then"];
-
-const REVERT_WORDS: [&str; 6] = [
-    "revert",
-    "reverts",
-    "rollback",
-    "rollbacks",
-    "undo",
-    "backout",
-];
-
-const DEPLOY_WORDS: [&str; 9] = [
-    "deploy",
-    "deploys",
-    "redeploy",
-    "deployment",
-    "deployments",
-    "release",
-    "promote",
-    "rollout",
-    "publish",
-];
-
-/// A tool name's words, lower-cased: `cancelAndRoll-back` is `cancel and rollback`.
+/// The words in the name of an MCP tool given by its id.
 fn name_words(tool: &str) -> Vec<String> {
-    let name = tool_name(tool);
-    // Split camelCase: a space before an upper-case letter that follows a
-    // lower-case letter or a digit.
-    let mut spaced = String::with_capacity(name.len() + 8);
-    let mut prev: Option<char> = None;
-    for c in name.chars() {
-        if c.is_ascii_uppercase()
-            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
-        {
-            spaced.push(' ');
-        }
-        spaced.push(c);
-        prev = Some(c);
-    }
-    let words: Vec<String> = spaced
-        .to_lowercase()
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
-        .filter(|w| !w.is_empty())
-        .map(String::from)
-        .collect();
-    // "roll back" and "back out" as two words mean the same as one.
-    let mut out = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let next = words.get(i + 1).map(String::as_str);
-        match (words[i].as_str(), next) {
-            ("roll", Some("back")) | ("back", Some("out")) => {
-                out.push(format!("{}{}", words[i], words[i + 1]));
-                i += 2;
-            }
-            _ => {
-                out.push(words[i].clone());
-                i += 1;
-            }
-        }
-    }
-    out
+    risk::name_words(tool_name(tool))
 }
 
 /// Whether an MCP tool only reads: it starts with a read verb and chains no other action.
@@ -689,12 +669,12 @@ fn names_action(tool: &str, action_words: &[&str]) -> bool {
 
 /// An MCP tool named like a revert or rollback that isn't only reading about one.
 fn is_revert_tool(tool: &str) -> bool {
-    names_action(tool, &REVERT_WORDS)
+    names_action(tool, REVERT_WORDS)
 }
 
 /// An MCP tool named like a deploy or release that isn't only reading about one.
 fn is_deploy_tool(tool: &str) -> bool {
-    names_action(tool, &DEPLOY_WORDS)
+    names_action(tool, DEPLOY_WORDS)
 }
 
 static REVERT_VERB: LazyLock<Regex> = LazyLock::new(|| {
@@ -756,8 +736,8 @@ fn is_revert_call(tool: &str, args: &Value) -> bool {
 /// A call that reverts shipped work or deploys: an MCP revert or rollback
 /// tool, or telling a workspace's session to revert, roll back or deploy.
 /// These wait for the user every time, even on a workspace the loop may steer
-/// or with a tool allowed for heads-down mode. An MCP deploy tool the user
-/// allowed for heads-down mode isn't one: allowing it was their go-ahead.
+/// or with a tool allowed for heads-down mode. An MCP deploy tool isn't one: its
+/// high rating makes it ask, until the user rates it a write and allows it.
 pub fn reverts_or_deploys(tool: &str, args: &Value) -> bool {
     match session_text(tool, args) {
         Some(told) => is_revert_or_deploy_instruction(told.as_deref()),
@@ -1672,6 +1652,7 @@ impl PassHooks {
         approved: &mut bool,
     ) -> sqlx::Result<ApprovalRequested> {
         let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
+        let content_hash = request.content_hash.as_deref();
         // Read live from the provider, so skipped for a call decide_call's
         // first checks will refuse or stop anyway.
         let feedback = match &self.opts.merge_feedback {
@@ -1694,6 +1675,7 @@ impl PassHooks {
             db,
             &self.run,
             tool,
+            content_hash,
             args,
             DecideOptions {
                 within_working_hours: self.opts.within_working_hours,
@@ -1712,25 +1694,27 @@ impl PassHooks {
             CallDecision::Ask => {}
         }
         if let Some(feedback) = feedback.filter(|_| held) {
-            let answer = self
-                .hold_merge(tool, args, request.reason.as_deref(), feedback)
-                .await?;
+            let answer = self.hold_merge(request, feedback).await?;
             (self.on_changed)();
             return Ok(answer);
         }
         let question = call_question(tool, args);
         let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
         // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert, a deploy and anything acting
-        // on a factory PR are never the decision model's to allow.
+        // merge outside working hours, a revert, a deploy, a high-risk tool and
+        // anything acting on a factory PR are never the decision model's to allow.
         let reviewable = self.opts.review.is_some()
             && (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
+            && listed_as_called(db, tool, content_hash)
+                .await?
+                .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
         let reason = match &self.opts.review {
             Some(review) if reviewable => {
                 let call = AutoApproveCall {
                     tool: tool.to_string(),
+                    content_hash: request.content_hash.clone(),
                     args: args.clone(),
                     description: request.description.clone(),
                     messages: request.messages.clone(),
@@ -1760,7 +1744,7 @@ impl PassHooks {
                 true
             }
             None => {
-                ask_user(db, &approval_input(question, situation, tool, args), None).await?;
+                ask_user(db, &approval_input(question, situation, request), None).await?;
                 false
             }
         };
@@ -1776,12 +1760,10 @@ impl PassHooks {
     /// model's to allow.
     async fn hold_merge(
         &self,
-        tool: &str,
-        args: &Value,
-        pass_reason: Option<&str>,
+        request: &ApprovalRequest,
         feedback: MergeFeedbackResult,
     ) -> sqlx::Result<ApprovalRequested> {
-        let db = &self.db;
+        let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
         // The handoff steers a session unasked, so only where a pass may
         // already steer one: a workspace it is pushing, within working hours.
         let may_hand_off = feedback.unchecked.is_none() && self.opts.within_working_hours;
@@ -1847,7 +1829,7 @@ impl PassHooks {
         };
         let situation = with_reason(
             format!("{why} {}", approval_situation(tool, args)),
-            pass_reason,
+            request.reason.as_deref(),
         );
         let review = MergeReview {
             prs: prs
@@ -1859,7 +1841,7 @@ impl PassHooks {
         };
         ask_user(
             db,
-            &approval_input(question, situation, tool, args),
+            &approval_input(question, situation, request),
             Some(review),
         )
         .await?;
@@ -1938,15 +1920,16 @@ pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
     }
 }
 
-fn approval_input(question: String, situation: String, tool: &str, args: &Value) -> QuestionInput {
+fn approval_input(question: String, situation: String, request: &ApprovalRequest) -> QuestionInput {
     QuestionInput {
         kind: QuestionKind::Approval,
         question,
         stream_id: None,
         situation: Some(situation),
         options: vec!["approve".into(), "deny".into()],
-        action: Some(tool.to_string()),
-        tool_args: Some(args.clone()),
+        action: Some(request.id.clone()),
+        tool_args: Some(request.args.clone()),
+        tool_hash: request.content_hash.clone(),
     }
 }
 
