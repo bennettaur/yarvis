@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use futures_util::future::try_join_all;
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -36,7 +36,7 @@ use crate::features::heads_down::service::{
 };
 use crate::features::review_workspaces::kickoff::short_pr_name;
 use crate::features::review_workspaces::service::{ReviewWorkspaceSummary, list_review_workspaces};
-use crate::features::tasks::{TaskFilter, TaskStatus, list_tasks};
+use crate::features::tasks::{TaskFilter, TaskStatus, list_tasks, local_day};
 use crate::features::todos::{ListTodos, TodoStatus, list_todos};
 use crate::features::workspaces::service::{
     CheckRollup, WorkspaceStatus, WorkspaceSummary, list_workspaces,
@@ -532,7 +532,7 @@ pub async fn find_dangling_work(
     options: &FindDanglingOptions,
 ) -> Result<DanglingWork, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
-    let today = Utc::now().date_naive();
+    let today = local_day(Utc::now(), &Local);
     let mut unavailable = Vec::new();
 
     let review_workspaces = async {
