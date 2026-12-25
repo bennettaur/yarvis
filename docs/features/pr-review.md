@@ -218,7 +218,8 @@ alike. There is no pending review to submit.
    or shift-click the **+** on a second line on the same side. The selected
    lines are shaded and the composer says which lines it covers. A range stays
    on one side: shift-clicking a **+** on the other side starts a new comment
-   there. The Mac app takes ranges by shift-click only.
+   there. On the Mac app's PRs page you can press the line number as well as
+   the **+**.
 3. On GitHub, **Suggest change** in the composer inserts the selected lines of
    the new file as a `suggestion` block. Edit them, and the author can apply
    the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.

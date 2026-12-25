@@ -139,7 +139,13 @@ Native:
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
-  text search only. The verification Flow diagram is Mermaid in a
+  text search only. A diff tab reads the PR's draft comments
+  (`GET …/prs/{prId}/drafts`) again when the tab shows, on ↻, and when the
+  head or a verification result changes (`draftsKey`), answers one with `PATCH …/drafts/{id}`, and posts
+  the accepted ones with `POST …/drafts/post`, whose 502 still says how
+  many went up. An accept that lands on a draft that changed since it was
+  shown is reopened, and posting reads the drafts first and stops if the
+  accepted ones changed. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
   connected workspace's `ws-claude:` PTY only while it is on screen, so a
