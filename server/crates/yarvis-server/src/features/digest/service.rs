@@ -20,14 +20,12 @@ use yarvis_forge::types::pr::{PrInvolvement, PrRef, PrSummary};
 use super::dismissals::dismissed_keys;
 use super::grouping::{group, stored_links};
 use super::sources::{
-    azure_prs, boards_issues, guided_reviews, jira_issues, labeled_issues, read_failed,
-    starred_issues, starred_prs, started_issues,
+    ask_github, azure_prs, boards_issues, guided_reviews, jira_issues, labeled_issues, pr_item,
+    read_failed, starred_issues, starred_prs, started_issues,
 };
 use crate::AppState;
 use crate::features::attention::category::stream_category;
-use crate::features::attention::nav_target::{
-    AttentionNavTarget, ReviewWorkspaceTab, pr_nav_target,
-};
+use crate::features::attention::nav_target::{AttentionNavTarget, ReviewWorkspaceTab};
 use crate::features::attention::service::AttentionCategory;
 use crate::features::events::{
     EventType, ListEvents, REVIEW_EVENT_TYPES, count_events_by_type, list_events,
@@ -35,7 +33,7 @@ use crate::features::events::{
 use crate::features::github::config::get_github_pr_config;
 use crate::features::github::github_client;
 use crate::features::github::reviewing::{
-    get_reviewing_list, is_review_complete, viewed_refs_from_events,
+    ReviewingError, get_reviewing_list, is_review_complete, viewed_refs_from_events,
 };
 use crate::features::heads_down::service::{
     HeadsDownQuestion, ListQuestionsOptions, QuestionKind, list_questions,
@@ -164,14 +162,11 @@ pub struct DanglingWork {
 
 impl DanglingWork {
     /// Adds what `source` returned. A source is named at most once, however
-    /// many of its reads failed.
+    /// many of its reads failed. The read itself logged why.
     fn add(&mut self, source: &str, read: Result<Vec<DanglingItem>, String>) {
         match read {
             Ok(items) => self.items.extend(items),
             Err(e) => {
-                if e != NO_GITHUB_TOKEN {
-                    tracing::warn!("[in-flight] {source}: {e}");
-                }
                 if !self
                     .unavailable
                     .iter()
@@ -192,21 +187,13 @@ fn pr_ref(pr: &PrSummary) -> PrRef {
     }
 }
 
-/// An item for a provider PR.
-fn pr_item(pr: &PrSummary, kind: DanglingKind, reason: String) -> DanglingItem {
-    let identity = pr_ref(pr);
+/// An item for a PR GitHub answered with. Its title names the owner too.
+fn github_item(pr: &PrSummary, kind: DanglingKind, reason: &str) -> DanglingItem {
     DanglingItem {
-        name: Some(pr.title.clone()),
-        subtitle: Some(format!("{}/{} #{}", pr.owner, pr.repo, pr.number)),
+        title: format!("{}/{}#{} {}", pr.owner, pr.repo, pr.number, pr.title),
         url: Some(pr.url.clone()),
-        nav_target: Some(pr_nav_target(&identity)),
         updated_at: Some(pr.updated_at.clone()),
-        ..DanglingItem::new(
-            identity.key(),
-            kind,
-            format!("{}/{}#{} {}", pr.owner, pr.repo, pr.number, pr.title),
-            reason,
-        )
+        ..pr_item(&pr_ref(pr), kind, Some(pr.title.clone()), reason)
     }
 }
 
@@ -230,10 +217,10 @@ fn review_workspace_target(
 }
 
 fn in_progress_item(item: &PrInvolvement, touch: Option<&ReviewTouch>) -> DanglingItem {
-    let mut out = pr_item(
+    let mut out = github_item(
         &item.summary,
         DanglingKind::ReviewInProgress,
-        "you looked at or commented on this but never signed it off".into(),
+        "you looked at or commented on this but never signed it off",
     );
     if let Some(workspace) = touch.and_then(|t| t.workspace) {
         out.nav_target = Some(review_workspace_target(workspace, None));
@@ -450,12 +437,12 @@ pub struct FindDanglingOptions {
 pub const NO_GITHUB_TOKEN: &str = "no token configured";
 
 /// The user's own open GitHub PRs.
-async fn my_github_prs(gh: &GithubClient) -> Result<Vec<DanglingItem>, String> {
+async fn my_github_prs(gh: &GithubClient) -> Result<Vec<DanglingItem>, ReviewingError> {
     let mine = gh.search("is:pr is:open author:@me").await;
     Ok(mine
-        .map_err(|e| e.to_string())?
+        .map_err(ReviewingError::Github)?
         .iter()
-        .map(|pr| pr_item(pr, DanglingKind::MyPr, my_pr_reason(pr.draft).into()))
+        .map(|pr| github_item(pr, DanglingKind::MyPr, my_pr_reason(pr.draft)))
         .collect())
 }
 
@@ -474,7 +461,7 @@ async fn github_reviews(
     review_query: &str,
     lookback_days: i64,
     review_workspaces: &[ReviewWorkspaceSummary],
-) -> Result<Vec<DanglingItem>, String> {
+) -> Result<Vec<DanglingItem>, ReviewingError> {
     let now = Utc::now();
     let since = now - Duration::days(lookback_days);
     // Only the reviewing list needs the viewer's login, so the search
@@ -482,17 +469,15 @@ async fn github_reviews(
     let (requested, reviewing, touches) = tokio::join!(
         gh.search(review_query),
         async {
-            let viewer = gh.viewer().await.map_err(|e| e.to_string())?;
-            let list = get_reviewing_list(db, gh, &viewer.login, lookback_days, now)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            Ok::<_, String>((viewer.login, list))
+            let viewer = gh.viewer().await.map_err(ReviewingError::Github)?;
+            let list = get_reviewing_list(db, gh, &viewer.login, lookback_days, now).await?;
+            Ok::<_, ReviewingError>((viewer.login, list))
         },
         review_touches(db, since, review_workspaces),
     );
-    let requested = requested.map_err(|e| e.to_string())?;
+    let requested = requested.map_err(ReviewingError::Github)?;
     let (login, reviewing) = reviewing?;
-    let touches = touches.map_err(|e| e.to_string())?;
+    let touches = touches.map_err(ReviewingError::Db)?;
 
     // A PR opened only in a review workspace is a review started too, but only
     // the `pr.viewed` log feeds the reviewing list, so those are looked up.
@@ -526,14 +511,14 @@ async fn github_reviews(
     in_progress.extend(
         gh.lookup_involvement(&unlisted, &login)
             .await
-            .map_err(|e| e.to_string())?,
+            .map_err(ReviewingError::Github)?,
     );
 
     let mut items: Vec<DanglingItem> = requested
         .iter()
         .map(|pr| {
             let reason = format!("review requested from you, opened by {}", pr.author);
-            pr_item(pr, DanglingKind::ReviewRequested, reason)
+            github_item(pr, DanglingKind::ReviewRequested, &reason)
         })
         .collect();
     // The reviewing list is partly fed by the local `pr.viewed` log, which
@@ -741,11 +726,12 @@ async fn github_work(
         let lookback = options
             .lookback_days
             .unwrap_or(config.reviewing_lookback_days);
-        github_reviews(db, &gh, &config.review_query, lookback, review_workspaces).await
+        let read = github_reviews(db, &gh, &config.review_query, lookback, review_workspaces);
+        ask_github(state, "reviews", read).await
     };
     let mine = async {
         if sources.my_prs {
-            my_github_prs(&gh).await
+            ask_github(state, "PRs", my_github_prs(&gh)).await
         } else {
             Ok(Vec::new())
         }

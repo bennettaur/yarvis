@@ -1,31 +1,29 @@
 //! The in-flight sources beside GitHub's own PRs and reviews: Azure DevOps
 //! PRs, tickets, stars and guided reviews.
 
-use std::time::Duration;
-
 use futures_util::future::join_all;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::time::timeout;
 use yarvis_forge::azure::{AzurePrSummary, ClientError};
-use yarvis_forge::github::{ClientError as GithubClientError, GithubClient, RepoIssuesFilter};
+use yarvis_forge::github::{
+    ClientError as GithubClientError, FailureReason, GithubClient, RepoIssuesFilter,
+};
 use yarvis_forge::types::issues::{IssueProvider, IssueSummary};
 use yarvis_forge::types::pr::PrRef;
+use yarvis_llm::error::redact_secrets;
 
 use super::service::{DanglingItem, DanglingKind, my_pr_reason};
 use crate::AppState;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::azure::{AzureGate, azure_client_for, azure_credentials};
+use crate::features::github::reviewing::ReviewingError;
 use crate::features::issues::clients::{BoardsUnavailable, JiraUnavailable, TrackerCredentials};
 use crate::features::issues::service::{IssueLink, IssueStar, list_issue_repos};
 use crate::features::pr::guides::list_guides;
 use crate::features::review_workspaces::kickoff::short_pr_name;
 
 type Items = Result<Vec<DanglingItem>, String>;
-
-/// How long one provider may hold up the list. The clients' own read timeout
-/// is minutes, and a slow tracker is reported like a failed one.
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How many of the most recently touched guides are checked for being unfinished.
 const GUIDE_LIMIT: i64 = 50;
@@ -34,7 +32,12 @@ pub(super) fn issue_key(provider: &str, source_key: &str, external_id: &str) -> 
     format!("issue:{provider}:{source_key}:{external_id}")
 }
 
-fn pr_item(pr: &PrRef, kind: DanglingKind, title: Option<String>, reason: &str) -> DanglingItem {
+pub(super) fn pr_item(
+    pr: &PrRef,
+    kind: DanglingKind,
+    title: Option<String>,
+    reason: &str,
+) -> DanglingItem {
     let place = match pr {
         PrRef::Github {
             owner,
@@ -212,10 +215,13 @@ pub(super) async fn labeled_issues(
     if labels.is_empty() {
         return Vec::new();
     }
-    let (viewer, repos) = tokio::join!(gh.viewer(), list_issue_repos(db));
+    let viewer = ask_github(state, "login", async {
+        gh.viewer().await.map_err(ReviewingError::Github)
+    });
+    let (viewer, repos) = tokio::join!(viewer, list_issue_repos(db));
     let (login, repos) = match (viewer, repos) {
         (Ok(viewer), Ok(repos)) => (viewer.login, repos),
-        (Err(e), _) => return vec![Err(e.to_string())],
+        (Err(e), _) => return vec![Err(e)],
         (_, Err(e)) => return vec![Err(read_failed(&e))],
     };
     let queries = repos.iter().flat_map(|repo| {
@@ -262,10 +268,40 @@ fn azure_item(pr: AzurePrSummary, kind: DanglingKind, reason: &str) -> DanglingI
 /// carry the secret store's or the database's own text.
 pub(super) fn read_failed(e: &dyn std::fmt::Display) -> String {
     tracing::warn!("[in-flight] a read failed: {e}");
-    "couldn't be read".into()
+    "read failed, see the server log".into()
 }
 
-/// One question to a provider, held to [`PROVIDER_TIMEOUT`] and
+/// A GitHub read whose answer isn't kept, held to the same limit as
+/// [`ask_provider`]. GitHub's own words can quote text other people wrote, so
+/// they are only logged.
+pub(super) async fn ask_github<T>(
+    state: &AppState,
+    question: &str,
+    read: impl Future<Output = Result<T, ReviewingError>>,
+) -> Result<T, String> {
+    let (reason, detail) = match timeout(state.digest.provider_timeout, read).await {
+        Ok(Ok(answer)) => return Ok(answer),
+        Ok(Err(ReviewingError::Db(e))) => return Err(read_failed(&e)),
+        Ok(Err(ReviewingError::Github(e))) => {
+            let reason = match e.reason() {
+                Some(FailureReason::Unauthorized) => "token rejected",
+                Some(FailureReason::RateLimited) => "rate limit reached",
+                Some(FailureReason::SsoRequired) => "token not authorized for SSO",
+                Some(FailureReason::MissingPermission) => "token is missing a permission",
+                _ => "request failed",
+            };
+            (reason, e.to_string())
+        }
+        Err(_) => (NO_ANSWER, NO_ANSWER.into()),
+    };
+    let detail = redact_secrets(&detail);
+    tracing::warn!("[in-flight] couldn't read your github {question}: {detail}");
+    Err(reason.into())
+}
+
+const NO_ANSWER: &str = "no answer in time";
+
+/// One question to a provider, held to `State::provider_timeout` and
 /// answered from the last time it was asked while that stands. `account` names
 /// whose answer it is, so new credentials never show the old account's work.
 /// The error can carry the provider's own text, so it is only logged.
@@ -283,9 +319,9 @@ async fn ask_provider<E: std::fmt::Display>(
         answers.forget(&key);
     }
     let fetch = || async {
-        match timeout(PROVIDER_TIMEOUT, call).await {
+        match timeout(state.digest.provider_timeout, call).await {
             Ok(answer) => answer.map_err(|e| e.to_string()),
-            Err(_) => Err("no answer in time".into()),
+            Err(_) => Err(NO_ANSWER.into()),
         }
     };
     let context = format!("[in-flight] couldn't read your {question}");
