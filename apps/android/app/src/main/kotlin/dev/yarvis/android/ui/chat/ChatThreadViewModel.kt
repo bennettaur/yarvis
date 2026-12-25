@@ -7,6 +7,7 @@ import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ProviderInfo
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ToolActivity
+import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatModelPrefs
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
@@ -18,7 +19,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-data class ThreadMessage(val role: String, val content: String, val toolCalls: List<ToolActivity> = emptyList())
+data class ThreadMessage(
+    val role: String,
+    val content: String,
+    val toolCalls: List<ToolActivity> = emptyList(),
+    /** Transcribed rather than typed, so a word that looks wrong was probably misheard. */
+    val spoken: Boolean = false,
+)
 
 data class ThreadState(
     val sessionId: String? = null,
@@ -32,6 +39,8 @@ data class ThreadState(
     val error: String? = null,
     /** Something the user did, such as stopping a turn. Shown without alarm. */
     val notice: String? = null,
+    /** The artifact shown over the messages, if any. */
+    val openArtifact: String? = null,
 ) {
     val running: Boolean get() = turn?.running == true
 
@@ -126,7 +135,7 @@ class ChatThreadViewModel(
     }
 
     private fun keepMessage(turn: ChatTurns.Turn, reply: Boolean) = _state.update { s ->
-        val user = if (s.messages.endsWithUser(turn.text)) emptyList() else listOf(ThreadMessage("user", turn.text))
+        val user = if (s.messages.endsWithUser(turn.text)) emptyList() else listOf(ThreadMessage("user", turn.text, spoken = turn.source == TurnSource.Voice))
         val answer = if (reply && (turn.reply.isNotEmpty() || turn.activity.isNotEmpty())) {
             listOf(ThreadMessage("assistant", turn.reply, turn.activity))
         } else {
@@ -145,27 +154,33 @@ class ChatThreadViewModel(
         viewModelScope.launch { prefs.save(provider, model) }
     }
 
+    fun openArtifact(id: String) = _state.update { it.copy(openArtifact = id) }
+
+    fun closeArtifact() = _state.update { it.copy(openArtifact = null) }
+
     fun dismissMessage() = _state.update { it.copy(error = null, notice = null) }
 
-    fun send(text: String) {
+    /** Returns false when nothing was sent, such as while a turn runs. */
+    fun send(text: String, source: TurnSource? = null): Boolean {
         val message = text.trim()
         val before = _state.value
-        if (message.isEmpty() || before.running) return
+        if (message.isEmpty() || before.running) return false
         if (before.provider.isEmpty() || before.model.isEmpty()) {
             _state.update { it.copy(error = "No chat model is set up on the server.") }
-            return
+            return false
         }
         _state.update { it.copy(error = null, notice = null) }
-        turns.send(threadKey, before.sessionId, message, before.provider, before.model)
+        return turns.send(threadKey, before.sessionId, message, before.provider, before.model, source)
     }
 
     /**
      * Sends a failed turn's message again. The server collapses it onto the
      * user row it already saved, so the thread doesn't get the message twice.
+     * A spoken turn stays spoken: sent as typed, it would skip its approvals.
      */
     fun retry() {
         val failed = _state.value.turn?.takeIf { !it.running } ?: return
-        send(failed.text)
+        send(failed.text, failed.source)
     }
 
     /** Stops the running turn. Leaving the thread doesn't; only this does. */
@@ -192,4 +207,4 @@ class ChatThreadViewModel(
 
 private fun List<ThreadMessage>.endsWithUser(text: String) = lastOrNull()?.let { it.role == "user" && it.content == text } == true
 
-private fun ChatMessage.toThreadMessage() = ThreadMessage(role, content, toolCalls.orEmpty())
+private fun ChatMessage.toThreadMessage() = ThreadMessage(role, content, toolCalls.orEmpty(), spoken = metadata?.source == "voice")

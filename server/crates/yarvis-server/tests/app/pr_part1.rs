@@ -919,7 +919,7 @@ async fn verification_answers_the_defaults_before_anything_is_saved_with_each_se
     let (_, body) = api.get("/api/pr-models/verification").await;
     assert!(matches_object(
         &body,
-        &json!({ "maxBudgetUsd": 2, "sections": {} })
+        &json!({ "maxBudgetUsd": 0, "sections": {} })
     ));
     assert!(
         body["sectionDefaults"]
@@ -1245,6 +1245,22 @@ async fn verification_takes_a_budget_of_any_size_since_it_only_warns() {
 }
 
 #[tokio::test]
+async fn a_budget_goes_back_to_none_with_0() {
+    let api = Api::without_db().await;
+    patch_verification(&api, json!({ "maxBudgetUsd": 3 })).await;
+    let (status, saved) = patch_verification(&api, json!({ "maxBudgetUsd": 0 })).await;
+    assert_eq!((status, &saved["maxBudgetUsd"]), (200, &json!(0.0)));
+    let config = get_verification_run_config(&api.state.settings)
+        .await
+        .unwrap();
+    assert_eq!(config.max_budget_usd, None);
+
+    patch_rereview(&api, json!({ "maxBudgetUsd": 3 })).await;
+    let (status, saved) = patch_rereview(&api, json!({ "maxBudgetUsd": 0 })).await;
+    assert_eq!((status, &saved["maxBudgetUsd"]), (200, &json!(0.0)));
+}
+
+#[tokio::test]
 async fn verification_refuses_unknown_models_efforts_and_sections_and_a_budget_below_the_minimum() {
     let api = Api::without_db().await;
     for body in [
@@ -1253,7 +1269,8 @@ async fn verification_refuses_unknown_models_efforts_and_sections_and_a_budget_b
         json!({ "sections": { "nope": { "model": "haiku" } } }),
         json!({ "sections": { "risk": { "model": "haiku", "other": 1 } } }),
         json!({ "model": "opus" }),
-        json!({ "maxBudgetUsd": 0 }),
+        json!({ "maxBudgetUsd": 0.1 }),
+        json!({ "maxBudgetUsd": -1 }),
         json!({ "other": 1 }),
     ] {
         let (status, _) = patch_verification(&api, body.clone()).await;
@@ -1275,7 +1292,7 @@ async fn rereview_answers_its_own_defaults_off_until_turned_on_apart_from_the_ve
     let (_, read) = api.get("/api/pr-models/rereview").await;
     assert_eq!(
         read,
-        json!({ "model": "sonnet", "maxBudgetUsd": 1.0, "autoStart": false })
+        json!({ "model": "sonnet", "maxBudgetUsd": 0.0, "autoStart": false })
     );
     patch_rereview(&api, json!({ "autoStart": true, "maxBudgetUsd": 0.5 })).await;
     patch_rereview(&api, json!({ "model": "haiku" })).await;
@@ -1289,7 +1306,7 @@ async fn rereview_answers_its_own_defaults_off_until_turned_on_apart_from_the_ve
     let verification = get_verification_run_config(&api.state.settings)
         .await
         .unwrap();
-    assert_eq!(verification.max_budget_usd, 2.0);
+    assert_eq!(verification.max_budget_usd, None);
     assert!(verification.sections.is_empty());
 }
 
@@ -1952,8 +1969,23 @@ mod review_start_tools {
         let (pr, request) = &reports[0];
         assert_eq!(pr.key(), "gh:o/r/1");
         assert_eq!(request.sections, Some(vec![ReportSection::Risk]));
-        assert!(request.confirmed && !request.rerun);
+        assert!(request.confirmed && !request.rerun && request.user_asked);
         assert_eq!(request.run_choice.effort.map(|e| e.as_str()), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn a_report_a_specialist_starts_isnt_one_the_user_asked_for() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        let deps = PrReviewStartDeps {
+            user_asked: false,
+            ..start_deps(&api, starter.clone(), None)
+        };
+        let input = json!({ "pullRequest": github_pr() });
+        call(deps, "start_pr_verification_report", input)
+            .await
+            .unwrap();
+        assert!(!starter.reports.lock().unwrap()[0].1.user_asked);
     }
 
     #[tokio::test]

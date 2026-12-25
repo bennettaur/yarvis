@@ -6,6 +6,7 @@ import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.WorkspaceTask
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -88,6 +89,60 @@ class NewWorkspaceViewModelTest {
         assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
         assertEquals("new-1", vm.state.value.created?.id)
         assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun `a typed branch is sent trimmed, even for a repo whose list failed to load`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r2")
+        advanceUntilIdle()
+        assertTrue(vm.state.value.branches["r2"] is Branches.Failed)
+        vm.toggle("r1")
+        vm.chooseBranch("r1", " fix/typed ")
+        vm.chooseBranch("r2", "pasted")
+
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "x", repoIds = listOf("r1", "r2"), existingBranches = mapOf("r1" to "fix/typed", "r2" to "pasted"))
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a branch typed while the list loads is kept and sent`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        api.branchesGate = gate
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r1")
+        assertEquals(Branches.Loading, vm.state.value.branches["r1"])
+        vm.chooseBranch("r1", "fix/typed")
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.branches["r1"] is Branches.Loaded)
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "x", repoIds = listOf("r1"), existingBranches = mapOf("r1" to "fix/typed"))
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a blank branch field asks for a new branch`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r1")
+        vm.chooseBranch("r1", "  ")
+
+        vm.create()
+        advanceUntilIdle()
+
+        assertEquals("create:${NewWorkspace(name = "x", repoIds = listOf("r1"))}", api.calls.single { it.startsWith("create") })
     }
 
     @Test

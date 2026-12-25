@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
+import { mountForInteraction, waitFor } from "../../test/render";
 import * as api from "../api";
 import type { PrRef } from "./types";
 import { listViewed, markManyViewed, setViewed, usePrViewedFiles } from "./viewed";
@@ -15,13 +16,12 @@ let nextResponse: () => Response = () => new Response("{}", { status: 200 });
 // rather than `mock.module`, which would replace the `../api` namespace for
 // every file loaded after this one with no way to put it back — and these
 // tests need the real `ensureOk`, so they must not hand a stubbed one on.
-const sidecarFetch = spyOn(api, "sidecarFetch").mockImplementation(
-  async (path: string, init?: RequestInit) => {
-    lastCall = { path, init };
-    if (init?.method === "POST") writes++;
-    return nextResponse();
-  },
-);
+const answer = async (path: string, init?: RequestInit) => {
+  lastCall = { path, init };
+  if (init?.method === "POST") writes++;
+  return nextResponse();
+};
+const sidecarFetch = spyOn(api, "sidecarFetch").mockImplementation(answer);
 
 afterAll(() => {
   sidecarFetch.mockRestore();
@@ -134,6 +134,44 @@ describe("markManyViewed", () => {
       ++call === 2 ? new Response("nope", { status: 502 }) : new Response("{}");
     const failed = await markManyViewed(githubRef, ["a.ts", "b.ts", "c.ts"]);
     expect(failed).toEqual(["b.ts"]);
+  });
+});
+
+describe("usePrViewedFiles reload", () => {
+  it("waits for a write under way, so its tick isn't undone", async () => {
+    let saved: string[] = [];
+    let reads = 0;
+    const held: (() => void)[] = [];
+    sidecarFetch.mockImplementation(async (_path: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        reads++;
+        return new Response(JSON.stringify(saved));
+      }
+      const { path } = JSON.parse(String(init.body)) as { path: string };
+      await new Promise<void>((resolve) => held.push(resolve));
+      saved = [...saved, path];
+      return new Response("{}");
+    });
+    let files: ReturnType<typeof usePrViewedFiles> | null = null;
+    function Harness() {
+      files = usePrViewedFiles(githubRef);
+      return null;
+    }
+    const now = () => files as unknown as ReturnType<typeof usePrViewedFiles>;
+    const mounted = await mountForInteraction(createElement(Harness));
+    try {
+      const write = now().toggle("a.ts");
+      const reload = now().reload();
+      await waitFor(() => held.length === 1, "the write");
+      expect(reads).toBe(1);
+      held[0]?.();
+      await Promise.all([write, reload]);
+      await waitFor(() => reads === 2, "the reload");
+      await waitFor(() => now().viewed.has("a.ts"), "the tick from the reload");
+    } finally {
+      mounted.unmount();
+      sidecarFetch.mockImplementation(answer);
+    }
   });
 });
 

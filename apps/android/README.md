@@ -1,12 +1,18 @@
 # Yarvis for Android
 
 A small native client for a Yarvis server. The bottom bar has Chat, Workspaces,
-Attention and More, and More lists Terminal, Tasks and Factory. It does six things:
+Attention and More, and More lists Terminal, Tasks, Artifacts and Factory. It
+does seven things:
 
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
   history, sending a message with the reply streamed in as markdown, the tools
-  the turn ran, stopping a turn, and answering the turn's tool approvals.
+  the turn ran, stopping a turn, and answering the turn's tool approvals. A
+  reply's link to an artifact opens it over the messages, with the composer and
+  approvals still below it. So does **Open artifact** under a tool call's
+  result. You can also talk to it, as on the web: the microphone,
+  **Speak replies** and **Continuous** sit below the composer. See
+  [Voice](../../docs/features/voice.md#on-android).
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
   agents, heads-down questions and approvals, items the assistant or the app
@@ -19,19 +25,19 @@ Attention and More, and More lists Terminal, Tasks and Factory. It does six thin
   it is a permission prompt or a question. Otherwise the app marks it read and
   goes where it points: a workspace, a workspace's agent or shell (opened over
   the workspace, so Back returns to it), a Terminal-page session, a chat
-  thread, or a factory run. Targets only the web opens, such as a PR or an issue, open in a
+  thread, an artifact, or a factory run. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
   or free text), or dismiss an item. New items raise a local notification,
-  except while the Attention tab is on screen, and the list scrolls to one
+  except ones the decision model kept quiet or while the Attention tab is on screen, and the list scrolls to one
   that arrives above what's on screen. A git signature can also be approved for 1, 4 or
   8 hours, or a custom number of minutes, as on the web. On every other tab,
   the oldest waiting server approval shows in a banner above the page, with
   the same answers.
 - **Workspaces**: the list with each PR's state and checks, a workspace's
-  repos, branches, PRs, tasks and issues, creating one (repos, an existing
-  branch per repo, a linked task) with its provisioning log streamed in, and
-  archiving. From a workspace you start, open or stop its agent session and
-  open its shells.
+  repos, branches, PRs, tasks and issues, creating one (repos, a
+  picked or typed existing branch per repo, a linked task) with its
+  provisioning log streamed in, and archiving. From a workspace you start,
+  open or stop its agent session and open its shells.
 - **Terminals**: every PTY session on the server, the agent sessions and
   shells, opened full screen. New shells open on the Terminal page's surface
   or the workspace's, with ids in the web's shape, so the other clients see
@@ -42,14 +48,21 @@ Attention and More, and More lists Terminal, Tasks and Factory. It does six thin
   **Create workspace** and **Start work**, which open the New workspace form
   for that task, and **Delete task**, which asks first for one of Yarvis's
   tasks.
-- **Factory**: the software factory, as on the web. Queue a GitHub issue or a
-  description, answer what it's waiting on you for, pause it, and see the
-  board, with each line's runs listed under their stage. A run's page has its
-  criteria, steps, reviews and timeline, and can pause, move, cancel or leave
-  the run a note. Shaping runs start here too: open the session in a terminal,
-  edit the requirements, and review and accept the plan. Lines are edited in
-  Settings on the web or in the Mac app. A PR that needs a security key's
-  signature is approved in a browser.
+- **Artifacts**: the documents and diagrams the assistant wrote, as in the web's
+  Memory → Artifacts. Open one to read it, delete one, or tick several and
+  delete them together. Deleting always asks first. An open artifact follows the
+  assistant's changes. Diagrams can be panned and zoomed, but not saved as an
+  image, and are drawn without Excalidraw's sketchy lines and hatching. The web
+  cuts off what sticks out of a frame, and the app shows it. A diagram with an
+  extreme number of dashes has some lines drawn solid.
+- **Factory**: the software factory, with the web's labels and rules. Queue a
+  GitHub issue or a description, answer what it's waiting on you for, pause it,
+  and see the board, with each line's runs listed under their stage. A run's
+  page has its criteria, tickets, steps, reviews and timeline, and can pause,
+  move, cancel or leave the run a note. Shaping runs start here too: open the
+  session in a terminal, edit the requirements, and review and accept the plan.
+  A PR that needs a security key's signature is approved in a browser.
+  [Factory](../../docs/features/factory.md#on-android) lists what only the web has.
 
 - **App lock**: the app asks for your fingerprint, face or screen lock when it
   opens, and again after a minute in the background. It's on by default
@@ -58,8 +71,8 @@ Attention and More, and More lists Terminal, Tasks and Factory. It does six thin
   (Android 13 and later). The lock doesn't cover notifications: on an
   unlocked phone the shade still shows their full text.
 
-Changed files, diffs, the editor, settings, devices and first-time setup stay
-in the web UI.
+Changed files, diffs, the editor, settings (setting up voice included), devices
+and first-time setup stay in the web UI.
 
 ## Build
 
@@ -122,6 +135,14 @@ devices list, so you can revoke it there.
   A turn is a `POST /api/chat` whose response is a server-sent event stream.
   Stopping a turn closes that stream, which the server takes as the user's
   stop. Tool approvals are separate `POST`s while the stream stays open.
+- Voice wraps the thread the chat screen already has: `ui/voice/VoiceSession.kt`
+  sends through it, marking the turn `"source":"voice"`, and speaks the reply
+  text it gathers. It is plain Kotlin behind small interfaces for the
+  microphone, speaker and audio focus, which `PhoneAudio.kt` implements. Speech
+  goes through the server's `/api/voice` routes, never the phone's own speech
+  services, and continuous mode streams 16 kHz PCM to the server's turn
+  detector over `/api/voice/turn-detector/socket`. The microphone is open only
+  while the chat is on screen, and audio is never written to storage.
 - Attention is live from two places. The bell's items come from the
   SSE stream at `/api/sidecar/api/attention/stream`, not from server
   events, and the app reloads the pending list on every reconnect. Server
@@ -146,6 +167,13 @@ devices list, so you can revoke it there.
   if it changed or is gone. Approving a PR also needs the commit on the card to
   still be the one the factory ships. Accepting a plan sends the hash of the
   plan on screen, and the server refuses it if the session has changed the plan.
+- Artifacts go through the server's `/api/artifacts` routes. An open one is
+  read again on each change its stream reports, and the stream closes when it leaves the
+  screen. Its content is model-written and may quote the web, so it never
+  reaches a WebView: markdown renders as a reply does, and
+  `ui/artifacts/Diagram.kt` keeps only the properties the web keeps, which
+  `DiagramView.kt` draws on a Compose canvas. Web links open in the browser. An
+  untrusted artifact's `yarvis://` links do nothing.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each
@@ -165,7 +193,7 @@ devices list, so you can revoke it there.
 ## Notifications and background delivery
 
 The app keeps its streams open while it's on screen and for 10 minutes after
-you leave it. In that window, a new item posts a local notification. After
+you leave it. In that window, a new item posts a local notification, unless the decision model kept it quiet. After
 that, the streams close, and Android may freeze the app anyway.
 
 Real background delivery needs push. That would take:

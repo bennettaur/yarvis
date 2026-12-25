@@ -215,6 +215,8 @@ pub struct GenerateOptions {
     pub temperature: Option<f32>,
     pub response_format: Option<JsonSchemaFormat>,
     pub show_reasoning: bool,
+    /// For loops of several steps: a cache write costs more than uncached
+    /// input, so a one-shot call leaves it off.
     pub prompt_cache: bool,
     /// Retries of a model call that failed transiently before it produced
     /// anything. A stream that fails partway is not retried.

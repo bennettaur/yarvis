@@ -79,7 +79,7 @@ class TaskRulesTest {
 
     @Test
     fun `dates read relative to today`() {
-        fun label(target: String) = describeTaskDate(target, today, Locale.US)
+        fun label(target: String) = describeTaskDate(target, today, Locale.US) { "MMM d" }
         assertEquals("Today", label("2026-11-27"))
         assertEquals("Tomorrow", label("2026-11-28"))
         assertEquals("Yesterday", label("2026-11-26"))
@@ -87,6 +87,7 @@ class TaskRulesTest {
         assertEquals("Dec 4", label("2026-12-04"))
         assertEquals("3d ago", label("2026-11-24"))
         assertEquals("soon", label("soon"))
+        assertEquals("4 Dec", describeTaskDate("2026-12-04", today, Locale.UK) { "d MMM" })
     }
 
     @Test

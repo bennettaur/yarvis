@@ -22,6 +22,7 @@ use crate::common::features::Api;
 mod extra_worktree;
 mod kick_off;
 mod provision_archive;
+mod ticket_draft;
 mod views;
 
 /// A fake git: answers ls-remote so the default branch is found,
@@ -255,6 +256,39 @@ async fn saves_a_tracker_given_when_the_repo_is_created() {
 }
 
 #[tokio::test]
+async fn saves_keeps_and_clears_a_repos_protected_paths() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    assert_eq!(repo["protectedPaths"], json!([]));
+    let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
+
+    let (status, saved) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [" ./src/billing/ ", "", "/db/schema.sql", "src/billing"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["protectedPaths"],
+        json!(["src/billing", "db/schema.sql"])
+    );
+
+    let (_, kept) = api
+        .call("PATCH", &path, Some(json!({ "name": "Widget" })))
+        .await;
+    assert_eq!(kept["protectedPaths"], saved["protectedPaths"]);
+
+    for bad in ["src/*.rs", "/", ".", "../x", "src//x"] {
+        let (status, _) = api
+            .call("PATCH", &path, Some(json!({ "protectedPaths": [bad] })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let (_, cleared) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [] })))
+        .await;
+    assert_eq!(cleared["protectedPaths"], json!([]));
+}
+
+#[tokio::test]
 async fn saves_keeps_and_clears_a_repos_tracker() {
     let (api, _root) = api().await;
     let repo = widget(&api).await;
@@ -476,6 +510,97 @@ async fn lists_workspaces_with_their_repo_names_for_grouping() {
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["repoNames"], json!(["widget"]));
+}
+
+#[tokio::test]
+async fn lists_the_factory_run_that_plans_or_builds_in_each_workspace() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    let mut ids = Vec::new();
+    for name in ["planner", "ticket", "described", "unrelated"] {
+        let ws = create_workspace(&api, json!({ "name": name, "repoIds": [repo["id"]] })).await;
+        ids.push(id(&ws));
+    }
+    let issue_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_runs
+             (repo_id, source_kind, source_number, source_title, source_body, source_url,
+              position, status, stage, planning_workspace_id)
+         VALUES ($1, 'github_issue', 42, 'Fix the login', 'b', 'u', 1, 'building', 'gate_a', $2)
+         RETURNING id",
+    )
+    .bind(id(&repo))
+    .bind(ids[0])
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let described_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO factory_runs
+             (repo_id, source_kind, source_title, source_body, position, status)
+         VALUES ($1, 'description', 'Add a page', 'b', 2, 'failed') RETURNING id",
+    )
+    .bind(id(&repo))
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    for (run, workspace) in [(issue_run, ids[1]), (described_run, ids[2])] {
+        sqlx::query(
+            "INSERT INTO factory_tickets (run_id, repo_id, workspace_id, position, status)
+             VALUES ($1, $2, $3, 0, 'failed')",
+        )
+        .bind(run)
+        .bind(id(&repo))
+        .bind(workspace)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    let (_, list) = api.get("/api/workspaces").await;
+    let runs: Vec<(&str, &Value)> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["name"].as_str().unwrap(), &w["factoryRun"]))
+        .collect();
+    let issue = json!({ "id": issue_run, "title": "Fix the login", "sourceNumber": 42 });
+    let described = json!({ "id": described_run, "title": "Add a page", "sourceNumber": null });
+    assert_eq!(
+        runs,
+        [
+            ("planner", &issue),
+            ("ticket", &issue),
+            ("described", &described),
+            ("unrelated", &Value::Null),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn lists_a_workspace_two_runs_name_once_under_the_newer_run() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    let ws = create_workspace(&api, json!({ "name": "shared", "repoIds": [repo["id"]] })).await;
+    for (position, title, age) in [(1, "Newer", 1), (2, "Older", 2)] {
+        sqlx::query(
+            "INSERT INTO factory_runs
+                 (repo_id, source_kind, source_title, source_body, position, status,
+                  planning_workspace_id, created_at)
+             VALUES ($1, 'description', $2, 'b', $3, 'failed', $4,
+                     now() - make_interval(hours => $5))",
+        )
+        .bind(id(&repo))
+        .bind(title)
+        .bind(position)
+        .bind(id(&ws))
+        .bind(age)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    let (_, list) = api.get("/api/workspaces").await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["factoryRun"]["title"], "Newer");
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ import {
 } from "./chat";
 import type { ReasoningEffort } from "./effort";
 import { type DisplayError, formatError } from "./errors";
-import { setToolSettings } from "./mcp";
+import { setToolsConsent, toolChangedMessage } from "./mcp";
 import { explainStreamDrop, isConnectionDrop } from "./streamDrop";
 
 // Shared with ChatPanel so Omni Chat defaults to the same provider/model the
@@ -106,6 +106,23 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // queue then waits for the user: what they queued may not make sense after a
   // reply that never came.
   const [held, setHeld] = useState(false);
+  // Counts the threads this surface has left, so a host can drop what was meant
+  // for the last one. `sessionId` can't tell: a first message sets it too.
+  const [conversation, setConversation] = useState(0);
+  const latestConversation = useRef(0);
+  const leaveConversation = useCallback(() => {
+    latestConversation.current++;
+    setConversation(latestConversation.current);
+  }, []);
+  // The thread the user moved to is still being created (`creatingChat`) or read
+  // (`loadingId`). Until then, a spoken message would go to the old thread, or be
+  // wiped when the new thread's messages load.
+  const [switching, setSwitching] = useState(false);
+  // The `conversation` whose first message is waiting for its session to be
+  // created. Kept by number, so a thread the user has left holds up nothing. The
+  // ref is for a second message sent before a render.
+  const [opening, setOpening] = useState<number | null>(null);
+  const openingRef = useRef<number | null>(null);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
   // stream, which the server reads as the client going away and uses to cancel
@@ -141,10 +158,19 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
    * confirmation follows from how the turn was composed, not from a preference.
    */
   const alwaysAllow = useCallback(
-    async (approval: PendingApproval) => {
+    async (approval: PendingApproval, headsDownToo = false) => {
       if (approval.toolId?.startsWith("mcp:")) {
         try {
-          await setToolSettings(approval.toolId, { approval: "auto" });
+          const { updated } = await setToolsConsent(
+            [{ id: approval.toolId, contentHash: approval.contentHash ?? "" }],
+            { chat: "auto", ...(headsDownToo && { headsDown: true }) },
+          );
+          if (updated.length === 0) {
+            // The user decided about a tool that is no longer the same, so the
+            // call keeps waiting for them too.
+            setError({ message: toolChangedMessage(approval.name) });
+            return;
+          }
         } catch (e) {
           // The call still goes ahead — only the standing consent failed to
           // save. Say which half worked, or the user is left assuming they
@@ -174,15 +200,28 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     setHeld(false);
   }, []);
 
-  // Bumped on each load, so a slow fetch for a session the user has already
-  // left can't paint its messages under the one they are now in.
+  // Bumped on each load and each new chat, and when the open chat is deleted, so
+  // a slow answer for a thread the user has already left can't replace the one
+  // they are now in.
   const loadSeq = useRef(0);
+  /** The thread whose messages haven't loaded yet, kept while a new chat interrupts that. */
+  const loadingId = useRef<string | null>(null);
+  const creatingChat = useRef(false);
 
   const loadSession = useCallback(
     async (id: string) => {
       // A turn started in another thread would otherwise keep streaming and
       // append its reply here, into a conversation it was never part of.
       abandonTurn();
+      // Reading the open chat again isn't leaving it, but giving up on a new
+      // chat to go back to it is.
+      if (id !== currentSession.current || creatingChat.current) leaveConversation();
+      creatingChat.current = false;
+      loadingId.current = id;
+      setSwitching(true);
+      // Left on screen, the old thread's messages could be retried or rewound
+      // into this one.
+      if (id !== currentSession.current) setMessages([]);
       setSessionId(id);
       const seq = ++loadSeq.current;
       try {
@@ -190,9 +229,14 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         if (seq === loadSeq.current) setMessages(toThreadMessages(msgs));
       } catch (e) {
         if (seq === loadSeq.current) setError(formatError(e));
+      } finally {
+        if (seq === loadSeq.current) {
+          loadingId.current = null;
+          setSwitching(false);
+        }
       }
     },
-    [abandonTurn],
+    [abandonTurn, leaveConversation],
   );
 
   // The chat on screen can be deleted from the Chat tab's history while this
@@ -205,12 +249,17 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         }
         if (currentSession.current !== id) return;
         abandonTurn();
-        // Drops a load of its messages still on the way.
-        loadSeq.current++;
+        loadingId.current = null;
         setSessionId(null);
         setMessages([]);
+        // The new chat being created still opens, and gets what was said to it.
+        if (creatingChat.current) return;
+        leaveConversation();
+        // Drops a load of its messages still on the way.
+        loadSeq.current++;
+        setSwitching(false);
       }),
-    [abandonTurn, sessionStorageKey],
+    [abandonTurn, leaveConversation, sessionStorageKey],
   );
 
   // Read through refs so a provider reload keeps the thread's own pick without
@@ -281,15 +330,37 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
 
   const newChat = useCallback(async () => {
     abandonTurn();
-    const session = await createSession();
+    leaveConversation();
+    setSwitching(true);
+    creatingChat.current = true;
+    const seq = ++loadSeq.current;
+    let session: ChatSession;
+    try {
+      session = await createSession();
+    } catch (e) {
+      if (seq === loadSeq.current) {
+        creatingChat.current = false;
+        setSwitching(false);
+        // Still in the old chat, so what was meant for the new one is dropped.
+        leaveConversation();
+        // That chat was still loading, so its messages aren't on screen.
+        if (loadingId.current) void loadSession(loadingId.current);
+      }
+      throw e;
+    }
+    onSessionCreated?.(session);
+    // The user picked another chat, or pressed New chat again, meanwhile.
+    if (seq !== loadSeq.current) return session;
+    creatingChat.current = false;
+    loadingId.current = null;
+    setSwitching(false);
     setSessionId(session.id);
     setMessages([]);
     // Anything queued while the session was being created was typed into the
     // chat being left; sent now, it would go there.
     setQueued([]);
-    onSessionCreated?.(session);
     return session;
-  }, [onSessionCreated, abandonTurn]);
+  }, [onSessionCreated, abandonTurn, leaveConversation, loadSession]);
 
   /**
    * Messages added during a turn are shown before the server has told us their
@@ -338,13 +409,32 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       const trimmed = text.trim();
       // Nothing to send, nothing to send it with, or a turn already running.
       if (!trimmed || !provider || !model || busy) return false;
+      // Speech is sent from outside a render, so it can arrive after the user
+      // has switched threads but while this callback still names the old one.
+      if (sendOptions.source === "voice" && conversation !== latestConversation.current) {
+        return false;
+      }
 
       let activeId = sessionId;
       if (!activeId) {
-        const session = await createSession();
+        // One at a time, or this message would open a second chat beside the one
+        // that New chat or an earlier first message is creating.
+        const sentTo = latestConversation.current;
+        if (creatingChat.current || openingRef.current === sentTo) return false;
+        openingRef.current = sentTo;
+        setOpening(sentTo);
+        let session: ChatSession;
+        try {
+          session = await createSession();
+        } finally {
+          if (openingRef.current === sentTo) openingRef.current = null;
+          setOpening((prev) => (prev === sentTo ? null : prev));
+        }
+        onSessionCreated?.(session);
+        // The user has moved to another chat, which this one would replace.
+        if (sentTo !== latestConversation.current) return false;
         activeId = session.id;
         setSessionId(activeId);
-        onSessionCreated?.(session);
       }
 
       // A retry re-sends a message the thread is already showing; the server
@@ -432,6 +522,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
               {
                 id,
                 toolId: evt.toolId,
+                contentHash: evt.contentHash,
                 name: evt.name ?? id,
                 server: evt.server ?? "",
                 args: evt.args,
@@ -507,6 +598,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       provider,
       model,
       busy,
+      conversation,
       sessionId,
       getContext,
       onAttention,
@@ -588,6 +680,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     [messages, busy, send],
   );
 
+  /** There is a message to run again; a chat that failed to load has none. */
+  const canRetry = messages.some((m) => m.role === "user");
+
   return {
     providers,
     provider,
@@ -608,10 +703,17 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     send,
     queued,
     queueHeld,
+    /**
+     * A spoken message must wait even with no turn running: typed ones go
+     * first, held or not, and a thread being opened isn't ready for it.
+     */
+    holdSpoken: queued.length > 0 || switching || opening === conversation,
+    conversation,
     enqueue,
     removeQueued,
     sendNextQueued,
     retry,
+    canRetry,
     rewind,
     stop,
     newChat,

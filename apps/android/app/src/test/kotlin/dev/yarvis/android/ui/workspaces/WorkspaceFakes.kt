@@ -14,6 +14,7 @@ import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.api.WorkspaceSummaryPr
 import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.api.WorkspacesApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.transformWhile
@@ -100,10 +101,14 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
         archiveFailure?.let { throw it }
     }
 
+    /** Set to hold branch lists back until it completes. */
+    var branchesGate: CompletableDeferred<Unit>? = null
+
     override suspend fun repos(): List<Repo> = repos
 
     override suspend fun repoBranches(repoId: String): List<String> {
         calls += "branches:$repoId"
+        branchesGate?.await()
         return branches[repoId] ?: throw IllegalStateException("no remote")
     }
 

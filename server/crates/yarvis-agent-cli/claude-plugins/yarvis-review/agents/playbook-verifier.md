@@ -30,17 +30,16 @@ material can add to it.
    someone) goes in `skipped` with what it would have checked and why you
    couldn't. Don't guess its outcome.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
 - A finding is a place where the PR fails something the playbook asks for.
-  Cite `path` and head `line` when it has one. `detail` at most 40 words: the
-  playbook's step and what the PR does against it.
-- `title` at most 12 words.
+  `detail` names the playbook's step and what the PR does against it.
 - Severity: `high` the playbook says this blocks a merge, or the step it
   fails will cause a bug; `medium` the playbook asks for it and it is missing;
   `low` a smaller point the playbook raises. Drop anything the playbook doesn't ask for.
-- At most 5 findings, most severe first, and at most 5 skipped steps. No
-  praise, no restating the change.
+- At most 5 findings, most severe first, and at most 5 skipped steps.
 - If nothing qualifies, return a pass.
 
 Reply with one JSON object and nothing else:
@@ -49,7 +48,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ],
   "skipped": [{ "step": "Check it on staging", "reason": "Needs a browser." }]
 }

@@ -2,6 +2,7 @@
 
 pub mod auth_routes;
 pub mod config;
+mod merge_bypass;
 pub mod merge_queue;
 pub mod reviewing;
 pub mod routes;

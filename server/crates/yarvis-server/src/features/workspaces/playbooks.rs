@@ -13,9 +13,10 @@ use serde_json::{Map, Value};
 
 /// How to work in the repo first, then in ship-stage order: the order Settings
 /// shows them (`PLAYBOOK_FIELDS` in src/lib/repos.ts).
-pub const PLAYBOOK_KEYS: [&str; 15] = [
+pub const PLAYBOOK_KEYS: [&str; 16] = [
     "buildAndTest",
     "tooling",
+    "testEnvironment",
     "containerSetup",
     "ci",
     "pickReviewer",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { assessReview, draftComments, reviewSummary, whereToLook } from "./decision";
+import { assessReview, draftComments, reviewSummary } from "./decision";
 import type { MutationRun } from "./mutation";
 import type { VerificationUpstack } from "./verification";
 import {
@@ -131,6 +131,29 @@ describe("the suggested decision", () => {
     });
   });
 
+  it("doesn't suggest approving when a repo command couldn't run", () => {
+    const withCommand = (status: "passed" | "couldnt-run" | "not-run"): VerificationReport => ({
+      ...clean,
+      repoVerify: {
+        status: status === "passed" ? "pass" : "incomplete",
+        findings: [],
+        commands: [
+          { argv: ["bun", "test"], why: "w", status, exitCode: 1, reason: null, output: "" },
+        ],
+      },
+    });
+    expect(assessReview(withCommand("passed"), green, items()).suggestion).toBe("approve");
+    for (const status of ["couldnt-run", "not-run"] as const) {
+      const a = assessReview(withCommand(status), green, items());
+      expect(a.suggestion).toBe("review_deeper");
+      expect(a.concerns).toEqual([
+        "Repo verification: 1 command didn't run, so nothing is known from it",
+      ]);
+    }
+    const noCommands = { ...clean, repoVerify: { status: "incomplete" as const, findings: [] } };
+    expect(assessReview(noCommands, green, items()).suggestion).toBe("review_deeper");
+  });
+
   it("still suggests approving beside improvements, which are follow-ups", () => {
     const idea = (severity: "high" | "medium", line: number) => ({
       title: `Capture the selection, not the whole screen (${severity})`,
@@ -168,7 +191,43 @@ describe("the suggested decision", () => {
       ["Improvements", "high", false],
       ["Improvements", "medium", false],
     ]);
-    expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
+  });
+
+  it("holds the PR on a security finding", () => {
+    const withHole = (severity: "high" | "medium"): VerificationReport => ({
+      ...clean,
+      security: {
+        status: "issues",
+        findings: [{ title: "Email text reaches the prompt unfenced", detail: "d", severity }],
+      },
+    });
+    expect(assessReview(withHole("high"), green, items())).toMatchObject({
+      suggestion: "request_changes",
+      blockers: ["1 high finding"],
+    });
+    expect(assessReview(withHole("medium"), green, items()).suggestion).toBe("review_deeper");
+  });
+
+  it("won't suggest approving on a check that covered only part of the change", () => {
+    const partial = items().map((i) =>
+      i.section === "bugs" || i.section === "improvements"
+        ? { ...i, result: { ...run(true), incomplete: "3 changed files not read" } }
+        : i,
+    );
+    expect(assessReview(clean, green, partial)).toEqual({
+      suggestion: "review_deeper",
+      blockers: [],
+      // Improvements are follow-ups, so a partial one isn't waited on.
+      concerns: ["bugs is incomplete: 3 changed files not read"],
+      notRun: [],
+    });
+    // An older commit's result is only listed as not run.
+    const stale = items().map((i) =>
+      i.section === "bugs"
+        ? { ...i, result: { ...run(false), incomplete: "part of it failed" } }
+        : i,
+    );
+    expect(assessReview(clean, green, stale)).toMatchObject({ concerns: [], notRun: ["bugs"] });
   });
 
   it("puts a finding on a file the PR doesn't change into the summary, not on a line", () => {
@@ -545,6 +604,23 @@ describe("drafting a request for changes", () => {
     );
   });
 
+  it("gives a finding's and a gap's fix after what goes wrong", () => {
+    const fixed = { title: "Leak", detail: "d", severity: "high", fix: "Close it." } as const;
+    const drafts = draftComments(
+      {
+        ...clean,
+        claims: { items: [], gaps: [fixed] },
+        tests: { status: "issues", findings: [fixed] },
+      },
+      [],
+      all,
+    );
+    expect(drafts.map((d) => d.body.split("\n").slice(2))).toEqual([
+      ["> d", "> Suggested fix: Close it."],
+      ["> d", "> Suggested fix: Close it."],
+    ]);
+  });
+
   it("names each comment by what it's about, so the name holds when the report changes", () => {
     const before = draftComments(report, [], all);
     const after = draftComments({ ...report, claims: { ...report.claims!, items: [] } }, [], all);
@@ -602,50 +678,5 @@ describe("drafting a request for changes", () => {
     expect(summary).not.toMatch(/^\/approve/m);
     expect(summary).not.toContain("@org");
     expect(summary).not.toContain("@admin");
-  });
-});
-
-describe("where to look", () => {
-  it("lists outliers, then high-risk themes, must-reads and high findings, each file once", () => {
-    const report: VerificationReport = {
-      ...clean,
-      mustRead: [
-        { path: "src/cache.ts", reason: "the eviction logic" },
-        { path: "src/users.ts", reason: "write path" },
-      ],
-      changeMap: {
-        intent: "i",
-        unmapped: [],
-        themes: [
-          {
-            title: "Cache",
-            description: "",
-            risk: "high",
-            cohesion: "core",
-            question: "",
-            files: [{ path: "src/cache.ts", lines: { start: 5, end: 9 } }],
-          },
-          {
-            title: "Timeout",
-            description: "",
-            risk: "low",
-            cohesion: "outlier",
-            question: "?",
-            files: [{ path: "src/http.ts" }],
-          },
-        ],
-      },
-      performance: {
-        status: "issues",
-        findings: [{ title: "N+1", detail: "", severity: "high", path: "src/db.ts", line: 4 }],
-      },
-    };
-    expect(whereToLook(report)).toEqual([
-      { path: "src/http.ts", line: undefined, reason: "Outlier: Timeout" },
-      { path: "src/cache.ts", line: 5, reason: "High risk: Cache" },
-      { path: "src/users.ts", line: undefined, reason: "write path" },
-      { path: "src/db.ts", line: 4, reason: "Performance: N+1" },
-    ]);
-    expect(whereToLook(null)).toEqual([]);
   });
 });

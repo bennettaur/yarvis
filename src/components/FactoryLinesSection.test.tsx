@@ -1,9 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { Repo } from "../lib/repos";
+import type { Repo, UpdateRepoInput } from "../lib/repos";
 import type { FactoryLine, Settings } from "../lib/settings";
 import { resetCore, stubCore } from "../test/coreApi";
-import { mountForInteraction, waitFor } from "../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import FactoryLinesSection from "./FactoryLinesSection";
@@ -11,7 +11,12 @@ import FactoryLinesSection from "./FactoryLinesSection";
 const REPOS = [
   { id: "r1", owner: "acme", repo: "widget" },
   { id: "r2", owner: "acme", repo: "gadget" },
-] as Repo[];
+].map((r) => ({
+  ...r,
+  cloneUrl: `https://github.com/acme/${r.repo}.git`,
+  playbooks: { ci: "Wait for CI." },
+  protectedPaths: ["infra"],
+})) as Repo[];
 
 const SAVED: FactoryLine = {
   id: "main",
@@ -33,14 +38,28 @@ let stored: Partial<Settings>;
 const calls: { command: string; args: unknown }[] = [];
 let rejectWith: string | null = null;
 
-stubReposApi({ listRepos: async () => REPOS });
+let repoRejects: string | null = null;
+const repoPatches: { id: string; patch: UpdateRepoInput }[] = [];
+stubReposApi({
+  listRepos: async () => REPOS,
+  updateRepo: async (id: string, patch: UpdateRepoInput) => {
+    if (repoRejects) throw new Error(repoRejects);
+    repoPatches.push({ id, patch });
+    return REPOS[0] as Repo;
+  },
+});
 const lookups: string[] = [];
 // Set to hold a lookup's answer until the test releases it.
 let lookupGate: Promise<void> | null = null;
+let scanFound: string | null = null;
 stubSidecarApi({
   sidecarFetch: async (path: string) => {
     lookups.push(path);
     if (lookupGate) await lookupGate;
+    if (path === "/api/factory/config") {
+      return Response.json({ paused: false, buildTimeoutMinutes: 120 });
+    }
+    if (path === "/api/factory/config-file/scan") return Response.json({ found: scanFound });
     const login = new URL(path, "http://x").searchParams.get("login");
     if (login !== "octocat") {
       return new Response(JSON.stringify({ error: "Not Found" }), {
@@ -78,6 +97,9 @@ beforeEach(() => {
   calls.length = 0;
   lookups.length = 0;
   lookupGate = null;
+  scanFound = null;
+  repoRejects = null;
+  repoPatches.length = 0;
   rejectWith = null;
   stored = {
     agentName: null,
@@ -177,6 +199,74 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  const requireField = (host: HTMLElement, label: string) => {
+    const found = host.querySelector<HTMLInputElement>(`[aria-label='${label}']`);
+    if (!found) throw new Error(`no ${label}`);
+    return found;
+  };
+
+  it("keeps unsaved lines when the warning is saved, and the other way round", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(requireField(host, "Line name"), "Renamed");
+    type(requireField(host, "In-flight warning"), "4");
+    await waitFor(() => requireField(host, "In-flight warning").value === "4", "the typed warning");
+    button(host, "Save warning").click();
+    await waitFor(() => host.textContent?.includes("Warning saved.") ?? false, "the save");
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(requireField(host, "Line name").value).toBe("Renamed");
+
+    type(requireField(host, "In-flight warning"), "5");
+    await waitFor(() => requireField(host, "In-flight warning").value === "5", "the new warning");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the lines' save");
+    expect(stored.factoryLines?.[0]?.name).toBe("Renamed");
+    expect(requireField(host, "In-flight warning").value).toBe("5");
+    unmount();
+  });
+
+  it("keeps a line edited while its save is running", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Line name']") !== null, "the line");
+    type(requireField(host, "Line name"), "First");
+    await waitFor(() => requireField(host, "Line name").value === "First", "the typed name");
+    button(host, "Save lines").click();
+    // Typed in the same tick as the click, so before the save can answer.
+    type(requireField(host, "Line name"), "Second");
+    await waitFor(
+      () => host.textContent?.includes("Lines saved. Your later edits aren't saved yet.") ?? false,
+      "the save",
+    );
+    expect(stored.factoryLines?.[0]?.name).toBe("First");
+    expect(requireField(host, "Line name").value).toBe("Second");
+
+    button(host, "Add line").click();
+    await waitFor(
+      () => !(host.textContent?.includes("Lines saved.") ?? true),
+      "the notice to go, as the new line isn't saved",
+    );
+    unmount();
+  });
+
+  it("keeps a warning edited while its save is running", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='In-flight warning']") !== null, "the box");
+    const warning = () => requireField(host, "In-flight warning");
+    type(warning(), "4");
+    await waitFor(() => warning().value === "4", "the typed warning");
+    button(host, "Save warning").click();
+    // Typed in the same tick as the click, so before the save can answer.
+    type(warning(), "5");
+    await waitFor(
+      () =>
+        host.textContent?.includes("Warning saved. Your later edits aren't saved yet.") ?? false,
+      "the save",
+    );
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(warning().value).toBe("5");
+    unmount();
+  });
+
   it("sends a container builder's model calls to a local server when the line says so", async () => {
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
     const credential = () =>
@@ -204,6 +294,69 @@ describe("FactoryLinesSection", () => {
       ...SAVED,
       containerCredential: "local",
       localModelUrl: "http://127.0.0.1:11434",
+    });
+    unmount();
+  });
+
+  it("saves when to split work into tickets and who approves them", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = (label: string) =>
+      host.querySelector<HTMLSelectElement>(`[aria-label='${label}']`);
+    await waitFor(() => select("Split into tickets") !== null, "the line");
+    // None of these is set on the saved line.
+    expect(select("Split into tickets")?.value).toBe("whenTooBig");
+    expect(select("Ticket approval")?.value).toBe(SAVED.gateA);
+    expect(select("Final check")?.value).toBe("on");
+    expect(select("Sign-off")?.value).toBe("auto");
+    for (const [label, value] of [
+      ["Split into tickets", "always"],
+      ["Ticket approval", "ask"],
+      ["Final check", "skip"],
+      ["Sign-off", "ask"],
+    ] as const) {
+      const field = select(label);
+      if (!field) throw new Error(`no ${label}`);
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => select(label)?.value === value, label);
+    }
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]).toEqual({
+      ...SAVED,
+      breakdown: "always",
+      gateB: "ask",
+      finalCheck: "skip",
+      gateC: "ask",
+    });
+    unmount();
+  });
+
+  it("files tickets in Azure Boards with the project and type the user gives", async () => {
+    stored.factoryLines = [SAVED];
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const field = (label: string) =>
+      host.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label='${label}']`);
+    await waitFor(() => field("File tickets in") !== null, "the line");
+    expect(field("File tickets in")?.value).toBe("");
+    expect(field("Boards project")).toBeNull();
+    const kind = field("File tickets in") as HTMLSelectElement;
+    kind.value = "azureBoards";
+    kind.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => field("Boards project") !== null, "the project field");
+    typeInto(field("Boards project") as HTMLInputElement, "Portal");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0].tracker).toEqual({
+      kind: "azureBoards",
+      project: "Portal",
+      itemType: "Task",
     });
     unmount();
   });
@@ -481,6 +634,25 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  it("saves a line that merges its own PRs", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = () => host.querySelector<HTMLSelectElement>("[aria-label='Merge']");
+    await waitFor(() => select() !== null, "the line");
+    const merge = select();
+    if (!merge) throw new Error("no merge select");
+    expect(merge.value).toBe("ask");
+    merge.value = "auto";
+    merge.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.textContent?.includes("merges it as you") ?? false, "the note");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.merge).toBe("auto");
+    unmount();
+  });
+
   it("keeps a saved harness that is no longer offered, marked unavailable", async () => {
     stored = { ...stored, factoryLines: [{ ...SAVED, harness: "unticked" }] };
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
@@ -488,6 +660,143 @@ describe("FactoryLinesSection", () => {
     const select = host.querySelector<HTMLSelectElement>("[aria-label='Harness']");
     expect(select?.value).toBe("unticked");
     expect(select?.selectedOptions[0]?.textContent).toBe("unticked (unavailable)");
+    unmount();
+  });
+});
+
+describe("moving the factory's setup", () => {
+  const CONFIG = "[aria-label='Factory config file']";
+  const TO_IMPORT = "[aria-label='Factory config to import']";
+
+  it("exports the saved lines and the picked repos, and warns about a credential", async () => {
+    scanFound = "a GitHub token on line 9 of the file";
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Export factory config").click();
+    await waitFor(() => host.textContent?.includes("Make the file") ?? false, "the repos");
+    button(host, "Make the file").click();
+    await waitFor(() => host.querySelector(CONFIG) !== null, "the file");
+    const file = JSON.parse(host.querySelector<HTMLTextAreaElement>(CONFIG)?.value ?? "");
+    expect(file.lines[0].repos).toEqual(["acme/widget"]);
+    expect(file.repos).toEqual([
+      { repo: "acme/widget", playbooks: { ci: "Wait for CI." }, protectedPaths: ["infra"] },
+    ]);
+    expect(host.textContent).toContain("looks like a GitHub token on line 9 of the file");
+    unmount();
+  });
+
+  it("shows what an import changes, and saves it once each loosening is ticked", async () => {
+    const other = { ...SAVED, id: "other", name: "Other" };
+    stored = { ...stored, factoryLines: [SAVED, other] };
+    let reposChanged = 0;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryLinesSection, {
+        onReposChanged: () => {
+          reposChanged += 1;
+        },
+      }),
+    );
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Import factory config").click();
+    await waitFor(() => host.querySelector(TO_IMPORT) !== null, "the import form");
+    typeInto(
+      host.querySelector<HTMLTextAreaElement>(TO_IMPORT) as HTMLTextAreaElement,
+      JSON.stringify({
+        yarvisFactory: 1,
+        lines: [{ ...SAVED, repos: ["acme/widget"], merge: "auto" }],
+        inFlightWarning: 4,
+        buildTimeoutMinutes: 120,
+        repos: [
+          { repo: "acme/gadget", playbooks: { tooling: "Use mise." }, protectedPaths: ["ci"] },
+        ],
+      }),
+    );
+    await waitFor(() => !button(host, "See what it changes").disabled, "the text to be read");
+    button(host, "See what it changes").click();
+    await waitFor(() => host.textContent?.includes("Changed line: Main") ?? false, "the changes");
+    expect(host.textContent).toContain("Merge: ask → auto");
+    expect(host.textContent).toContain("Use mise.");
+    expect(button(host, "Import").disabled).toBe(true);
+    expect(calls.some((c) => c.command.startsWith("set_factory"))).toBe(false);
+
+    const allow = [...host.querySelectorAll("label")].find((l) =>
+      l.textContent?.includes("Merges its own PRs without asking you"),
+    );
+    allow?.querySelector("input")?.click();
+    await waitFor(() => !button(host, "Import").disabled, "the import to be allowed");
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("Imported.") ?? false, "the import");
+    expect(stored.factoryLines?.map((l) => [l.id, l.merge, l.repos])).toEqual([
+      ["main", "auto", ["r1"]],
+      ["other", "ask", ["r1"]],
+    ]);
+    expect(stored.factoryInFlightWarning).toBe(4);
+    expect(repoPatches).toEqual([
+      {
+        id: "r2",
+        patch: {
+          playbooks: { ci: "Wait for CI.", tooling: "Use mise." },
+          protectedPaths: ["infra", "ci"],
+        },
+      },
+    ]);
+    expect(reposChanged).toBe(1);
+    unmount();
+  });
+
+  async function checkImport(host: HTMLElement, over: Record<string, unknown>) {
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    button(host, "Import factory config").click();
+    await waitFor(() => host.querySelector(TO_IMPORT) !== null, "the import form");
+    typeInto(
+      host.querySelector<HTMLTextAreaElement>(TO_IMPORT) as HTMLTextAreaElement,
+      JSON.stringify({
+        yarvisFactory: 1,
+        lines: [{ ...SAVED, name: "Renamed", repos: ["acme/widget"] }],
+        inFlightWarning: null,
+        buildTimeoutMinutes: 120,
+        repos: [],
+        ...over,
+      }),
+    );
+    await waitFor(() => !button(host, "See what it changes").disabled, "the text to be read");
+    button(host, "See what it changes").click();
+    await waitFor(() => host.textContent?.includes("Changed line: Renamed") ?? false, "the plan");
+  }
+
+  it("saves nothing when something changed after it was shown", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await checkImport(host, {});
+    stored = { ...stored, factoryLines: [{ ...SAVED, fixRounds: 5 }] };
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("nothing was saved") ?? false, "the refusal");
+    expect(host.textContent).toContain("PR fix rounds: 5 → 2");
+    expect(calls.some((c) => c.command === "set_factory_lines")).toBe(false);
+    unmount();
+  });
+
+  it("shows the lines it saved when a playbook is then refused", async () => {
+    repoRejects = "too long";
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await checkImport(host, {
+      repos: [{ repo: "acme/widget", playbooks: { tooling: "Use mise." }, protectedPaths: [] }],
+    });
+    button(host, "Import").click();
+    await waitFor(() => host.textContent?.includes("too long") ?? false, "the error");
+    expect(host.textContent).toContain("some of it may be saved");
+    await waitFor(
+      () => host.querySelector<HTMLInputElement>("[aria-label='Line name']")?.value === "Renamed",
+      "the saved line",
+    );
+    unmount();
+  });
+
+  it("won't import over unsaved edits", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[data-line]") !== null, "the line");
+    expect(button(host, "Import factory config").disabled).toBe(false);
+    button(host, "Add line").click();
+    await waitFor(() => button(host, "Import factory config").disabled, "the import to close");
     unmount();
   });
 });

@@ -8,12 +8,15 @@ import {
   type FactoryTicket,
   hasManyTickets,
   isPaused,
+  type SlowStay,
+  type TimedStage,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
 
 /** A stable empty list, so a run with no open requests doesn't re-render. */
 export const NO_REQUESTS: FactoryRequest[] = [];
+export const NO_SLOW: SlowStay[] = [];
 
 /** The Factory board's columns, in the order a run moves through them. */
 export const BOARD_COLUMNS = [
@@ -21,10 +24,14 @@ export const BOARD_COLUMNS = [
   { id: "refine", label: "Refine" },
   { id: "criteria_review", label: "Criteria review" },
   { id: "gate_a", label: "Gate A" },
+  { id: "breakdown", label: "Breakdown" },
+  { id: "gate_b", label: "Gate B" },
   { id: "building", label: "Building" },
   { id: "pr_review", label: "PR review" },
   { id: "fixing", label: "Fix rounds" },
   { id: "shipping", label: "Shipping" },
+  { id: "integration", label: "Final check" },
+  { id: "gate_c", label: "Gate C" },
   { id: "finished", label: "Done or failed" },
 ] as const;
 
@@ -57,9 +64,14 @@ export const STAGE_LABEL: Record<FactoryStage, string> = {
   refine: "Refining",
   criteria_review: "Checking criteria",
   gate_a: "Criteria to approve",
+  breakdown: "Splitting into tickets",
+  breakdown_review: "Checking tickets",
+  gate_b: "Tickets to approve",
   build_queued: "Starting build",
   build: "Building",
   pr_review: "Reviewing the PR",
+  integration: "Final check",
+  gate_c: "Ready to sign off",
 };
 
 /** What an `app` run with an open PR is waiting on, from its open request. */
@@ -106,13 +118,38 @@ export function statusLabel(run: FactoryRun): string {
   return STATUS_LABEL[run.status];
 }
 
-/** Where one ticket of a run with several repos is, given its open requests. */
-export function ticketLabel(ticket: FactoryTicket, open: FactoryRequest[] = NO_REQUESTS): string {
+const TICKET_ENDED: FactoryTicket["status"][] = [
+  "merged",
+  "closed",
+  "handed_off",
+  "failed",
+  "cancelled",
+];
+
+/** Numbers of the tickets a queued ticket still waits for. One that ended any
+ *  way frees it: the server fails what waits for one that didn't merge, unless
+ *  the user built it again since. */
+function unmerged(ticket: FactoryTicket, tickets: FactoryTicket[]): number[] {
+  const live = tickets.filter((t) => !t.replaced && !TICKET_ENDED.includes(t.status));
+  return (ticket.dependsOn ?? []).filter((n) => live.some((t) => t.number === n));
+}
+
+/** Where one ticket of a run with several is, given its open requests and all
+ *  the run's tickets. */
+export function ticketLabel(
+  ticket: FactoryTicket,
+  open: FactoryRequest[] = NO_REQUESTS,
+  tickets: FactoryTicket[] = [],
+): string {
   if (ticket.replaced) return `${STATUS_LABEL[endedStatus(ticket)]}, replaced`;
   switch (ticket.status) {
     case "waiting":
-      return "Waiting for the criteria";
-    case "build_queued":
+      return "Waiting for the plan";
+    case "build_queued": {
+      const waits = unmerged(ticket, tickets);
+      if (waits.length > 0) return `Waiting for ticket ${waits.join(", ")} to merge`;
+      return ticket.number ? "Waiting to build" : STAGE_LABEL.build_queued;
+    }
     case "build":
     case "pr_review":
       return STAGE_LABEL[ticket.status];
@@ -170,8 +207,14 @@ export function columnOf(run: FactoryRun): BoardColumn {
         case "refine":
         case "criteria_review":
         case "gate_a":
+        case "breakdown":
+        case "gate_b":
         case "pr_review":
+        case "integration":
+        case "gate_c":
           return run.stage;
+        case "breakdown_review":
+          return "breakdown";
         // A build after a PR review is the builder fixing what it found.
         case "build":
           return fixRound(run) === null ? "building" : "fixing";
@@ -189,8 +232,11 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   blocked: "Blocked",
   unreported: "No report",
   gate: "Gate A",
+  gate_b: "Gate B",
+  gate_c: "Gate C",
   vague_refine: "Vague ticket",
-  review_failed: "Criteria check failed",
+  review_failed: "Plan check failed",
+  publish_failed: "Publish failed",
   pr_review_unresolved: "PR review",
   pr_review_failed: "PR review failed",
   ship_stalled: "Ship stream stalled",
@@ -229,8 +275,17 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
       return "Checker reviewing criteria";
     case "gate_a":
       return "Gate A";
+    case "breakdown":
+      return run.stage === "breakdown_review"
+        ? "Checker reviewing tickets"
+        : "Planner splitting the work";
+    case "gate_b":
+      return "Gate B";
     case "building":
-      return run.stage === "build_queued" ? "Starting the build" : "Builder working";
+      if (run.stage !== "build_queued") return "Builder working";
+      return currentTickets(run).some((t) => unmerged(t, run.tickets).length > 0)
+        ? "Tickets waiting for others to merge"
+        : "Starting the build";
     case "pr_review":
       return "Reviewer reading the PR";
     case "fixing":
@@ -240,6 +295,10 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
       return run.shipStage && !hasManyTickets(run)
         ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}`
         : "Shipping";
+    case "integration":
+      return "Checker reading the merged code";
+    case "gate_c":
+      return "Gate C";
     case "finished":
       return STATUS_LABEL[run.status];
   }
@@ -272,4 +331,34 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** A duration in short: "42s", "7m", "2h 5m". */
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+export const TIMED_STAGE_LABEL: Record<TimedStage, string> = {
+  refine: "Refine",
+  criteria_review: "Criteria review",
+  gate_a: "Gate A",
+  breakdown: "Breakdown",
+  breakdown_review: "Ticket review",
+  gate_b: "Gate B",
+  build: "Building",
+  pr_review: "PR review",
+  shipping: "Shipping",
+  integration: "Final check",
+  gate_c: "Gate C",
+  your_answer: "Waiting for your answer",
+};
+
+/** Why a stay is flagged: how long it has lasted, and the longest before it. */
+export function slowNote(stay: SlowStay, now = Date.now()): string {
+  const seconds = Math.round((now - Date.parse(stay.since)) / 1000);
+  const longest = formatDuration(Math.round(stay.longestSeconds));
+  return `${TIMED_STAGE_LABEL[stay.stage]} for ${formatDuration(seconds)}, longest before was ${longest}`;
 }

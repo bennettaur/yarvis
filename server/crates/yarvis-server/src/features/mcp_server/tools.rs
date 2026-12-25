@@ -382,7 +382,11 @@ pub struct CompleteStepArgs {
     /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
     /// acceptance criteria, needed unless the verdict is vague) and notes. A
     /// run that changes several repos takes repos instead of criteria: an
-    /// entry of repo (owner/name) and criteria for each
+    /// entry of repo (owner/name) and criteria for each. For a breakdown step
+    /// reporting done: tickets, each with title, scope, covers (numbers of the
+    /// approved criteria it finishes), dependsOn (numbers of earlier tickets),
+    /// expectedPaths, criteria of its own if any, and repo when the run
+    /// changes several; and optionally checks and notes
     pub data: Option<serde_json::Map<String, Value>>,
 }
 
@@ -776,7 +780,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "The Yarvis agent runs on a model the user chose, often a smaller or local one.",
                 "The default assistant, yarvis, can read the user's workspaces, pull requests and their CI checks and reviews, tickets (GitHub, Jira, Azure Boards), memory and recent activity. It can't edit files, run commands or post anything.",
                 "Good for: checking CI or review status, summarizing a PR or ticket, looking something up in memory or the activity log.",
-                "assistant harness runs the coding agent the user picked in Settings, in a git worktree of this workspace's repo on another branch, so it never touches your checkout. It can edit, run commands, commit (signed) and push with --force-with-lease.",
+                "assistant harness runs the coding agent the user picked in Settings, in a git worktree of this workspace's repo on another branch, so it never touches your checkout. It can edit, run commands, commit (signed) and push with --force-with-lease, but not merge a PR past its branch rules.",
                 "Good for: small code edits, resolving merge conflicts, addressing review feedback, rebasing and pushing a branch, such as an earlier layer of a stack. Its result lists the worktree, branch and commits, and whether they were pushed.",
                 "Write the task so it stands alone, since the agent sees none of this conversation, and say what the answer should contain.",
                 "Tasks wait in a queue shared with other sessions. Returns taskId, status and, while queued, position (1 is next).",

@@ -49,7 +49,7 @@ import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.ShapingDetail
 import dev.yarvis.android.api.ShapingRun
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
-import dev.yarvis.android.ui.chat.WebLinksOnly
+import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.chat.relativeTime
 import dev.yarvis.android.ui.workspaces.TerminalTarget
 import java.time.Instant
@@ -247,7 +247,7 @@ private fun Requirements(detail: ShapingDetail, state: ShapingRunState, viewMode
                 }) { Text(if (copied == content) "Copied" else "Copy markdown") }
                 if (detail.doc.hash != null) OutlinedButton(onClick = viewModel::startEdit) { Text("Edit") }
             }
-            WebLinksOnly { Markdown(content = content) }
+            ModelLinks(onOpenArtifact = null) { Markdown(content = content) }
         } else {
             Muted(noDoc(detail))
         }

@@ -1,5 +1,6 @@
 package dev.yarvis.android.api
 
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
@@ -84,9 +85,12 @@ class YarvisClient(
     http: OkHttpClient,
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
+    /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
+    voiceHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, FactoryApi, ShapingApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
+    private val speech = Rest(baseUrl, voiceHttp, token)
 
     /**
      * Revokes this device on the server, so the token stops working everywhere.
@@ -348,6 +352,32 @@ class YarvisClient(
         TaskOwner.Yarvis -> "yarvis"
     }
 
+    // ---- artifacts ----
+
+    override suspend fun artifacts(): List<ArtifactSummary> =
+        rest.get("$SIDECAR/artifacts", ListSerializer(ArtifactSummary.serializer()))
+
+    override suspend fun artifact(id: String): Artifact? = try {
+        rest.get("$SIDECAR/artifacts/${encode(id)}", Artifact.serializer())
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
+
+    override fun artifactStream(id: String): Flow<String> {
+        val call = streamHttp.newCall(
+            rest.request("$SIDECAR/artifacts/${encode(id)}/stream").header("Accept", "text/event-stream").build(),
+        )
+        return sseFlow(call).mapNotNull { runCatching { YarvisJson.decodeFromString(ArtifactFrame.serializer(), it) }.getOrNull()?.type }
+    }
+
+    override suspend fun deleteArtifact(id: String) {
+        rest.delete("$SIDECAR/artifacts/${encode(id)}")
+    }
+
+    override suspend fun deleteArtifacts(ids: List<String>) {
+        rest.post("$SIDECAR/artifacts/delete", ArtifactIds(ids), ArtifactIds.serializer(), Unit.serializer())
+    }
+
     // ---- factory ----
 
     override suspend fun factoryRuns(): List<FactoryRun> = rest.get("$FACTORY/runs", FactoryRunList.serializer()).runs
@@ -424,6 +454,45 @@ class YarvisClient(
 
     private fun factoryRunPath(id: String) = "$FACTORY/runs/${encode(id)}"
 
+    // ---- voice ----
+
+    override suspend fun voiceConfig(): VoiceConfig = rest.get("$SIDECAR/voice/config", VoiceConfig.serializer())
+
+    override suspend fun saveVoiceConfig(patch: VoiceConfigPatch): VoiceConfig =
+        rest.patch("$SIDECAR/voice/config", patch, VoiceConfigPatch.serializer(), VoiceConfig.serializer())
+
+    override suspend fun transcribe(config: VoiceConfig, wav: ByteArray): String {
+        val language = if (config.sttLanguage.isEmpty()) "" else "&language=${encode(config.sttLanguage)}"
+        val path = "$SIDECAR/voice/transcribe?provider=${encode(config.sttProvider)}&model=${encode(config.sttModel)}$language"
+        return speech.post(path, wav.toRequestBody(WAV), Transcript.serializer()).text
+    }
+
+    override suspend fun speak(config: VoiceConfig, text: String): ByteArray {
+        if (config.activeVoiceId.isNotEmpty()) {
+            val body = rest.json(SavedVoiceSpeech(text), SavedVoiceSpeech.serializer())
+            return speech.postForBytes("$SIDECAR/voice/voices/${encode(config.activeVoiceId)}/speak", body)
+        }
+        val body = DirectSpeech(
+            provider = config.ttsProvider,
+            model = config.ttsModel,
+            text = text,
+            voice = config.ttsVoice.ifEmpty { null },
+            refAudio = config.ttsRefAudio.ifEmpty { null },
+            extras = config.ttsExtras.takeIf { it.isNotEmpty() },
+        )
+        return speech.postForBytes("$SIDECAR/voice/speak", rest.json(body, DirectSpeech.serializer()))
+    }
+
+    override suspend fun turnDetector(): TurnDetectorStatus =
+        rest.get("$SIDECAR/voice/turn-detector", TurnDetectorStatus.serializer())
+
+    override suspend fun startTurnDetector(): TurnDetectorStatus =
+        rest.post("$SIDECAR/voice/turn-detector/start", ByteArray(0).toRequestBody(null), TurnDetectorStatus.serializer())
+
+    // The read timeout covers only the handshake: OkHttp lifts it once the socket is open.
+    override suspend fun openTurnDetector(): TurnDetectorSocket =
+        OkHttpTurnDetectorSocket.open(baseUrl, token, streamHttp.newBuilder().readTimeout(10, TimeUnit.SECONDS).build())
+
     // ---- terminals ----
 
     override suspend fun ptySessions(): List<PtySession> = rest.get("api/pty", PtySessionList.serializer()).sessions
@@ -453,6 +522,7 @@ class YarvisClient(
         const val FACTORY = "$SIDECAR/factory"
         const val SHAPING = "$FACTORY/shaping"
         const val MAX_CODE_ATTEMPTS = 3
+        val WAV = "audio/wav".toMediaType()
 
         /**
          * Percent-encodes one path segment or query value. A `.` or `..` id is
@@ -480,7 +550,16 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
     suspend fun <T> get(path: String, responseSerializer: DeserializationStrategy<T>): T = send(request(path).get().build(), responseSerializer)
 
     suspend fun <B, T> post(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
-        send(request(path).post(json(body, bodySerializer)).build(), responseSerializer)
+        post(path, json(body, bodySerializer), responseSerializer)
+
+    suspend fun <T> post(path: String, body: RequestBody, responseSerializer: DeserializationStrategy<T>): T =
+        send(request(path).post(body).build(), responseSerializer)
+
+    suspend fun postForBytes(path: String, body: RequestBody): ByteArray =
+        http.newCall(request(path).post(body).build()).await().use {
+            if (!it.isSuccessful) throw it.toApiException()
+            withContext(Dispatchers.IO) { it.body.bytes() }
+        }
 
     suspend fun <B, T> put(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
         send(request(path).put(json(body, bodySerializer)).build(), responseSerializer)
@@ -489,9 +568,11 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
         send(request(path).post(ByteArray(0).toRequestBody(null)).build(), Unit.serializer())
     }
 
-    suspend fun <B> patch(path: String, body: B, bodySerializer: SerializationStrategy<B>) {
-        send(request(path).patch(json(body, bodySerializer)).build(), Unit.serializer())
-    }
+    suspend fun <B> patch(path: String, body: B, bodySerializer: SerializationStrategy<B>) =
+        patch(path, body, bodySerializer, Unit.serializer())
+
+    suspend fun <B, T> patch(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
+        send(request(path).patch(json(body, bodySerializer)).build(), responseSerializer)
 
     suspend fun delete(path: String) {
         send(request(path).delete().build(), Unit.serializer())

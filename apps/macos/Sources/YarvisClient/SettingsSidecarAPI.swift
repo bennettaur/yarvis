@@ -3,7 +3,7 @@ import Foundation
 // The feature routes behind the Credentials, LLM Providers, Tools & MCP and
 // Repositories tabs, typed after the web's `lib/modelCatalog.ts`,
 // `lib/customProviders.ts`, `lib/decisionModel.ts`, `lib/githubAuth.ts`,
-// `lib/mcp.ts` and `lib/repos.ts`.
+// `lib/mcp.ts`, `lib/repos.ts` and `lib/disk.ts`.
 
 private func optionalString(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
 
@@ -121,20 +121,104 @@ public struct ModelSelection: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Off, recording what it would decide without acting, or acting on it.
+public enum DecisionMode: String, Codable, Sendable, CaseIterable {
+    case off, trial, on
+}
+
+/// The decisions the server keeps a record of.
+public enum RecordedDecision: String, Sendable, CaseIterable, Identifiable {
+    case attentionTriage = "attention-triage"
+    case memorySave = "memory-save"
+    case memoryReplace = "memory-replace"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .attentionTriage: "Notifications to keep quiet"
+        case .memorySave: "Facts to save"
+        case .memoryReplace: "Memories to replace"
+        }
+    }
+}
+
+public struct DecisionRecord: Decodable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var mode: String
+    /// Nil when the model gave no usable answer.
+    public var choice: String?
+    public var reason: String
+    public var acted: Bool
+    public var elapsedMs: Int
+    public var createdAt: String
+    public var subject: String?
+    public var detail: String?
+    /// What really happened, or nil when there is nothing to compare.
+    public var outcome: String?
+}
+
+public struct DecisionReport: Decodable, Sendable, Equatable {
+    public struct Tally: Decodable, Sendable, Hashable {
+        public var choice: String?
+        public var outcome: String?
+        public var count: Int
+    }
+
+    /// How often each answer went with each outcome, over every record kept.
+    public var tallies: [Tally]
+    /// The latest records, newest first.
+    public var records: [DecisionRecord]
+
+    /// A value this build doesn't know shows as it came.
+    public static func choiceLabel(_ choice: String?) -> String {
+        switch choice {
+        case nil: "No answer"
+        case "interrupt": "Notify"
+        case "quiet": "Keep quiet"
+        case "save": "Save"
+        case "skip": "Skip"
+        case "replace": "Replace"
+        case "keep": "Keep both"
+        case let other?: other
+        }
+    }
+
+    public static func outcomeLabel(_ outcome: String?) -> String {
+        switch outcome {
+        case nil: "nothing to compare"
+        case "waiting": "still waiting"
+        case "opened-soon": "read within 5 minutes"
+        case "opened-later": "read later"
+        case "settled": "settled without you"
+        case "saved": "the assistant saved a memory"
+        case "not-saved": "the assistant saved nothing"
+        case "corrected-later": "replaced later"
+        case "both-kept": "both kept"
+        case let other?: other
+        }
+    }
+}
+
 public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var model: ModelSelection?
     public var autoApproveTools: Bool
     public var autoApproveHeadsDown: Bool
     public var routeComplexity: Bool
     public var pickSpecialists: Bool
+    public var triageAttention: DecisionMode
+    public var decideMemory: DecisionMode
 
     public init(model: ModelSelection? = nil, autoApproveTools: Bool = false, autoApproveHeadsDown: Bool = false,
-                routeComplexity: Bool = false, pickSpecialists: Bool = false) {
+                routeComplexity: Bool = false, pickSpecialists: Bool = false,
+                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
         self.model = model
         self.autoApproveTools = autoApproveTools
         self.autoApproveHeadsDown = autoApproveHeadsDown
         self.routeComplexity = routeComplexity
         self.pickSpecialists = pickSpecialists
+        self.triageAttention = triageAttention
+        self.decideMemory = decideMemory
     }
 }
 
@@ -145,6 +229,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case autoApproveHeadsDown(Bool)
     case routeComplexity(Bool)
     case pickSpecialists(Bool)
+    case triageAttention(DecisionMode)
+    case decideMemory(DecisionMode)
 
     var json: JSONValue {
         switch self {
@@ -154,6 +240,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .autoApproveHeadsDown(let on): return .object(["autoApproveHeadsDown": .bool(on)])
         case .routeComplexity(let on): return .object(["routeComplexity": .bool(on)])
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
+        case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
+        case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
         }
     }
 
@@ -166,6 +254,8 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .autoApproveHeadsDown(let on): c.autoApproveHeadsDown = on
         case .routeComplexity(let on): c.routeComplexity = on
         case .pickSpecialists(let on): c.pickSpecialists = on
+        case .triageAttention(let mode): c.triageAttention = mode
+        case .decideMemory(let mode): c.decideMemory = mode
         }
         return c
     }
@@ -327,6 +417,11 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    /// Nil when adding a repo, since only a saved one has the field.
+    public var protectedPaths: [String]?
+    public var envTemplate: String?
+    public var envPath: String?
+    public var envTtlMinutes: Int?
 
     var json: JSONValue {
         var o: [String: JSONValue] = [
@@ -337,13 +432,129 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "envTemplate": optionalString(envTemplate),
+            "envPath": optionalString(envPath),
+            "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
         ]
         if let name { o["name"] = .string(name) }
+        if let protectedPaths { o["protectedPaths"] = .array(protectedPaths.map(JSONValue.string)) }
         return .object(o)
     }
 }
 
+/// Something to point out about an env template, such as a plain value that
+/// looks like a secret.
+public struct EnvTemplateWarning: Decodable, Sendable, Equatable, Identifiable {
+    /// Counted from 1.
+    public var line: Int
+    public var message: String
+    public var id: Int { line }
+}
+
+// MARK: Disk space
+
+public struct DiskVolume: Codable, Sendable, Equatable, Identifiable {
+    /// The watched folder this volume was measured at.
+    public var path: String
+    public var availableBytes: Int64
+    public var totalBytes: Int64
+    public var id: String { path }
+}
+
+public struct DiskStatus: Codable, Sendable, Equatable {
+    /// In bytes; zero turns that check off.
+    public struct Thresholds: Codable, Sendable, Equatable {
+        public var warningBytes: Int64
+        public var criticalBytes: Int64
+    }
+
+    public var volumes: [DiskVolume]
+    public var thresholds: Thresholds
+}
+
+public struct BuildFolder: Codable, Sendable, Equatable, Identifiable {
+    public var workspaceId: String
+    public var workspaceName: String
+    /// `archived` or `merged` when the cleanup may remove it.
+    public var cleanReason: String?
+    public var path: String
+    public var bytes: Int64
+    public var id: String { path }
+}
+
+public struct SizedFolder: Codable, Sendable, Equatable {
+    public var path: String
+    public var bytes: Int64
+}
+
+public struct BuildFolderScan: Codable, Sendable, Equatable {
+    /// Largest first.
+    public var folders: [BuildFolder]
+    public var sharedCargoTarget: SizedFolder?
+}
+
+public struct CleanOutcome: Codable, Sendable, Equatable {
+    public struct Failure: Codable, Sendable, Equatable {
+        public var path: String
+        public var message: String
+    }
+
+    public var removed: [SizedFolder]
+    public var errors: [Failure]
+    public var freedBytes: Int64
+}
+
 extension YarvisClient {
+    // MARK: Disk space
+
+    /// A scan measures every workspace's build folders, and a cleanup deletes
+    /// those of the workspaces it is given. Each answers only when done, which
+    /// can take longer than the default 60 seconds.
+    static let buildFolderTimeout: TimeInterval = 10 * 60
+
+    public func diskStatus() async throws -> DiskStatus {
+        try await get(DiskStatus.self, Self.sidecar("/api/workspaces/disk"))
+    }
+
+    public func scanBuildFolders() async throws -> BuildFolderScan {
+        try Self.decode(BuildFolderScan.self, await send(
+            "GET", Self.sidecar("/api/workspaces/disk/build-folders"), timeout: Self.buildFolderTimeout))
+    }
+
+    /// The server checks each workspace again and skips any that is no longer
+    /// archived or merged.
+    public func cleanBuildFolders(workspaceIds: [String]) async throws -> CleanOutcome {
+        try Self.decode(CleanOutcome.self, await send(
+            "POST", Self.sidecar("/api/workspaces/disk/build-folders/clean"),
+            body: .object(["workspaceIds": .array(workspaceIds.map(JSONValue.string))]),
+            timeout: Self.buildFolderTimeout))
+    }
+
+    /// Cleans, then scans again. The folders are gone whatever the rescan
+    /// does, so a failed one gives a nil scan rather than hiding the outcome.
+    /// `onCleaned` runs between the two, since a rescan can take minutes.
+    public func cleanAndRescan(_ plan: DiskRules.CleanPlan, onCleaned: @MainActor () async -> Void)
+        async throws -> (outcome: CleanOutcome, scan: BuildFolderScan?) {
+        let outcome = try await cleanBuildFolders(workspaceIds: plan.workspaceIds)
+        await onCleaned()
+        return (outcome, try? await scanBuildFolders())
+    }
+
+    /// Saves the thresholds as typed; a field that isn't valid sends nothing.
+    public func saveDiskThresholds(_ drafts: DiskRules.Drafts) async throws -> CoreSettings {
+        let warning = try DiskRules.parseGb(drafts.warning, label: "Warn below").get()
+        let critical = try DiskRules.parseGb(drafts.critical, label: "Pause agents below").get()
+        return try await setDiskThresholds(warningGb: warning, criticalGb: critical)
+    }
+
+    // MARK: Repos
+
+    public func checkEnvTemplate(_ template: String) async throws -> [EnvTemplateWarning] {
+        struct Checked: Decodable { var warnings: [EnvTemplateWarning] }
+        return try await post(Checked.self, Self.sidecar("/api/repos/env-template/check"),
+                              body: .object(["template": .string(template)])).warnings
+    }
+
     // MARK: Model catalogue
 
     public func providers(capability: String) async throws -> [ProviderInfo] {
@@ -396,6 +607,10 @@ extension YarvisClient {
     public func saveDecisionModelConfig(_ patch: DecisionModelPatch) async throws -> DecisionModelConfig {
         try Self.decode(DecisionModelConfig.self,
                         await send("PATCH", Self.sidecar("/api/decision-model"), body: patch.json))
+    }
+
+    public func decisionReport(_ decision: RecordedDecision) async throws -> DecisionReport {
+        try await get(DecisionReport.self, Self.sidecar("/api/decision-records?decision=\(decision.rawValue)"))
     }
 
     public func tryDecision(_ trial: DecisionTrial) async throws -> DecisionTrialResult {

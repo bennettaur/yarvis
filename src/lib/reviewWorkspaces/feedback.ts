@@ -18,7 +18,11 @@ export type FeedbackKind =
   | "change"
   | "concern"
   | "finding"
-  | "approach";
+  | "approach"
+  | "verdict"
+  | "riskLevel"
+  | "impact"
+  | "mutation";
 
 export type FeedbackVerdict = "accepted" | "rejected" | "rerated";
 export type FeedbackAction = "posted-pr" | "added-workspace" | "asked";
@@ -48,6 +52,7 @@ export interface ReportFeedback {
 }
 
 export interface FeedbackInput {
+  /** The verification run that wrote `section`, or the mutation run for a `mutation` item. */
   runId: string;
   section: ReportSection;
   kind: FeedbackKind;

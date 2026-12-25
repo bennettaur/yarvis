@@ -70,19 +70,12 @@ risk (it is the only proof a tricky behaviour works).
   have none. Order by importance.
 - `path` must be one of the changed files, exactly as listed in `index.md`; for a
   rename (`old -> new`), the new path. Anything else is dropped.
-- `purpose`: at most 25 words, what this file's change does or is trying to
-  do: "Caps each refund at the amount captured." Say what the code does, not
-  what the description claims, and don't repeat `reason` or `why`.
-- `reason`: at most 20 words, the question the reviewer should answer while
-  reading, specific enough that they know when they have answered it. Name
-  the input or case and the outcome to confirm: "Does a partial refund
-  above the captured amount get refused?", not "check the partial-refund
-  branch" or "the refund service". "Check X" with no question behind it
-  tells the reader nothing.
-- `why`: at most 25 words, what goes wrong, and for whom, if the answer is
-  no: "Customers could be refunded more than they paid." This is what makes
-  the file a must-read. When the code doesn't let you tell, say what is at
-  stake if it is wrong rather than leaving the file out.
+- `reason`: one question of at most 20 words, ending in "?", that the reviewer
+  has to answer by reading this file. Name the input or case and the outcome to
+  confirm: "Does a partial refund above the captured amount get refused?", not
+  "check the partial-refund branch" or "the refund service". Pick the question
+  whose wrong answer does the most harm. Anything after the first question is
+  cut off. A file you can't write such a question for isn't a must-read.
 - `lines`: the head line range of the part to read, when it is a part.
 - `flags`: what already looks off or unclear in that file, so the reviewer
   reads it with the question in mind. At most MUST_READ_FLAGS_MAX, usually
@@ -107,9 +100,7 @@ Reply with one JSON object and nothing else:
   "mustRead": [
     {
       "path": "src/x.ts",
-      "purpose": "…",
-      "reason": "…",
-      "why": "…",
+      "reason": "…?",
       "lines": { "start": 10, "end": 42 },
       "flags": [{ "note": "…", "line": 17 }]
     }

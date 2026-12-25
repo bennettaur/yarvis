@@ -1,7 +1,7 @@
 # Voice
 
 Talk to the assistant and hear it answer. The microphone is on the Chat tab and
-in Omni Chat. A spoken message goes to whatever model that chat is set to, in
+in Omni Chat, and in the [Android app's](#on-android) chats. A spoken message goes to whatever model that chat is set to, in
 the same conversation, and shows up in the transcript labeled `spoken`.
 
 ## Set up
@@ -36,8 +36,24 @@ The controls beside the microphone:
   finish talking, so you don't press anything between turns. See
   [Continuous mode](#continuous-mode). It is **off by default** on purpose:
   with it on, anything said in the room can become a message.
-- **Stop** ends the turn: it silences speech, drops the recording, and cancels
-  the reply.
+- **Stop** closes the microphone, silences speech, and drops the recording and
+  any queued spoken message. The reply itself carries on as text. To cancel it, press
+  the **Stop** in the message box. Pressed while the browser is still asking to
+  use the microphone, it keeps the microphone from opening.
+
+You can record a message while the assistant is replying or waiting for an
+approval. It shows as **queued** and is sent when the reply ends. It never
+answers the approval. Press the **Stop** beside the microphone to take it back
+before then. If you also queued typed messages, those go first. When a reply
+fails or you stop it, typed messages wait for you, and the spoken one waits with
+them.
+
+Switching to another chat drops everything you said to the old one, including a
+recording still open or being transcribed. What you say after the switch goes to
+the new chat. Switching to another tab drops it all too.
+
+Recording stops the spoken reply, and a reply that starts while you're talking
+isn't spoken. The text still arrives.
 
 A push-to-talk recording is capped at 60 seconds. When the cap ends a
 recording and no speech was heard, it is thrown away rather than sent. A
@@ -70,7 +86,8 @@ While the assistant is replying:
   message.
 - Starting to talk stops the spoken reply, and the rest of that reply isn't
   spoken. The text still arrives. That's true even before the reply starts
-  speaking, while the assistant is still thinking.
+  speaking, while the assistant is still thinking. A reply that starts while
+  you're already talking isn't spoken either.
 - A turn that starts over the spoken reply, or within a second and a half of
   it ending, and mostly repeats its words is dropped: it's the reply leaking
   back into the microphone, not you. Over the reply, a one-word turn that is
@@ -79,6 +96,8 @@ While the assistant is replying:
   closing question goes through. This is a check on the transcript, so a badly
   misheard echo can still get through as a turn.
 
+Switching to another chat drops queued turns and one you're in the middle of
+saying. The microphone stays open for the new chat.
 Switching to another tab, closing Omni Chat, or opening Omni Chat over the Chat
 tab closes the microphone, and drops queued turns. Minimising Yarvis closes
 the microphone too, though turns already queued are still sent.
@@ -104,6 +123,36 @@ detector and the local speech server inherit them.
 
 If a spoken reply keeps cutting itself off, the microphone is hearing the
 speakers. Use headphones.
+
+## On Android
+
+The Android app has the same microphone, **Speak replies** and **Continuous**
+below the message box, and uses the same settings. Set voice up in the web UI
+first. Turning either switch on or off changes it for every client.
+
+The first tap on the microphone asks for permission. If you refused and Android
+no longer asks, **Open settings** goes to the app's permissions.
+
+A few things differ from the web:
+
+- Voice runs only while the chat is on screen. Leaving the chat, switching to
+  another app, locking the phone or signing out closes the microphone, stops
+  speech, and drops the recording and any queued turns. So does a call, or
+  another app taking over the sound. Opening another chat closes a continuous
+  microphone too, where the web keeps it open for the new chat.
+- Other apps' sound stops while the microphone is open, and from when a reply
+  starts being spoken until it ends, pauses for tools included. During a call the microphone doesn't open and replies aren't spoken.
+- There is no microphone to pick. The phone chooses one.
+- Stopping the reply with the message box's own **Stop** silences it too.
+- Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
+  carry on from the phone's speaker.
+- With Bluetooth headphones, replies play in the headphones and the phone's own
+  microphone listens.
+- In continuous mode the microphone turns off after 5 minutes with no speech and
+  no reply running or being spoken. A line above the message box says so.
+  **Continuous** stays on, so tap the microphone to carry on.
+- The screen stays on while the microphone is open, and until a reply being
+  spoken ends.
 
 ## The Voice page
 
@@ -206,7 +255,7 @@ spoken turn, the assistant asks before anything irreversible:
 - sending an instruction to a running session,
 - delegating to a specialist.
 
-Every MCP tool asks too, even one you set to auto-approve. The assistant is
+Every MCP tool asks too, even one you allowed. The assistant is
 told to warn you that it's waiting on an approval. Reading, recalling and creating tasks run
 without asking.
 

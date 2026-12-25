@@ -30,7 +30,7 @@ data class NewWorkspaceState(
     val tasks: List<WorkspaceTask> = emptyList(),
     val ticked: Set<String> = emptySet(),
     val branches: Map<String, Branches> = emptyMap(),
-    /** The existing branch picked per repo id; absent is a new branch. */
+    /** The existing branch picked or typed per repo id; blank or absent is a new branch. */
     val chosenBranch: Map<String, String> = emptyMap(),
     val taskId: String? = null,
     /** The configured harnesses, for the picker. Empty when the config can't be
@@ -76,8 +76,8 @@ class NewWorkspaceViewModel(
             } catch (_: Exception) {
                 emptyList()
             }
-            val linked = listOfNotNull(task).filter { task -> open.none { it.id == task.id } }
-            _state.update { it.copy(tasks = linked + open) }
+            val missing = task?.takeIf { linked -> open.none { it.id == linked.id } }
+            _state.update { it.copy(tasks = listOfNotNull(missing) + open) }
         }
         viewModelScope.launch {
             // The agent picker is a choice, not a requirement: a config that
@@ -130,9 +130,9 @@ class NewWorkspaceViewModel(
         }
     }
 
-    /** A null [branch] goes back to a new branch. */
-    fun chooseBranch(repoId: String, branch: String?) {
-        _state.update { it.copy(chosenBranch = if (branch == null) it.chosenBranch - repoId else it.chosenBranch + (repoId to branch)) }
+    /** A blank [branch] asks for a new branch. */
+    fun chooseBranch(repoId: String, branch: String) {
+        _state.update { it.copy(chosenBranch = it.chosenBranch + (repoId to branch)) }
     }
 
     fun create() {
@@ -145,7 +145,10 @@ class NewWorkspaceViewModel(
         }
         // In the list's order, so the workspace's repos read as the form did.
         val repoIds = current.repos.map { it.id }.filter { it in current.ticked }
-        val branches = current.chosenBranch.filterKeys { it in current.ticked }
+        val branches = current.chosenBranch
+            .filterKeys { it in current.ticked }
+            .mapValues { it.value.trim() }
+            .filterValues { it.isNotEmpty() }
         val request = NewWorkspace(
             name = name,
             repoIds = repoIds,

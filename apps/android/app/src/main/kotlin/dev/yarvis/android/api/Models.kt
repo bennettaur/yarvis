@@ -96,7 +96,20 @@ data class ChatMessage(
     val content: String,
     val toolCalls: List<ToolActivity>? = null,
     val createdAt: String,
+    val metadata: ChatMessageMetadata? = null,
 )
+
+/** Where a message came from: `voice` for one the user spoke, or another surface's name. */
+@Serializable
+data class ChatMessageMetadata(val source: String? = null)
+
+/** How the user composed a turn, when they didn't type it. */
+@Serializable
+enum class TurnSource {
+    /** The server asks before destructive and MCP tools, since nobody proofread the transcript. */
+    @SerialName("voice")
+    Voice,
+}
 
 @Serializable
 data class ChatRequest(
@@ -104,6 +117,8 @@ data class ChatRequest(
     val message: String,
     val provider: String,
     val model: String,
+    /** Left out for a typed turn. */
+    val source: TurnSource? = null,
 )
 
 /** One frame of a turn's SSE stream. Which fields are set depends on [type]. */
@@ -147,9 +162,11 @@ sealed interface AttentionNavTarget {
     /** A chat thread, or the assistant overlay when [sessionId] is null. */
     data class Chat(val sessionId: String?) : AttentionNavTarget
 
+    data class Artifact(val id: String) : AttentionNavTarget
+
     data class Factory(val runId: String) : AttentionNavTarget
 
-    /** A PR, issue, task, heads-down, artifact or review target, which only the web opens. */
+    /** A PR, issue, task, heads-down or review target, which only the web opens. */
     data class Other(val type: String?) : AttentionNavTarget
 
     companion object {
@@ -161,8 +178,9 @@ sealed interface AttentionNavTarget {
                 "workspace" -> field("workspaceId")?.let(::Workspace)
                 "workspace-claude" -> field("workspaceId")?.let(::WorkspaceAgent)
                 "terminal" -> field("sessionKey")?.let { Terminal(it, field("workspaceId")) }
-                "factory" -> field("runId")?.let(::Factory)
                 "chat" -> Chat(field("sessionId"))
+                "artifact" -> field("id")?.let(::Artifact)
+                "factory" -> field("runId")?.let(::Factory)
                 else -> null
             } ?: Other(type)
         }
@@ -192,6 +210,10 @@ data class AttentionItem(
     val payload: JsonElement? = null,
     val createdAt: String,
     val updatedAt: String,
+    /** The decision model judged it not worth a notification. */
+    val quiet: Boolean = false,
+    /** The decision model is still being asked, so the next copy says whether to notify. */
+    val deciding: Boolean = false,
 ) {
     val target: AttentionNavTarget? get() = AttentionNavTarget.from(navTarget)
 

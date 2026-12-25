@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 
 data class TasksState(
     val filter: OwnerFilter = OwnerFilter.Mine,
-    /** The open tasks. Null until the first load answers. */
+    /** The open tasks. Null until the filter's first load answers. */
     val open: List<UserTask>? = null,
     /** Newest finished first. */
     val done: List<UserTask> = emptyList(),
@@ -30,6 +30,8 @@ data class TasksState(
     val newTitle: String = "",
     val newScope: TaskScope = TaskScope.Daily,
     val adding: Boolean = false,
+    /** Ids of the tasks being completed, reopened or deleted. */
+    val changing: Set<String> = emptySet(),
     /** A task waiting on the user to confirm its delete. */
     val pendingDelete: UserTask? = null,
 ) {
@@ -98,12 +100,10 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
     }
 
     fun toggleDone(task: UserTask) {
-        viewModelScope.launch {
-            if (task.isDone) {
-                act("Couldn't reopen the task") { api.reopenTask(task.id) }
-            } else {
-                act("Couldn't complete the task") { api.completeTask(task.id) }
-            }
+        if (task.isDone) {
+            change(task, "Couldn't reopen the task") { api.reopenTask(task.id) }
+        } else {
+            change(task, "Couldn't complete the task") { api.completeTask(task.id) }
         }
     }
 
@@ -121,8 +121,25 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
         delete(task)
     }
 
-    private fun delete(task: UserTask) {
-        viewModelScope.launch { act("Couldn't delete the task") { api.deleteTask(task.id) } }
+    private fun delete(task: UserTask) = change(task, "Couldn't delete the task") { api.deleteTask(task.id) }
+
+    /** Runs one change to a task at a time, so a double tap can't complete or delete it twice. */
+    private fun change(task: UserTask, failure: String, action: suspend () -> Unit) {
+        if (task.id in _state.value.changing) return
+        _state.update { it.copy(changing = it.changing + task.id) }
+        viewModelScope.launch {
+            try {
+                act(failure) {
+                    action()
+                    // The reload puts it back where it belongs. If that fails, a stale row can't be tapped again.
+                    _state.update { state ->
+                        state.copy(open = state.open?.filter { it.id != task.id }, done = state.done.filter { it.id != task.id })
+                    }
+                }
+            } finally {
+                _state.update { it.copy(changing = it.changing - task.id) }
+            }
+        }
     }
 
     private suspend fun act(failure: String, action: suspend () -> Unit) {

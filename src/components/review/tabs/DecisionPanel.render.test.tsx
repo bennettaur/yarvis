@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { NewComment, PrRef } from "../../../lib/pr/types";
+import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -10,6 +10,7 @@ import {
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import DecisionPanel from "./DecisionPanel";
+import { pageOf } from "./reviewPageFixture";
 
 const prRef: PrRef = { provider: "github", owner: "o", repo: "r", number: 7 };
 const seen = { headSha: "h".repeat(40), mergeBaseSha: "b".repeat(40) };
@@ -112,21 +113,29 @@ function stubReview({
   });
 }
 
-async function mount(over: { report?: VerificationReport; items?: ChecklistItem[] } = {}) {
-  const opened: unknown[] = [];
+async function mount(
+  over: {
+    report?: VerificationReport;
+    items?: ChecklistItem[];
+    evidence?: EvidenceItem[];
+    seen?: SeenCommits;
+  } = {},
+) {
   const mounted = await mountForInteraction(
     createElement(DecisionPanel, {
       prRef,
-      seen,
+      seen: over.seen ?? seen,
+      page: pageOf(over.report ?? report, {
+        evidence: over.evidence ?? green,
+        items: over.items ?? ranAll,
+      }),
       report: over.report ?? report,
       evidence: green,
-      items: over.items ?? ranAll,
       currentSections: new Set(["claims", "changeMap"]),
-      onOpen: { open: (path, line) => opened.push([path, line]), canOpen: () => true },
     }),
   );
   unmount = mounted.unmount;
-  return { host: mounted.host, opened };
+  return { host: mounted.host };
 }
 
 const button = (host: Element, label: string) =>
@@ -147,15 +156,6 @@ async function openRequestChanges(host: HTMLElement) {
 }
 
 describe("DecisionPanel", () => {
-  it("leads with the suggestion, the PR's intent and every reason", async () => {
-    const { host } = await mount();
-    const text = textOf(host.innerHTML);
-    expect(text).toContain("Changes needed");
-    expect(text).toContain("Cache user lookups.");
-    expect(text).toContain("Claim missing: Invalidates on write");
-    expect(text).toContain("1 change doesn't seem to belong to the PR's goal: Bump timeout");
-  });
-
   it("posts the ticked comments on their lines, then requests changes with the summary", async () => {
     stubReview();
     const { host } = await mount();
@@ -244,6 +244,21 @@ describe("DecisionPanel", () => {
     expect(comments).toHaveLength(2);
   });
 
+  it("sends nothing while the PR is still being cloned", async () => {
+    stubReview();
+    const { host } = await mount({ seen: { headSha: null } });
+    const refusals = () => textOf(host.innerHTML).split("still being fetched").length - 1;
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => refusals() === 1, "the refused request");
+    button(host, "Approve").click();
+    await waitFor(() => !!button(host, "Submit approval"), "the approval form");
+    button(host, "Submit approval").click();
+    await waitFor(() => refusals() === 1, "the refused approval");
+    expect(comments).toEqual([]);
+    expect(reviews).toEqual([]);
+  });
+
   it("leaves out an unticked comment", async () => {
     stubReview();
     const { host } = await mount();
@@ -260,11 +275,21 @@ describe("DecisionPanel", () => {
     const { host } = await mount();
     button(host, "Approve").click();
     await waitFor(() => !!button(host, "Submit approval"), "the approval form");
-    expect(textOf(host.innerHTML)).toContain("The report raised 2 things above.");
+    expect(textOf(host.innerHTML)).toContain("2 things above need an answer.");
     typeInto(field(host, "Approval comment"), "  Fine by me.  ");
     button(host, "Submit approval").click();
     await waitFor(() => reviews.length > 0, "the approval");
     expect(reviews).toEqual([{ action: "approve", body: "Fine by me." }]);
+  });
+
+  it("warns before approving while CI is still running", async () => {
+    const { host } = await mount({
+      report: { mustRead: [] },
+      evidence: green.map((e) => ({ ...e, tone: "muted" as const, summary: "1 still running" })),
+    });
+    button(host, "Approve").click();
+    await waitFor(() => !!button(host, "Submit approval"), "the approval form");
+    expect(textOf(host.innerHTML)).toContain("CI or a check above hasn't given a clean result.");
   });
 
   it("warns before approving when checks haven't run, and shows a failed approval", async () => {
@@ -273,7 +298,6 @@ describe("DecisionPanel", () => {
       report: { mustRead: [] },
       items: ranAll.map((i) => ({ ...i, result: null })),
     });
-    expect(textOf(host.innerHTML)).toContain("Run the checks first");
     button(host, "Approve").click();
     await waitFor(() => !!button(host, "Submit approval"), "the approval form");
     // Improvements are follow-ups, so a run not had isn't one to wait on.
@@ -283,15 +307,5 @@ describe("DecisionPanel", () => {
     await waitFor(() => !!host.querySelector('[role="alert"]'), "the error");
     expect(textOf(host.innerHTML)).toContain("GitHub said no");
     expect(textOf(host.innerHTML)).not.toContain("Approved.");
-  });
-
-  it("lists where to look deeper, each opening the diff", async () => {
-    const { host, opened } = await mount();
-    button(host, "Review deeper").click();
-    await waitFor(() => !!button(host, "src/http.ts:4"), "the places");
-    expect(textOf(host.innerHTML)).toContain("Outlier: Bump timeout");
-    expect(textOf(host.innerHTML)).toContain("the eviction logic");
-    button(host, "src/http.ts:4").click();
-    expect(opened).toEqual([["src/http.ts", 4]]);
   });
 });

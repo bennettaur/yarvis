@@ -49,6 +49,15 @@ class NavStateTest {
     }
 
     @Test
+    fun `an artifact opens over the Artifacts page on More`() {
+        val nav = NavState().open(AttentionDestination.Artifact("a1"))
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More, Route.Artifacts, Route.Artifact("a1")), nav.stack)
+        assertEquals(nav, decodeNavState(nav.encode()))
+    }
+
+    @Test
     fun `a factory run opens over the board, over the More list`() {
         val nav = NavState().open(AttentionDestination.FactoryRun("f1"))
 

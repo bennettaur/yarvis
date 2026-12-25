@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -73,6 +75,9 @@ import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
 import dev.yarvis.android.ui.approvals.ApprovalBanner
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ArtifactsScreen
+import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
@@ -96,6 +101,7 @@ import dev.yarvis.android.ui.tasks.TasksViewModel
 import dev.yarvis.android.ui.tasks.workspaceNameFor
 import dev.yarvis.android.ui.terminal.TerminalScreen
 import dev.yarvis.android.ui.terminal.TerminalSessionsScreen
+import dev.yarvis.android.ui.voice.ChatVoiceViewModel
 import dev.yarvis.android.ui.workspaces.NewWorkspaceScreen
 import dev.yarvis.android.ui.workspaces.NewWorkspaceViewModel
 import dev.yarvis.android.ui.workspaces.TerminalTarget
@@ -170,6 +176,7 @@ internal enum class Tab { Chat, Workspaces, Attention, More }
 internal enum class MorePage(val route: Route) {
     Terminal(Route.TerminalSessions),
     Tasks(Route.Tasks),
+    Artifacts(Route.Artifacts),
     Factory(Route.Factory),
 }
 
@@ -206,6 +213,12 @@ internal sealed interface Route {
 
     @Serializable
     data object Tasks : Route
+
+    @Serializable
+    data object Artifacts : Route
+
+    @Serializable
+    data class Artifact(val id: String) : Route
 
     @Serializable
     data object Factory : Route
@@ -272,9 +285,11 @@ internal data class NavState(
         }
         is AttentionDestination.Terminal ->
             show(Tab.More, listOf(Route.More, Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
+        is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
+        is AttentionDestination.Artifact ->
+            show(Tab.More, listOf(Route.More, Route.Artifacts, Route.Artifact(destination.id)))
         is AttentionDestination.FactoryRun ->
             show(Tab.More, listOf(Route.More, Route.Factory, Route.FactoryRun(destination.runId)))
-        is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
     }
 
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
@@ -388,7 +403,9 @@ private fun SignedInScreens(
                 title = { Text(title(top), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (nav.stack.size > 1) {
-                        IconButton(onClick = { nav = nav.pop() }) {
+                        // The same as the system's Back, so it closes an artifact open over a chat before leaving the chat.
+                        val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                        IconButton(onClick = { back?.onBackPressed() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
@@ -459,7 +476,16 @@ private fun RouteContent(
                     threadKey = top.key,
                 )
             }
-            ChatThreadScreen(vm)
+            val voice = viewModel(key = "voice:${session.id}:${top.key}") {
+                ChatVoiceViewModel(
+                    session.client,
+                    container.voiceDevices,
+                    vm,
+                    ProcessLifecycleOwner.get().lifecycle,
+                    session.signingOut,
+                )
+            }
+            ChatThreadScreen(vm, voice.session, session.client)
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
@@ -494,8 +520,15 @@ private fun RouteContent(
             val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
+        Route.Artifacts -> {
+            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client) }
+            ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
+        }
+        is Route.Artifact ->
+            ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.Factory -> {
-            val vm = viewModel(key = "factory:${session.id}") { FactoryViewModel(session.client, session.client, session.client) }
+            val vm = viewModel(key = "factory:${session.id}") {
+                FactoryViewModel(session.client, session.client, session.client)            }
             FactoryScreen(
                 vm,
                 serverUrl = session.serverUrl.toString(),
@@ -503,10 +536,18 @@ private fun RouteContent(
                 onOpenShaping = { id -> navigate { it.push(Route.ShapingRun(id)) } },
             )
         }
+        is Route.FactoryRun -> {
+            val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
+                FactoryRunViewModel(session.client, session.client, top.id)            }
+            FactoryRunScreen(
+                vm,
+                serverUrl = session.serverUrl.toString(),
+                onOpenWorkspace = { id -> navigate { it.push(Route.Workspace(id, "Workspace")) } },
+            )
+        }
         is Route.ShapingRun -> {
             val vm = viewModel(key = "shaping-run:${session.id}:${top.id}") {
-                ShapingRunViewModel(session.client, session.client, top.id)
-            }
+                ShapingRunViewModel(session.client, session.client, top.id)            }
             ShapingRunScreen(
                 vm,
                 onOpenTerminal = openTerminal,
@@ -516,20 +557,11 @@ private fun RouteContent(
             )
         }
         is Route.PlanReview -> {
-            val vm = viewModel(key = "plan-review:${session.id}:${top.runId}") { PlanReviewViewModel(session.client, top.runId) }
+            val vm = viewModel(key = "plan-review:${session.id}:${top.runId}") {
+                PlanReviewViewModel(session.client, top.runId)            }
             // Leaves only this screen: the reply may land after the user has gone elsewhere.
             val close = { navigate { if (it.top == top) it.pop() else it } }
             PlanReviewScreen(vm, onAccepted = close, onBack = close)
-        }
-        is Route.FactoryRun -> {
-            val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
-                FactoryRunViewModel(session.client, session.client, top.id)
-            }
-            FactoryRunScreen(
-                vm,
-                serverUrl = session.serverUrl.toString(),
-                onOpenWorkspace = { id -> navigate { it.push(Route.Workspace(id, "Workspace")) } },
-            )
         }
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
@@ -555,13 +587,15 @@ private fun RouteContent(
     }
 }
 
-private fun title(route: Route): String = when (route) {
+internal fun title(route: Route): String = when (route) {
     Route.ChatList, is Route.ChatThread -> "Chat"
     Route.WorkspaceList -> "Workspaces"
     is Route.Workspace -> route.name
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"
+    Route.Artifacts -> "Artifacts"
+    is Route.Artifact -> "Artifact"
     Route.Factory -> "Factory"
     is Route.FactoryRun -> "Factory run"
     is Route.ShapingRun -> "Shaping"

@@ -37,7 +37,7 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
-use yarvis_server::features::factory::requests::ENDS_ONE_REPO;
+use yarvis_server::features::factory::requests::ENDS_ONE_TICKET;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{
     FactoryRun, NewRun, NewTicket, TicketSummary, enqueue, fail_run, get_run, set_paused,
@@ -420,6 +420,7 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             "merged": gh.pr_state == "MERGED",
             "mergeable": "MERGEABLE",
             "mergeStateStatus": gh.merge_state,
+            "isMergeQueueEnabled": false,
             "isDraft": gh.draft,
             "baseRefName": gh.base,
             "headRefOid": gh.head,
@@ -1226,7 +1227,10 @@ async fn an_approval_is_only_for_the_ticket_it_was_asked_about() {
     // Failing it there ends one repo's part, which the bell says.
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 2, "{bells:?}");
-    assert!(bells.iter().all(|b| b.contains(ENDS_ONE_REPO)), "{bells:?}");
+    assert!(
+        bells.iter().all(|b| b.contains(ENDS_ONE_TICKET)),
+        "{bells:?}"
+    );
     let (status, body) = build.answer(*request, "Approve").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(build.calls("POST", "/repos/acme/gadget/pulls/5/reviews"), 1);

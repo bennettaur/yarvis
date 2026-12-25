@@ -14,8 +14,6 @@
 //! could hand the loop instructions.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -27,6 +25,9 @@ use tokio::sync::Mutex;
 use yarvis_db::Timestamp;
 
 use crate::features::agent_tools::store::RegistryTool;
+use crate::features::agents::files::{
+    DefinitionFileError, create_definition_file, ensure_definitions_dir,
+};
 use crate::features::agents::frontmatter::{
     DefinitionFile, FrontmatterError, as_boolean, as_list, as_required_string, assert_known_keys,
     parse_document, read_markdown_dir,
@@ -182,7 +183,9 @@ macro_rules! builtin {
     };
 }
 
-const BUILTIN_FILES: [(&str, &str); 10] = [
+const BUILTIN_FILES: [(&str, &str); 12] = [
+    builtin!("factory-note"),
+    builtin!("factory-retro"),
     builtin!("generation-reflection"),
     builtin!("meeting-alarms"),
     builtin!("meeting-notes"),
@@ -616,6 +619,15 @@ pub enum RoutineFileError {
     Settings(#[from] SectionError),
 }
 
+impl From<DefinitionFileError> for RoutineFileError {
+    fn from(error: DefinitionFileError) -> Self {
+        match error {
+            DefinitionFileError::Refused(message) => Self::Refused(message),
+            DefinitionFileError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
 fn refused(message: impl Into<String>) -> RoutineFileError {
     RoutineFileError::Refused(message.into())
 }
@@ -659,35 +671,6 @@ fn routine_file_content(input: &NewRoutine, enabled_by_default: bool) -> String 
     format!("---\n{yaml}---\n\n{}\n", input.body.trim())
 }
 
-/// The user's routines folder, created if missing. A symlinked folder is
-/// refused: the loader skips one, so a file written through it would never load.
-fn ensure_routines_dir(dir: &Path) -> Result<(), RoutineFileError> {
-    std::fs::create_dir_all(dir)?;
-    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
-        return Err(refused(format!("{} is a symlink", dir.display())));
-    }
-    Ok(())
-}
-
-/// Writes a new file, failing if anything is already at `path`, symlinks included.
-fn create_file(path: &Path, content: &str) -> Result<(), RoutineFileError> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                refused(format!("{} already exists", path.display()))
-            } else {
-                e.into()
-            }
-        })?;
-    file.write_all(content.as_bytes())?;
-    Ok(())
-}
-
 /// Replaces a file whole: written beside it under a name the loader skips,
 /// then renamed over it, so a pass loading mid-write never reads half a routine.
 fn replace_file(path: &Path, content: &str) -> Result<(), RoutineFileError> {
@@ -697,7 +680,7 @@ fn replace_file(path: &Path, content: &str) -> Result<(), RoutineFileError> {
         path.display(),
         std::process::id()
     ));
-    create_file(&temp, content)?;
+    create_definition_file(&temp, content)?;
     if let Err(e) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(e.into());
@@ -738,7 +721,7 @@ pub async fn write_routine_file(
         ));
     }
     let dir = routines.dir.clone();
-    blocking(move || ensure_routines_dir(&dir)).await?;
+    blocking(move || Ok(ensure_definitions_dir(&dir)?)).await?;
     let catalog = routine_catalog(routines).await;
     let existing = catalog.routines.iter().find(|r| r.name == input.name);
     if existing.is_some() && !replace {
@@ -778,7 +761,7 @@ pub async fn write_routine_file(
         if rewrites_user_file {
             replace_file(&target, &content)
         } else {
-            create_file(&target, &content)
+            Ok(create_definition_file(&target, &content)?)
         }
     })
     .await?;

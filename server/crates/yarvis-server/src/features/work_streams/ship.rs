@@ -11,12 +11,14 @@
 use std::sync::Arc;
 
 use crate::features::pr::types::PrRef;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use chrono::Duration;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
 use yarvis_db::Timestamp;
+use yarvis_forge::azure::AzureRef;
 
 use super::service::{
     UpdateOptions, UpdateStreamInput, WorkStream, find_streams_linked_to, get_stream, update_stream,
@@ -31,6 +33,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::factory::forge::azure_for;
 use crate::features::pr::source::pr_source_for;
 use crate::features::workspaces::service::list_repos;
 
@@ -204,7 +207,13 @@ async fn playbook_for(db: &PgPool, repo: &str) -> sqlx::Result<Option<RepoPlaybo
     Ok(list_repos(db)
         .await?
         .into_iter()
-        .find(|r| format!("{}/{}", r.owner, r.repo).to_lowercase() == wanted)
+        .find(|r| {
+            let name = match parse_repo_remote(&r.clone_url) {
+                Some(RepoRemote::Azure { org, project, repo }) => format!("{org}/{project}/{repo}"),
+                _ => format!("{}/{}", r.owner, r.repo),
+            };
+            name.to_lowercase() == wanted
+        })
         .map(|r| r.playbooks))
 }
 
@@ -228,28 +237,49 @@ fn first_stage_to_run(
     (ShipStage::Done, auto_skipped)
 }
 
-/// What GitHub shows of the PR right now.
+/// What the PR's provider shows of it right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrState {
     pub merged: bool,
     pub head_sha: String,
 }
 
-/// Whether the PR is merged and its head commit, read live from GitHub, or
-/// why it couldn't be read. Takes `owner/repo` and the number.
+/// Whether the PR is merged and its head commit, read live, or why it couldn't
+/// be read. Takes `owner/repo`, or `org/project/repo` on Azure DevOps, and the
+/// number.
 pub type PrStateCheck =
     Arc<dyn Fn(String, i64) -> BoxFuture<'static, Result<PrState, String>> + Send + Sync>;
 
-/// Reads the PR from GitHub with the user's token. GitHub's GraphQL state is
-/// OPEN, CLOSED or MERGED.
-pub fn github_pr_state_check(state: AppState) -> PrStateCheck {
+/// Reads the PR with the user's token. GitHub's GraphQL state is OPEN, CLOSED
+/// or MERGED.
+pub fn pr_state_check(state: AppState) -> PrStateCheck {
     Arc::new(move |repo: String, number: i64| {
         let state = state.clone();
         Box::pin(async move {
-            let (owner, name) = repo.split_once('/').unwrap_or((repo.as_str(), ""));
+            let mut parts = repo.splitn(3, '/').map(str::to_string);
+            let mut part = || parts.next().unwrap_or_default();
+            let (first, second, third) = (part(), part(), part());
+            if !third.is_empty() {
+                let at = AzureRef {
+                    project: second,
+                    repo: third,
+                    pr_id: number,
+                };
+                // The PR detail's head is from Azure's last test merge, which
+                // trails a push. This one is read from the branch.
+                let pr = azure_for(&state, &first)
+                    .await?
+                    .pr_head(&at)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(PrState {
+                    merged: pr.merged,
+                    head_sha: pr.head_sha,
+                });
+            }
             let pr_ref = PrRef::Github {
-                owner: owner.to_string(),
-                repo: name.to_string(),
+                owner: first,
+                repo: second,
                 number,
             };
             let source = pr_source_for(&state, &pr_ref).await?;
@@ -332,6 +362,11 @@ pub struct ShipUpdated {
 pub enum ShipUpdateError {
     #[error("{0}")]
     Refused(String),
+    /// The PR's head isn't the commit the user was shown.
+    #[error(
+        "The PR has a newer commit than the one you were shown. Look at it before marking the PR safe to ship."
+    )]
+    HeadMoved,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -679,21 +714,64 @@ pub async fn update_ship_stage(
     Ok(result)
 }
 
-/// Marks a ship stream's PR safe to ship at its current head commit, read
-/// from GitHub. Heads-down mode then merges and deploys it without asking
-/// while the PR stays at that commit (`heads_down::policy`). Only the user's
-/// route calls this: no tool sets it. `None` when there is no such stream.
-pub async fn mark_safe_to_ship(
+/// A ship stream's PR's head commit, read live for the user to look at before
+/// marking it. `None` when there is no such stream.
+pub async fn safe_to_ship_head(
     db: &PgPool,
     stream_id: uuid::Uuid,
     check_pr: &PrStateCheck,
+) -> Result<Option<String>, ShipUpdateError> {
+    let markable = read_markable(db, stream_id, check_pr).await?;
+    Ok(markable.map(|m| m.head_sha))
+}
+
+/// Marks a ship stream's PR safe to ship at `head_sha`, the commit the user
+/// was shown, refusing if the PR's head is another one. Heads-down mode then
+/// merges and deploys it without asking while the PR stays at that commit
+/// (`heads_down::policy`). Only the user's route calls this: no tool sets it.
+/// `None` when there is no such stream.
+pub async fn mark_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    head_sha: &str,
+    check_pr: &PrStateCheck,
     now: Timestamp,
 ) -> Result<Option<WorkStream>, ShipUpdateError> {
+    let Some(markable) = read_markable(db, stream_id, check_pr).await? else {
+        return Ok(None);
+    };
+    if markable.head_sha != head_sha {
+        return Err(ShipUpdateError::HeadMoved);
+    }
+    let marked = WorkStreamShip {
+        safe_to_ship: Some(SafeToShip {
+            head_sha: markable.head_sha,
+            at: now.to_js_string(),
+        }),
+        ..markable.ship.clone()
+    };
+    replace_ship(db, stream_id, &markable.ship, marked)
+        .await
+        .map(Some)
+}
+
+struct Markable {
+    ship: WorkStreamShip,
+    head_sha: String,
+}
+
+/// A stream whose PR the user may mark safe to ship, with the PR's head read
+/// live. `None` when there is no such stream.
+async fn read_markable(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    check_pr: &PrStateCheck,
+) -> Result<Option<Markable>, ShipUpdateError> {
     let Some(found) = get_stream(db, stream_id).await? else {
         return Ok(None);
     };
     let stream = found.stream;
-    let Some(ship) = &stream.ship else {
+    let Some(ship) = stream.ship else {
         return Err(refused("this work stream isn't shipping a PR"));
     };
     if ship.stage == ShipStage::Done || stream.status.is_closed() {
@@ -707,14 +785,10 @@ pub async fn mark_safe_to_ship(
                 js_slice(&e, 200)
             ))
         })?;
-    let marked = WorkStreamShip {
-        safe_to_ship: Some(SafeToShip {
-            head_sha: pr.head_sha,
-            at: now.to_js_string(),
-        }),
-        ..ship.clone()
-    };
-    replace_ship(db, stream.id, ship, marked).await.map(Some)
+    Ok(Some(Markable {
+        ship,
+        head_sha: pr.head_sha,
+    }))
 }
 
 /// Takes back the user's safe-to-ship mark. `None` when there is no such stream.

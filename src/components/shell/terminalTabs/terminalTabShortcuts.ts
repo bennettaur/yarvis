@@ -1,7 +1,12 @@
 import { type ChordStyle, chordKey, holdsAppModifier } from "../../../lib/chords";
 import type { ShortcutEvent } from "../useTabShortcuts";
 
-export type TerminalTabShortcut = "new-tab" | "close-tab" | "split-right" | "split-below";
+export type TerminalTabShortcut =
+  | "new-tab"
+  | "close-tab"
+  | "split-right"
+  | "split-below"
+  | "other-side";
 
 /**
  * Maps a key press in a terminal surface to a tab or pane action. Never plain
@@ -13,6 +18,8 @@ export function resolveTerminalTabShortcut(
   e: ShortcutEvent,
   style: ChordStyle,
 ): TerminalTabShortcut | null {
+  // Cmd in a browser too, where Chrome leaves it alone, as in Review.
+  if (e.key === "\\" && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) return "other-side";
   if (!holdsAppModifier(e, style)) return null;
   const key = chordKey(e, style);
   if (key === "t" && !e.shiftKey) return "new-tab";

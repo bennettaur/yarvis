@@ -2,12 +2,17 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
+use yarvis_forge::azure::{ClientError, Request as AzureRequest, Response, Transport};
+use yarvis_forge::github::GithubEndpoints;
+use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::work_streams::quick_task::Decider;
 use yarvis_server::features::work_streams::routes::router_with;
 use yarvis_server::features::work_streams::service::*;
+use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
 use yarvis_server::features::work_streams::types::WorkStreamStatus;
 
 use super::*;
@@ -358,7 +363,7 @@ async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_sh
         .call(
             "POST",
             &format!("/api/work-streams/{}/safe-to-ship", plain.id),
-            None,
+            Some(json!({ "headSha": "abc123" })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -403,4 +408,118 @@ async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_sh
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cleared["ship"].get("safeToShip"), None);
+}
+
+#[tokio::test]
+async fn marks_only_the_commit_the_user_was_shown() {
+    let (api, fake) = crate::github::setup(Some("t")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": {
+        "number": 12, "headRefOid": "def456", "headRefName": "feature", "baseRefName": "main",
+    } } } }));
+    let plain = new_stream(&api, "not shipping", None).await;
+    let ship = initial_ship(ShipPr {
+        repo: "acme/api".into(),
+        number: 12,
+        url: PR_URL.into(),
+    });
+    let shipping = create_stream(
+        api.db(),
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new("Ship acme/api#12")
+        },
+    )
+    .await
+    .unwrap();
+    let path = |id: &str| format!("/api/work-streams/{id}/safe-to-ship");
+    let safe_path = path(&shipping.id.to_string());
+    let stored = async || {
+        let (_, stream) = api.get(&format!("/api/work-streams/{}", shipping.id)).await;
+        stream["ship"]["safeToShip"]["headSha"].clone()
+    };
+
+    assert_eq!(
+        api.get(&safe_path).await,
+        (StatusCode::OK, json!({ "headSha": "def456" }))
+    );
+    assert_eq!(
+        api.get(&path(&plain.id.to_string())).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let missing = path("00000000-0000-4000-8000-000000000000");
+    assert_eq!(api.get(&missing).await.0, StatusCode::NOT_FOUND);
+
+    for body in [None, Some(json!({})), Some(json!({ "headSha": "" }))] {
+        let (status, _) = api.call("POST", &safe_path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let older = json!({ "headSha": "abc123" });
+    let (status, refused) = api.call("POST", &safe_path, Some(older)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refused["error"].as_str().unwrap().contains("newer commit"));
+    assert_eq!(stored().await, Value::Null);
+
+    let shown = json!({ "headSha": "def456" });
+    let (status, _) = api.call("POST", &safe_path, Some(shown)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored().await, "def456");
+}
+
+const TEST_MERGED: &str = "1111111111111111111111111111111111111111";
+const PUSHED: &str = "2222222222222222222222222222222222222222";
+
+/// Azure DevOps after a push its test merge hasn't caught up with.
+struct AzureBehindAPush;
+
+impl Transport for AzureBehindAPush {
+    fn send(&self, request: AzureRequest) -> BoxFuture<'_, Result<Response, ClientError>> {
+        let body = if request.url.contains("/refs?") {
+            json!({ "value": [{ "name": "refs/heads/feature", "objectId": PUSHED }] })
+        } else {
+            json!({
+                "pullRequestId": 3,
+                "status": "active",
+                "sourceRefName": "refs/heads/feature",
+                "targetRefName": "refs/heads/main",
+                "lastMergeSourceCommit": { "commitId": TEST_MERGED },
+                "lastMergeTargetCommit": { "commitId": TEST_MERGED },
+            })
+        };
+        Box::pin(async move {
+            Ok(Response {
+                status: 200,
+                body: body.to_string().into_bytes(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn reads_an_azure_prs_head_from_its_branch_not_its_last_test_merge() {
+    let (mut api, _, _dir) = crate::azure::configured().await;
+    api.state.forge =
+        Forge::with_azure_transport(GithubEndpoints::default(), Arc::new(AzureBehindAPush));
+    let ship = initial_ship(ShipPr {
+        repo: "acme/Shop/web".into(),
+        number: 3,
+        url: "https://dev.azure.com/acme/Shop/_git/web/pullrequest/3".into(),
+    });
+    let shipping = create_stream(
+        api.db(),
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new("Ship web#3")
+        },
+    )
+    .await
+    .unwrap();
+    let path = format!("/api/work-streams/{}/safe-to-ship", shipping.id);
+
+    assert_eq!(
+        api.get(&path).await,
+        (StatusCode::OK, json!({ "headSha": PUSHED }))
+    );
+    let outdated = json!({ "headSha": TEST_MERGED });
+    let (status, _) = api.call("POST", &path, Some(outdated)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }

@@ -11,7 +11,7 @@ use yarvis_server::features::chat::tool_family::{
 
 use crate::common::features::{Api, fenced_under};
 
-fn deps(api: &Api, session_id: &str) -> ToolDeps {
+pub fn deps(api: &Api, session_id: &str) -> ToolDeps {
     ToolDeps {
         session_id: session_id.into(),
         attention: Arc::new(Mutex::new(AttentionState::default())),
@@ -38,7 +38,7 @@ fn context() -> ToolContext {
     }
 }
 
-async fn call(family: &ToolFamily, name: &str, input: Value) -> Value {
+pub async fn call(family: &ToolFamily, name: &str, input: Value) -> Value {
     named(family, name)
         .execute(input, context())
         .await

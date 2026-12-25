@@ -1,5 +1,5 @@
 //! What the PR reviewer reads. The PR's head and base commits come from
-//! GitHub. They are fetched from the remote into a bare repo the server
+//! GitHub or Azure DevOps. They are fetched from the remote into a bare repo the server
 //! keeps for the factory, one per repo, beside `settings.json`: never the
 //! repo's primary clone, whose object store every workspace session may
 //! write. Git doesn't re-hash an object it reads, so a session that
@@ -21,8 +21,6 @@ use super::floor::{
 };
 use super::reviewer::{CHANGES_FILE, DIFF_FILE, EXPORT_DIR};
 use crate::AppState;
-use crate::features::factory::store::FactoryRun;
-use crate::features::github::github_client;
 use crate::features::workspaces::integrity::{check_before_write, describe_findings};
 
 /// About a sixth of the reviewer's context. Past it, the reviewer reads the
@@ -69,6 +67,8 @@ pub struct Checkout<'a> {
     pub repo: &'a Path,
     pub remote_url: &'a str,
     pub target_branch: &'a str,
+    /// The repo's `protected_paths`.
+    pub protected_paths: &'a [String],
     pub clone: &'a Path,
     pub worktree: &'a Path,
     /// The build workspace's `code_in_container`, read from the database:
@@ -83,25 +83,6 @@ pub struct Snapshot {
     pub head_sha: String,
     pub diff_truncated: bool,
     pub app_flag: Option<String>,
-}
-
-/// The PR's head and base commits as GitHub has them now.
-pub async fn forge_head(
-    state: &AppState,
-    run: &FactoryRun,
-    pr_number: i32,
-) -> Result<PrHead, String> {
-    let github = github_client(state)
-        .await?
-        .ok_or("GitHub token not configured")?;
-    github
-        .pr_head(
-            &run.ticket.repo_owner,
-            &run.ticket.repo_name,
-            i64::from(pr_number),
-        )
-        .await
-        .map_err(|e| format!("couldn't read PR #{pr_number} from GitHub: {e}"))
 }
 
 /// Settings that would make git run a program or read attributes from
@@ -148,7 +129,7 @@ pub fn checked_branch(branch: &str) -> Result<&str, String> {
             c.is_whitespace() || c.is_control() || matches!(c, ':' | '^' | '~' | '?' | '*' | '[')
         });
     if bad {
-        return Err("the PR's base branch has a name git can't be given".into());
+        return Err("one of the PR's branches has a name git can't be given".into());
     }
     Ok(branch)
 }
@@ -158,6 +139,48 @@ async fn has_commit(runner: &dyn GitRunner, repo: &Path, sha: &str) -> Result<bo
     let commit = format!("{sha}^{{commit}}");
     let found = run_git(runner, repo, &["rev-parse", "--verify", &commit], None).await?;
     Ok(found.trim() == sha)
+}
+
+/// Fetches `branch` of `repo_id`'s repo into its snapshot repo, and returns
+/// the commit it is at.
+pub(crate) async fn fetch_branch(
+    state: &AppState,
+    repo_id: uuid::Uuid,
+    remote_url: &str,
+    branch: &str,
+) -> Result<String, String> {
+    let branch = checked_branch(branch)?;
+    if remote_url.is_empty() || remote_url.starts_with('-') {
+        return Err("the repo has no remote URL git can be given".into());
+    }
+    let runner = state.workspaces.git();
+    let repo = snapshot_repo(state, repo_id);
+    let _lock = state
+        .workspaces
+        .repo_locks()
+        .lock(&snapshot_lock(repo_id))
+        .await;
+    ensure_repo(runner, &repo).await?;
+    let fetched = format!("refs/factory/base/{branch}");
+    let spec = format!("+refs/heads/{branch}:{fetched}");
+    run_git(
+        runner,
+        &repo,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--",
+            remote_url,
+            &spec,
+        ],
+        Some(FETCH_TIMEOUT),
+    )
+    .await
+    .map_err(|e| format!("couldn't fetch {branch} from the remote: {e}"))?;
+    let commit = format!("{fetched}^{{commit}}");
+    let sha = run_git(runner, &repo, &["rev-parse", "--verify", &commit], None).await?;
+    Ok(sha.trim().to_string())
 }
 
 /// Fetches the PR's head and base into the snapshot repo, writes the
@@ -173,7 +196,7 @@ pub async fn take(
     context: &Path,
 ) -> Result<Snapshot, String> {
     if !is_commit_sha(&head.head_sha) || !is_commit_sha(&head.base_sha) {
-        return Err("GitHub gave no usable head or base commit for the PR".into());
+        return Err("the PR has no usable head or base commit".into());
     }
     if head.base_ref != checkout.target_branch {
         return Err(format!(
@@ -184,6 +207,7 @@ pub async fn take(
     let sha = head.head_sha.as_str();
     let base_sha = head.base_sha.as_str();
     let base_branch = checked_branch(&head.base_ref)?;
+    let head_ref = checked_branch(&head.head_ref)?;
     if checkout.remote_url.is_empty() || checkout.remote_url.starts_with('-') {
         return Err("the repo has no remote URL git can be given".into());
     }
@@ -209,7 +233,7 @@ pub async fn take(
             .lock(&checkout.repo_lock)
             .await;
         ensure_repo(runner, repo).await?;
-        let pull = format!("+refs/pull/{pr_number}/head:refs/factory/pull/{pr_number}");
+        let pull = format!("+{head_ref}:refs/factory/pull/{pr_number}");
         let base_spec = format!("+refs/heads/{base_branch}:refs/factory/base/{base_branch}");
         run_git(
             runner,
@@ -232,13 +256,13 @@ pub async fn take(
         .await
         .map_err(|e| format!("the PR's head commit wasn't fetched: {e}"))?
     {
-        return Err("the fetched PR head isn't the commit GitHub named".into());
+        return Err("the fetched PR head isn't the commit the PR names".into());
     }
     if !has_commit(runner, repo, base_sha)
         .await
-        .map_err(|e| format!("the base commit GitHub named wasn't fetched: {e}"))?
+        .map_err(|e| format!("the PR's base commit wasn't fetched: {e}"))?
     {
-        return Err("the fetched base isn't the commit GitHub named".into());
+        return Err("the fetched base isn't the commit the PR names".into());
     }
     let base = run_git(runner, repo, &["merge-base", base_sha, sha], None)
         .await
@@ -341,6 +365,7 @@ pub async fn take(
         diff_truncated,
         app_flag: app_flag(&FloorInput {
             changes: &changes,
+            protected: checkout.protected_paths,
             binary: &binary,
             case_clashes: &case_clashes,
             diff_truncated,

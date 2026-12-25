@@ -276,7 +276,7 @@ mod what_still_asks {
 
     async fn decide(api: &Api, tool: &str, args: Value, opts: DecideOptions) -> CallDecision {
         let run = run(api.db(), None).await;
-        decide_call(&api.state, api.db(), &run, tool, &args, opts)
+        decide_call(&api.state, api.db(), &run, tool, Some("h"), &args, opts)
             .await
             .unwrap()
     }
@@ -291,6 +291,20 @@ mod what_still_asks {
             CallDecision::Ask
         );
         assert_eq!(decide(&api, tool, args, safe()).await, CallDecision::Run);
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
+            CallDecision::Run
+        );
+    }
+
+    #[tokio::test]
+    async fn merges_with_a_tool_rated_high_which_otherwise_always_asks() {
+        let api = Api::new().await;
+        list_tool(api.db(), MERGE_TOOL, true, Some(ToolRisk::High)).await;
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), DecideOptions::default()).await,
+            CallDecision::Ask
+        );
         assert_eq!(
             decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
             CallDecision::Run
