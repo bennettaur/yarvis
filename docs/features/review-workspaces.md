@@ -276,8 +276,8 @@ theme:
 The page says each thing once, worst first, so what you must answer is all in
 one place. From the top:
 
-1. **The verdict**, with what CI says, which commit the checks ran at, and one
-   sentence on what the PR is for:
+1. **The verdict**, why it isn't ready, what CI says, which commit the checks
+   ran at, and one sentence on what the PR is for:
    - **Changes needed** when CI fails, a scanner raised a high alert, a claim
      is missing or contradicted, or a check found something high.
    - **Ready** when CI passed, the default checks have run on this commit, and
@@ -289,8 +289,16 @@ one place. From the top:
      hasn't passed, a check that hasn't run on this commit or covered only
      part of the change, or a repo verification command that didn't run or
      couldn't.
-2. **Needs an answer**: one numbered list of the problems that keep the PR
-   from ready. Each says what is wrong, where, the
+
+   **Why** counts what keeps the verdict from ready, such as "2 findings to
+   answer · 1 check still running, 1 out of date". What was found, and CI that
+   failed or left warnings, opens **Needs an answer**; what hasn't finished, failed to run or is
+   out of date opens **Not covered**. A reason with nothing more to show isn't
+   a link. It counts only what holds the verdict, so
+   **Needs an answer** can list more, such as a low security finding or a risk
+   concern.
+2. **Needs an answer**: one numbered list of the problems to answer, worst
+   first. Each says what is wrong, where, the
    suggested fix, and which checks found it. When the risk check scored a
    change within three lines, it also says whether a test runs those lines.
    Every malicious-intent and security finding, code scanning alert and
@@ -610,15 +618,20 @@ the code in the diff.
 Beside each item's buttons, **Was this right?** lets you say what you thought
 of it, so the checks can be tuned from your answers. Every item has it: each
 must-read and its flags, change map themes, claims, risk changes
-and concerns, findings and the simpler-approach rating.
+and concerns, findings and the simpler-approach rating. So do the verdict, once
+a check has run on the PR's current commit, the impact score, the overall risk
+level when it says something the score doesn't, and a mutation testing result
+for that commit. What you say about a verdict is about that verdict: you are
+asked again when it changes, or when the check your answer was saved under is
+re-run.
 
 - **Agree**, or **Accept risk** on a change map theme, a risk change or a
   concern: it is right, or it is a real risk you accept.
 - **Reject…**: it is wrong or not useful. Say why in your own words; a
   rejection needs a reason.
-- **Change rating…**, on findings, risk concerns and change map themes:
-  right, but rated too high or too low. A finding or concern moves between
-  low, medium and high; a theme's risk can also go to **No risk**.
+- **Change rating…**, on findings, risk concerns, change map themes, the risk
+  level and the impact score: right, but rated too high or too low. Each moves
+  to low, medium or high; a theme's risk can also go to **No risk**.
 
 What you said shows under the item, with **Undo**, which takes back what you
 said but not anything you posted. It is kept per item and per run, along with

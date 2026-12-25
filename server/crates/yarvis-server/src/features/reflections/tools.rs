@@ -68,7 +68,7 @@ fn fence_feedback(item: &ItemFeedback, nonce: &str) -> Value {
     out["title"] = json!(wrap(&item.title));
     out["detail"] = json!(wrap(&item.detail));
     out["path"] = json!(item.path.as_deref().map(wrap));
-    // The client sends it as free text, though the app only ever fills in a level.
+    // The client sends it as free text, though the app only fills in a level, score or verdict.
     out["reportRating"] = json!(item.report_rating.as_deref().map(wrap));
     out["reason"] = json!(item.reason.as_deref().map(wrap));
     out
