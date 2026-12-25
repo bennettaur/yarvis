@@ -13,13 +13,12 @@ final class ReviewDraftActions {
     var edits: [String: String] = [:]
     /// The review summary being written, for GitHub.
     var summary = ""
-    /// Drafts left accepted with text the reviewer hasn't seen, because
-    /// undoing the accept failed.
-    private var unread: Set<String> = []
+    /// Drafts that may be accepted with text the reviewer hasn't seen (`unseenAccepts`).
+    private var unseen: Set<String> = []
 
     /// Why `accepted` can't post yet, if they can't.
     func postBlock(_ accepted: [ReviewDraft]) -> String? {
-        draftPostBlock(accepted, edits: edits, unread: unread)
+        draftPostBlock(accepted, edits: edits, unseen: unseen)
     }
 
     /// Accepts the text in `draft`'s editor, and closes it unless more was typed since.
@@ -33,19 +32,22 @@ final class ReviewDraftActions {
         begin()
         defer { busy = false }
         do {
-            switch try await pr.client.answerShownDraft(workspaceId: pr.workspaceId, prId: pr.prId, shown: draft, answer) {
+            let outcome = try await pr.client.answerShownDraft(workspaceId: pr.workspaceId, prId: pr.prId,
+                                                               shown: draft, answer)
+            unseen = unseenAccepts(unseen, id: draft.id, after: outcome)
+            switch outcome {
             case .saved(let saved):
-                unread.remove(draft.id)
                 pr.draftAnswered(saved)
                 return true
             case .reopened(let reopened):
-                unread.remove(draft.id)
                 pr.draftAnswered(reopened)
                 error = "This draft changed since it was shown, so it wasn't accepted. Read it again."
             case .undoFailed(let saved, let failure):
-                unread.insert(draft.id)
                 pr.draftAnswered(saved)
                 error = "This draft changed since it was shown, and undoing the accept failed: \(failure)"
+            case .unconfirmed(let failure):
+                pr.loadDrafts(force: true)
+                error = "The accept may not have been saved: \(failure)"
             }
         } catch {
             self.error = error.localizedDescription
@@ -60,8 +62,8 @@ final class ReviewDraftActions {
         do {
             switch try await pr.client.postShownDrafts(workspaceId: pr.workspaceId, prId: pr.prId, shown: shown,
                                                        summary: summary, seen: pr.seen) {
-            case .unread:
-                error = "The drafts couldn't be read again, so nothing was posted."
+            case .readFailed(let failure):
+                error = "The drafts couldn't be read again, so nothing was posted: \(failure)"
                 return
             case .changed(let latest):
                 pr.setDrafts(latest)
@@ -74,6 +76,8 @@ final class ReviewDraftActions {
                     notice = postedDraftsNotice(result.posted)
                     summary = ""
                 }
+            case .unconfirmed(let failure):
+                error = "The comments may have been posted. Check the pull request before posting again: \(failure)"
             }
         } catch {
             self.error = error.localizedDescription
@@ -89,10 +93,14 @@ final class ReviewDraftActions {
         }
     }
 
-    private func begin() {
-        busy = true
+    func dismissMessages() {
         error = nil
         notice = nil
+    }
+
+    private func begin() {
+        busy = true
+        dismissMessages()
     }
 }
 
@@ -218,8 +226,15 @@ struct ReviewDraftsBar: View {
                     }
                 }
                 ForEach(counts.stale) { ReviewStaleDraft(context: context, draft: $0, actions: actions) }
-                if let error = actions.error { ReviewErrorText(error) }
-                if let notice = actions.notice { Text(notice).foregroundStyle(.green) }
+                if actions.error != nil || actions.notice != nil {
+                    HStack(spacing: 6) {
+                        if let error = actions.error { ReviewErrorText(error) }
+                        if let notice = actions.notice { Text(notice).foregroundStyle(.green) }
+                        Button { actions.dismissMessages() } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.borderless)
+                            .help("Dismiss")
+                    }
+                }
             }
             .font(.caption)
             .controlSize(.small)

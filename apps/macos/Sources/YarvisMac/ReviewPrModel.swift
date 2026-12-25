@@ -242,12 +242,11 @@ final class ReviewPrModel {
         loadDrafts(force: true)
     }
 
-    /// Shows drafts just read, over any read still running.
+    /// Shows drafts just read at once, then reads again: another read may have
+    /// started since and got newer ones.
     func setDrafts(_ latest: ReviewDrafts) {
-        drafts.generation += 1
         drafts.value = latest
-        drafts.loading = false
-        drafts.error = nil
+        loadDrafts(force: true)
     }
 
     /// After a comment, review or mark: the last review moved. The commits

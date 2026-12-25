@@ -68,13 +68,13 @@ private let draftJSON = #"""
         #expect(!postsAsShown(shown, [draft("a", headSha: "other"), draft("b", line: 9)]))
     }
 
-    @Test func anOpenEditOrAnUnreadAcceptHoldsThePost() {
+    @Test func anOpenEditOrAnUnseenAcceptHoldsThePost() {
         let accepted = [draft("a"), draft("b", line: 1234)]
-        #expect(draftPostBlock(accepted, edits: ["b": "text"], unread: [])
+        #expect(draftPostBlock(accepted, edits: ["b": "text"], unseen: [])
             == "Save or cancel the edit on src/a.ts:1234 first.")
-        #expect(draftPostBlock(accepted, edits: [:], unread: ["b"])
-            == "The draft on src/a.ts:1234 changed before it was accepted. Undo it and read it again first.")
-        #expect(draftPostBlock(accepted, edits: ["c": "text"], unread: ["d"]) == nil)
+        #expect(draftPostBlock(accepted, edits: [:], unseen: ["b"])
+            == "The draft on src/a.ts:1234 may have changed before it was accepted. Undo it and read it again first.")
+        #expect(draftPostBlock(accepted, edits: ["c": "text"], unseen: ["d"]) == nil)
     }
 
     @Test func theBarCountsEveryFileAndListsStaleOnes() {
@@ -193,8 +193,8 @@ private func methods(_ id: String) -> [String?] { StubProtocol.recorded(id).map 
 @Suite struct ReviewDraftFlowTests {
     private let shown = draft("a")
 
-    private func accept(_ client: YarvisClient) async throws -> DraftAnswerOutcome {
-        try await client.answerShownDraft(workspaceId: "w", prId: "p", shown: shown, .accept())
+    private func accept(_ client: YarvisClient, _ answer: DraftAnswer = .accept()) async throws -> DraftAnswerOutcome {
+        try await client.answerShownDraft(workspaceId: "w", prId: "p", shown: shown, answer)
     }
 
     private func post(_ client: YarvisClient) async throws -> DraftPostOutcome {
@@ -227,6 +227,43 @@ private func methods(_ id: String) -> [String?] { StubProtocol.recorded(id).map 
         #expect(left == saved)
     }
 
+    @Test func theReviewersOwnTextAndADropStandOnARewordedDraft() async throws {
+        let edited = draft("a", edited: "mine", status: "accepted", outcome: "edited")
+        let (c, id) = try flowClient(accept: edited)
+        #expect(try await accept(c, .accept(body: "mine")) == .saved(edited))
+        let dropped = draft("a", line: 9, status: "dropped")
+        let (d, dropId) = try flowClient(accept: dropped)
+        #expect(try await accept(d, .drop) == .saved(dropped))
+        #expect(methods(id) == ["PATCH"])
+        #expect(methods(dropId) == ["PATCH"])
+    }
+
+    @Test func aLostAnswerIsUnconfirmedButARefusalIsNot() async throws {
+        // No draft in the answer, so it can't be read.
+        let (c, _) = try flowClient(list: (200, [draft("a", status: "accepted")]), post: (201, "oops"))
+        guard case .unconfirmed = try await accept(c), case .unconfirmed = try await post(c) else {
+            Issue.record("expected unconfirmed")
+            return
+        }
+        await #expect(throws: YarvisError.badResponse) { try await accept(c, .drop) }
+        let (refusing, _) = client(409, #"{"error":"draft already posted"}"#)
+        await #expect(throws: YarvisError.http(status: 409, error: "draft already posted", detail: nil)) {
+            try await accept(refusing)
+        }
+    }
+
+    @Test func anUnseenAcceptHoldsThePostUntilAnsweredAgain() {
+        let d = draft("a", status: "accepted")
+        for outcome in [DraftAnswerOutcome.undoFailed(d, error: "x"), .unconfirmed(error: "x")] {
+            let unseen = unseenAccepts([], id: "a", after: outcome)
+            #expect(draftPostBlock([d], edits: [:], unseen: unseen) != nil)
+            for answer in [DraftAnswerOutcome.saved(d), .reopened(d)] {
+                #expect(unseenAccepts(unseen, id: "b", after: answer) == ["a"])
+                #expect(unseenAccepts(unseen, id: "a", after: answer).isEmpty)
+            }
+        }
+    }
+
     @Test func postingReadsTheDraftsThenSendsTheCommitsSeen() async throws {
         let (c, id) = try flowClient(list: (200, [draft("a", status: "accepted"), draft("b")]))
         #expect(try await post(c) == .posted(PostedDrafts(posted: 1, error: nil)))
@@ -245,7 +282,10 @@ private func methods(_ id: String) -> [String?] { StubProtocol.recorded(id).map 
 
     @Test func nothingPostsWhenTheDraftsCannotBeRead() async throws {
         let (c, id) = try flowClient(list: (500, []))
-        #expect(try await post(c) == .unread)
+        guard case .readFailed = try await post(c) else {
+            Issue.record("expected readFailed")
+            return
+        }
         #expect(!methods(id).contains("POST"))
     }
 

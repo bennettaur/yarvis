@@ -91,6 +91,11 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         let drag = CodeLineRange(side: .right, anchor: 5, head: 4)
         #expect([4, 5].allSatisfy { shaded($0, drag: drag) })
         #expect(![2, 7, 8].contains { shaded($0, drag: drag) })
+        // A press inside the selection comments on all of it, so all of it stays shaded.
+        #expect((3...8).allSatisfy {
+            isLineShaded(side: .right, line: $0, drag: CodeLineRange(side: .right, line: 5),
+                         selection: CodeLineRange(side: .right, anchor: 3, head: 8), composing: nil)
+        })
     }
 
     @Test func theComposerOpensOnTheDraggedLinesOrGrowsWithShift() {

@@ -114,14 +114,14 @@ public func postsAsShown(_ shown: [ReviewDraft], _ current: [ReviewDraft]) -> Bo
 }
 
 /// Why the accepted drafts can't post yet, if they can't: one is open in an
-/// editor, whose text posting would lose, or one in `unread` was accepted
-/// with text the reviewer hasn't seen.
-public func draftPostBlock(_ accepted: [ReviewDraft], edits: [String: String], unread: Set<String>) -> String? {
+/// editor, whose text posting would lose, or one in `unseen` may have been
+/// accepted with text the reviewer hasn't seen.
+public func draftPostBlock(_ accepted: [ReviewDraft], edits: [String: String], unseen: Set<String>) -> String? {
     if let draft = accepted.first(where: { edits[$0.id] != nil }) {
         return "Save or cancel the edit on \(draft.place) first."
     }
-    if let draft = accepted.first(where: { unread.contains($0.id) }) {
-        return "The draft on \(draft.place) changed before it was accepted. Undo it and read it again first."
+    if let draft = accepted.first(where: { unseen.contains($0.id) }) {
+        return "The draft on \(draft.place) may have changed before it was accepted. Undo it and read it again first."
     }
     return nil
 }
@@ -132,15 +132,35 @@ public enum DraftAnswerOutcome: Sendable, Equatable {
     case reopened(ReviewDraft)
     /// As `reopened`, but the undo failed, so the draft is still accepted.
     case undoFailed(ReviewDraft, error: String)
+    /// The answer to an accept was lost, so it may have landed on any version.
+    case unconfirmed(error: String)
+}
+
+/// The drafts that may be accepted with text the reviewer hasn't seen, after
+/// an answer to draft `id`. They can't post until answered again.
+public func unseenAccepts(_ unseen: Set<String>, id: String, after outcome: DraftAnswerOutcome) -> Set<String> {
+    switch outcome {
+    case .saved, .reopened: unseen.subtracting([id])
+    case .undoFailed, .unconfirmed: unseen.union([id])
+    }
 }
 
 public enum DraftPostOutcome: Sendable, Equatable {
     /// The drafts couldn't be read again, so nothing was posted.
-    case unread
+    case readFailed(error: String)
     /// The accepted drafts aren't the ones shown, so nothing was posted.
     case changed(ReviewDrafts)
     /// The post ran, though it may have stopped part way.
     case posted(PostedDrafts)
+    /// The answer to the post was lost, so the comments may be up.
+    case unconfirmed(error: String)
+}
+
+/// Whether a request that ended in `error` may still have been carried out:
+/// the connection failed, or the answer couldn't be read.
+private func mayHaveLanded(_ error: any Error) -> Bool {
+    guard let error = error as? YarvisError else { return true }
+    return error == .badResponse
 }
 
 extension YarvisClient {
@@ -148,7 +168,13 @@ extension YarvisClient {
     /// draft is undone, since it would post text or a line the reviewer never saw.
     public func answerShownDraft(workspaceId: String, prId: String, shown: ReviewDraft,
                                  _ answer: DraftAnswer) async throws -> DraftAnswerOutcome {
-        let saved = try await answerReviewDraft(workspaceId: workspaceId, prId: prId, draftId: shown.id, answer)
+        let saved: ReviewDraft
+        do {
+            saved = try await answerReviewDraft(workspaceId: workspaceId, prId: prId, draftId: shown.id, answer)
+        } catch {
+            if case .accept = answer, mayHaveLanded(error) { return .unconfirmed(error: error.localizedDescription) }
+            throw error
+        }
         if answeredAsShown(shown, saved, answer) { return .saved(saved) }
         do {
             return .reopened(try await answerReviewDraft(workspaceId: workspaceId, prId: prId, draftId: shown.id, .reopen))
@@ -161,11 +187,21 @@ extension YarvisClient {
     /// the ones `shown`.
     public func postShownDrafts(workspaceId: String, prId: String, shown: [ReviewDraft], summary: String,
                                 seen: SeenCommits) async throws -> DraftPostOutcome {
-        guard let latest = try? await reviewDrafts(workspaceId: workspaceId, prId: prId) else { return .unread }
+        let latest: ReviewDrafts
+        do {
+            latest = try await reviewDrafts(workspaceId: workspaceId, prId: prId)
+        } catch {
+            return .readFailed(error: error.localizedDescription)
+        }
         guard postsAsShown(shown, ReviewDraftSummary(latest.drafts, headSha: latest.headSha).accepted) else {
             return .changed(latest)
         }
-        return .posted(try await postReviewDrafts(workspaceId: workspaceId, prId: prId, summary: summary, seen: seen))
+        do {
+            return .posted(try await postReviewDrafts(workspaceId: workspaceId, prId: prId, summary: summary, seen: seen))
+        } catch {
+            if mayHaveLanded(error) { return .unconfirmed(error: error.localizedDescription) }
+            throw error
+        }
     }
 }
 
