@@ -665,8 +665,11 @@ re-run.
 
 What you said shows under the item, with **Undo**, which takes back what you
 said but not anything you posted. It is kept per item and per run, along with
-what you did with the item (posted it to the PR, added it to the workspace,
-asked about it). A re-run's items start fresh. The [review
+what you did with the item (posted it to the PR, on its own or with **Request
+changes**, added it to the workspace, asked about it). Yarvis also keeps when
+you first had each check's results on screen, the flow diagram's on its own tab,
+so an item you left alone can be told from one you never saw. It doesn't keep
+that for mutation testing. A re-run's items start fresh. The [review
 reflection](heads-down.md) reads all of it each week to see which checks are
 noise and which find what you would have flagged. Removing the PR or archiving
 the workspace keeps it, since it is about the checks rather than the PR.

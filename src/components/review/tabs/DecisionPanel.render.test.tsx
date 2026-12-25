@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
+import type { FeedbackInput } from "../../../lib/reviewWorkspaces/feedback";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -83,12 +84,14 @@ const ranAll: ChecklistItem[] = DEFAULT_SECTIONS.map((section) => ({
 
 let reviews: { action: string; body?: string }[] = [];
 let comments: NewComment[] = [];
+let recorded: FeedbackInput[] = [];
 let unmount = () => {};
 
 afterEach(() => {
   unmount();
   reviews = [];
   comments = [];
+  recorded = [];
   resetPrApi();
 });
 afterAll(resetPrApi);
@@ -119,6 +122,8 @@ async function mount(
     items?: ChecklistItem[];
     evidence?: EvidenceItem[];
     seen?: SeenCommits;
+    currentSections?: string[];
+    failRecording?: boolean;
   } = {},
 ) {
   const mounted = await mountForInteraction(
@@ -131,7 +136,15 @@ async function mount(
       }),
       report: over.report ?? report,
       evidence: green,
-      currentSections: new Set(["claims", "changeMap"]),
+      currentSections: new Set(over.currentSections ?? ["claims", "changeMap"]),
+      feedback: {
+        runFor: (section) => `run-${section}`,
+        get: () => undefined,
+        save: async (input) => {
+          if (over.failRecording) throw new Error("no database");
+          recorded.push(input);
+        },
+      },
     }),
   );
   unmount = mounted.unmount;
@@ -174,6 +187,55 @@ describe("DecisionPanel", () => {
       },
     ]);
     await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+  });
+
+  const kept = () => recorded.map((r) => [r.runId, r.kind, r.item.title, r.action]);
+
+  it("keeps each comment as posted once it is up, and only once across a retry", async () => {
+    stubReview({ failComment: "src/http.ts" });
+    const { host } = await mount();
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => !!host.querySelector('[role="alert"]'), "the error");
+    const claim = ["run-claims", "claim", "Invalidates on write", "posted-pr"];
+    expect(kept()).toEqual([claim]);
+
+    stubReview();
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(kept()).toEqual([claim, ["run-changeMap", "theme", "Bump timeout", "posted-pr"]]);
+  });
+
+  it("keeps a comment sent in the summary, unless the reviewer wrote it out", async () => {
+    stubReview();
+    const { host } = await mount({ currentSections: [] });
+    await openRequestChanges(host);
+    const summary = field(host, "Review summary");
+    typeInto(summary, summary.value.slice(0, summary.value.indexOf("**Bump timeout**")));
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(comments).toEqual([]);
+    expect(kept()).toEqual([["run-claims", "claim", "Invalidates on write", "posted-pr"]]);
+  });
+
+  it("doesn't keep a ticked comment the reviewer emptied", async () => {
+    stubReview();
+    const { host } = await mount({ currentSections: [] });
+    await openRequestChanges(host);
+    typeInto(field(host, "Comment on Bump timeout"), " ");
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(kept()).toEqual([["run-claims", "claim", "Invalidates on write", "posted-pr"]]);
+  });
+
+  it("still requests changes when what was posted can't be kept", async () => {
+    stubReview();
+    const { host } = await mount({ failRecording: true });
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(reviews).toHaveLength(1);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("sizes the drafted comments and the summary to their text", async () => {

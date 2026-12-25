@@ -26,6 +26,7 @@ import {
 } from "../../../lib/reviewWorkspaces/verification";
 import type { CreateReviewCommentInput } from "../../../lib/workspaceReview";
 import { clipboardWrites, resetClipboardWrites } from "../../../test/clipboard";
+import { fakeIntersectionObserver } from "../../../test/intersectionObserver";
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../../test/reviewCommentsApi";
@@ -1432,5 +1433,54 @@ describe("the decision panel on the tab", () => {
       .querySelector('input[aria-label="Include No eviction test"]')
       ?.closest("li") as HTMLElement;
     expect(textOf(draft.innerHTML)).toContain("in the summary");
+  });
+});
+
+describe("recording that the report was seen", () => {
+  let observer: ReturnType<typeof fakeIntersectionObserver>;
+  let marked: string[][] = [];
+
+  beforeEach(() => {
+    marked = [];
+    observer = fakeIntersectionObserver();
+    stubReviewApi({
+      markResultsViewed: async (_ws, _pr, runIds) => {
+        marked.push(runIds);
+      },
+    });
+  });
+  afterEach(() => {
+    observer.restore();
+    Reflect.deleteProperty(document, "hidden");
+  });
+
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  it("names each run once, bar the diagram's, when the tab comes into view", async () => {
+    const items = {
+      ...answered(goodReport),
+      tests: { latest: run({ id: "r2" }), result: run({ id: "r2" }) },
+      flow: { latest: run({ id: "r3" }), result: run({ id: "r3" }) },
+    };
+    await mount(checklist({ items, report: goodReport }));
+    expect(marked).toEqual([]);
+    observer.show(true);
+    await waitFor(() => marked.length > 0, "the record");
+    expect(marked.map((ids) => [...ids].sort())).toEqual([["r1", "r2"]]);
+  });
+
+  it("doesn't count a hidden window until it is shown", async () => {
+    await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    setHidden(true);
+    observer.show(true);
+    // Long enough for a wrong record to land: nothing else changes to wait on.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(marked).toEqual([]);
+    setHidden(false);
+    await waitFor(() => marked.length > 0, "the record");
+    expect(marked).toEqual([["r1"]]);
   });
 });

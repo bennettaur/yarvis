@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { draftComments } from "./decision";
 import type { MutationRun } from "./mutation";
 import {
   claimBadge,
@@ -950,5 +951,37 @@ describe("what isn't covered", () => {
     expect(failed.notCovered.map((g) => g.text)).toEqual([
       "Repo verification is incomplete. Not every command passed; see Checks and scores.",
     ]);
+  });
+});
+
+describe("what a drafted comment is about", () => {
+  it("is the same item the report's own buttons save feedback on", () => {
+    const report: VerificationReport = {
+      mustRead: [],
+      changeMap: { intent: "", unmapped: [], themes: [{ ...outlier, question: "Why?" }] },
+      claims: {
+        items: [claim({ path: "offline.ts", line: 3 })],
+        gaps: [finding("TODO left", { fix: "Finish it", path: "todo.ts", line: 8 })],
+      },
+      tests: check(finding("No eviction test", { fix: "Add one", path: "cache.ts", line: 12 })),
+      risk: risk({ concerns: [{ title: "Stale reads", detail: "d", fix: "Clear it" }] }),
+    };
+    const drafted = draftComments(report, null, new Set()).map((d) => d.about);
+    const { needsAnswer, low, followUps } = page(report);
+    const shown = [...needsAnswer, ...low, ...followUps].map((i) => i.target as ItemTarget);
+    const parts = (t: Pick<ItemTarget, "section" | "kind" | "item"> | undefined) =>
+      [
+        t?.section,
+        t?.kind,
+        t?.item.title,
+        t?.item.detail,
+        t?.item.rating,
+        t?.item.path,
+        t?.item.line,
+      ]
+        .map((v) => v ?? "")
+        .join("|");
+    expect(drafted).toHaveLength(5);
+    expect(drafted.map(parts).sort()).toEqual(shown.map(parts).sort());
   });
 });

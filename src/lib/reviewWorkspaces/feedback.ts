@@ -94,6 +94,23 @@ export async function verificationFeedback(
   return ((await res.json()) as { feedback: ReportFeedback[] }).feedback;
 }
 
+/** Records that the reviewer had these runs' results on screen, so an item left alone was passed over. */
+export async function markResultsViewed(
+  workspaceId: string,
+  prId: string,
+  runIds: string[],
+): Promise<void> {
+  const res = await sidecarFetch(
+    `/api/review-workspaces/${workspaceId}/prs/${prId}/verification/viewed`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runIds }),
+    },
+  );
+  await ensureOk(res, "record the report as viewed");
+}
+
 export async function saveVerificationFeedback(
   workspaceId: string,
   prId: string,

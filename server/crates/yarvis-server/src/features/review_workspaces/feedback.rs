@@ -6,7 +6,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, State as AxumState};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,7 +20,7 @@ use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
 use super::verification::{ReportSection, VERIFICATION_RUN_KIND, run_sections};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::parse_uuid;
+use crate::features::{json_body, parse_uuid};
 
 /// The parts of a report a reviewer can give feedback on.
 pub const FEEDBACK_KINDS: [&str; 15] = [
@@ -414,6 +414,31 @@ pub async fn feedback_for_pr(
     Ok(rows.into_iter().map(ReportFeedback::from).collect())
 }
 
+/// Records, once per run, when the reviewer first had these runs' results on
+/// screen, so an item nobody touched can be told from one nobody saw. Kept per
+/// run because a check can finish after the commit's report was first opened.
+/// A run that isn't this PR's is left alone.
+pub async fn mark_viewed(
+    db: &PgPool,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    run_ids: &[Uuid],
+    now: Timestamp,
+) -> ReviewResult<()> {
+    let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    sqlx::query(
+        "UPDATE agent_runs SET meta = meta || jsonb_build_object('viewedAt', $1::text) \
+         WHERE id = ANY($2) AND kind = $3 AND meta->>'refKey' = $4 AND NOT meta ? 'viewedAt'",
+    )
+    .bind(now.to_js_string())
+    .bind(run_ids)
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(&pr.ref_key)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// What a reflection reads: feedback since a date, and whether the list was cut.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FeedbackSince {
@@ -452,10 +477,12 @@ pub async fn feedback_since(
 
 /// The feedback routes, merged into `review_workspaces::routes::router`.
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/{id}/prs/{pr_id}/verification/feedback",
-        get(list_route).put(save_route),
-    )
+    Router::new()
+        .route(
+            "/{id}/prs/{pr_id}/verification/feedback",
+            get(list_route).put(save_route),
+        )
+        .route("/{id}/prs/{pr_id}/verification/viewed", post(viewed_route))
 }
 
 /// The reviewer's feedback on the PR's report items, newest first.
@@ -468,6 +495,32 @@ async fn list_route(
         .await
         .map_err(fail)?;
     Ok(Json(json!({ "feedback": feedback })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedInput {
+    run_ids: Vec<Uuid>,
+}
+
+/// Records that the reviewer has seen these runs' results.
+async fn viewed_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let input: ViewedInput = json_body(&body)?;
+    mark_viewed(
+        state.db.pool()?,
+        id,
+        pr_id,
+        &input.run_ids,
+        Timestamp::now(),
+    )
+    .await
+    .map_err(fail)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Records the reviewer's verdict on one report item, or what they did with it.
