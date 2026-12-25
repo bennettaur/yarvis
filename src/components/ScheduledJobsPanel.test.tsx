@@ -58,6 +58,8 @@ let writeFailure: string | null = null;
 let runFailure: string | null = null;
 /** The status Run now fails with. */
 let runFailureStatus = 500;
+/** Set by a test that wants Run now answered with a 409 that isn't JSON. */
+let runConflictText: string | null = null;
 /** What Run now answers. */
 let runOutcome = { ran: true, status: "ok", detail: "done" };
 /** Set by a test that wants Run now to wait until it says so. */
@@ -91,6 +93,7 @@ stubSidecarApi({
     if (path.endsWith("/runs")) return json({ runs: path.includes(JOB.id) ? RUNS : [] });
     if (path.endsWith("/run")) {
       if (runGate) await runGate;
+      if (runConflictText) return new Response(runConflictText, { status: 409 });
       if (runFailure) return json({ error: runFailure }, runFailureStatus);
       return json(runOutcome, runOutcome.status === "busy" ? 409 : 200);
     }
@@ -140,6 +143,7 @@ afterEach(() => {
   writeFailure = null;
   runFailure = null;
   runFailureStatus = 500;
+  runConflictText = null;
   runOutcome = { ran: true, status: "ok", detail: "done" };
   runGate = null;
   saveGate = null;
@@ -735,19 +739,33 @@ describe("the job list's search, menu and unsaved edits", () => {
     button(await openMenu(host, "Morning sweep"), "Run now").click();
     await waitFor(() => host.textContent?.includes("that job changed") ?? false, "the conflict");
     expect(host.textContent).not.toContain("Already running.");
+    await waitFor(() => !row(host, "Morning sweep").textContent?.includes("running"), "the end");
+
+    runConflictText = "a proxy's plain text";
+    button(await openMenu(host, "Morning sweep"), "Run now").click();
+    await waitFor(() => host.textContent?.includes("a proxy's plain text") ?? false, "the text");
   });
 
   it("marks a job that isn't open as running when its Run now finds it busy", async () => {
     runOutcome = { ran: false, status: "busy", detail: "already running" };
-    const menu = await openMenu(host, "Repo audit");
-    running.add(PAUSED_JOB.id);
-    const reads = listReads();
-    button(menu, "Run now").click();
-    await waitFor(() => listReads() > reads, "the list to be read again");
-    // Past the end of the request, when only the list can say it is running.
-    await settle();
-    expect(row(host, "Repo audit").textContent).toContain("running");
-    expect(host.textContent).not.toContain("409");
+    // The panel polls only while the list itself says a job is running, so the
+    // poll starting tells that apart from a Run now still waiting here.
+    const every = globalThis.setInterval;
+    const poll = spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void) =>
+      every(fn, 5)) as typeof setInterval);
+    try {
+      const menu = await openMenu(host, "Repo audit");
+      running.add(PAUSED_JOB.id);
+      button(menu, "Run now").click();
+      await waitFor(() => poll.mock.calls.length > 0, "the list to say it is running");
+      expect(row(host, "Repo audit").textContent).toContain("running");
+
+      running.clear();
+      await waitFor(() => !row(host, "Repo audit").textContent?.includes("running"), "the end");
+      expect(host.textContent).not.toContain("409");
+    } finally {
+      poll.mockRestore();
+    }
   });
 
   it("shows a failed run of the open job in the editor", async () => {

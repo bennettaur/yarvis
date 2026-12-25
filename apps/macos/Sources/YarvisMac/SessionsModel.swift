@@ -28,8 +28,8 @@ final class SessionsModel {
     private(set) var plans: [CcPlan] = []
     /// The open plan's text; nil shows the list.
     var planContent: String?
-    /// One per list, so a failed read hides only its own empty state. Each
-    /// also holds a failure to open something from that list.
+    /// One per list, so a failed read hides only its own empty state. The
+    /// last two also hold a failure to open a transcript or a plan.
     private(set) var projectsError: String?
     private(set) var sessionsError: String?
     private(set) var plansError: String?
@@ -144,7 +144,10 @@ final class SessionsModel {
         sessionsLoading = true
         do {
             let next = try await client.ccSessions(projectDir: dir)
-            if seq == latestProject { sessions = next }
+            guard seq == latestProject else { return }
+            sessions = next
+            // A resync during this read may have failed and left its error.
+            sessionsError = nil
         } catch {
             if seq == latestProject { sessionsError = error.localizedDescription }
         }

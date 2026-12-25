@@ -151,6 +151,10 @@ describe("SessionsPanel", () => {
       await waitFor(() => says("sessions unreadable"), "the error");
       expect(says("Fix the flaky test")).toBe(false);
       expect(says("No sessions in this project.")).toBe(false);
+
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Plans")?.click();
+      await waitFor(() => says("No saved plans."), "the plans tab");
+      expect(says("sessions unreadable")).toBe(false);
     } finally {
       unmount();
     }

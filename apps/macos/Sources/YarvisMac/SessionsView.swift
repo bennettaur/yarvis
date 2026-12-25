@@ -33,7 +33,7 @@ struct SessionsView: View {
     }
 
     @ViewBuilder private func errorText(_ error: String?) -> some View {
-        if let error { Text(error).foregroundStyle(.red).font(.callout) }
+        if let error { ErrorText(error) }
     }
 
     private var projectBinding: Binding<String> {

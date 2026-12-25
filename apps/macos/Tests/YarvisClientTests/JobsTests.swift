@@ -264,6 +264,10 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
                                       enabled: before.enabled,
                                       target: .claudeCode(cwd: "/saved", model: nil, permissionMode: nil))
         #expect(keepJobEdits(before, before: before, saved: saved) == saved)
+        // `enabled` has only two values, so its save is checked on its own.
+        var toggled = before
+        toggled.enabled.toggle()
+        #expect(keepJobEdits(before, before: before, saved: toggled) == toggled)
 
         // Each field alone keeps its edit and takes the rest from the save.
         let edits: [(inout ScheduledJobInput) -> Void] = [

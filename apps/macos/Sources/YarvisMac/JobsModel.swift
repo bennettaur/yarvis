@@ -167,29 +167,32 @@ final class JobsModel {
     }
 
     func save() async {
-        guard let draft else { return }
+        guard let sent = draft else { return }
         let generation = editorGeneration
         saving = true
         editorError = nil
         defer { saving = false }
         do {
             let saved = if let selectedId {
-                try await client.updateScheduledJob(id: selectedId, draft)
+                try await client.updateScheduledJob(id: selectedId, sent)
             } else {
-                try await client.createScheduledJob(draft)
+                try await client.createScheduledJob(sent)
             }
-            guard generation == editorGeneration else {
-                await reload()
-                return
+            let stillOpen = generation == editorGeneration
+            if stillOpen || saved.id == selectedId {
+                if selectedId != saved.id {
+                    runs = []
+                    selectedId = saved.id
+                    Task { await loadRuns(saved.id) }
+                }
+                let input = ScheduledJobInput(saved)
+                // What the editor holds if nothing was typed since Save: the
+                // draft sent, or, for a job left and opened again meanwhile,
+                // its values before it.
+                let untouched = stillOpen ? sent : (baseline ?? sent)
+                draft = draft.map { keepJobEdits($0, before: untouched, saved: input) }
+                baseline = input
             }
-            if selectedId != saved.id {
-                runs = []
-                selectedId = saved.id
-                Task { await loadRuns(saved.id) }
-            }
-            let input = ScheduledJobInput(saved)
-            self.draft = self.draft.map { keepJobEdits($0, before: draft, saved: input) }
-            baseline = input
             await reload()
         } catch {
             guard generation == editorGeneration else { return }
