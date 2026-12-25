@@ -6,7 +6,7 @@
 //! one build run gets a ticket per repo, with the criteria the user accepted
 //! for it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -21,17 +21,17 @@ use crate::AppState;
 use crate::error::ApiError;
 use crate::factory_lines::FactoryLine;
 use crate::features::factory::engine::tick_soon;
+use crate::features::factory::forge::repo_privacy;
 use crate::features::factory::lines::{DEFAULT_LINE_ID, current_lines};
 use crate::features::factory::queue::{
     DescriptionCopy, MAX_DESCRIPTION_BODY_CHARS, QueueError, description_run, line_for,
-    repo_privacy,
 };
 use crate::features::factory::steps::RefineData;
 use crate::features::factory::store::{NewRun, NewTicket, enqueue_in};
-use crate::features::github::github_client;
 use crate::features::workspaces::playbooks::{PlaybookInput, normalize_playbooks};
 use crate::features::workspaces::service::{
-    CreateRepoInput, Repo, WorkspaceStatus, create_repo, find_registered_repo, primary_clone_path,
+    CreateRepoInput, Repo, RepoRemote, WorkspaceStatus, create_repo, find_registered_repo,
+    parse_git_url, parse_repo_remote, primary_clone_path,
 };
 
 /// Where the session drafts the plan, in its workspace.
@@ -50,6 +50,15 @@ static GITHUB_REPO: LazyLock<Regex> = LazyLock::new(|| {
         r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9][A-Za-z0-9_-]*)/([A-Za-z0-9_.-]+?)(\.git)?/?$",
     )
     .expect("the GitHub clone URL pattern compiles")
+});
+
+/// The Azure DevOps ones, held to the same.
+static AZURE_REPO: LazyLock<Regex> = LazyLock::new(|| {
+    let name = "[A-Za-z0-9](?:[A-Za-z0-9._-]|%20)*";
+    Regex::new(&format!(
+        r"^(?:https://(?:[A-Za-z0-9-]+@)?dev\.azure\.com/{name}/{name}/_git/{name}|git@ssh\.dev\.azure\.com:v3/{name}/{name}/{name})/?$"
+    ))
+    .expect("the Azure clone URL pattern compiles")
 });
 
 /// The plan as the session drafts it.
@@ -184,24 +193,43 @@ impl Files {
     }
 }
 
-struct GithubUrl {
-    prefix: String,
-    owner: String,
-    repo: String,
+/// A clone URL a plan may name.
+struct PlanUrl {
+    clone_url: String,
+    /// `owner/name`, or `project/name` on Azure DevOps.
+    name: String,
+    /// The owner and name its clone folder is made from.
+    folder: (String, String),
 }
 
-impl GithubUrl {
+impl PlanUrl {
     fn parse(url: &str) -> Option<Self> {
-        let parts = GITHUB_REPO.captures(url.trim())?;
-        (!matches!(&parts[3], "." | "..")).then(|| Self {
-            prefix: parts[1].to_string(),
-            owner: parts[2].to_string(),
-            repo: parts[3].to_string(),
+        let url = url.trim();
+        if let Some(parts) = GITHUB_REPO.captures(url) {
+            let (owner, repo) = (&parts[2], &parts[3]);
+            return (!matches!(repo, "." | "..")).then(|| Self {
+                clone_url: format!("{}{owner}/{repo}.git", &parts[1]),
+                name: format!("{owner}/{repo}"),
+                folder: (owner.into(), repo.into()),
+            });
+        }
+        AZURE_REPO.captures(url)?;
+        // Azure's own clone button puts the organization in front of the host
+        // as a user name.
+        let clone_url = match url.strip_prefix("https://").and_then(|u| u.split_once('@')) {
+            Some((_, rest)) => format!("https://{rest}"),
+            None => url.to_string(),
+        };
+        let clone_url = clone_url.trim_end_matches('/').to_string();
+        let RepoRemote::Azure { project, repo, .. } = parse_repo_remote(&clone_url)? else {
+            return None;
+        };
+        let folder = parse_git_url(&clone_url)?;
+        Some(Self {
+            name: format!("{project}/{repo}"),
+            folder: (folder.owner, folder.repo),
+            clone_url,
         })
-    }
-
-    fn clone_url(&self) -> String {
-        format!("{}{}/{}.git", self.prefix, self.owner, self.repo)
     }
 }
 
@@ -216,9 +244,9 @@ pub async fn read_plan(state: &AppState, run: &ShapingRun) -> Result<PlanReview,
     let too_many = draft.repos.len() > MAX_REPOS;
     for mut plan in draft.repos {
         // A URL accepting would refuse stays as drafted, for the user to fix.
-        let registered = match GithubUrl::parse(&plan.clone_url) {
+        let registered = match PlanUrl::parse(&plan.clone_url) {
             Some(url) => {
-                plan.clone_url = url.clone_url();
+                plan.clone_url = url.clone_url;
                 find_registered_repo(db, &plan.clone_url)
                     .await?
                     .map(|r| format!("{}/{}", r.owner, r.repo))
@@ -273,11 +301,17 @@ async fn line_choices(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Vec<Li
     Ok(choices)
 }
 
+/// Azure DevOps repos of the same name in two projects are stored under the
+/// same owner by their HTTPS URLs, and under their projects by their SSH ones.
+const SHARED_FOLDER_FIX: &str = "give this one's SSH clone URL instead";
+
 /// A repo of the accepted plan, checked before anything is registered.
 struct CheckedRepo {
     clone_url: String,
-    /// `owner/name`, for messages.
+    /// As [`PlanUrl::name`], for messages.
     name: String,
+    /// Where its clone is, or will be.
+    folder: PathBuf,
     criteria: Vec<String>,
     playbooks: serde_json::Value,
     existing: Option<Repo>,
@@ -326,6 +360,13 @@ pub async fn accept_plan(
                 repo.name
             )));
         }
+        // Azure repos of the same name in two projects share one.
+        if let Some(other) = checked.iter().find(|c| c.folder == repo.folder) {
+            return Err(ApiError::bad_request(format!(
+                "{} and {} would share one clone folder; {SHARED_FOLDER_FIX}",
+                other.name, repo.name
+            )));
+        }
         // Before anything is registered, so a line that can't take one of the
         // repos leaves nothing behind.
         if input.line_id != DEFAULT_LINE_ID {
@@ -340,17 +381,15 @@ pub async fn accept_plan(
         checked.push(repo);
     }
 
-    let github = github_client(state).await.map_err(ApiError::internal)?;
     let mut ready = Vec::new();
     for repo in checked {
         let row = match repo.existing {
             Some(row) => row,
             None => register(state, db, &repo.clone_url, repo.playbooks).await?,
         };
-        let private = match &github {
-            Some(github) => repo_privacy(github, &row).await,
-            None => None,
-        };
+        let private = repo_privacy(state, &row)
+            .await
+            .map_err(ApiError::internal)?;
         let (line, priority) = line_for(state, &input.line_id, row.id, None).map_err(refused)?;
         let ticket = NewTicket {
             repo_id: row.id,
@@ -433,14 +472,18 @@ async fn check_repo(
     repo: RepoPlan,
 ) -> Result<CheckedRepo, ApiError> {
     // The URL itself could hold a password, so the refusal names its place.
-    let url = GithubUrl::parse(&repo.clone_url).ok_or_else(|| {
+    let url = PlanUrl::parse(&repo.clone_url).ok_or_else(|| {
         ApiError::bad_request(format!(
-            "repo {place}'s clone URL isn't a plain GitHub one, such as \
-             https://github.com/owner/name; the factory can only build in GitHub repos so far"
+            "repo {place}'s clone URL isn't a plain GitHub or Azure DevOps one, such as \
+             https://github.com/owner/name or https://dev.azure.com/org/project/_git/name"
         ))
     })?;
-    let clone_url = url.clone_url();
-    let name = format!("{}/{}", url.owner, url.repo);
+    let PlanUrl {
+        clone_url,
+        name,
+        folder: (owner, repo_name),
+    } = url;
+    let folder = primary_clone_path(state.workspaces.root(), &owner, &repo_name);
     // The rules refine's own criteria are held to.
     let criteria = RefineData::parse(&json!({
         "verdict": "complete",
@@ -464,8 +507,20 @@ async fn check_repo(
         )));
     }
     if existing.is_none() {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM repos WHERE owner = $1 AND repo = $2)",
+        )
+        .bind(&owner)
+        .bind(&repo_name)
+        .fetch_one(db)
+        .await?;
+        if taken {
+            return Err(ApiError::conflict(format!(
+                "{name} would share one clone folder with a repo Yarvis already has; \
+                 {SHARED_FOLDER_FIX}"
+            )));
+        }
         // A folder already there would be taken for this repo's clone.
-        let folder = primary_clone_path(state.workspaces.root(), &url.owner, &url.repo);
         if folder_exists(&folder).await {
             return Err(ApiError::conflict(format!(
                 "{name} would be cloned to {}, which already exists; move it, then try again",
@@ -480,6 +535,7 @@ async fn check_repo(
     }
     Ok(CheckedRepo {
         clone_url,
+        folder,
         name,
         criteria,
         playbooks: normalize_playbooks(&playbooks),

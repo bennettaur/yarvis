@@ -8,6 +8,7 @@ use uuid::Uuid;
 use yarvis_server::factory_lines::MAX_FACTORY_IN_FLIGHT;
 use yarvis_server::features::factory::breakdown::FAILED_AT_GATE_B;
 use yarvis_server::features::factory::queue::retry_ticket;
+use yarvis_server::features::factory::requests::open_requests;
 use yarvis_server::features::factory::store::{TicketSummary, claim_build_start, fail_ticket};
 
 use crate::common::until;
@@ -430,6 +431,8 @@ async fn the_user_sends_the_tickets_back_then_approves_them_at_gate_b() {
     assert_eq!(refine.run().await.stage.as_deref(), Some("gate_b"));
     let gate = refine.only_request().await;
     assert_eq!(gate["purpose"], "gate_b");
+    // The tickets it proposes, though none exists yet.
+    assert_eq!(gate["holdsUp"], 3);
     assert_eq!(gate["bodySource"], "planner");
     assert!(gate["body"].as_str().unwrap().contains("Page"), "{gate}");
 
@@ -577,4 +580,68 @@ async fn a_checker_that_wants_a_person_opens_gate_b_on_an_auto_line() {
         gate["checkerNotes"].to_string().contains("changes CI"),
         "{gate}"
     );
+}
+
+#[tokio::test]
+async fn requests_are_listed_by_how_many_tickets_they_hold_up() {
+    let refine = breaking_down(json!({})).await;
+    refine.report_ok(split()).await;
+    let ask = async |number: Option<i32>, title: &str| {
+        let ticket = match number {
+            Some(n) => Some(numbered(&refine, n).await.id),
+            None => None,
+        };
+        sqlx::query(
+            "INSERT INTO factory_requests (run_id, ticket_id, kind, title, body_source, purpose)
+             VALUES ($1, $2, 'escalation', $3, 'app', 'pr_closed')",
+        )
+        .bind(refine.run_id)
+        .bind(ticket)
+        .bind(title)
+        .execute(refine.api().db())
+        .await
+        .unwrap();
+    };
+    ask(Some(3), "export").await;
+    ask(Some(2), "page").await;
+    ask(Some(1), "store").await;
+    ask(None, "run").await;
+    let listed = async || -> Vec<(String, i64)> {
+        open_requests(refine.api().db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.title, r.holds_up))
+            .collect()
+    };
+    let row = |title: &str, held: i64| (title.to_string(), held);
+    // The page builds on the store, so the store's request holds up both.
+    assert_eq!(
+        listed().await,
+        [
+            row("run", 3),
+            row("store", 2),
+            row("export", 1),
+            row("page", 1)
+        ]
+    );
+
+    set_status(&refine, numbered(&refine, 2).await.id, "merged").await;
+    assert_eq!(
+        listed().await,
+        [
+            row("run", 2),
+            row("export", 1),
+            row("store", 1),
+            row("page", 0)
+        ]
+    );
+
+    // The export builds on the page, which builds on the store.
+    sqlx::query("UPDATE factory_tickets SET depends_on = '{2}' WHERE run_id = $1 AND number = 3")
+        .bind(refine.run_id)
+        .execute(refine.api().db())
+        .await
+        .unwrap();
+    assert!(listed().await.contains(&row("store", 2)));
 }

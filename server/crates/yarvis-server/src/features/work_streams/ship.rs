@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use crate::features::pr::types::PrRef;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use chrono::Duration;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -204,7 +205,13 @@ async fn playbook_for(db: &PgPool, repo: &str) -> sqlx::Result<Option<RepoPlaybo
     Ok(list_repos(db)
         .await?
         .into_iter()
-        .find(|r| format!("{}/{}", r.owner, r.repo).to_lowercase() == wanted)
+        .find(|r| {
+            let name = match parse_repo_remote(&r.clone_url) {
+                Some(RepoRemote::Azure { org, project, repo }) => format!("{org}/{project}/{repo}"),
+                _ => format!("{}/{}", r.owner, r.repo),
+            };
+            name.to_lowercase() == wanted
+        })
         .map(|r| r.playbooks))
 }
 
@@ -228,34 +235,48 @@ fn first_stage_to_run(
     (ShipStage::Done, auto_skipped)
 }
 
-/// What GitHub shows of the PR right now.
+/// What the PR's provider shows of it right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrState {
     pub merged: bool,
     pub head_sha: String,
 }
 
-/// Whether the PR is merged and its head commit, read live from GitHub, or
-/// why it couldn't be read. Takes `owner/repo` and the number.
+/// Whether the PR is merged and its head commit, read live, or why it couldn't
+/// be read. Takes `owner/repo`, or `org/project/repo` on Azure DevOps, and the
+/// number.
 pub type PrStateCheck =
     Arc<dyn Fn(String, i64) -> BoxFuture<'static, Result<PrState, String>> + Send + Sync>;
 
-/// Reads the PR from GitHub with the user's token. GitHub's GraphQL state is
-/// OPEN, CLOSED or MERGED.
-pub fn github_pr_state_check(state: AppState) -> PrStateCheck {
+/// Reads the PR with the user's token. GitHub's GraphQL state is OPEN, CLOSED
+/// or MERGED, and Azure's status `active`, `completed` or `abandoned`.
+pub fn pr_state_check(state: AppState) -> PrStateCheck {
     Arc::new(move |repo: String, number: i64| {
         let state = state.clone();
         Box::pin(async move {
-            let (owner, name) = repo.split_once('/').unwrap_or((repo.as_str(), ""));
-            let pr_ref = PrRef::Github {
-                owner: owner.to_string(),
-                repo: name.to_string(),
-                number,
+            let mut parts = repo.splitn(3, '/').map(str::to_string);
+            let mut part = || parts.next().unwrap_or_default();
+            let (first, second, third) = (part(), part(), part());
+            let pr_ref = if third.is_empty() {
+                PrRef::Github {
+                    owner: first,
+                    repo: second,
+                    number,
+                }
+            } else {
+                PrRef::Azure {
+                    org: first,
+                    project: second,
+                    repo: third,
+                    pr_id: number,
+                }
             };
             let source = pr_source_for(&state, &pr_ref).await?;
             let detail = source.detail().await.map_err(|e| e.to_string())?;
             Ok(PrState {
-                merged: detail.state.eq_ignore_ascii_case("MERGED"),
+                merged: ["merged", "completed"]
+                    .iter()
+                    .any(|merged| detail.state.eq_ignore_ascii_case(merged)),
                 head_sha: detail.head_sha,
             })
         })

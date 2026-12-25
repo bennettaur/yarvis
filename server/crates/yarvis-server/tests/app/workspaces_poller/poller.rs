@@ -2542,4 +2542,27 @@ async fn wakes_heads_down_once_for_each_ship_stream_whose_pr_merged_while_it_wai
         .unwrap();
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
     assert_eq!(woken_for, HashSet::from([second, third]));
+
+    // An Azure DevOps stream names its repo by organization and project too,
+    // so its PR is known by its URL.
+    let azure = ship_stream(db, "acme/Shop/ra", 12, ShipStage::Merge).await;
+    insert_pr(db, wr, 12, merged()).await;
+    let url = "https://dev.azure.com/acme/Shop/_git/ra/pullrequest/12";
+    sqlx::query("UPDATE workspace_repo_pr SET pr_url = $1 WHERE pr_number = 12")
+        .bind(url)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_streams SET ship = jsonb_set(ship, '{url}', to_jsonb($1::text)) WHERE id = $2",
+    )
+    .bind(url)
+    .bind(azure)
+    .execute(db)
+    .await
+    .unwrap();
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert!(woken_for.contains(&azure));
 }

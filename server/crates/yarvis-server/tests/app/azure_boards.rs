@@ -309,8 +309,10 @@ pub mod fake_azure {
         /// wins, and a request nothing matches gets an empty 204.
         replies: Vec<(String, Value)>,
         /// When set, replaces `replies`: answers keyed by "METHOD path", the
-        /// path after the org URL without its query. `Err(status)` answers
-        /// with that status, and anything unlisted gets 404.
+        /// path after the org URL without its query. A key ending in
+        /// "?name" also needs `name` in the query, and the first match wins.
+        /// `Err(status)` answers with that status, and anything unlisted
+        /// gets 404.
         routes: Option<Vec<(String, Result<Value, u16>)>>,
         sent: Arc<Mutex<Vec<Sent>>>,
         hang: bool,
@@ -321,9 +323,13 @@ pub mod fake_azure {
 
     fn routed(routes: &[(String, Result<Value, u16>)], request: &Request) -> Response {
         let path = request.url.trim_start_matches(ORG_URL);
-        let path = path.split('?').next().unwrap_or_default();
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let key = format!("{} {path}", request.method);
-        match routes.iter().find(|(k, _)| *k == key).map(|(_, r)| r) {
+        let matches = |route: &str| {
+            let (route, name) = route.split_once('?').unwrap_or((route, ""));
+            route == key && query.contains(name)
+        };
+        match routes.iter().find(|(k, _)| matches(k)).map(|(_, r)| r) {
             Some(Ok(v)) => Response {
                 status: 200,
                 body: v.to_string().into_bytes(),
@@ -377,6 +383,10 @@ pub mod fake_azure {
     fn install_fake(api: &mut Api, fake: Fake) {
         let endpoints =
             GithubEndpoints::loopback("http://127.0.0.1:9", "http://127.0.0.1:9/graphql").unwrap();
+        install_beside(api, endpoints, fake);
+    }
+
+    fn install_beside(api: &mut Api, endpoints: GithubEndpoints, fake: Fake) {
         api.state.forge =
             yarvis_server::features::github::State::with_azure_transport(endpoints, Arc::new(fake));
     }
@@ -404,9 +414,21 @@ pub mod fake_azure {
         api: &mut Api,
         routes: Vec<(&str, Result<Value, u16>)>,
     ) -> Arc<Mutex<Vec<Sent>>> {
+        let endpoints =
+            GithubEndpoints::loopback("http://127.0.0.1:9", "http://127.0.0.1:9/graphql").unwrap();
+        install_routes_beside(api, endpoints, routes)
+    }
+
+    /// [`install_routes`] with GitHub at `endpoints`.
+    pub fn install_routes_beside(
+        api: &mut Api,
+        endpoints: GithubEndpoints,
+        routes: Vec<(&str, Result<Value, u16>)>,
+    ) -> Arc<Mutex<Vec<Sent>>> {
         let sent = Arc::default();
-        install_fake(
+        install_beside(
             api,
+            endpoints,
             Fake {
                 replies: Vec::new(),
                 routes: Some(

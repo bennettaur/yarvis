@@ -183,7 +183,9 @@ macro_rules! builtin {
     };
 }
 
-const BUILTIN_FILES: [(&str, &str); 10] = [
+const BUILTIN_FILES: [(&str, &str); 12] = [
+    builtin!("factory-note"),
+    builtin!("factory-retro"),
     builtin!("generation-reflection"),
     builtin!("meeting-alarms"),
     builtin!("meeting-notes"),

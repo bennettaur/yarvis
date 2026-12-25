@@ -22,7 +22,7 @@ use super::service::{
 };
 use super::ship::{
     PrStateCheck, ReviewGateInput, ShipSettings, ShipUpdateError, ShipUpdateInput,
-    ShipUpdateOptions, github_pr_state_check, initial_ship, open_ship_stream_for, parse_ship_pr,
+    ShipUpdateOptions, initial_ship, open_ship_stream_for, parse_ship_pr, pr_state_check,
     ship_next_action, update_ship_stage,
 };
 use super::types::{
@@ -53,7 +53,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let ctx = Ctx {
         state: deps.state.clone(),
         unattended: deps.unattended,
-        check_pr: Some(github_pr_state_check(deps.state.clone())),
+        check_pr: Some(pr_state_check(deps.state.clone())),
     };
     family(ctx)
 }

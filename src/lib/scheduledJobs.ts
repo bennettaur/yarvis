@@ -94,12 +94,14 @@ export interface RunOutcome {
   detail?: string;
 }
 
-async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const res = await sidecarFetch(path, {
+const send = (path: string, method: string, body?: unknown): Promise<Response> =>
+  sidecarFetch(path, {
     method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
+
+async function readJson<T>(res: Response, path: string, method: string): Promise<T> {
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new Error(
@@ -108,6 +110,9 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
   }
   return res.json();
 }
+
+const request = async <T>(path: string, method = "GET", body?: unknown): Promise<T> =>
+  readJson<T>(await send(path, method, body), path, method);
 
 export const listScheduledJobs = async (): Promise<ScheduledJobStatus[]> =>
   (await request<{ jobs: ScheduledJobStatus[] }>("/api/jobs/agent-jobs")).jobs;
@@ -127,9 +132,22 @@ export const deleteScheduledJob = (id: string): Promise<{ deleted: boolean }> =>
 export const listScheduledJobRuns = async (id: string): Promise<ScheduledJobRun[]> =>
   (await request<{ runs: ScheduledJobRun[] }>(`/api/jobs/agent-jobs/${id}/runs`)).runs;
 
-/** Runs a job now, schedule or not. "busy" means a copy is already in flight. */
-export const runScheduledJob = (id: string): Promise<RunOutcome> =>
-  request(`/api/jobs/agent-jobs/${id}/run`, "POST", {});
+/**
+ * Runs a job now, schedule or not. "busy" means a copy is already in flight;
+ * the server sends it with a 409, which is an outcome to show, not a failure.
+ */
+export async function runScheduledJob(id: string): Promise<RunOutcome> {
+  const path = `/api/jobs/agent-jobs/${id}/run`;
+  const res = await send(path, "POST", {});
+  if (res.status === 409) {
+    const outcome: RunOutcome | null = await res
+      .clone()
+      .json()
+      .catch(() => null);
+    if (outcome?.status === "busy") return outcome;
+  }
+  return readJson(res, path, "POST");
+}
 
 /** A blank job, for the editor's "new job" state. */
 export function emptyJobInput(): ScheduledJobInput {

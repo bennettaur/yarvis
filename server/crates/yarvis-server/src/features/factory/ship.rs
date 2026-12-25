@@ -35,14 +35,14 @@
 use chrono::Utc;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::auto_merge;
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
-use super::pr_review::snapshot::{checked_branch, forge_head};
+use super::forge::{forge_head, pr_link, pr_ref, pr_url, ship_repo};
+use super::pr_review::snapshot::checked_branch;
 use super::queue::{
     QueueError, QueueTicket, lock_for_retry, queue_ticket, requeue_description, retry_ticket_in,
 };
@@ -73,29 +73,13 @@ use crate::features::work_streams::service::{
 };
 use crate::features::work_streams::ship::{ShipPr, initial_ship, ship_next_action};
 use crate::features::work_streams::types::{
-    PrProvider, ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
+    ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
 };
 
 /// How long a ship stream's stage may stay put, with the PR open, before the
 /// user is asked. A stage that hasn't moved in two days is stuck on CI, a
 /// reviewer or the user, and a factory run shouldn't sit on it unseen.
 pub const SHIP_STALL_LIMIT: chrono::Duration = chrono::Duration::hours(48);
-
-fn pr_url(run: &FactoryRun, number: i32) -> String {
-    run.ticket.pr_url.clone().unwrap_or_else(|| {
-        format!(
-            "https://github.com/{}/{}/pull/{number}",
-            run.ticket.repo_owner, run.ticket.repo_name
-        )
-    })
-}
-
-fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
-    WorkStreamLinkRef::Pr {
-        provider: PrProvider::Github,
-        url: pr_url(run, number),
-    }
-}
 
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
 /// already shipping it, records it on the ticket, and tells the user the PR is
@@ -153,7 +137,7 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
             (stream.id, stage, owned)
         }
         None => {
-            let repo = format!("{}/{}", run.ticket.repo_owner, run.ticket.repo_name);
+            let repo = ship_repo(&pr_ref(&run, number));
             // The app's words only: the ticket's title was written by whoever
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
@@ -263,11 +247,7 @@ pub(super) async fn tell_user_pr_is_ready(
         db,
         RaiseAttention {
             body: Some(body.to_string()),
-            nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.ticket.repo_owner.clone(),
-                repo: run.ticket.repo_name.clone(),
-                number: i64::from(number),
-            })),
+            nav_target: Some(pr_nav_target(&pr_ref(run, number))),
             dedupe_key: Some(pr_bell(run)),
             ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
         },

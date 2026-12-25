@@ -376,6 +376,23 @@ async fn searches_by_reviewer_for_the_review_scope() {
 }
 
 #[tokio::test]
+async fn review_requests_leave_out_the_users_own_prs_and_ones_they_voted_on() {
+    let pr = |id: i64, author: &str, vote: i64| {
+        json!({ "pullRequestId": id, "createdBy": { "id": author },
+            "reviewers": [{ "id": "USER-1", "vote": vote }, { "id": "other", "vote": 10 }] })
+    };
+    let fake = routes(vec![
+        viewer_route("user-1"),
+        containing(
+            "reviewerId=user-1",
+            json!({ "value": [pr(1, "them", 0), pr(2, "them", -5), pr(3, "user-1", 0)] }),
+        ),
+    ]);
+    let prs = client(fake).review_requests().await.unwrap();
+    assert_eq!(prs.iter().map(|p| p.pr_id).collect::<Vec<_>>(), [1]);
+}
+
+#[tokio::test]
 async fn resolves_the_viewer_from_connection_data_without_an_api_version() {
     let fake = routes(vec![viewer_route("user-1")]);
     let viewer = client(fake.clone()).viewer().await.unwrap();
@@ -1145,4 +1162,93 @@ async fn does_not_report_a_rewrite_when_a_full_page_lacks_the_sha() {
         (true, None, false)
     );
     assert_eq!(fake.count(), 1);
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const PUSHED: &str = "1123456789abcdef0123456789abcdef01234567";
+const BASE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+fn raw_pr(status: &str) -> Value {
+    json!({
+        "pullRequestId": 41, "status": status, "title": "Refunds", "description": "Same day.",
+        "sourceRefName": "refs/heads/refunds", "targetRefName": "refs/heads/main",
+        "lastMergeSourceCommit": { "commitId": SHA },
+        "lastMergeTargetCommit": { "commitId": BASE_SHA },
+    })
+}
+
+fn pr_41() -> AzureRef {
+    AzureRef {
+        project: "My Shop".into(),
+        repo: "web".into(),
+        pr_id: 41,
+    }
+}
+
+#[tokio::test]
+async fn reads_where_a_prs_branches_point() {
+    for (status, state, merged) in [
+        ("active", "open", false),
+        ("completed", "closed", true),
+        ("abandoned", "closed", false),
+    ] {
+        let fake = routes(vec![
+            containing(
+                "/My%20Shop/_apis/git/repositories/web/pullRequests/41",
+                raw_pr(status),
+            ),
+            containing(
+                "/repositories/web/refs?filter=heads%2Frefunds",
+                json!({ "value": [
+                    { "name": "refs/heads/refunds-2", "objectId": BASE_SHA },
+                    { "name": "refs/heads/refunds", "objectId": PUSHED },
+                ] }),
+            ),
+        ]);
+        let head = client(fake).pr_head(&pr_41()).await.unwrap();
+        // The PR's own commit trails a push while it is open.
+        let expected = if state == "open" { PUSHED } else { SHA };
+        assert_eq!(head.head_sha, expected);
+        assert_eq!(head.head_ref, "refs/heads/refunds");
+        assert_eq!(head.base_sha, BASE_SHA);
+        assert_eq!(head.base_ref, "main");
+        assert_eq!(head.body, "Same day.");
+        assert_eq!((head.state.as_str(), head.merged), (state, merged));
+    }
+}
+
+#[tokio::test]
+async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
+    let mut fork = raw_pr("active");
+    fork["forkSource"] = json!({ "repository": { "name": "web-fork" } });
+    let mut unready = raw_pr("active");
+    unready["lastMergeSourceCommit"] = Value::Null;
+    for (pr, why) in [(fork, "fork"), (unready, "head commit")] {
+        let no_branch = containing("/refs?filter=", json!({ "value": [] }));
+        let err = client(routes(vec![no_branch, any(pr)]))
+            .pr_head(&pr_41())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(why), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn reads_whether_a_repo_is_private() {
+    for (visibility, private) in [
+        (json!("private"), Some(true)),
+        (json!("organization"), Some(true)),
+        (json!("public"), Some(false)),
+        (Value::Null, None),
+    ] {
+        let fake = routes(vec![containing(
+            "/My%20Shop/_apis/git/repositories/web",
+            json!({ "name": "web", "project": { "name": "My Shop", "visibility": visibility } }),
+        )]);
+        let read = client(fake)
+            .repo_is_private("My Shop", "web")
+            .await
+            .unwrap();
+        assert_eq!(read, private);
+    }
 }

@@ -23,8 +23,7 @@ use super::service::{
     get_stream, list_streams, update_stream,
 };
 use super::ship::{
-    ShipUpdateError, clear_safe_to_ship, github_pr_state_check, mark_safe_to_ship,
-    safe_to_ship_head,
+    ShipUpdateError, clear_safe_to_ship, mark_safe_to_ship, pr_state_check, safe_to_ship_head,
 };
 use super::types::{WorkStreamLinkRef, WorkStreamStatus};
 use crate::AppState;
@@ -209,13 +208,13 @@ struct PrHead {
     head_sha: String,
 }
 
-/// The PR's head commit on GitHub, for the page to show before it's marked.
+/// The PR's head commit now, for the page to show before it's marked.
 async fn safe_head_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<PrHead>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
-    let check_pr = github_pr_state_check(state.clone());
+    let check_pr = pr_state_check(state.clone());
     safe_to_ship_head(state.db.pool()?, id, &check_pr)
         .await
         .map_err(ship_error)?
@@ -235,7 +234,7 @@ async fn mark_safe_route(
     if head_sha.is_empty() {
         return Err(ApiError::bad_request("headSha is required"));
     }
-    let check_pr = github_pr_state_check(state.clone());
+    let check_pr = pr_state_check(state.clone());
     mark_safe_to_ship(state.db.pool()?, id, &head_sha, &check_pr, Timestamp::now())
         .await
         .map_err(ship_error)?

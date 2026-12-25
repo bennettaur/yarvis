@@ -298,14 +298,24 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   the newest five [revert investigations](workspaces.md#revert-investigations)
   that finished that week, as long as their workspaces aren't archived.
 
-Both end the same way. The pass stores a report, which is a document you can
-open from the attention stream's **General** item ("Review reflection is
-ready" or "Generation reflection is ready"). It lists the suggested changes,
+- **factory-retro**, off by default, weekly in working hours: reads what the
+  [factory's](factory.md#learning-from-corrections) runs needed correcting on
+  that week (your answers and notes, problems you reported, what its checkers
+  sent back, failed runs) and suggests changes to playbooks, lines, `AGENTS.md`
+  or your Claude instructions.
+- **factory-note**, off by default, daily in working hours: a note in the
+  attention stream on what the factory merged, what ended another way, and what
+  is waiting on whom. A day with nothing to say leaves none.
+
+The two reflections and factory-retro end the same way. The pass stores a
+report, which is a document you can open from the attention stream's
+**General** item ("Review reflection is ready", "Generation reflection is
+ready" or "Factory retro is ready"). It lists the suggested changes,
 each with the PRs that show it. They change nothing: no repo, skill or
 instruction file is edited. To apply them, ask Yarvis in a chat to open a
 workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. A
-reflection reads GitHub, so it needs you signed in there. Turn one on the way
+comments they read are other people's words and reach the pass as data. The
+two reflections read GitHub, so they need you signed in there. Turn one on the way
 review-prep is turned on, below.
 
 Anything one of these does that reaches other people asks you first: posting,

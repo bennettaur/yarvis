@@ -54,6 +54,10 @@ Tasks are grouped into these lists:
 - **Done**: the most recently finished, up to 30 for each owner shown, crossed
   out. Click a task's check to reopen it.
 
+Under your tasks, **In progress** lists the rest of what you have in flight:
+your open pull requests, tickets and workspaces. It is the attention bar's
+[In progress list](workspaces.md#in-progress) without the tasks.
+
 Each task has an **owner**, whose job it is, and a **reporter**, who wrote it
 down. The buttons at the top choose whose tasks you see:
 
@@ -114,8 +118,8 @@ Boards**.
 | **Filters** | Your saved searches, written in GitHub search syntax, for example `is:open is:issue label:bug` |
 
 Star an issue to keep it close at hand. Starred issues also feed the
-**In progress** list in the attention bar (the bell in the top bar). Choose
-what feeds that list under **Settings → Work in progress**.
+[In progress list](workspaces.md#in-progress) in the attention bar and on the
+Tasks page. Choose what feeds that list under **Settings → Work in progress**.
 
 ### JIRA
 

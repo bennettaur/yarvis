@@ -582,6 +582,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/auto_merge.rs`): then the engine merges as the user, only the
   commit a clean review read (never one the review sent to the user), and
   only once a check passed, none failed and GitHub reports the merge clean.
+  A repo in Azure DevOps takes the same path, except that the engine never
+  merges there. Whatever differs by provider goes in `factory/forge.rs`.
   On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
   the builder's commits as the bot, read from a bare repo it keeps per ticket

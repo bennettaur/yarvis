@@ -13,8 +13,11 @@ import {
   type TaskStage,
   updateTask,
 } from "../lib/tasks";
+import { useWip } from "../lib/useWip";
+import type { WipItem } from "../lib/wip";
 import LoadingIndicator from "./LoadingIndicator";
 import RefreshingIndicator from "./RefreshingIndicator";
+import WipList from "./WipList";
 
 /** How many finished tasks the Done section shows for each owner. */
 const DONE_LIMIT = 30;
@@ -360,7 +363,50 @@ function TaskGroup({
   );
 }
 
-export default function TasksPanel() {
+/**
+ * The attention bar's In progress list without the tasks, which have groups of
+ * their own on this page.
+ */
+function InProgressSection({ onOpen }: { onOpen: (item: WipItem) => void }) {
+  const { wip, unavailable, error, loading, refresh } = useWip(true);
+  // A task can hold the workspace linked to it, which still belongs here.
+  const items = wip
+    .flatMap((item) => (item.source === "task" ? (item.related ?? []) : [item]))
+    .map((item) => ({ ...item, related: item.related?.filter((r) => r.source !== "task") }));
+  if (items.length === 0 && unavailable.length === 0 && !error) return null;
+
+  return (
+    <section className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50">
+      <header className="flex items-center gap-3 border-b border-zinc-800 px-5 py-3">
+        <span aria-hidden="true" className="h-5 w-1 rounded-full bg-zinc-600" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-zinc-100">In progress</h2>
+          <p className="text-xs text-zinc-500">
+            Pull requests, tickets and workspaces you have open
+          </p>
+        </div>
+        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+          {items.length}
+        </span>
+      </header>
+      <WipList
+        items={items}
+        unavailable={unavailable}
+        error={error}
+        refreshing={loading}
+        onOpen={onOpen}
+        onRefresh={refresh}
+      />
+    </section>
+  );
+}
+
+export default function TasksPanel({
+  onOpenWip,
+}: {
+  /** Opens an in-progress item. Without it, as in an Omni widget, only tasks show. */
+  onOpenWip?: (item: WipItem) => void;
+}) {
   const [title, setTitle] = useState("");
   const [scope, setScope] = useState<"daily" | "weekly">("daily");
 
@@ -507,6 +553,7 @@ export default function TasksPanel() {
                   accent="zinc"
                 />
               )}
+              {onOpenWip && <InProgressSection onOpen={onOpenWip} />}
             </>
           )}
           {showYarvis && (
