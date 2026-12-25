@@ -1230,17 +1230,19 @@ pub async fn poll_due_repos(db: &PgPool, clients: &PollerClients, now: i64) -> s
 
 /// Open, unpaused ship streams still in their merge stage whose PR the cache
 /// shows merged: merged by someone else since the stream last looked. The
-/// same repo name and number are the same PR in any workspace's cache.
+/// same repo name and number are the same PR in any workspace's cache, and so is
+/// one at the same URL, which is how one in Azure DevOps is known.
 async fn merged_ship_streams(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
     sqlx::query_scalar(
         "SELECT DISTINCT s.id FROM work_streams s
-         JOIN repos r ON lower(r.owner || '/' || r.repo) = lower(s.ship->>'repo')
-         JOIN workspace_repos wr ON wr.repo_id = r.id
-         JOIN workspace_repo_pr p ON p.workspace_repo_id = wr.id
+         JOIN workspace_repo_pr p ON p.pr_number = (s.ship->>'number')::bigint
+         JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
+         JOIN repos r ON r.id = wr.repo_id
          WHERE s.ship->>'stage' = $1 AND s.paused_at IS NULL
            AND s.status = ANY($2)
            AND p.pr_state = 'merged'
-           AND p.pr_number = (s.ship->>'number')::bigint",
+           AND (lower(r.owner || '/' || r.repo) = lower(s.ship->>'repo')
+                OR lower(s.ship->>'url') = lower(p.pr_url))",
     )
     .bind(ShipStage::Merge.as_str())
     .bind(OPEN_STREAM_STATUSES.to_vec())

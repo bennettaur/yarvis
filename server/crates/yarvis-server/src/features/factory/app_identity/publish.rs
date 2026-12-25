@@ -392,7 +392,7 @@ pub fn commit_message(subjects: &[String], fallback: &str) -> (String, String) {
 /// ([`defuse`]), since GitHub reads the title into the squash commit.
 pub fn pr_title(run: &FactoryRun) -> String {
     let printable: String = run
-        .source_title
+        .build_title()
         .chars()
         .filter(|c| !c.is_control())
         .collect();
@@ -410,16 +410,25 @@ pub fn pr_title(run: &FactoryRun) -> String {
     }
 }
 
+/// How a PR names the issue it is for. One of several tickets doesn't close
+/// it, since the others' work would still be missing.
+fn issue_line(run: &FactoryRun) -> Option<String> {
+    let number = run.source_number?;
+    Some(if run.is_split() {
+        format!("Part of #{number}")
+    } else {
+        format!("Closes #{number}")
+    })
+}
+
 /// The squash commit's headline and body when the engine merges PR
-/// `number`: the defused title with the PR number, then `Closes #<ticket>`
-/// for an issue, and the defused subjects of the PR's commits. Given
+/// `number`: the defused title with the PR number, then [`issue_line`],
+/// and the defused subjects of the PR's commits. Given
 /// explicitly, so GitHub doesn't build the message from text the build wrote.
 pub fn merge_message(run: &FactoryRun, number: i64, subjects: &[String]) -> (String, String) {
     let headline = format!("{} (#{number})", pr_title(run));
     let (first, rest) = commit_message(subjects, "");
-    let mut body = run
-        .source_number
-        .map_or(String::new(), |n| format!("Closes #{n}"));
+    let mut body = issue_line(run).unwrap_or_default();
     let listed: Vec<String> = std::iter::once(first)
         .filter(|s| !s.is_empty())
         .map(|s| format!("- {s}"))
@@ -446,8 +455,10 @@ pub fn fenced(text: &str) -> String {
 pub fn pr_body(run: &FactoryRun, summary: &str) -> String {
     let source = match run.source_number {
         Some(number) => format!(
-            "Closes #{number}\n\nThe Yarvis factory built this from {}/{}#{number}.",
-            run.ticket.repo_owner, run.ticket.repo_name
+            "{}\n\nThe Yarvis factory built this from {}/{}#{number}.",
+            issue_line(run).unwrap_or_default(),
+            run.ticket.repo_owner,
+            run.ticket.repo_name
         ),
         None => "The Yarvis factory built this from a description queued in Yarvis.".into(),
     };
@@ -1271,7 +1282,7 @@ async fn publish_claimed(
         .split(|b| *b == 0)
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
-    let (headline, body) = commit_message(&subjects, &run.source_title);
+    let (headline, body) = commit_message(&subjects, run.build_title());
     let old = read_old_contents(&target.quarantine, &changes).await?;
     check_for_secrets(
         &additions,
@@ -1458,7 +1469,9 @@ async fn open_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::factory::store::SOURCE_DESCRIPTION;
+    use sqlx::types::Json;
+
+    use crate::features::factory::store::{SOURCE_DESCRIPTION, TicketSummary};
 
     fn titled(title: &str) -> FactoryRun {
         let mut run = FactoryRun::for_tests();
@@ -1493,6 +1506,19 @@ mod tests {
         let (headline, body) = merge_message(&titled("Resolves #4: add a page"), 5, &subjects);
         assert_eq!(headline, "refs #4: add a page (#5)");
         assert_eq!(body, "Closes #7\n\n- Add the page\n- refs #3 too");
+    }
+
+    #[test]
+    fn a_split_run_s_pr_names_the_issue_and_leaves_it_open() {
+        let mut run = titled("Add a page");
+        run.ticket.number = Some(2);
+        run.tickets = Json(vec![
+            TicketSummary::for_tests("r"),
+            TicketSummary::for_tests("r"),
+        ]);
+        let (_, merge_body) = merge_message(&run, 5, &["Add the page".to_string()]);
+        assert_eq!(merge_body, "Part of #7\n\n- Add the page");
+        assert!(!pr_body(&run, "Added it.").contains("Closes"));
     }
 
     #[test]

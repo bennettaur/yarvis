@@ -56,6 +56,16 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(running.concerns == ["CI: 2 running"])
     }
 
+    @Test func doesntSuggestApprovingWhenARepoCommandCouldntRun() throws {
+        let json = #"{"status":"incomplete","findings":[],"commands":[{"argv":["bun","test"],"why":"w","status":"couldnt-run","exitCode":127,"reason":"`bun` isn't installed","output":""}]}"#
+        var report = clean
+        report.repoVerify = try JSONDecoder().decode(RepoVerifyCheck.self, from: Data(json.utf8))
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a.suggestion == .reviewDeeper)
+        #expect(a.concerns == ["Repo verification: 1 command didn't run, so nothing is known from it"])
+        #expect(resultVerdict(section: "repoVerify", report: report) == ReportChip("Incomplete", .warn))
+    }
+
     @Test func asksForChangesForEachThingThatBlocksOnItsOwn() {
         var report = clean
         report.claims?.items.append(VerificationClaim(claim: "Expires", source: "title", status: "missing", evidence: ""))
@@ -91,6 +101,23 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.notRun == ["tests"])
         #expect(assessReview(report: nil, evidence: green, items: items(notRun: VerificationSections.defaults)).suggestion
             == .runChecks)
+    }
+
+    @Test func holdsThePROnASecurityFinding() {
+        var report = clean
+        report.security = VerificationCheck(status: "issues", findings: [finding("Email text reaches the prompt unfenced", "high")])
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a.suggestion == .requestChanges)
+        #expect(a.blockers == ["1 high finding"])
+    }
+
+    @Test func wontSuggestApprovingOnACheckThatCoveredOnlyPartOfTheChange() {
+        var partial = items()
+        let quality = partial.firstIndex { $0.section == "quality" }!
+        partial[quality].result?.incomplete = "3 changed files not read"
+        let a = assessReview(report: clean, evidence: green, items: partial)
+        #expect(a.suggestion == .reviewDeeper)
+        #expect(a.concerns == ["quality is incomplete: 3 changed files not read"])
     }
 
     @Test func stillBlocksOnAHighFindingAStackedLayerChangesAndSaysWhereToLook() {

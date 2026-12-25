@@ -48,7 +48,7 @@ the sign-in screen.
 | `read` | Reading data and following events |
 | `chat` | Chatting, and starting and driving workspaces and their agent sessions, directly or through the assistant |
 | `terminal` | Opening terminals, and saving files into a workspace, since both run code as the server's user |
-| `approve` | Answering approvals |
+| `approve` | Answering approvals, merging a PR past its branch rules, and marking one safe to ship |
 | `admin` | Managing devices and changing settings and secrets |
 
 A sign-in gets all five. A token created in Settings can't have
@@ -107,6 +107,10 @@ registration can't be brought back. If a repo's own key file lists the key,
 remove it there too. Adding and revoking need the `admin` scope
 and a recent code. **Copy public keys** gives the active keys as JSON, for a
 repo whose CI checks the signatures itself.
+
+The native Mac app lists and revokes keys and copies the public ones. Its
+**Add key in browser** opens Yarvis in your browser, since a key belongs to a
+web address.
 
 To use a key, see [Approve with a security key](pr-review.md#approve-with-a-security-key).
 

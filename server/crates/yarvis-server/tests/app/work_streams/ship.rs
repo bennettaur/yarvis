@@ -105,8 +105,8 @@ async fn run(
     update_ship_stage(api.db(), stream, input, SETTINGS, options)
         .await
         .map_err(|e| match e {
-            ShipUpdateError::Refused(m) => m,
             ShipUpdateError::Db(e) => panic!("db: {e}"),
+            e => e.to_string(),
         })
 }
 
@@ -1037,6 +1037,7 @@ async fn marks_the_pr_safe_to_ship_at_its_current_head_and_clears_it() {
     let marked = mark_safe_to_ship(
         api.db(),
         s.id,
+        "abc123",
         &open_at("abc123"),
         ts("2026-11-23T10:00:00.000Z"),
     )
@@ -1052,6 +1053,31 @@ async fn marks_the_pr_safe_to_ship_at_its_current_head_and_clears_it() {
 }
 
 #[tokio::test]
+async fn reads_the_head_to_mark_without_storing_a_mark() {
+    let api = Api::new().await;
+    let s = ship_at(&api, ShipStage::Ci).await;
+    let head = safe_to_ship_head(api.db(), s.id, &open_at("abc123")).await;
+    assert_eq!(head.unwrap().as_deref(), Some("abc123"));
+    assert_eq!(reread(&api, s.id).await, s);
+
+    let head = safe_to_ship_head(api.db(), Uuid::new_v4(), &open_at("abc123")).await;
+    assert_eq!(head.unwrap(), None);
+    let unreadable = check(Err("no token".into()));
+    let error = safe_to_ship_head(api.db(), s.id, &unreadable).await;
+    assert!(error.unwrap_err().to_string().contains("couldn't read"));
+}
+
+#[tokio::test]
+async fn wont_mark_a_commit_pushed_after_the_one_the_user_was_shown() {
+    let api = Api::new().await;
+    let s = ship_at(&api, ShipStage::Ci).await;
+    let now = ts("2026-11-23T10:00:00.000Z");
+    let result = mark_safe_to_ship(api.db(), s.id, "abc123", &open_at("def456"), now).await;
+    assert!(matches!(result, Err(ShipUpdateError::HeadMoved)));
+    assert_eq!(reread(&api, s.id).await, s);
+}
+
+#[tokio::test]
 async fn wont_mark_a_stream_that_isnt_shipping_has_shipped_or_cant_read_the_pr() {
     let api = Api::new().await;
     let refusal = |r: Result<Option<WorkStream>, ShipUpdateError>| match r {
@@ -1063,23 +1089,23 @@ async fn wont_mark_a_stream_that_isnt_shipping_has_shipped_or_cant_read_the_pr()
         .unwrap();
     let now = ts("2026-11-23T10:00:00.000Z");
     assert!(
-        refusal(mark_safe_to_ship(api.db(), plain.id, &open_at("abc123"), now).await)
+        refusal(mark_safe_to_ship(api.db(), plain.id, "abc123", &open_at("abc123"), now).await)
             .contains("isn't shipping")
     );
     let shipped = ship_at(&api, ShipStage::Done).await;
     assert!(
-        refusal(mark_safe_to_ship(api.db(), shipped.id, &open_at("abc123"), now).await)
+        refusal(mark_safe_to_ship(api.db(), shipped.id, "abc123", &open_at("abc123"), now).await)
             .contains("finished")
     );
     let s = ship_at(&api, ShipStage::Ci).await;
     let unreadable = check(Err("no token".into()));
     assert!(
-        refusal(mark_safe_to_ship(api.db(), s.id, &unreadable, now).await)
+        refusal(mark_safe_to_ship(api.db(), s.id, "abc123", &unreadable, now).await)
             .contains("couldn't read")
     );
     assert_eq!(reread(&api, s.id).await.ship.unwrap().safe_to_ship, None);
     assert!(
-        mark_safe_to_ship(api.db(), Uuid::new_v4(), &open_at("abc123"), now)
+        mark_safe_to_ship(api.db(), Uuid::new_v4(), "abc123", &open_at("abc123"), now)
             .await
             .unwrap()
             .is_none()
@@ -1092,7 +1118,7 @@ async fn takes_a_safe_to_ship_mark_at_the_current_head_in_place_of_the_review_ga
     register_repo(&api, json!({ "reviewBeforeMerge": "Two approvals" })).await;
     let s = ship_at(&api, ShipStage::StagingTest).await;
     let now = ts("2026-11-23T10:00:00.000Z");
-    mark_safe_to_ship(api.db(), s.id, &open_at("abc123"), now)
+    mark_safe_to_ship(api.db(), s.id, "abc123", &open_at("abc123"), now)
         .await
         .unwrap();
     let marked = reread(&api, s.id).await;
@@ -1122,7 +1148,7 @@ async fn drops_a_safe_to_ship_mark_once_it_sees_a_push() {
     let api = Api::new().await;
     let s = ship_at(&api, ShipStage::StagingTest).await;
     let now = ts("2026-11-23T10:00:00.000Z");
-    mark_safe_to_ship(api.db(), s.id, &open_at("abc123"), now)
+    mark_safe_to_ship(api.db(), s.id, "abc123", &open_at("abc123"), now)
         .await
         .unwrap();
     let marked = reread(&api, s.id).await;

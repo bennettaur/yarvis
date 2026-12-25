@@ -17,7 +17,7 @@ use super::agent_jobs::{
     agent_job_statuses, create_agent_job, delete_agent_job, get_agent_job, job_scheduler_name,
     list_agent_job_runs, update_agent_job,
 };
-use super::config::{JobConfig, get_job_config, save_job_config};
+use super::config::{JobConfigUpdate, get_job_config, save_job_config};
 use super::cron::is_valid_cron;
 use super::registry::{all_jobs, find_any_job, find_job};
 use super::scheduler::{JobDefinition, JobTrigger, RunOutcome, RunStatus, job_statuses, run_job};
@@ -91,7 +91,7 @@ async fn get_config_route(State(state): State<AppState>) -> ApiResult<Json<Value
 }
 
 async fn put_config_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
-    let config: JobConfig = json_body(&body)?;
+    let config: JobConfigUpdate = json_body(&body)?;
     check_project_dirs(&config.cc_digest_project_dirs)?;
     let saved = save_job_config(&state.settings, config).await?;
     Ok(Json(json!({ "config": saved })))

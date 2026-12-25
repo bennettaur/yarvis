@@ -23,7 +23,7 @@ use uuid::Uuid;
 use self::runner::{Assistants, Executor};
 use crate::AppState;
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
 /// `/api/sidecar/api/offload`.
 pub fn router() -> Router<AppState> {
@@ -119,5 +119,6 @@ pub fn jobs() -> Vec<JobDefinition> {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     }]
 }

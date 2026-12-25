@@ -56,6 +56,20 @@ const JUST_CREATED = {
   issues: [],
 };
 
+const LIVE_SESSION = {
+  workspaceId: JUST_CREATED.id,
+  workspaceName: JUST_CREATED.name,
+  sessionKey: `ws-claude:${JUST_CREATED.id}`,
+  claudeSessionId: "s1",
+  blocked: false,
+  work: "testing",
+  lastAction: "Bash cargo",
+  model: null,
+  contextTokens: null,
+  contextWindow: null,
+  subagents: [],
+};
+
 const WEB_REPO = {
   id: "wr-web",
   workspaceId: "ws-archiving",
@@ -125,6 +139,9 @@ const IN_CONTAINER = {
   ],
 };
 
+/** List rows beyond the usual ones; empty for most tests. */
+let extraRows: unknown[] = [];
+
 /** Every path the panel asked the server for, in order. */
 let requested: string[] = [];
 
@@ -166,9 +183,12 @@ stubSidecarApi({
         { ...EXISTING, lastActiveAt: new Date().toISOString() },
         IDLE,
         { ...EXISTING, ...IN_CONTAINER, repoNames: ["web"], prs: [], lastActiveAt: null },
+        ...extraRows,
       ]);
     if (path === "/api/workspaces/agent-activity")
       return json({ [EXISTING.id]: "working", [JUST_CREATED.id]: "blocked" });
+    if (url === `/api/workspaces/live-sessions?workspaceId=${JUST_CREATED.id}`)
+      return json([LIVE_SESSION]);
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
     if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
@@ -214,7 +234,11 @@ mock.module("@tauri-apps/api/core", () => ({
 }));
 
 // Imported after the mock so the panel binds to it.
-const { default: WorkspacesPanel, groupWorkspaces } = await import("./WorkspacesPanel");
+const {
+  default: WorkspacesPanel,
+  groupWorkspaces,
+  groupWorkspacesByRun,
+} = await import("./WorkspacesPanel");
 
 const EMPTY_STATE = "Select a workspace or create a new one";
 
@@ -245,6 +269,17 @@ describe("WorkspacesPanel", () => {
     expect(html).not.toContain(EMPTY_STATE);
     // The detail view for the new workspace is on screen, not just its list row.
     expect(html).toContain(JUST_CREATED.name);
+  });
+
+  it("shows what the workspace's sessions are doing in its header", async () => {
+    const { host, unmount } = await mountForInteraction(
+      <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
+    );
+    try {
+      await waitFor(() => !!host.textContent?.includes("testing"), "the session's work");
+    } finally {
+      unmount();
+    }
   });
 
   it("flags the PR state on the list row, beside the workspace status", async () => {
@@ -553,6 +588,114 @@ describe("WorkspacesPanel agent tab", () => {
     } finally {
       extraHarnesses = [];
     }
+  });
+});
+
+describe("WorkspacesPanel grouping by factory run", () => {
+  let unmount: (() => void) | null = null;
+  const run = { id: "run-1", title: "Fix <b>login</b>", sourceNumber: 42 };
+  const row = (id: string, name: string) => ({
+    ...EXISTING,
+    id,
+    name,
+    prs: [],
+    lastActiveAt: null,
+    factoryRun: run,
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    clearResourceCache();
+    extraRows = [row("ws-plan", "Plan: Fix login"), row("ws-build", "Fix login")];
+  });
+
+  afterEach(() => {
+    unmount?.();
+    unmount = null;
+    extraRows = [];
+    clearResourceCache();
+  });
+
+  const groupByPicker = (host: HTMLElement) =>
+    host.querySelector<HTMLSelectElement>("aside label select");
+  const runHeading = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLButtonElement>("aside button")].find(
+      (b) => b.textContent === "Fix <b>login</b>#42",
+    );
+
+  it("groups by repo until the user picks factory run, then remembers it", async () => {
+    const opened: string[] = [];
+    const panel = <WorkspacesPanel onOpenFactoryRun={(id) => opened.push(id)} />;
+    const first = await mountForInteraction(panel);
+    unmount = first.unmount;
+    await waitFor(() => groupByPicker(first.host) !== null, "the Group by picker");
+    const picker = groupByPicker(first.host)!;
+    expect(picker.value).toBe("repo");
+    expect(runHeading(first.host)).toBeUndefined();
+
+    picker.value = "run";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => runHeading(first.host) !== undefined, "the run's heading");
+    const names = [...runHeading(first.host)!.parentElement!.querySelectorAll("li button")].map(
+      (b) => b.getAttribute("title"),
+    );
+    expect(names).toEqual(["Plan: Fix login", "Fix login"]);
+    runHeading(first.host)!.click();
+    expect(opened).toEqual(["run-1"]);
+
+    first.unmount();
+    const second = await mountForInteraction(panel);
+    unmount = second.unmount;
+    await waitFor(() => runHeading(second.host) !== undefined, "the remembered grouping");
+  });
+
+  it("offers no picker when no listed workspace belongs to a run", async () => {
+    extraRows = [];
+    const { host, unmount: stop } = await mountForInteraction(<WorkspacesPanel />);
+    unmount = stop;
+    await waitFor(() => !!host.textContent?.includes(EXISTING.name), "the list");
+    expect(groupByPicker(host)).toBeNull();
+  });
+});
+
+describe("groupWorkspacesByRun", () => {
+  const summary = (id: string, repoNames: string[], factoryRun?: WorkspaceSummary["factoryRun"]) =>
+    ({ ...EXISTING, id, repoNames, prs: [], lastActiveAt: null, factoryRun }) as WorkspaceSummary;
+
+  it("lists runs newest first, then the other workspaces grouped by repo", () => {
+    const older = { id: "r1", title: "Same title", sourceNumber: 7 };
+    const newer = { id: "r2", title: "Same title", sourceNumber: null };
+    const groups = groupWorkspacesByRun([
+      summary("plan-1", ["api", "web"], older),
+      summary("mine", ["web"]),
+      summary("plan-2", ["web"], newer),
+      summary("build-1", ["api"], older),
+      summary("scratch", [], null),
+    ]);
+
+    expect(groups.map((g) => [g.label, g.items.map((w) => w.id)])).toEqual([
+      ["Same title", ["plan-2"]],
+      ["Same title #7", ["plan-1", "build-1"]],
+      ["Scratch", ["scratch"]],
+      ["web", ["mine"]],
+    ]);
+  });
+
+  it("keeps a run's place when its first workspace is archived and hidden", () => {
+    const older = { id: "r1", title: "Older", sourceNumber: 1 };
+    const newer = { id: "r2", title: "Newer", sourceNumber: 2 };
+    const all = [
+      summary("plan-1", ["web"], older),
+      summary("plan-2", ["web"], newer),
+      summary("build-2", ["web"], newer),
+      summary("build-1", ["web"], older),
+    ];
+    const visible = all.filter((w) => !w.id.startsWith("plan"));
+
+    expect(groupWorkspacesByRun(visible, all).map((g) => g.label)).toEqual([
+      "Newer #2",
+      "Older #1",
+    ]);
   });
 });
 

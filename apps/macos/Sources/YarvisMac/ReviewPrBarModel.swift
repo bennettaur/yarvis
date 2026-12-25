@@ -28,6 +28,9 @@ final class ReviewPrBarModel {
     /// Set by an approval, until the detail reads it back.
     private(set) var justApproved = false
 
+    /// Where a registered key can sign an approval; nil until read, and when none can.
+    private(set) var signingPage: URL?
+
     /// The Yarvis workspace on the PR's branch; nil when there is none.
     private(set) var linkedWorkspace: WorkspaceForPr?
     private(set) var workspaceLookedUp = false
@@ -119,6 +122,10 @@ final class ReviewPrBarModel {
 
     func submitPrompt() {
         guard let prompt else { return }
+        if prompt != .close, let refusal = source?.reviewRefusal {
+            actionError = refusal
+            return
+        }
         let body = promptBody.trimmingCharacters(in: .whitespacesAndNewlines)
         switch prompt {
         case .approve:
@@ -158,6 +165,33 @@ final class ReviewPrBarModel {
 
     func enableAutoMerge(_ method: MergeMethod) { askToMerge(.enableAutoMerge, method) }
 
+    /// Reads which rules the merge would skip, then asks, naming each.
+    func mergePastRules(_ method: MergeMethod) {
+        guard let pr = source, !busy else { return }
+        switch resolveMergePin(head: pr.mergePin.head, refusal: pr.mergePin.refusal) {
+        case .refused(let reason):
+            actionError = reason
+        case .pinned(let head):
+            busy = true
+            actionError = nil
+            let ref = pr.ref
+            Task { [client] in
+                defer { busy = false }
+                do {
+                    let offer = try await client.mergeBypass(ref)
+                    guard !stopped else { return }
+                    if let refusal = bypassRefusal(offer, method: method, head: head) {
+                        actionError = refusal
+                    } else {
+                        pendingMerge = PendingMerge(op: .mergePastRules(offer), method: method, head: head)
+                    }
+                } catch {
+                    actionError = error.localizedDescription
+                }
+            }
+        }
+    }
+
     /// Pins the commit on screen and asks first; with none to pin to it
     /// shows why instead.
     private func askToMerge(_ op: MergeOperation, _ method: MergeMethod) {
@@ -183,6 +217,14 @@ final class ReviewPrBarModel {
         switch pending.op {
         case .merge: try await client.mergePr(ref, method: pending.method, headSha: pending.head)
         case .enableAutoMerge: try await client.enableAutoMerge(ref, method: pending.method, headSha: pending.head)
+        case .mergePastRules(let offer):
+            do {
+                try await client.mergePastRules(ref, method: pending.method, confirmed: offer)
+            } catch {
+                // A retry would send the same rules, so the sheet closes and
+                // the bar says why. Picking again reads what is skipped now.
+                actionError = error.localizedDescription
+            }
         }
         pr.loadDetail(force: true)
         pr.loadStack(force: true)
@@ -195,6 +237,21 @@ final class ReviewPrBarModel {
     /// The detail read back: an approval it shows no longer needs holding.
     func detailChanged() {
         justApproved = false
+    }
+
+    /// Only a device with `admin` can read the keys, so for any other the
+    /// button stays hidden, as on the web.
+    var canReadKeys: Bool { app.device?.has(.admin) == true }
+
+    /// A failed read keeps the last answer.
+    func loadSigningPage() async {
+        await app.loadDevice()
+        guard case .github = source?.ref, canReadKeys else {
+            signingPage = nil
+            return
+        }
+        guard let export = try? await client.exportSecurityKeys() else { return }
+        signingPage = SecurityKeyRules.signingPage(origins: export.origins, server: client.baseURL)
     }
 
     // MARK: The PR's workspace

@@ -6,6 +6,7 @@ pub mod comment_veto;
 pub mod config;
 pub mod control;
 pub mod conversation;
+pub mod decision_memory;
 pub mod hub;
 pub mod r#loop;
 pub mod merge_feedback;

@@ -131,6 +131,15 @@ export interface Reviewer {
 /** A merge strategy the repo allows, in GitHub's GraphQL vocabulary. */
 export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
 
+/** What merging a PR past its branch rules would skip, as the server judged it at `headSha`. */
+export interface MergeBypassOffer {
+  headSha: string;
+  baseRef: string;
+  mergeMethods: MergeMethod[];
+  /** One line per rule the merge skips; never empty. */
+  rules: string[];
+}
+
 export interface PrDetail {
   number: number;
   title: string;
@@ -169,6 +178,8 @@ export interface PrDetail {
   canEnableAutoMerge: boolean;
   /** Viewer may cancel an already-armed auto-merge. */
   canDisableAutoMerge: boolean;
+  /** Branch rules block the merge and GitHub says the viewer may merge past them. Never on Azure. */
+  canBypassRules: boolean;
   checks: CheckItem[];
   /** True when the token was refused some of `checks`; see `ChecksList`. */
   checksUnavailable?: boolean;
@@ -203,14 +214,16 @@ export interface PrFile {
 
 /**
  * A pull request's changed files and the commit they were read at. `headSha`
- * is null when the provider doesn't say (Azure) or a push landed mid-read.
+ * is null when a push landed mid-read, or the provider didn't name one.
  * `incomplete` is set when the provider stopped listing before the last file
- * (GitHub lists at most 3,000).
+ * (GitHub lists at most 3,000). `outdatedServer` is set when `headSha` is null
+ * because the server is too old to send it, which no reload helps.
  */
 export interface PrFileSet {
   headSha: string | null;
   files: PrFile[];
   incomplete: boolean;
+  outdatedServer?: boolean;
 }
 
 /**

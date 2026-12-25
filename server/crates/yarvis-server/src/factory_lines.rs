@@ -79,8 +79,9 @@ impl LinePriority {
 pub enum LineMerge {
     /// The user merges every PR the line produces.
     Ask,
-    /// Merge once the repo's gates pass. Refused on save until the factory
-    /// can check those gates.
+    /// The factory merges a PR its reviewer passed once CI does too, on repos
+    /// that build with the user's login. One the review sent to the user stays
+    /// theirs.
     Auto,
 }
 
@@ -176,7 +177,18 @@ pub enum GateMode {
     Ask,
 }
 
-/// Whether the criteria checker reviews refine's criteria.
+/// When the planner splits a run's work into tickets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BreakdownMode {
+    /// When refine finds it too big for one pull request.
+    #[default]
+    WhenTooBig,
+    Always,
+}
+
+/// Whether a checker runs: the criteria checker on what the planner wrote, or
+/// the final check on the merged code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CriteriaReviewMode {
@@ -217,6 +229,31 @@ pub enum FeederKind {
     /// Open issues on one of the line's GitHub repos.
     GithubIssues,
 }
+
+/// Where a line's tickets are also filed, for people who follow the work there.
+/// The factory never reads them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Tracker {
+    /// An issue in the ticket's own repo.
+    Github,
+    AzureBoards {
+        project: String,
+        /// The work item type, such as `Task` or `User Story`.
+        item_type: String,
+        /// The project's root area when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area_path: Option<String>,
+    },
+}
+
+/// The longest project, type or area path a tracker takes. Azure's own limits
+/// are lower.
+const MAX_TRACKER_NAME_CHARS: usize = 256;
 
 /// Keeps a line's queue topped up from a tracker, with no model involved.
 /// What it feeds becomes a builder's task, so who may have written it is
@@ -269,9 +306,24 @@ pub struct FactoryLine {
     #[serde(default, rename = "gateA")]
     pub gate_a: GateMode,
     #[serde(default)]
+    pub breakdown: BreakdownMode,
+    /// Run gate B, where the user approves the tickets. Follows `gate_a` on a
+    /// line saved without it.
+    #[serde(default, rename = "gateB", skip_serializing_if = "Option::is_none")]
+    pub gate_b: Option<GateMode>,
+    /// Whether a checker reads the merged code once every ticket of a run with
+    /// several has merged. What it finds goes to the user at gate C whatever
+    /// the line says.
+    #[serde(default)]
+    pub final_check: CriteriaReviewMode,
+    /// Run gate C, where the user signs off a run with several tickets.
+    #[serde(default, rename = "gateC")]
+    pub gate_c: GateMode,
+    #[serde(default)]
     pub criteria_review: CriteriaReviewMode,
-    /// How many times the checker may send the criteria back to the planner.
-    /// Past that, the user decides at gate A whatever `gate_a` says.
+    /// How many times the checker may send the criteria back to the planner,
+    /// and then the tickets. Past that, the user decides at the gate whatever
+    /// the line says.
     #[serde(default = "default_criteria_review_rounds")]
     pub criteria_review_rounds: u32,
     /// How many times the PR reviewer may send the PR back to the builder.
@@ -280,6 +332,8 @@ pub struct FactoryLine {
     pub fix_rounds: u32,
     #[serde(default)]
     pub feeder: Option<Feeder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<Tracker>,
     /// Whether a fed ticket waits for the user to start it. On unless the
     /// user turns it off, since a feeder can't tell who really wrote an issue
     /// filed with their login.
@@ -296,6 +350,12 @@ pub struct FactoryLine {
     /// TLS HTTP on this Mac's loopback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_model_url: Option<String>,
+}
+
+impl FactoryLine {
+    pub fn gate_b(&self) -> GateMode {
+        self.gate_b.unwrap_or(self.gate_a)
+    }
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -350,6 +410,19 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
     for line in lines.iter_mut() {
         line.name = line.name.trim().to_string();
         line.harness = line.harness.trim().to_string();
+        if let Some(Tracker::AzureBoards {
+            project,
+            item_type,
+            area_path,
+        }) = &mut line.tracker
+        {
+            *project = project.trim().to_string();
+            *item_type = item_type.trim().to_string();
+            *area_path = area_path
+                .take()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+        }
     }
     for line in lines.iter() {
         if !is_valid_id(&line.id) {
@@ -378,12 +451,6 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
             return Err(format!(
                 "line \"{}\" names \"{}\", which isn't a harness id",
                 line.id, line.harness
-            ));
-        }
-        if line.merge == LineMerge::Auto {
-            return Err(format!(
-                "line \"{}\": the factory can't merge on its own yet, so merge must be \"ask\"",
-                line.id
             ));
         }
         if line.max_question_rounds > MAX_QUESTION_ROUNDS {
@@ -415,6 +482,7 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
             validate_feeder(line, feeder)?;
         }
         validate_local_model(line)?;
+        validate_tracker(line)?;
         if !line.builder_isolation.is_available() {
             return Err(format!(
                 "line \"{}\": {}",
@@ -422,6 +490,29 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.builder_isolation.unavailable_message()
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_tracker(line: &FactoryLine) -> Result<(), String> {
+    let Some(Tracker::AzureBoards {
+        project,
+        item_type,
+        area_path,
+    }) = &line.tracker
+    else {
+        return Ok(());
+    };
+    let usable = |name: &str| {
+        !name.is_empty()
+            && name.chars().count() <= MAX_TRACKER_NAME_CHARS
+            && !name.chars().any(char::is_control)
+    };
+    if !usable(project) || !usable(item_type) || !area_path.as_deref().is_none_or(usable) {
+        return Err(format!(
+            "line \"{}\": filing tickets in Azure Boards needs a project and a work item type, each at most {MAX_TRACKER_NAME_CHARS} characters, as is an area path",
+            line.id
+        ));
     }
     Ok(())
 }
@@ -635,7 +726,6 @@ mod tests {
             ("needs a name", Box::new(|l| l.name = "  ".into())),
             ("at least one repo", Box::new(|l| l.repos.clear())),
             ("isn't a harness id", Box::new(|l| l.harness = "a b".into())),
-            ("merge must be", Box::new(|l| l.merge = LineMerge::Auto)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 9)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 0)),
             (

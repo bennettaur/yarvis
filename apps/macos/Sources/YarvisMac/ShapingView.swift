@@ -12,16 +12,16 @@ struct ShapingSection: View {
                 Text("Work out the requirements with a Claude Code session that has your own tools. No line or repo needed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Picker("Kind", selection: $model.shapingKind) {
+            Picker("Kind", selection: $model.shapingForm.kind) {
                 ForEach(ShapingKind.allCases) { Text($0.label).tag($0).help($0.hint) }
             }
             .pickerStyle(.radioGroup)
             .horizontalRadioGroupLayout()
             .labelsHidden()
-            TextField("A short name for it", text: $model.shapingTitle)
+            TextField("A short name for it", text: $model.shapingForm.title)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Title")
-            BorderedEditor(text: $model.pitch,
+            BorderedEditor(text: $model.shapingForm.pitch,
                            placeholder: "What you have in mind, in your own words. Links are welcome.")
                 .accessibilityLabel("What you have in mind")
             Button(model.startingShaping ? "Starting…" : "Start") { Task { await model.startShaping() } }
@@ -67,7 +67,11 @@ struct ShapingRunView: View {
             if let detail = model.detail {
                 if !detail.builds.isEmpty { builds(detail.builds) }
                 if let review = model.review, detail.run.isActive {
-                    PlanReviewPanel(model: review, onClose: model.closeReview) { Task { await model.accept() } }
+                    PlanReviewPanel(
+                        model: review,
+                        above: [model.loadError, model.finishError, detail.run.workspaceError] + detail.builds.map(\.label),
+                        onClose: model.closeReview
+                    ) { Task { await model.accept() } }
                 } else {
                     HSplitView {
                         side(detail.run).frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
@@ -173,6 +177,8 @@ private struct ShapingDocView: View {
                 }
                 BorderedEditor(text: Binding(get: { model.edit?.text ?? "" }, set: { model.edit?.text = $0 }), monospaced: true)
                     .accessibilityLabel("Requirements doc")
+                    // A save closes the editor, which would lose anything typed since.
+                    .disabled(model.saving)
                 HStack {
                     Button(model.saving ? "Saving…" : "Save") { Task { await model.saveEdit() } }
                         .disabled(model.saving || stale)
@@ -199,6 +205,8 @@ private struct ShapingDocView: View {
 /// session wrote it, and says what a rendered page would hide.
 private struct PlanReviewPanel: View {
     @Bindable var model: PlanReviewModel
+    /// What shows over this panel and can come and go on its own.
+    let above: [String?]
     let onClose: () -> Void
     let onAccept: () -> Void
 
@@ -212,7 +220,9 @@ private struct PlanReviewPanel: View {
                     Button("Back to the session", action: onClose)
                 }
                 .disabled(model.busy)
-                Text("Accepting starts one run with a build for each repo below, and approves the criteria. Each build opens its own draft PR, and you merge it. On a public repo the title and criteria are public once the PR opens.")
+                Text("Accepting starts one run with a build for each repo below, and approves the criteria. Each build opens its own draft PR, which you merge unless the line does. On a public repo the title and criteria are public once the PR opens.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("The session wrote the title, repos, criteria and requirements below. Change what you don't agree with.")
                     .font(.caption).foregroundStyle(.secondary)
                 ErrorLine(text: model.error)
                 if let draft = Binding($model.draft) { plan(draft) }
@@ -225,7 +235,7 @@ private struct PlanReviewPanel: View {
 
     @ViewBuilder private func plan(_ draft: Binding<PlanDraft>) -> some View {
         let plan = draft.wrappedValue
-        if let problem = plan.review.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
+        if let problem = plan.review.problem { Text(verbatim: showInvisible(problem)).font(.caption).foregroundStyle(.orange) }
         PlanLineField(label: "Title", text: draft.title)
         LabeledContent("Line") {
             Picker("Line", selection: Binding(get: { plan.line }, set: { draft.wrappedValue.lineId = $0 })) {
@@ -238,10 +248,11 @@ private struct PlanReviewPanel: View {
             Text("The plan names no repos. Ask the session to write the plan, then load the latest.")
                 .font(.caption).foregroundStyle(.orange)
         }
-        ForEach(draft.repos) { repo in
-            PlanRepoFields(repo: repo) {
-                let id = repo.wrappedValue.id
-                draft.wrappedValue.repos.removeAll { $0.id == id }
+        ForEach(plan.repos) { repo in
+            // Found by id, since a dropped repo's fields can still read theirs once.
+            PlanRepoFields(repo: Binding(get: { draft.wrappedValue.repos.first { $0.id == repo.id } ?? repo },
+                                         set: { draft.wrappedValue.update($0) })) {
+                draft.wrappedValue.drop(repo)
             }
         }
         VStack(alignment: .leading, spacing: 4) {
@@ -255,9 +266,11 @@ private struct PlanReviewPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
         }
-        Button(model.busy ? "Working…" : "Accept and build", action: onAccept)
-            .buttonStyle(.borderedProminent)
-            .disabled(model.busy || !plan.canAccept)
+        ArmedWhileUnchanged(shown: PlanShown(plan, above: above + [model.error])) { armed in
+            Button(model.busy ? "Working…" : "Accept and build", action: onAccept)
+                .buttonStyle(.borderedProminent)
+                .disabled(!armed || model.busy || !plan.canAccept)
+        }
     }
 }
 
@@ -285,7 +298,7 @@ private struct PlanRepoFields: View {
         }
         .headsDownCard()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(repo.name)
+        .accessibilityLabel(showInvisible(repo.name))
     }
 }
 
@@ -296,7 +309,8 @@ private struct PlanLineField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(.secondary)
-            TextField(label, text: $text).labelsHidden().textFieldStyle(.roundedBorder)
+            // Wraps, so spaces can't push the end of the text out of sight.
+            TextField(label, text: $text, axis: .vertical).labelsHidden().textFieldStyle(.roundedBorder)
             HiddenWarning(text: text)
         }
     }

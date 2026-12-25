@@ -42,27 +42,26 @@ Not improvements, because another check in the same report has it: whether
 the PR as a whole had a simpler way to its goal (approach); code harder to
 follow than it needs to be, line by line, including a function with too many
 flags (complexity); naming and practice (quality); bugs (bugs); missing tests
-(tests); slow code (performance); logging (observability); security (risk).
+(tests); slow code (performance); logging (observability); security (security).
 Also not improvements: style, preference, renames, and anything that would
 not pay back the time it takes.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line` of a changed line: the one
-  that works around or deepens the design. When the code to change is
-  elsewhere, name that file in `detail`.
-- `title` at most 12 words, naming the improvement: "Capture the selection,
-  not the whole screen, as chat context".
-- `detail` at most 40 words and 280 characters: the change you would make,
-  then what the current design costs (bugs it invites, work it repeats,
-  changes it makes hard).
+- Cite the changed line that works around or deepens the design.
+- Here what goes wrong is what the design costs, so `title` names the
+  improvement instead: "Capture the selection, not the whole screen,
+  as chat context".
+- `detail` says what the current design costs (bugs it invites, work it
+  repeats, changes it makes hard); `fix` is the change you would make.
 - Severity ranks how much the improvement is worth, since these never block:
   `high` when the current design is already causing bugs, or is the only
   reason for this PR's workarounds; `medium` when it will make the next
   change in this area noticeably harder; `low` for a smaller clean-up worth
   doing while someone is here. Drop anything smaller.
-- At most 5 findings, most valuable first. No praise, no restating the
-  change.
+- At most 5 findings, most valuable first.
 - If nothing is worth the time, return `{"status":"pass","findings":[]}`.
   That is a fine answer; a padded list costs the reviewer time.
 
@@ -72,7 +71,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```

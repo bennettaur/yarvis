@@ -40,7 +40,7 @@ extension YarvisClient {
         try await send("POST", Self.factoryRunPath(id, "/cancel"), body: .object([:]))
     }
 
-    /// Builds a failed or closed ticket of a run with several repos again.
+    /// Builds a failed or closed ticket of a run with several again.
     public func retryFactoryTicket(runId: String, ticketId: String) async throws {
         try await send("POST", Self.factoryRunPath(runId, "/tickets/\(encodePathSegment(ticketId))/retry"),
                        body: .object([:]))
@@ -66,14 +66,25 @@ extension YarvisClient {
 
     // MARK: Requests
 
-    /// The open requests, from every run.
+    /// The open requests from every run, in the order to answer them.
     public func factoryRequests() async throws -> [FactoryRequest] {
         struct List: Decodable { var requests: [FactoryRequest] }
         return try await get(List.self, Self.factoryPath("/requests")).requests
     }
 
-    /// Answers a request with one of its options, the user's own words, or both.
-    public func answerFactoryRequest(id: String, choice: String?, answer: String?) async throws {
+    /// Answers a request with one of its options, the user's own words, or
+    /// both. Nil once it is sent. Approving a PR on a repo that wants a
+    /// security key's signature sends nothing and returns `needsSignature`.
+    public func answer(_ request: FactoryRequest, choice: String?, text: String?) async throws -> FactoryCardOutcome? {
+        // Read when the user approves, since the setting covers requests that
+        // were already waiting.
+        if request.approvesPr(choice), request.needsSignature(try await repos()) { return .needsSignature }
+        try await answerFactoryRequest(id: request.id, choice: choice, answer: text)
+        return nil
+    }
+
+    /// Not public, so the app has to go through `answer`, which checks whether a signature is needed.
+    func answerFactoryRequest(id: String, choice: String?, answer: String?) async throws {
         var body: [String: JSONValue] = [:]
         if let choice { body["choice"] = .string(choice) }
         if let answer { body["answer"] = .string(answer) }
@@ -86,7 +97,15 @@ extension YarvisClient {
         try await get(FactoryConfig.self, Self.factoryPath("/config"))
     }
 
-    public func saveFactoryConfig(_ config: FactoryConfig) async throws -> FactoryConfig {
+    /// Changes part of the config. A save replaces all of it, so this starts
+    /// from the server's copy: one read earlier could undo a pause made elsewhere.
+    public func updateFactoryConfig(_ change: @Sendable (inout FactoryConfig) -> Void) async throws -> FactoryConfig {
+        var config = try await factoryConfig()
+        change(&config)
+        return try await saveFactoryConfig(config)
+    }
+
+    private func saveFactoryConfig(_ config: FactoryConfig) async throws -> FactoryConfig {
         try Self.decode(FactoryConfig.self, await send("PUT", Self.factoryPath("/config"), body: .object([
             "paused": .bool(config.paused), "buildTimeoutMinutes": .number(Double(config.buildTimeoutMinutes)),
         ])))

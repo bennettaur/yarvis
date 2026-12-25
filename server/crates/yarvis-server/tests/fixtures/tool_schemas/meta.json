@@ -1,6 +1,6 @@
 {
   "mount_tools": {
-    "description": "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.",
+    "description": "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or go 30 minutes without using them. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

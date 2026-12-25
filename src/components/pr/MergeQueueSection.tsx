@@ -1,12 +1,17 @@
 import { useCallback, useMemo, useState } from "react";
 import { prsListPrefix } from "../../lib/pr/cacheKeys";
 import { ghMergeQueue, ghMergeQueued } from "../../lib/pr/github";
+import { finishMergeRun, startMergeRun, useMergeRun } from "../../lib/pr/mergeRun";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
 import type { MergeMethod, MergeQueueEntry, PrSummary, QueueMergeResult } from "../../lib/pr/types";
 import { PROVIDER_FRESHNESS, useCachedResource } from "../../lib/resourceCache";
+import { useArmed } from "../../lib/useArmed";
 
 /** The queue's cache key, under the GitHub lists so a credentials change drops it too. */
 export const MERGE_QUEUE_KEY = `${prsListPrefix("github")}merge-queue`;
+
+/** How long the confirm's Merge ignores clicks, so a double click on Merge all can't answer it. */
+const ARMING_MS = 400;
 
 const METHOD_LABEL: Record<MergeMethod, string> = {
   MERGE: "merge commit",
@@ -59,9 +64,8 @@ export default function MergeQueueSection({
 }) {
   const queue = useCachedResource(MERGE_QUEUE_KEY, ghMergeQueue, PROVIDER_FRESHNESS);
   const [confirming, setConfirming] = useState(false);
-  const [merging, setMerging] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [mergeError, setMergeError] = useState<string | null>(null);
+  const armed = useArmed(confirming ? "confirm" : null, ARMING_MS);
+  const { merging, message, error: mergeError } = useMergeRun();
 
   const entries = queue.data?.entries;
   const ready = useMemo(() => (entries ?? []).filter((e) => e.ready), [entries]);
@@ -70,20 +74,26 @@ export default function MergeQueueSection({
   const { refresh } = queue;
   const mergeAll = useCallback(async () => {
     setConfirming(false);
-    setMerging(true);
-    setMessage(null);
-    setMergeError(null);
+    if (!startMergeRun()) return;
     try {
       const result = await ghMergeQueued(ready);
-      setMessage(resultMessage(result));
+      finishMergeRun({ message: resultMessage(result) });
       if (result.merged.length > 0) onMerged?.();
     } catch (e) {
-      setMergeError(e instanceof Error ? e.message : String(e));
+      finishMergeRun({ error: e instanceof Error ? e.message : String(e) });
     } finally {
-      setMerging(false);
       await refresh();
     }
   }, [ready, onMerged, refresh]);
+
+  // Shown even before the queue loads: a result is dropped once the section is
+  // left, so it has to have been on screen by then.
+  const runResult = (
+    <>
+      {message && <p className="text-sm text-zinc-300">{message}</p>}
+      {mergeError && <p className="text-sm text-red-400">{mergeError}</p>}
+    </>
+  );
 
   if (!queue.data) {
     return (
@@ -92,6 +102,7 @@ export default function MergeQueueSection({
         <p className="mt-1 text-sm text-zinc-600">
           {queue.error ? queue.error : "Checking which of your PRs can merge…"}
         </p>
+        {runResult}
       </section>
     );
   }
@@ -111,7 +122,8 @@ export default function MergeQueueSection({
               <button
                 type="button"
                 onClick={() => void mergeAll()}
-                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+                disabled={!armed}
+                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 Merge
               </button>
@@ -153,8 +165,7 @@ export default function MergeQueueSection({
         </ul>
       )}
 
-      {message && <p className="text-sm text-zinc-300">{message}</p>}
-      {mergeError && <p className="text-sm text-red-400">{mergeError}</p>}
+      {runResult}
 
       {blocked.length > 0 && (
         <details className="group">

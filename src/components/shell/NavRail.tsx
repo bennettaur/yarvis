@@ -149,6 +149,7 @@ function HelpMenu({
       {open && (
         <div
           id={panelId}
+          data-page-keys-off
           className="absolute bottom-0 left-full z-40 ml-2 w-60 rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-xl"
         >
           {items.map((item) => (

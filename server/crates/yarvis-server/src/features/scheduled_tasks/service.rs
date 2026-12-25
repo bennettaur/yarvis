@@ -43,6 +43,10 @@ pub const MAX_TITLE_CHARS: usize = 80;
 /// its own, so the per-chat cap doesn't hold them, and each one costs a pass.
 pub const MAX_PENDING_WAKES: usize = 10;
 
+/// Passes given the same wake-up before it is dropped, when none of them
+/// finishes: a wake-up that breaks its pass mustn't break every later one.
+const MAX_WAKE_DELIVERIES: i32 = 3;
+
 /// One row of `chat_scheduled_tasks`.
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +69,9 @@ pub struct ChatScheduledTask {
     pub created_at: DateTime<Utc>,
     /// Wakes heads-down mode for a full pass rather than running a turn.
     pub wakes_pass: bool,
+    /// How many passes a wake-up has been given to.
+    #[serde(skip)]
+    pub wake_deliveries: i32,
 }
 
 impl TryFrom<String> for ScheduledTaskOrigin {
@@ -241,30 +248,56 @@ pub async fn list_pending_wakes(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTa
 }
 
 /// Marks the wake-ups that have come due fired and returns them, for the pass
-/// about to start. Fired before the pass runs, like a scheduled task, so a
-/// pass that fails doesn't get the same wake-up on every retry.
+/// about to start, along with those given to passes that didn't finish. Each
+/// one is counted before the pass runs, so a pass that crashes the server uses
+/// up a delivery too, and none is given more than [`MAX_WAKE_DELIVERIES`] times.
 pub async fn claim_due_wakes(
     db: &PgPool,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<ChatScheduledTask>> {
     let mut rows: Vec<ChatScheduledTask> = sqlx::query_as(
-        "UPDATE chat_scheduled_tasks SET status = 'fired', fired_at = $1
-         WHERE status = 'pending' AND wakes_pass AND due_at <= $1
+        "UPDATE chat_scheduled_tasks SET status = 'fired', fired_at = COALESCE(fired_at, $1),
+             wake_deliveries = wake_deliveries + 1
+         WHERE wakes_pass AND ((status = 'pending' AND due_at <= $1)
+             OR (status = 'fired' AND delivered_at IS NULL AND wake_deliveries < $2))
          RETURNING *",
     )
     .bind(now)
+    .bind(MAX_WAKE_DELIVERIES)
     .fetch_all(db)
     .await?;
     rows.sort_by_key(|r| r.due_at);
     Ok(rows)
 }
 
-/// Cancels every pending wake-up, for when heads-down mode stops: they belong
-/// to the run.
+/// Takes back a delivery from a pass whose model never answered, so a provider
+/// that is down doesn't use a wake-up's deliveries up.
+pub async fn return_wakes(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE chat_scheduled_tasks SET wake_deliveries = wake_deliveries - 1 WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Records that a pass given these wake-ups finished, so no later one is.
+pub async fn mark_wakes_delivered(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query("UPDATE chat_scheduled_tasks SET delivered_at = now() WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Cancels every wake-up still pending or not yet given to a pass that
+/// finished, for when heads-down mode stops: they belong to the run.
 pub async fn cancel_pending_wakes(db: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE chat_scheduled_tasks SET status = 'cancelled'
-         WHERE status = 'pending' AND wakes_pass",
+         WHERE wakes_pass
+           AND (status = 'pending' OR (status = 'fired' AND delivered_at IS NULL))",
     )
     .execute(db)
     .await?;

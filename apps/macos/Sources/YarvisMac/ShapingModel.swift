@@ -108,8 +108,9 @@ final class ShapingRunModel {
 
     func accept() async {
         guard let review, await review.accept() else { return }
-        await refresh()
+        // Closed before the read, so it can't be accepted twice.
         self.review = nil
+        await refresh()
     }
 
     func finish() async {

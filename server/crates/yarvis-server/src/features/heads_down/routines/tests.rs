@@ -374,6 +374,8 @@ async fn loads_the_shipped_routines_when_the_user_has_none() {
         listed,
         [
             ("email-drafts", false),
+            ("factory-note", false),
+            ("factory-retro", false),
             ("generation-reflection", false),
             ("meeting-alarms", true),
             ("meeting-notes", false),
