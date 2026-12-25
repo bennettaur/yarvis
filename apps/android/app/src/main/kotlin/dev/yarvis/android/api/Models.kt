@@ -139,7 +139,27 @@ data class ChatEvent(
     val status: String? = null,
     val result: String? = null,
     val durationMs: Long? = null,
+    val decisionReview: DecisionReview? = null,
 )
+
+/** The decision model's verdict on a call waiting for the user. */
+@Serializable
+data class DecisionReview(
+    /** "approve", "ask" or "no-answer". */
+    val decision: String,
+    /** The model's reason, or why it gave no answer. */
+    val reason: String = "",
+) {
+    val label: String
+        get() {
+            val verdict = when (decision) {
+                "approve" -> "would approve this"
+                "ask" -> "would leave this to you"
+                else -> "gave no answer"
+            }
+            return "The decision model $verdict" + if (reason.isEmpty()) "" else ": $reason"
+        }
+}
 
 @Serializable
 data class ToolApprovalAnswer(val approved: Boolean)
@@ -337,6 +357,8 @@ data class HeadsDownQuestion(
     val options: List<String> = emptyList(),
     val action: String? = null,
     val toolArgs: JsonElement? = null,
+    /** Null when the decision model wasn't asked. */
+    val decisionReview: DecisionReview? = null,
     /** The MCP tool's content hash when the approval was raised, sent back to allow only that definition. */
     val toolHash: String? = null,
     /** "open", "answered" or "dismissed". */

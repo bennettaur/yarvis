@@ -10,6 +10,7 @@ import {
   type PrFeedback,
 } from "../../lib/headsDown";
 import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
+import DecisionReviewNote from "../DecisionReviewNote";
 
 /** How long until another try when the held call couldn't be read. */
 const CALL_RETRY_MS = 2_000;
@@ -209,6 +210,7 @@ export default function MergeReviewDialog({
           {review.prs.map((pr) => (
             <PrFeedbackView key={`${pr.repo}#${pr.number}`} pr={pr} />
           ))}
+          <DecisionReviewNote review={review.decisionReview} />
           <textarea
             value={directions}
             onChange={(e) => setDirections(e.target.value)}

@@ -488,7 +488,7 @@ Native:
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
   - Tools & MCP: the decision model, its features, what it decided beside what
-    happened, and its playground; MCP
+    happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.

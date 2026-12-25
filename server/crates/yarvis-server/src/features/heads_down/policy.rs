@@ -28,7 +28,8 @@ use super::attention::{
     merge_key, was_announced,
 };
 use super::auto_approve::{
-    AutoApproveCall, PassReviewContext, approval_question, approval_situation, auto_approve_reason,
+    AutoApproveCall, PassReview, PassReviewContext, approval_question, approval_situation,
+    review_pass_call,
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
@@ -36,8 +37,8 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    may_run_passes, open_approval_exists, record_auto_approval, retire_outdated_approvals,
-    spend_approval,
+    keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
+    retire_outdated_approvals, spend_approval,
 };
 use crate::AppState;
 use crate::features::agent_tools::risk::{
@@ -48,7 +49,9 @@ use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
 use crate::features::chat::tool_family::ToolFamily;
-use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::mcp::chat_tools::{
+    ApprovalHooks, ApprovalRequest, ApprovalRequested, ToolReviewOutcome,
+};
 use crate::features::mcp::trust::trusted_server_ids;
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
@@ -1633,7 +1636,7 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
 /// Everything a pass's approval hooks need; see [`pass_approval_hooks`].
 #[derive(Clone)]
 pub struct PassHookOptions {
-    /// Absent when the user said nothing this run to judge a call against.
+    /// Asks the decision model about a call. Absent, no call is reviewed.
     pub review: Option<PassReviewContext>,
     pub announced_merges: AnnouncedMerges,
     pub within_working_hours: bool,
@@ -1762,36 +1765,20 @@ impl PassHooks {
         }
         let question = call_question(tool, args);
         let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
-        // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert, a deploy, a high-risk tool and
+        // A merge outside working hours, a revert, a deploy, a high-risk tool and
         // anything acting on a factory PR are never the decision model's to allow.
-        let reviewable = self.opts.review.is_some()
-            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+        let may_auto_approve = (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
             && listed_as_called(db, tool, content_hash)
                 .await?
                 .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
-        let reason = match &self.opts.review {
-            Some(review) if reviewable => {
-                let call = AutoApproveCall {
-                    tool: tool.to_string(),
-                    content_hash: request.content_hash.clone(),
-                    args: args.clone(),
-                    description: request.description.clone(),
-                    messages: request.messages.clone(),
-                };
-                auto_approve_reason(review, &call)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("[heads-down] auto approval failed: {e}");
-                        None
-                    })
-            }
-            _ => None,
-        };
-        let auto_approved = match reason {
-            Some(reason) => {
+        let review = self.review(request, may_auto_approve).await?;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
+        let auto_approved = match review.outcome {
+            Some(ToolReviewOutcome { reason, .. }) if review.approved => {
                 record_auto_approval(
                     db,
                     &AutoApprovalInput {
@@ -1805,8 +1792,9 @@ impl PassHooks {
                 .await?;
                 true
             }
-            None => {
-                ask_user(db, &approval_input(question, situation, request), None).await?;
+            outcome => {
+                let input = approval_input(question, situation, request, outcome);
+                ask_user(db, &input, None).await?;
                 false
             }
         };
@@ -1814,6 +1802,50 @@ impl PassHooks {
         // Set last, so a failure above can't settle the call as approved.
         *approved = auto_approved;
         Ok(ApprovalRequested::default())
+    }
+
+    /// Whether the pass ended while a call was being reviewed. Queued then, the
+    /// question would outlive the run, or keep a verdict the stop cut short.
+    async fn stopped(&self) -> sqlx::Result<bool> {
+        let cancelled = |review: &PassReviewContext| review.cancel.is_cancelled();
+        Ok(self.opts.review.as_ref().is_some_and(cancelled)
+            || !may_run_passes(&self.db, self.run.id).await?)
+    }
+
+    /// The decision model's review of a call about to be queued for the user.
+    /// A failed one is a no with nothing to show, never a reason to drop the
+    /// question. A call already waiting keeps the verdict it was queued with.
+    async fn review(
+        &self,
+        request: &ApprovalRequest,
+        may_auto_approve: bool,
+    ) -> sqlx::Result<PassReview> {
+        let Some(review) = &self.opts.review else {
+            return Ok(PassReview::default());
+        };
+        if keeps_open_approval(
+            &self.db,
+            &request.id,
+            &request.args,
+            request.content_hash.as_deref(),
+        )
+        .await?
+        {
+            return Ok(PassReview::default());
+        }
+        let call = AutoApproveCall {
+            tool: request.id.clone(),
+            content_hash: request.content_hash.clone(),
+            args: request.args.clone(),
+            description: request.description.clone(),
+            messages: request.messages.clone(),
+        };
+        Ok(review_pass_call(review, &call, may_auto_approve)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("[heads-down] reviewing a call failed: {e}");
+                PassReview::default()
+            }))
     }
 
     /// A merge held for open feedback: hands the feedback to the PR's
@@ -1901,9 +1933,13 @@ impl PassHooks {
             unchecked: feedback.unchecked.clone(),
             instruction: displayed_session_text(tool, args),
         };
+        let outcome = self.review(request, false).await?.outcome;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         ask_user(
             db,
-            &approval_input(question, situation, request),
+            &approval_input(question, situation, request, outcome),
             Some(review),
         )
         .await?;
@@ -1982,7 +2018,12 @@ pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
     }
 }
 
-fn approval_input(question: String, situation: String, request: &ApprovalRequest) -> QuestionInput {
+fn approval_input(
+    question: String,
+    situation: String,
+    request: &ApprovalRequest,
+    decision_review: Option<ToolReviewOutcome>,
+) -> QuestionInput {
     QuestionInput {
         kind: QuestionKind::Approval,
         question,
@@ -1992,6 +2033,7 @@ fn approval_input(question: String, situation: String, request: &ApprovalRequest
         action: Some(request.id.clone()),
         tool_args: Some(request.args.clone()),
         tool_hash: request.content_hash.clone(),
+        decision_review,
     }
 }
 

@@ -16,6 +16,7 @@ use yarvis_db::Timestamp;
 use super::attention::settle_question_attention;
 use super::config::{HeadsDownConfig, start_of_local_day};
 use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
+use crate::features::mcp::chat_tools::ToolReviewOutcome;
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
 use crate::features::work_streams::types::{WorkStreamKind, WorkStreamStatus};
 
@@ -107,6 +108,8 @@ pub struct HeadsDownQuestion {
     pub answered_at: Option<Timestamp>,
     pub used_at: Option<Timestamp>,
     pub answered_by: Option<Answerer>,
+    /// The decision model's verdict on an approval's call, when it was asked.
+    pub decision_review: Option<Json<ToolReviewOutcome>>,
     /// When a pass was first given the user's reply to it.
     #[serde(skip)]
     pub shown_at: Option<Timestamp>,
@@ -526,6 +529,7 @@ pub struct QuestionInput {
     pub tool_args: Option<Value>,
     /// The content hash of the MCP tool the call is to.
     pub tool_hash: Option<String>,
+    pub decision_review: Option<ToolReviewOutcome>,
 }
 
 impl QuestionInput {
@@ -540,6 +544,7 @@ impl QuestionInput {
             action: None,
             tool_args: None,
             tool_hash: None,
+            decision_review: None,
         }
     }
 }
@@ -599,8 +604,9 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
         .then(|| Json(input.tool_args.clone().unwrap_or(Value::Null)));
     sqlx::query_as(
         "INSERT INTO heads_down_questions
-             (kind, question, stream_id, situation, options, action, tool_args, args_hash, tool_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *",
+             (kind, question, stream_id, situation, options, action, tool_args, args_hash, tool_hash,
+              decision_review)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *",
     )
     .bind(input.kind)
     .bind(&input.question)
@@ -611,6 +617,7 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
     .bind(tool_args)
     .bind(args_hash)
     .bind(&input.tool_hash)
+    .bind(input.decision_review.as_ref().map(Json))
     .fetch_one(db)
     .await
 }
@@ -987,6 +994,26 @@ pub async fn open_approval_exists(db: &PgPool, action: &str, args: &Value) -> sq
     )
     .bind(action)
     .bind(hash_args(args))
+    .fetch_one(db)
+    .await
+}
+
+/// Whether raising this call again keeps the question already waiting, as
+/// [`ask_user`] decides it: a changed tool gets a new one.
+pub async fn keeps_open_approval(
+    db: &PgPool,
+    action: &str,
+    args: &Value,
+    tool_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1 AND args_hash = $2
+           AND ($3::text IS NULL OR tool_hash = $3))",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .bind(tool_hash)
     .fetch_one(db)
     .await
 }

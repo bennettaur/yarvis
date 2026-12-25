@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.headsdown
 
+import dev.yarvis.android.api.DecisionReview
 import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.SeenTool
@@ -51,6 +52,16 @@ class QuestionCardsTest {
         val held = review.copy(instruction = "Merge it")
         assertEquals("api", questionCardContent(approval, held, names).workspace)
         assertNull(questionCardContent(approval, held, emptyMap()).workspace)
+    }
+
+    @Test
+    fun `an approval and a held merge show what the decision model made of the call`() {
+        val judged = approval.copy(decisionReview = DecisionReview("ask", "You didn't ask for a merge."))
+        val said = "The decision model would leave this to you: You didn't ask for a merge."
+
+        assertEquals(said, questionCardContent(judged, null, names).decision)
+        assertEquals(said, questionCardContent(judged, review, names).decision)
+        assertNull(questionCardContent(approval, null, names).decision)
     }
 
     @Test

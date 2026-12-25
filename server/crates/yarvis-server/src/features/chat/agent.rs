@@ -177,8 +177,9 @@ pub struct AgentTurnParams {
     /// Retries of a model call that failed transiently. `None` keeps the
     /// default.
     pub max_retries: Option<u32>,
-    /// The providers as the caller resolved the model from them. Auto mode's
-    /// reviewer needs it; without it, every call that asks goes to the user.
+    /// The providers as the caller resolved the model from them. The decision
+    /// model's review needs it; without it, every call that asks goes to the
+    /// user with no verdict.
     pub provider_ctx: Option<Arc<ProviderContext>>,
 }
 
@@ -474,13 +475,30 @@ fn replay_messages(rows: &[ChatMessage]) -> Vec<Message> {
     messages
 }
 
-/// What the user typed, whose links they gave. One said in a meeting may be
-/// anyone's.
+/// Whether a message with the user role is the user's own words. One said in a
+/// meeting may be anyone's, and the assistant wrote a scheduled task's prompt.
+fn is_users_own(source: Option<MessageSource>) -> bool {
+    !matches!(
+        source,
+        Some(MessageSource::Meeting | MessageSource::ScheduledTask)
+    )
+}
+
+/// What the user typed, whose links they gave.
 fn typed_messages(history: &[ChatMessage]) -> impl Iterator<Item = &str> {
     history
         .iter()
-        .filter(|m| m.role == Role::User && !is_meeting(m))
+        .filter(|m| m.role == Role::User && is_users_own(m.metadata().and_then(|d| d.source)))
         .map(|m| m.content.as_str())
+}
+
+/// The metadata a message keeps when it is sent again, if it isn't the user's
+/// own words. Sent as typed, it would get the user's authority.
+pub(super) fn not_users_own(message: &ChatMessage) -> Option<ChatMessageMetadata> {
+    message
+        .metadata()
+        .filter(|m| !is_users_own(m.source))
+        .cloned()
 }
 
 /// What a turn may do without asking, from where it came from.
@@ -524,9 +542,9 @@ impl TurnPolicy {
         !self.started_remotely && !self.scheduled_task
     }
 
-    /// Auto mode judges a call against what the user typed. A pass's message
-    /// is the app's, and an unreviewed turn asks every time.
-    fn may_review(self) -> bool {
+    /// The message is the user's own, typed and read back. Only then may auto
+    /// mode approve a call, or a fact in it be saved unasked.
+    fn typed_by_user(self) -> bool {
         !self.unreviewed && !self.unattended
     }
 
@@ -640,7 +658,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         session_id,
         message,
         context,
-        user_metadata,
+        mut user_metadata,
         cancel,
         server_names,
         show_reasoning,
@@ -674,15 +692,17 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         .filter(|&i| {
             let last = &history[i];
             last.role == Role::User
-                && last.content == message
+                // The web app trims what it sends, and a scheduled prompt may not be trimmed.
+                && last.content.trim() == message.trim()
                 // Speech gets a row of its own, or it would be replayed as typed.
                 && (is_meeting(last) || source != Some(MessageSource::Meeting))
         });
     let message_id = if let Some(i) = repeated {
         let row = history.remove(i);
         // Retrying it from a chat surface doesn't make it the user's words.
-        if is_meeting(&row) {
-            source = Some(MessageSource::Meeting);
+        if let Some(kept) = not_users_own(&row) {
+            source = kept.source;
+            user_metadata = Some(kept);
         }
         row.id
     } else {
@@ -774,15 +794,19 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     }
 
     // Every stored row counts, so a link from before a compaction still does.
-    let typed_now = (source != Some(MessageSource::Meeting)).then_some(message.as_str());
+    let typed_now = is_users_own(source).then_some(message.as_str());
     let user_urls = urls_in(typed_messages(&history).chain(typed_now));
 
-    let reviewer = if approval.is_some() && policy.may_review() {
+    // A heads-down pass's approval hooks run their own review.
+    let reviewer = if approval.is_some() && !policy.unattended {
         match provider_ctx {
             Some(ctx) => match get_decision_model_config(&state.settings).await {
-                Ok(config) => {
-                    create_tool_call_reviewer(ctx, &config, recent_user_request(&history, &message))
-                }
+                Ok(config) => create_tool_call_reviewer(
+                    ctx,
+                    &config,
+                    recent_user_request(&history, typed_now),
+                    policy.typed_by_user(),
+                ),
                 Err(error) => {
                     tracing::warn!("[chat] decision model settings unreadable: {error}");
                     None
@@ -1046,7 +1070,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     .await;
     // Typed turns only: speech can be misheard, and other turns carry words
     // that aren't the user's.
-    if policy.may_review() {
+    if policy.typed_by_user() {
         tokio::spawn(consider_turn(FinishedTurn {
             state,
             model,
@@ -1169,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_meeting_speech_out_of_what_the_user_typed() {
+    fn leaves_meeting_speech_and_scheduled_prompts_out_of_what_the_user_typed() {
         let row = |content: &str, source| ChatMessage {
             id: Uuid::new_v4(),
             session_id: Uuid::nil(),
@@ -1185,6 +1209,7 @@ mod tests {
         let history = [
             row("https://typed.example", MessageSource::Browser),
             row("https://said.example", MessageSource::Meeting),
+            row("https://scheduled.example", MessageSource::ScheduledTask),
         ];
         assert_eq!(
             typed_messages(&history).collect::<Vec<_>>(),
@@ -1235,7 +1260,7 @@ mod tests {
         ] {
             let policy = TurnPolicy::for_source(Some(source));
             assert!(policy.unreviewed, "{source:?}");
-            assert!(!policy.may_review(), "{source:?}");
+            assert!(!policy.typed_by_user(), "{source:?}");
             assert_eq!(
                 policy.standing_consent(),
                 StandingConsent::Ignore,
@@ -1244,7 +1269,7 @@ mod tests {
         }
         let typed = TurnPolicy::for_source(None);
         assert!(!typed.unreviewed);
-        assert!(typed.may_review());
+        assert!(typed.typed_by_user());
         assert_eq!(
             typed.standing_consent(),
             StandingConsent::UntilUntrustedRead
@@ -1256,7 +1281,7 @@ mod tests {
         let pass = TurnPolicy::for_source(Some(MessageSource::HeadsDown));
         assert!(pass.unattended && pass.started_remotely);
         assert!(!pass.at_the_app());
-        assert!(!pass.may_review());
+        assert!(!pass.typed_by_user());
         assert_eq!(pass.standing_consent(), StandingConsent::Ignore);
         let telegram = TurnPolicy::for_source(Some(MessageSource::Telegram));
         assert!(telegram.started_remotely && !telegram.unattended);

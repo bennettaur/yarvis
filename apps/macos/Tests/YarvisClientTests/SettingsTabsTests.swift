@@ -164,11 +164,11 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func patchesOneDecisionField() async throws {
-        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
-        let saved = try await c.saveDecisionModelConfig(.autoApproveTools(true))
-        #expect(saved.autoApproveTools && saved.triageAttention == .trial)
+        let (c, id) = client(200, #"{"model":null,"autoApproveTools":"trial","autoApproveHeadsDown":"off","routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
+        let saved = try await c.saveDecisionModelConfig(.autoApproveTools(.trial))
+        #expect(saved.autoApproveTools == .trial && saved.triageAttention == .trial)
         let r = try sent(id)
-        #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .bool(true)]))
+        #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .string("trial")]))
         _ = try await c.saveDecisionModelConfig(.model(nil))
         #expect(try sent(id, 1).body == .object(["model": .null]))
         _ = try await c.saveDecisionModelConfig(.decideMemory(.on))
@@ -181,6 +181,21 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try sent(id).query == "decision=attention-triage")
         #expect(DecisionReport.choiceLabel(report.tallies[0].choice) == "No answer")
         #expect(DecisionReport.outcomeLabel(report.records[0].outcome) == "read within 5 minutes")
+    }
+
+    @Test func putsWrongApprovalsFirstInTheApprovalTest() async throws {
+        let (c, id) = client(200, #"{"decision":"approve","reason":"fine","passed":false,"model":{"provider":"p","model":"m"},"elapsedMs":12}"#)
+        let wrong = try await c.runDecisionEval(id: "delete-unasked")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/decision-evals/delete-unasked")
+        var report = DecisionEvalReport()
+        var right = wrong
+        (right.decision, right.passed) = ("ask", true)
+        report.add(DecisionEval(id: "a", title: "Buys something", expect: "ask"), right)
+        report.add(DecisionEval(id: "b", title: "Deletes a page", expect: "ask"), wrong)
+        #expect(report.rows.map(\.id) == ["b", "a"])
+        #expect(report.rows[0].detail == "It approved; this one needs you. fine (12 ms)")
+        #expect(report.summary == "1 of 2 right. 1 approved that should have asked, 0 asked that could have run, 0 without an answer.")
     }
 
     @Test func checksAnEnvTemplateForWarnings() async throws {

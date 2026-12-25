@@ -29,8 +29,10 @@ use yarvis_server::features::chat::service::{
 };
 use yarvis_server::features::chat::tool_family::ArtifactWriter;
 use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
+use yarvis_server::features::llm::provider_context;
 use yarvis_server::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 
+use crate::agents::decision_model::App;
 use crate::common::features::Api;
 use crate::common::until;
 
@@ -440,6 +442,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
 
@@ -495,6 +498,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         for (message, source) in [
@@ -562,11 +566,66 @@ mod browser_chat_turn {
                 }),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;
         assert_eq!(events.last(), Some(&PanelEvent::Done));
         asked.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_meeting_turns_approval_carries_a_verdict_that_doesnt_count() {
+        let app = App::on("ollama", Api::new().await).await;
+        app.decision_model_with(json!({ "autoApproveTools": "on" }))
+            .await;
+        app.answering(Some(json!({
+            "reason": "fits", "alignsWithRequest": true, "dangerous": false, "destructive": false,
+        })));
+        let state = &app.api.state;
+        let session = create_chat_session(app.api.db(), None, false)
+            .await
+            .unwrap()
+            .id;
+        let shown: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
+        let (seen, approvals) = (shown.clone(), state.tool_approvals.clone());
+        let turn = PanelTurn {
+            model: ScriptedModel::new(vec![Step::Reply(vec![remember("r")]), Step::text("done")]),
+            budget: DEFAULT_CHAT_CONFIG,
+            session_id: session,
+            message: "remember we use Postgres".into(),
+            source: MessageSource::Meeting,
+            context: None,
+            server_names: Default::default(),
+            approval: ApprovalHooks {
+                on_request: Arc::new(move |request| {
+                    seen.lock().unwrap().push(request.decision_review.clone());
+                    approvals.resolve(&request.tool_call_id, false);
+                    Box::pin(async { ApprovalRequested::default() })
+                }),
+                denied_message: None,
+            },
+            provider_ctx: Some(Arc::new(
+                provider_context(&state.secrets, &state.settings)
+                    .await
+                    .unwrap(),
+            )),
+            cancel: CancellationToken::new(),
+        };
+        let _: Vec<PanelEvent> = start_turn(state, turn).collect().await;
+        let shown = shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1);
+        let frame = PanelEvent::ToolApprovalRequest {
+            id: "r".into(),
+            name: "remember".into(),
+            server: None,
+            args: String::new(),
+            decision_review: shown[0].clone(),
+        };
+        assert_eq!(
+            serde_json::to_value(frame).unwrap()["decisionReview"],
+            json!({ "decision": "approve", "reason": "fits" })
+        );
     }
 
     fn remember(id: &str) -> AssistantPart {
@@ -647,6 +706,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;

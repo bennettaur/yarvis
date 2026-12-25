@@ -14,13 +14,14 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_llm::model::LanguageModel;
+use yarvis_llm::registry::ProviderContext;
 
 use crate::AppState;
 use crate::features::chat::agent::{AgentEvent, AgentTurnParams, run_agent_turn};
 use crate::features::chat::config::ChatConfig;
 use crate::features::chat::service::{self, ChatSession, Role};
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivityStatus};
-use crate::features::mcp::chat_tools::ApprovalHooks;
+use crate::features::mcp::chat_tools::{ApprovalHooks, ToolReviewOutcome};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +87,8 @@ pub struct PanelTurn {
     pub context: Option<String>,
     pub server_names: HashMap<String, String>,
     pub approval: ApprovalHooks,
+    /// For the decision model, whose verdict is shown with each approval.
+    pub provider_ctx: Option<Arc<ProviderContext>>,
     pub cancel: CancellationToken,
 }
 
@@ -121,6 +124,8 @@ pub enum PanelEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         args: String,
+        #[serde(rename = "decisionReview", skip_serializing_if = "Option::is_none")]
+        decision_review: Option<ToolReviewOutcome>,
     },
 }
 
@@ -134,6 +139,7 @@ pub fn start_turn(state: &AppState, turn: PanelTurn) -> BoxStream<'static, Panel
     });
     params.server_names = turn.server_names;
     params.approval = Some(turn.approval);
+    params.provider_ctx = turn.provider_ctx;
     params.cancel = turn.cancel;
     params.budget = turn.budget;
     run_agent_turn(params)
