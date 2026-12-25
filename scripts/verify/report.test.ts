@@ -4,11 +4,10 @@ import {
   coverageStatus,
   finalVerdict,
   inline,
-  parseSignedReport,
+  parseReport,
   REPORT_MARKER,
   Review,
   renderReport,
-  withSignature,
 } from "./report.ts";
 
 const TARGET = { repo: "bennettaur/yarvis", pr: 7 };
@@ -118,7 +117,7 @@ describe("finalVerdict", () => {
       expect(finalVerdict(rated("high"), facts).verdict).toBe("human");
     });
 
-    it("are listed with their rating and signed as assessed", () => {
+    it("are listed with their rating and recorded as assessed", () => {
       const { body, data } = renderReport(rated("standard"), facts, TARGET);
       expect(body).toContain("`package.json`: standard. Adds a lint script");
       expect(data.assessed).toEqual(["package.json"]);
@@ -151,7 +150,7 @@ describe("finalVerdict", () => {
     expect(renderReport(review, makeFacts(), TARGET).data.needsVisual).toBe(false);
   });
 
-  it("keeps a visual verdict the review gives, and signs that a person looks", () => {
+  it("keeps a visual verdict the review gives, and records that a person looks", () => {
     const review = makeReview({
       verdict: "visual",
       dimensions: { ...makeReview().dimensions, ui: pass },
@@ -176,7 +175,7 @@ describe("finalVerdict", () => {
     expect(finalVerdict(blocked, makeFacts()).verdict).toBe("human");
   });
 
-  it("signs that a person has to look when the UI check is flagged", () => {
+  it("records that a person has to look when the UI check is flagged", () => {
     expect(renderReport(makeReview(), makeFacts(), TARGET).data.needsVisual).toBe(false);
     const concern = makeReview({
       dimensions: { ...makeReview().dimensions, ui: { status: "concern", note: "Not captured" } },
@@ -557,18 +556,14 @@ describe("finalVerdict", () => {
 });
 
 describe("renderReport", () => {
-  it("round-trips its data block, signature and all, through the comment body", () => {
-    const { body, data, payload } = renderReport(makeReview(), makeFacts(), TARGET);
+  it("round-trips its data block through the comment body", () => {
+    const { body, data } = renderReport(makeReview(), makeFacts(), TARGET);
     expect(body.startsWith(REPORT_MARKER)).toBe(true);
-    expect(parseSignedReport(withSignature(body, "c2ln"))).toEqual({
-      data,
-      payload,
-      signature: "c2ln",
-    });
+    expect(parseReport(body)).toEqual(data);
   });
 
-  it("names the repo, PR and commit in what gets signed", () => {
-    const { data, payload } = renderReport(makeReview(), makeFacts(), TARGET);
+  it("names the repo, PR and commit in its data", () => {
+    const { data } = renderReport(makeReview(), makeFacts(), TARGET);
     expect(data.issuedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(data).toMatchObject({
       version: 2,
@@ -576,10 +571,9 @@ describe("renderReport", () => {
       pr: 7,
       headSha: "b".repeat(40),
     });
-    expect(JSON.parse(Buffer.from(payload, "base64").toString("utf8"))).toEqual(data);
   });
 
-  it("lists failing checks, including coverage, in the data the gate reads", () => {
+  it("lists failing checks, including coverage, in its data", () => {
     const review = makeReview({
       dimensions: { ...makeReview().dimensions, tests: { status: "concern", note: "thin" } },
     });
@@ -673,13 +667,13 @@ describe("renderReport's impact", () => {
       "- **Retry failed sends** `sidecar/src/chat/agent.ts:120`: logic, core; its file has 8 importers in 5 other areas, partly tested. Check: A retry can't send the message twice",
     );
     expect(data.impactBand).toBe(4);
-    expect(parseSignedReport(withSignature(body, "c2ln"))?.data.impactBand).toBe(4);
+    expect(parseReport(body)?.impactBand).toBe(4);
   });
 
-  it("signs a very high band so the gate can read it back", () => {
+  it("keeps a very high band in its data", () => {
     const review = makeReview({ changes: [coreLogic, { ...coreLogic, kind: "interface" }] });
     const { body } = renderReport(review, makeFacts(), TARGET);
-    expect(parseSignedReport(withSignature(body, "c2ln"))?.data.impactBand).toBe(5);
+    expect(parseReport(body)?.impactBand).toBe(5);
   });
 
   it("describes a change needing attention, and leaves the rest out of the comment", () => {
@@ -788,7 +782,7 @@ describe("Review", () => {
     expect(parsed.changes[0]).toMatchObject({ sensitive: false, count: 1, check: "" });
   });
 
-  it("drops an internal flag, since this band can auto-merge", () => {
+  it("drops an internal flag, since no fact can confirm one", () => {
     const logic = change({ kind: "logic", reach: "local", evidence: "partial" });
     const parsed = Review.parse({ ...makeReview(), changes: [{ ...logic, internal: true }] });
     expect(parsed.changes[0]).not.toHaveProperty("internal");
@@ -807,15 +801,16 @@ describe("Review", () => {
   });
 });
 
-describe("parseSignedReport", () => {
-  it("returns null without a data block, without a signature, or with broken data", () => {
+describe("parseReport", () => {
+  it("reads a report that carries a signature, as older PRs have", () => {
+    const { body, data } = renderReport(makeReview(), makeFacts(), TARGET);
+    expect(parseReport(`${body}\n<!-- yarvis-verify-sig c2ln -->`)).toEqual(data);
+  });
+
+  it("returns null without a data block, with text after it, or with broken data", () => {
     const { body } = renderReport(makeReview(), makeFacts(), TARGET);
-    expect(parseSignedReport(`${REPORT_MARKER}\nhand-written`)).toBeNull();
-    expect(parseSignedReport(body)).toBeNull();
-    expect(
-      parseSignedReport(
-        "<!-- yarvis-verify-data bm90IGpzb24= -->\n<!-- yarvis-verify-sig c2ln -->",
-      ),
-    ).toBeNull();
+    expect(parseReport(`${REPORT_MARKER}\nhand-written`)).toBeNull();
+    expect(parseReport(`${body}\nmore`)).toBeNull();
+    expect(parseReport("<!-- yarvis-verify-data bm90IGpzb24= -->")).toBeNull();
   });
 });

@@ -21,6 +21,8 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    /// `app` when the factory builds here as the yarvis GitHub App, else `user`.
+    public var githubIdentity: String?
     /// Factory PRs are approved only with a security key's signature.
     public var requireSignedApproval: Bool?
     /// Files and folders whose change sends a factory PR to the user.

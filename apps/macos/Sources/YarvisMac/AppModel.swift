@@ -207,9 +207,15 @@ final class AppModel {
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
-        if device == nil {
-            Task { self.device = try? await client.me() }
-        }
+        Task { await loadDevice() }
+    }
+
+    /// Reads this device unless it is already known. The read at launch fails
+    /// while the server is down, so what needs its scopes asks again.
+    func loadDevice() async {
+        guard device == nil, let client else { return }
+        guard let read = try? await client.me(), self.client === client else { return }
+        device = read
     }
 
     private func startEvents(server: URL, token: String, connection: UUID) {

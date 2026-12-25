@@ -275,6 +275,14 @@ Native:
   known, Approve and comments wait for Reload the diff. A failed read has
   a Retry, and a view that couldn't be recorded in Activity says so. The
   provider, list and open PR come back after a relaunch.
+  - Approve with key, here and on the Review page's PR bar, shows the PR
+    and commit and opens the web UI in your browser, at an address one of
+    your keys was added on, to sign there. The web UI has no address for
+    one PR, so you paste the PR's link into its PRs page. The browser
+    opens only if the PR is still at that commit. The sheet
+    stays open so you can compare the commit, and the PR is read again each
+    time you come back to the app, until you press Done. The button shows once a key that
+    works from this Mac is registered, on a device with the `admin` scope.
   - Not as on the web: no "?" questions about lines, and no guided
     review or flow diagram. Those are in a review workspace (Open in
     review workspace).
@@ -475,7 +483,9 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    protected paths, playbooks, verification checks), the workspace agent with its harnesses and
+    protected paths, playbooks, verification checks, and Require a signed
+    approval on a repo that builds as the yarvis GitHub App), the workspace
+    agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, the
     terminal session limit, and disk space (free space per volume, the
     warning and pause thresholds, the shared Cargo build folder, and
@@ -499,7 +509,10 @@ Native:
     the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
-    token).
+    token, and list and revoke security keys or copy their public halves).
+    A security key signs only for the web address it was added on, so Add
+    key in browser opens the web UI, where you add it under Settings →
+    Devices.
   - Appearance: the colour theme and the attention animation, shared
     with the web UI. Here the theme colours the terminals only, since the
     rest of the app follows macOS's appearance, and the animation bounces
@@ -546,6 +559,10 @@ Native:
   Send answers only once every question is answered, warns against typing
   secrets, has Go to session, and ignores clicks and keys for a second after
   it shows a prompt.
+
+A factory PR on a repo that requires a signed approval can't be approved in
+the app or its web view. Use Open in Browser and approve it on the Factory
+page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane, the inline repo creator and grouping by
