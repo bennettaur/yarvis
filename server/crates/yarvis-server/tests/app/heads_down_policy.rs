@@ -29,8 +29,6 @@ use yarvis_server::features::heads_down::service::{
     ask_question, start_run,
 };
 use yarvis_server::features::mcp::chat_tools::{ApprovalRequest, ApprovalRequested, ReviewCall};
-use yarvis_server::features::memory::embedder::Embedder;
-use yarvis_server::features::memory::store::MemoryStore;
 use yarvis_server::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, create_stream, link_to_stream,
 };
@@ -68,8 +66,6 @@ pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
 async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     answer_question(
         db,
-        &MemoryStore::new(db.clone()),
-        &Embedder::Hash,
         id,
         &AnswerInput {
             choice: Some(choice.into()),
