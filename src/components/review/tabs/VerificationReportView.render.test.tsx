@@ -112,6 +112,30 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says by the verdict why it isn't ready, and goes to the section that lists it", async () => {
+    const mounted = await mountForInteraction(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        currentSections: new Set(["tests", "risk"]),
+      }),
+    );
+    try {
+      const header = mounted.host.querySelector("header") as HTMLElement;
+      const button = (label: string) =>
+        [...header.querySelectorAll("button")].find((b) => b.textContent?.includes(label));
+      // The concern below isn't counted: it doesn't hold the verdict.
+      button("1 finding to answer")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Needs an answer");
+      button("out of date")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Not covered");
+      expect(header.textContent).not.toContain("Eviction is untested");
+      expect(header.textContent?.split("CI: no results for this commit")).toHaveLength(2);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it("steps in reading order, into a fold only once it is open", async () => {
     const finding = (title: string, severity: "high" | "low") => ({
       status: "issues" as const,

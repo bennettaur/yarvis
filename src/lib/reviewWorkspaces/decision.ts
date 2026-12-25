@@ -15,6 +15,7 @@ import {
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
+  type ReportSection,
   type Severity,
   VERIFICATION_CHECKS,
   type VerificationReport,
@@ -53,6 +54,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * on the diff and exported like any finding; their severity ranks value.
  */
 export const FOLLOW_UP_CHECKS: ReadonlySet<string> = new Set(["improvements"]);
+
+/** Whether a section's check has to run, whole, before the verdict can be ready. */
+export const isRequiredCheck = (section: ReportSection) =>
+  DEFAULT_SECTIONS.includes(section) && !FOLLOW_UP_CHECKS.has(section);
 
 function countFindings(report: VerificationReport, severity: Severity): number {
   const inChecks = VERIFICATION_CHECKS.filter((key) => !FOLLOW_UP_CHECKS.has(key)).flatMap(
@@ -94,9 +99,7 @@ export function assessReview(
 ): Assessment {
   const blockers: string[] = [];
   const concerns: string[] = [];
-  const judged = items.filter(
-    (i) => DEFAULT_SECTIONS.includes(i.section) && !FOLLOW_UP_CHECKS.has(i.section),
-  );
+  const judged = items.filter((i) => isRequiredCheck(i.section));
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
   ciReasons(evidence, blockers, concerns);

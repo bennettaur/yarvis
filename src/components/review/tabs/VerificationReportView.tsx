@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
 import { parsePatch } from "../../../lib/pr/diff";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
+import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import {
   approachTarget,
   attentionChanges,
@@ -8,12 +9,18 @@ import {
   changeTarget,
   claimTarget,
   type ItemTarget,
+  impactTarget,
+  LEVEL_FOR_BAND,
+  mutationTarget,
   type NotCovered,
   type PageItem,
   type ReviewPage,
+  riskLevelTarget,
   themeTarget,
   VERDICT_LABEL,
   type Verdict,
+  type VerdictReason,
+  verdictTarget,
 } from "../../../lib/reviewWorkspaces/reviewPage";
 import { rowsInRange } from "../../../lib/reviewWorkspaces/story";
 import {
@@ -31,6 +38,7 @@ import {
   type ImpactBand,
   type InstructedCheck,
   OPINION_LABEL,
+  REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
   type SecondOpinionCheck,
@@ -55,7 +63,7 @@ import {
 } from "../../../lib/reviewWorkspaces/verification";
 import { openExternal } from "../../../lib/url";
 import { rowClass } from "../../diff/DiffRow";
-import { type ReportActions, ReportItemActions } from "./ReportItemActions";
+import { RatingFeedback, type ReportActions, ReportItemActions } from "./ReportItemActions";
 import { useReviewFileDiff } from "./reviewData";
 
 export type { FindingPoster, Located, ReportActions } from "./ReportItemActions";
@@ -129,9 +137,8 @@ const CLAIM_CLASS: Record<ClaimStatus, string> = {
   unverifiable: "border-zinc-700 text-zinc-400",
 };
 
-// The band labels and kind names copy `scripts/verify/shared/impact.ts`, the
-// evidence text copies `scripts/verify/report.ts`, and `LEVEL_FOR_BAND` copies the server's
-// `server/crates/yarvis-server/src/features/review_workspaces/verification/report.rs`. The frontend can't import them, so change both together.
+// The band labels and kind names copy `scripts/verify/shared/impact.ts`, and the
+// evidence text copies `scripts/verify/report.ts`. The frontend can't import them, so change both together.
 const IMPACT_LABEL: Record<ImpactBand, string> = {
   1: "minimal",
   2: "low",
@@ -146,15 +153,6 @@ const IMPACT_CLASS: Record<ImpactBand, string> = {
   3: RISK_CLASS.medium,
   4: RISK_CLASS.high,
   5: RISK_CLASS.high,
-};
-
-/** The risk level a band alone implies. */
-const LEVEL_FOR_BAND: Record<ImpactBand, VerificationRiskLevel> = {
-  1: "low",
-  2: "low",
-  3: "medium",
-  4: "high",
-  5: "high",
 };
 
 const KIND_NAMES: [ChangeKind, string, string][] = [
@@ -381,7 +379,7 @@ function ItemActions({
   );
 }
 
-/** A stop for the next and previous shortcuts on an item with nothing to judge or post. */
+/** A stop for the next and previous shortcuts on an item with nothing to post. */
 function ItemStop({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle one line of buttons
@@ -925,12 +923,28 @@ function themeOfPath(map: VerificationChangeMap | undefined): (path?: string) =>
  * The score: what the PR could break with nothing proven, and what is left
  * once its tests count. Older reports have only the second.
  */
-function Score({ impact, level }: { impact?: VerificationImpact; level: Risk["level"] }) {
+function Score({
+  risk,
+  actions,
+  levelNamed = false,
+}: {
+  risk: Risk;
+  actions?: ReportActions;
+  /** The item it is on already says the level. */
+  levelNamed?: boolean;
+}) {
+  const { impact, level } = risk;
+  const levelFeedback = <RatingFeedback target={riskLevelTarget(risk)} actions={actions} />;
   if (!impact) {
     return (
-      <span className={`shrink-0 rounded border px-1.5 py-0.5 text-xs ${RISK_CLASS[level]}`}>
-        {level} risk
-      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        {!levelNamed && (
+          <span className={`shrink-0 rounded border px-1.5 py-0.5 text-xs ${RISK_CLASS[level]}`}>
+            {level} risk
+          </span>
+        )}
+        {levelFeedback}
+      </div>
     );
   }
   const potential = impact.potentialBand;
@@ -964,17 +978,21 @@ function Score({ impact, level }: { impact?: VerificationImpact; level: Risk["le
       >
         {showsPotential ? "With its tests" : "Impact"} {impact.band}/5 · {IMPACT_LABEL[impact.band]}
       </span>
-      {/* The level shows beside the band only when the agent judged it stricter. */}
+      <RatingFeedback target={impactTarget(risk, impact)} actions={actions} />
+      {/* The level shows, and is asked about, only when the agent judged it stricter: otherwise the score says the same. */}
       {level !== LEVEL_FOR_BAND[impact.band] && (
-        <span
-          {...explained(
-            `${level} risk`,
-            "The risk agent judged the PR riskier than its changes score, from something the score can't see, such as a failing CI check.",
-          )}
-          className={`cursor-help rounded border px-1.5 py-0.5 ${RISK_CLASS[level]}`}
-        >
-          {level} risk
-        </span>
+        <>
+          <span
+            {...explained(
+              `${level} risk`,
+              "The risk agent judged the PR riskier than its changes score, from something the score can't see, such as a failing CI check.",
+            )}
+            className={`cursor-help rounded border px-1.5 py-0.5 ${RISK_CLASS[level]}`}
+          >
+            {level} risk
+          </span>
+          {levelFeedback}
+        </>
       )}
     </div>
   );
@@ -1134,11 +1152,12 @@ function ProblemActions({
   if (source.kind === "risk" && risk) {
     return (
       <ItemStop label={item.title}>
-        <Score impact={risk.impact} level={risk.level} />
+        <Score risk={risk} actions={actions} levelNamed />
       </ItemStop>
     );
   }
   const url = source.kind === "evidence" ? source.entry?.url : null;
+  const mutation = source.kind === "mutation" ? mutationTarget(source.run) : null;
   return (
     <ItemStop label={item.title}>
       {url && (
@@ -1151,6 +1170,7 @@ function ProblemActions({
           Open mutation testing
         </button>
       )}
+      {mutation && <RatingFeedback target={mutation} actions={actions} />}
     </ItemStop>
   );
 }
@@ -1239,20 +1259,76 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
   );
 }
 
+/** Why the verdict isn't ready, as counts that open the section naming each one. */
+function VerdictReasons({
+  reasons,
+  onShow,
+}: {
+  reasons: readonly VerdictReason[];
+  onShow: (section: NonNullable<VerdictReason["listedIn"]>) => void;
+}) {
+  if (reasons.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 text-zinc-300">
+      <span className="text-zinc-500">Why:</span>
+      {reasons.map(({ text, listedIn }, i) => (
+        <Fragment key={text}>
+          {i > 0 && (
+            <span className="text-zinc-600" aria-hidden="true">
+              ·
+            </span>
+          )}
+          {listedIn ? (
+            <button type="button" onClick={() => onShow(listedIn)} className={LINK}>
+              {text}
+            </button>
+          ) : (
+            <span>{text}</span>
+          )}
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Whether the suggested verdict was right. Any check may have settled it, so it
+ * is filed under the first one current, or under the one that already has an
+ * answer, which then doesn't vanish when an earlier check finishes.
+ */
+function VerdictFeedback({ page, actions }: { page: ReviewPage; actions?: ReportActions }) {
+  const feedback = actions?.feedback;
+  if (!feedback) return null;
+  const targets = REPORT_SECTIONS.filter((s) => page.currentSections.has(s)).map((s) =>
+    verdictTarget(page, s),
+  );
+  const answered = targets.find(({ section, kind, item }) => {
+    const runId = feedback.runFor(section);
+    return runId && feedback.get(section, runId, feedbackItemKey(kind, item))?.verdict;
+  });
+  const target = answered ?? targets[0];
+  // Keyed so a rejection being typed about one verdict isn't saved against the next.
+  return target ? <RatingFeedback key={page.verdict} target={target} actions={actions} /> : null;
+}
+
 /** What nothing here vouches for. Never folded: a long file list scrolls in place instead. */
 function NotCoveredSection({
+  ref,
   gaps,
   onOpen,
   onShowChecks,
 }: {
+  ref: RefObject<HTMLElement | null>;
   gaps: NotCovered[];
   onOpen: OpenLocation;
   onShowChecks: () => void;
 }) {
   return (
     <section
+      ref={ref}
+      tabIndex={-1}
       aria-label="Not covered"
-      className="space-y-1.5 rounded border border-amber-800 bg-amber-950/30 p-3"
+      className="space-y-1.5 rounded border border-amber-800 bg-amber-950/30 p-3 outline-none"
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className={`${HEADING} text-amber-300`}>Not covered</h3>
@@ -1336,7 +1412,7 @@ function Scores({ page, ctx }: { page: ReviewPage; ctx: ItemContext }) {
     <div className="space-y-3">
       {risk && (
         <div className="space-y-1">
-          {!riskItem && <Score impact={risk.impact} level={risk.level} />}
+          {!riskItem && <Score risk={risk} actions={actions} />}
           {!riskItem && risk.clientImpact && (
             <Labelled label="If it's wrong, users see:" tone="text-zinc-300">
               {risk.clientImpact}
@@ -1455,6 +1531,13 @@ export default function VerificationReportView({
 }) {
   const ctx: ItemContext = { report, onOpen, viewed, actions, upstack, onOpenMutation };
   const checksFold = useRef<HTMLDetailsElement>(null);
+  const needsAnswer = useRef<HTMLElement>(null);
+  const notCovered = useRef<HTMLElement>(null);
+  const showSection = (section: NonNullable<VerdictReason["listedIn"]>) => {
+    const target = (section === "needsAnswer" ? needsAnswer : notCovered).current;
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  };
   // With nothing to show yet, running the checks is what the page is for.
   const [checksOpenAtFirst] = useState(!page.anyResult);
   const showChecks = () => {
@@ -1503,15 +1586,24 @@ export default function VerificationReportView({
           >
             {VERDICT_LABEL[page.verdict]}
           </h2>
-          <span className={TONE_TEXT[page.ci.tone]}>{page.ci.text}</span>
+          <VerdictReasons reasons={page.reasons} onShow={showSection} />
+          {!page.reasons.some((r) => r.text === page.ci.text) && (
+            <span className={TONE_TEXT[page.ci.tone]}>{page.ci.text}</span>
+          )}
           <span className="text-zinc-500">{page.ranAt}</span>
+          <VerdictFeedback page={page} actions={actions} />
           {tools && <span className="ml-auto">{tools}</span>}
         </div>
         {page.intent && <p className="text-sm text-zinc-200">{page.intent}</p>}
       </header>
 
       {(problems.length > 0 || page.anyResult) && (
-        <section aria-label="Needs an answer" className="space-y-2">
+        <section
+          ref={needsAnswer}
+          tabIndex={-1}
+          aria-label="Needs an answer"
+          className="space-y-2 outline-none"
+        >
           <h3 className={`${HEADING} text-zinc-300`}>Needs an answer ({problems.length})</h3>
           {problems.length === 0 && (
             <p className="text-xs text-zinc-400">
@@ -1553,7 +1645,12 @@ export default function VerificationReportView({
       )}
 
       {page.notCovered.length > 0 && (
-        <NotCoveredSection gaps={page.notCovered} onOpen={onOpen} onShowChecks={showChecks} />
+        <NotCoveredSection
+          ref={notCovered}
+          gaps={page.notCovered}
+          onOpen={onOpen}
+          onShowChecks={showChecks}
+        />
       )}
 
       <div className="divide-y divide-zinc-800 border-y border-zinc-800">

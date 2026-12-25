@@ -9,6 +9,7 @@ import {
   feedbackItemKey,
   type ReportFeedback,
 } from "../../../lib/reviewWorkspaces/feedback";
+import type { ItemTarget } from "../../../lib/reviewWorkspaces/reviewPage";
 import type { ReportSection, Severity } from "../../../lib/reviewWorkspaces/verification";
 
 /**
@@ -91,6 +92,7 @@ const VERDICT_CLASS: Record<NonNullable<ReportFeedback["verdict"]>, string> = {
  */
 export function ReportItemActions({
   section,
+  runId: ownRunId,
   sectionLabel,
   kind,
   item,
@@ -99,9 +101,12 @@ export function ReportItemActions({
   canPost = true,
   risk = false,
   ratings,
+  stop = true,
 }: {
   /** The report section whose run the item came from. */
   section: ReportSection;
+  /** The run it came from, when that isn't the one that wrote `section`. */
+  runId?: string;
   /** How the section is named on a posted comment and in a follow-up question. */
   sectionLabel: string;
   kind: FeedbackKind;
@@ -116,6 +121,8 @@ export function ReportItemActions({
   risk?: boolean;
   /** The ratings a reviewer can move the item to; absent when it has none. */
   ratings?: readonly FeedbackRating[];
+  /** Whether the next and previous shortcuts stop here; false inside another stop, or on what isn't an item. */
+  stop?: boolean;
 }) {
   const [toPr, setToPr] = useState<PostState | null>(null);
   const [toWorkspace, setToWorkspace] = useState<PostState | null>(null);
@@ -125,7 +132,7 @@ export function ReportItemActions({
   const [saving, setSaving] = useState(false);
 
   const feedback = actions?.feedback;
-  const runId = feedback?.runFor(section) ?? null;
+  const runId = ownRunId ?? feedback?.runFor(section) ?? null;
   const judge = feedback && runId ? { feedback, runId } : null;
   const itemKey = feedbackItemKey(kind, item);
   const shown = judge?.feedback.get(section, judge.runId, itemKey);
@@ -237,7 +244,10 @@ export function ReportItemActions({
   const toggle = (next: NonNullable<typeof form>) => setForm(form === next ? null : next);
 
   return (
-    <div data-review-item="finding" tabIndex={-1} className="space-y-1 outline-none">
+    <div
+      {...(stop && { "data-review-item": "finding", tabIndex: -1 })}
+      className="space-y-1 outline-none"
+    >
       <div className="flex flex-wrap items-center gap-1.5">
         {poster &&
           located &&
@@ -461,6 +471,23 @@ function RerateForm({
         Cancel
       </button>
     </form>
+  );
+}
+
+/** Whether a rating was right, beside the rating. It asks nothing else, and isn't a stop of its own. */
+export function RatingFeedback({
+  target,
+  actions,
+}: {
+  target: ItemTarget;
+  actions?: ReportActions;
+}) {
+  return (
+    <ReportItemActions
+      {...target}
+      actions={actions && { feedback: actions.feedback }}
+      stop={false}
+    />
   );
 }
 

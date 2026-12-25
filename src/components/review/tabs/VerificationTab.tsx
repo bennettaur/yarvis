@@ -18,7 +18,11 @@ import { verificationReportMarkdown } from "../../../lib/reviewWorkspaces/export
 import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
-import { type ItemTarget, reviewPage } from "../../../lib/reviewWorkspaces/reviewPage";
+import {
+  type ItemTarget,
+  mutationTarget,
+  reviewPage,
+} from "../../../lib/reviewWorkspaces/reviewPage";
 import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
@@ -40,7 +44,12 @@ import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import DecisionPanel from "./DecisionPanel";
-import type { FeedbackController, FindingPoster, ReportActions } from "./ReportItemActions";
+import {
+  type FeedbackController,
+  type FindingPoster,
+  RatingFeedback,
+  type ReportActions,
+} from "./ReportItemActions";
 import {
   reportOf,
   useMutationTesting,
@@ -363,10 +372,13 @@ function MutationRow({
   state,
   error,
   onOpenTab,
+  feedback,
 }: {
   state: MutationTestingState | null;
   error: string | null;
   onOpenTab: () => void;
+  /** Absent when the result is a problem above, which asks there. */
+  feedback?: React.ReactNode;
 }) {
   const run = state?.run ?? null;
   const chip = run && run.status !== "running" ? mutationChip(run) : null;
@@ -380,7 +392,7 @@ function MutationRow({
       >
         Mutation testing
       </span>
-      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {run?.status === "running" && (
           <span className="flex items-center gap-1.5 text-xs text-zinc-400">
             <Loader />
@@ -397,7 +409,8 @@ function MutationRow({
           </span>
         )}
         {error && <span className="text-xs text-red-400">{error}</span>}
-      </span>
+        {feedback}
+      </div>
       <button
         type="button"
         onClick={onOpenTab}
@@ -669,9 +682,10 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   else if (evidence.data && headSha && evidence.data.headSha !== headSha) {
     evidenceNote = `CI results are for ${shortSha(evidence.data.headSha)}; the checkout is at ${shortSha(headSha)}.`;
   }
-  const verdictOn = ({ section, kind, item }: ItemTarget) => {
+  const mutationResult = mutationTarget(mutationRun);
+  const verdictOn = ({ section, runId: ownRunId, kind, item }: ItemTarget) => {
     const { feedback: saved } = reportActions;
-    const runId = saved?.runFor(section);
+    const runId = ownRunId ?? saved?.runFor(section);
     return runId ? saved?.get(section, runId, feedbackItemKey(kind, item))?.verdict : null;
   };
   const page = reviewPage({
@@ -846,6 +860,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
                   state={mutation.data ?? null}
                   error={mutation.error}
                   onOpenTab={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+                  feedback={
+                    mutationResult &&
+                    !page.needsAnswer.some((n) => n.source.kind === "mutation") && (
+                      <RatingFeedback target={mutationResult} actions={reportActions} />
+                    )
+                  }
                 />
               )}
               {evidenceRows.map((item) => (
