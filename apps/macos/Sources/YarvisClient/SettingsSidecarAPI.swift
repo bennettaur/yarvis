@@ -502,9 +502,11 @@ public struct CleanOutcome: Codable, Sendable, Equatable {
 }
 
 extension YarvisClient {
-    /// A scan measures every workspace's build folders and a cleanup deletes
-    /// the asked ones. Each answers only when done, which can outlast the
-    /// default 60 seconds.
+    // MARK: Disk space
+
+    /// A scan measures every workspace's build folders, and a cleanup deletes
+    /// those of the workspaces it is given. Each answers only when done, which
+    /// can take longer than the default 60 seconds.
     static let buildFolderTimeout: TimeInterval = 10 * 60
 
     public func diskStatus() async throws -> DiskStatus {
@@ -527,8 +529,11 @@ extension YarvisClient {
 
     /// Cleans, then scans again. The folders are gone whatever the rescan
     /// does, so a failed one gives a nil scan rather than hiding the outcome.
-    public func cleanAndRescan(_ plan: DiskRules.CleanPlan) async throws -> (outcome: CleanOutcome, scan: BuildFolderScan?) {
+    /// `onCleaned` runs between the two, since a rescan can take minutes.
+    public func cleanAndRescan(_ plan: DiskRules.CleanPlan, onCleaned: @MainActor () async -> Void)
+        async throws -> (outcome: CleanOutcome, scan: BuildFolderScan?) {
         let outcome = try await cleanBuildFolders(workspaceIds: plan.workspaceIds)
+        await onCleaned()
         return (outcome, try? await scanBuildFolders())
     }
 
@@ -538,9 +543,7 @@ extension YarvisClient {
         let critical = try DiskRules.parseGb(drafts.critical, label: "Pause agents below").get()
         return try await setDiskThresholds(warningGb: warning, criticalGb: critical)
     }
-}
 
-extension YarvisClient {
     // MARK: Repos
 
     public func checkEnvTemplate(_ template: String) async throws -> [EnvTemplateWarning] {

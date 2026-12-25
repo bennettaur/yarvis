@@ -414,13 +414,13 @@ final class ReposTabModel {
     func clean(_ plan: DiskRules.CleanPlan) async {
         await runDisk(.clean) {
             do {
-                let (outcome, scan) = try await client.cleanAndRescan(plan)
+                let (outcome, scan) = try await client.cleanAndRescan(plan) { await refreshDiskStatus() }
                 buildScan = scan
-                await refreshDiskStatus()
                 return DiskRules.cleanNotice(outcome)
             } catch {
                 // The server may have deleted folders, or still be deleting
-                // them after a timeout, so the old list can't be trusted.
+                // them after a timeout, so the old list can't be trusted. The
+                // web keeps it.
                 buildScan = nil
                 await refreshDiskStatus()
                 throw error

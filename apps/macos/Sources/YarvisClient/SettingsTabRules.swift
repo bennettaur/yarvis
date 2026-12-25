@@ -706,7 +706,8 @@ public enum ReposRules {
 
 // MARK: Disk space
 
-/// Mirrors `DiskSection.tsx`.
+/// Mirrors `DiskSection.tsx`, except that a save keeps unsaved edits to the
+/// other fields, which the web resets.
 public enum DiskRules {
     public static let help = "Each workspace builds in its own folders, so many agents at once can fill the disk. Below the warning line the attention bell tells you; below the pause line new agent sessions don't start until space recovers. Terminals always open."
 

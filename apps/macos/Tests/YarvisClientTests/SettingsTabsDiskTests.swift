@@ -125,7 +125,9 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         let (c, id) = client(#"{"volumes":[{"path":"/ws","availableBytes":42000000000,"totalBytes":926000000000}],"thresholds":{"warningBytes":100000000000,"criticalBytes":25000000000},"level":"warning"}"#)
         let status = try await c.diskStatus()
         #expect(status.volumes.map(\.availableBytes) == [42 * gigabyte])
-        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/workspaces/disk")
+        let (req, _) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.url?.path == "/api/sidecar/api/workspaces/disk")
+        #expect(req.timeoutInterval == 60)
     }
 
     @Test func readsWhichScannedFoldersCanBeCleaned() async throws {
@@ -161,16 +163,32 @@ private func folder(_ workspace: String, _ reason: String?, _ gb: Int64, path: S
         let (session, id) = StubProtocol.session { req, _ in
             (200, json(req.httpMethod == "POST" ? Self.cleaned : #"{"folders":[],"sharedCargoTarget":null}"#))
         }
-        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan)
+        let sentBefore = Counter()
+        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan) {
+            for _ in StubProtocol.recorded(id) { sentBefore.bump() }
+        }
         #expect(outcome.freedBytes == 1 && scan == BuildFolderScan(folders: []))
-        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["POST", "GET"])
+        #expect(sentBefore.value == 1, "onCleaned runs after the clean and before the rescan")
+        let sent = StubProtocol.recorded(id)
+        #expect(sent.map { $0.0.httpMethod } == ["POST", "GET"])
+        #expect(bodyJSON(try #require(sent.first).1) == .object(["workspaceIds": .array([.string("old")])]))
+    }
+
+    @Test func aFailedCleanupThrowsWithoutScanning() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (500, json(#"{"error":"boom"}"#)) }
+        let cleaned = Counter()
+        await #expect(throws: YarvisError.self) {
+            _ = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan) { cleaned.bump() }
+        }
+        #expect(cleaned.value == 0)
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["POST"])
     }
 
     @Test func aFailedRescanStillSaysWhatWasRemoved() async throws {
         let (session, _) = StubProtocol.session { req, _ in
             req.httpMethod == "POST" ? (200, json(Self.cleaned)) : (500, json(#"{"error":"boom"}"#))
         }
-        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan)
+        let (outcome, scan) = try await YarvisClient(baseURL: base, token: "t", session: session).cleanAndRescan(plan) {}
         #expect(outcome.removed.map(\.path) == ["/a"] && scan == nil)
     }
 }

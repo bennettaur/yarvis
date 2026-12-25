@@ -474,11 +474,13 @@ private struct DiskCard: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
+                .disabled(model.diskBusy == .thresholds)
                 LabeledField(label: "Pause agents below (GB)") {
                     TextField("", text: $model.diskDrafts.critical.onEdit(model.diskEdited), prompt: Text(model.core?.defaultDiskCriticalFreeGb.map(String.init) ?? ""))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 90)
                 }
+                .disabled(model.diskBusy == .thresholds)
                 Button(model.diskBusy == .thresholds ? "Saving…" : "Save thresholds") { Task { await model.saveDiskThresholds() } }
                     .disabled(model.core == nil || model.diskBusy != nil)
                 Text("Blank uses the default; 0 turns a check off.").font(.caption).foregroundStyle(.secondary)
@@ -487,6 +489,7 @@ private struct DiskCard: View {
                 TextField("", text: $model.diskDrafts.sharedCargo.onEdit(model.diskEdited), prompt: Text("Off: each worktree builds into its own target/"))
                     .textFieldStyle(.roundedBorder)
             }
+            .disabled(model.diskBusy == .cargo)
             Text("An absolute path given to workspace terminals and agent sessions as CARGO_TARGET_DIR, so Rust worktrees share one build folder instead of one each. Builds in different workspaces then wait on each other's lock, and binaries at the same path overwrite each other.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button(model.diskBusy == .cargo ? "Saving…" : "Save folder") { Task { await model.saveSharedCargo() } }
