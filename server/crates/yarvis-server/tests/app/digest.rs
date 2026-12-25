@@ -14,7 +14,7 @@ use yarvis_server::features::digest::dismissals::{
 };
 use yarvis_server::features::digest::service::{
     DanglingItem, DanglingKind, DanglingWork, FindDanglingOptions, find_dangling_work,
-    review_cadence, suggest_next_work,
+    find_waiting_work, review_cadence, suggest_next_work,
 };
 use yarvis_server::features::digest::stalled::{
     StalledResult, StalledWorkConfig, run_stalled_work_reminders,
@@ -194,6 +194,23 @@ async fn lists_a_prepared_review_the_user_hasnt_opened_waiting_since_it_reached_
             "tab": "verification"
         })
     );
+}
+
+#[tokio::test]
+async fn reminders_hear_of_what_can_stall_and_that_github_couldnt_be_read() {
+    let api = Api::new().await;
+    prepared_review(&api, None, at("2026-11-20T10:00:00Z")).await;
+    sqlx::query("INSERT INTO heads_down_questions (kind, question) VALUES ('question', 'Merge?')")
+        .execute(api.db())
+        .await
+        .unwrap();
+    task(&api, "Overdue", "2020-01-01").await;
+    workspace(&api, "Live", "live").await;
+    let work = find_waiting_work(&api.state).await.unwrap();
+    let kinds: Vec<_> = work.items.iter().map(|i| i.kind).collect();
+    assert_eq!(kinds, [DanglingKind::ReviewReady, DanglingKind::Question]);
+    assert!(work.items.iter().all(|i| i.waiting_since.is_some()));
+    assert_eq!(work.unavailable, ["github (no token configured)"]);
 }
 
 #[tokio::test]

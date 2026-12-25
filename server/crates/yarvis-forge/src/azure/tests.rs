@@ -376,6 +376,23 @@ async fn searches_by_reviewer_for_the_review_scope() {
 }
 
 #[tokio::test]
+async fn review_requests_leave_out_the_users_own_prs_and_ones_they_voted_on() {
+    let pr = |id: i64, author: &str, vote: i64| {
+        json!({ "pullRequestId": id, "createdBy": { "id": author },
+            "reviewers": [{ "id": "USER-1", "vote": vote }, { "id": "other", "vote": 10 }] })
+    };
+    let fake = routes(vec![
+        viewer_route("user-1"),
+        containing(
+            "reviewerId=user-1",
+            json!({ "value": [pr(1, "them", 0), pr(2, "them", -5), pr(3, "user-1", 0)] }),
+        ),
+    ]);
+    let prs = client(fake).review_requests().await.unwrap();
+    assert_eq!(prs.iter().map(|p| p.pr_id).collect::<Vec<_>>(), [1]);
+}
+
+#[tokio::test]
 async fn resolves_the_viewer_from_connection_data_without_an_api_version() {
     let fake = routes(vec![viewer_route("user-1")]);
     let viewer = client(fake.clone()).viewer().await.unwrap();

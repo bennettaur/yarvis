@@ -553,6 +553,32 @@ impl AzureDevOpsClient {
         } else {
             "creatorId"
         };
+        let prs = self.active_prs(criterion, &id, project).await?;
+        Ok(prs.iter().map(|pr| self.to_summary(pr)).collect())
+    }
+
+    /// Active PRs of other people's that wait on the user's vote.
+    pub async fn review_requests(&self) -> Result<Vec<AzurePrSummary>, ClientError> {
+        let id = self.viewer_id().await?;
+        let is_me = |other: Option<&String>| other.is_some_and(|o| o.eq_ignore_ascii_case(&id));
+        let prs = self.active_prs("reviewerId", &id, None).await?;
+        Ok(prs
+            .iter()
+            .filter(|pr| !is_me(pr.created_by.as_ref().and_then(|u| u.id.as_ref())))
+            .filter(|pr| {
+                let mut reviewers = pr.reviewers.iter().flatten();
+                !reviewers.any(|r| is_me(r.id.as_ref()) && r.vote.unwrap_or(0) != 0)
+            })
+            .map(|pr| self.to_summary(pr))
+            .collect())
+    }
+
+    async fn active_prs(
+        &self,
+        criterion: &str,
+        id: &str,
+        project: Option<&str>,
+    ) -> Result<Vec<AzurePullRequest>, ClientError> {
         let base = match project.filter(|p| !p.is_empty()) {
             Some(project) => format!(
                 "{}/{}/_apis/git/pullrequests",
@@ -566,11 +592,7 @@ impl AzureDevOpsClient {
                 "{base}?searchCriteria.status=active&searchCriteria.{criterion}={id}&$top=50"
             ))
             .await?;
-        Ok(data
-            .into_vec()
-            .iter()
-            .map(|pr| self.to_summary(pr))
-            .collect())
+        Ok(data.into_vec())
     }
 
     /// Up to `top` (default 20) PRs from `branch`, newest first, merged and abandoned ones included.

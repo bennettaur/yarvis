@@ -262,6 +262,16 @@ impl JiraClient {
         .await
     }
 
+    /// Up to 50 issues assigned to the current user in an in-progress status,
+    /// most recent first.
+    pub async fn in_progress_assigned_to_me(&self) -> Result<Vec<IssueSummary>, ClientError> {
+        self.search_issues(
+            "assignee = currentUser() AND statusCategory = \"In Progress\" ORDER BY updated DESC",
+            None,
+        )
+        .await
+    }
+
     /// Up to 20 open issues the current user reported. "Created by me" means
     /// reporter, which the detail view shows and which defaults to the creator.
     pub async fn created_by_me(&self) -> Result<Vec<IssueSummary>, ClientError> {

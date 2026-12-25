@@ -8,7 +8,7 @@ use yarvis_server::settings::TextField;
 
 use crate::common::features::{Api, fenced_under};
 
-fn configure(api: &Api, base_url: &str) {
+pub fn configure(api: &Api, base_url: &str) {
     let settings = api.state.secrets.settings();
     settings
         .set_text_field(TextField::JiraBaseUrl, Some(base_url.into()))
