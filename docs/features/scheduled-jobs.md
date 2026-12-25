@@ -75,6 +75,9 @@ Other limits on a Claude Code job:
 ### Limits and retention
 
 - A run is abandoned after 15 minutes.
+- At most two scheduled runs go at once, counting the
+  [background jobs](#background-jobs-that-ship-with-the-app) that build memories.
+  Others that are due wait their turn. **Run now** never waits.
 - Output is scrubbed of anything shaped like a credential, then cut to 20,000
   characters before it is stored.
 - 100 runs are kept per job, and runs older than 90 days are deleted.
@@ -109,6 +112,10 @@ digests nothing.
 
 A few things about how the shipped jobs run:
 
+- Jobs run side by side, so a slow one doesn't hold up the others. The four that
+  build memories (GitHub review sync, transcript digest, event consolidation and
+  daily rollup) run one after another, since later ones read what earlier ones
+  wrote.
 - A machine asleep at 02:00 still gets its run once, late. Daily jobs compare
   calendar days, not elapsed time.
 - Events are marked processed only once their summary is stored. A failed or
