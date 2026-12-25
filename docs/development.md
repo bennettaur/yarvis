@@ -40,6 +40,7 @@ Run these from the repo root.
 bun run tauri dev                 # the full app: builds server/, starts Vite, then the Tauri app starts the server
 bun run tauri:build               # a release bundle with the server (see Nightly builds)
 bun run dev:instance <name>       # a second copy beside your main one
+bun run dev:server <name>         # a second server and web app with its own data
 bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
@@ -588,6 +589,94 @@ workspace poller also doubles GitHub API traffic against your rate limit.
 Workspaces are shared too: both instances create worktrees under
 `YARVIS_WORKSPACES_ROOT`. Point one elsewhere to keep them apart.
 
+## Trying a branch in a browser
+
+`bun run dev:server` runs a second yarvis-server and the web app, with its own
+database, settings and secrets, so a branch doesn't use your real data. It
+doesn't start the desktop app.
+
+```bash
+bun run dev:server migration-test
+```
+
+You need `psql` on your `PATH`, and pgvector installed for that Postgres. The
+command builds the server, creates the database if it's missing, starts the
+server, then Vite. The first run also asks for a passphrase for the instance's
+own vault and shows a recovery key once. Write it down, since nothing stores it
+for you. When both are up it prints:
+
+- the web address, in the same port range `dev:instance` uses;
+- the server's own address, 6000 ports above, for the Mac app;
+- the file holding the setup code. Open the web address and enter the code to
+  create this instance's account;
+- the instance's name, folder and database, and whether the background workers
+  run.
+
+Ctrl-C stops the server and Vite, and nothing else. On the next start you
+unlock the vault again with its passphrase. The same name can't run twice at
+once.
+
+| Option | Effect |
+| --- | --- |
+| `--workers` | Also run the pollers, jobs, alarms and Telegram bot. They are off otherwise. |
+| `--origin <url>` | Another address the server is reached on. Repeat it for more than one. Pass it on every start. |
+| `YARVIS_DEV_POSTGRES_URL` | The Postgres server to use, such as `postgres://me@localhost:5433`. Default `postgres://localhost:5432`. A database name in it is ignored. |
+
+To use the Android app with it, publish the server's port, not Vite's, with
+`tailscale serve`, on an HTTPS port your main server doesn't use:
+
+```bash
+tailscale serve --bg --https=8443 <server port>
+bun run dev:server migration-test --origin https://my-mac.tail1234.ts.net:8443
+```
+
+### Where it keeps things
+
+Everything is in `~/.yarvis-dev/<name>/`: `server.toml` (rewritten on every
+start), `data/` with the vault and setup code, `settings/`, `workspaces/`,
+`agents/`, `routines/` and `browser/`. The database is `yarvis_dev_<name>`, with
+underscores for dashes. The command never drops or resets it. Your shell's
+`YARVIS_*` variables are ignored, so nothing points it at your main instance.
+
+`server.toml` holds the database URL, with its password if it has one, and only
+your user can read it.
+
+### What isn't isolated
+
+- **Real accounts.** A GitHub token you save in it acts on the real GitHub, and
+  the same goes for any other service. `--workers` with your main Telegram bot's
+  token splits that bot's messages between the two servers.
+- **Your logins.** Claude Code sessions use your own `~/.claude`: its login,
+  settings and session history. `git`, `gh` and your SSH agent are yours too,
+  except the main server's own ssh-agent, which is left out.
+- **The shell's environment.** Provider keys exported there
+  (`ANTHROPIC_API_KEY` and the like) are used when the vault has none.
+- **Its files aren't hidden from agents.** The rules that keep agents out of
+  `~/.yarvis` don't cover `~/.yarvis-dev`, so an agent run by either instance
+  may be able to read `server.toml`, the setup code and the settings there. Use
+  tokens with limited access in a test server.
+- **The speech server's port.** Both default to 8000, so whichever starts first
+  serves both. Change the port in one of them to run two.
+- **Shared folders.** The Hugging Face model cache, `~/Downloads/Yarvis Voice`,
+  the system temp folder and the container images the Factory builds.
+- **The Chrome extension** doesn't find this instance, so browser tools don't
+  work in it.
+- **Migrations go one way.** A database a newer branch has migrated may not
+  start on an older one. Use a different name per branch, or remove the
+  instance and start again.
+
+### Removing an instance
+
+Stop it first. This deletes its data, secrets and workspaces for good, including
+uncommitted work in those workspaces:
+
+```bash
+rm -rf ~/.yarvis-dev/migration-test
+dropdb yarvis_dev_migration_test
+```
+
+If you published it, also run `tailscale serve --https=8443 off`.
+
 ## Nightly builds
 
 `.github/workflows/nightly.yml` publishes a `.dmg` to the
@@ -787,7 +876,7 @@ src-tauri/      thin desktop client (Tauri v2)
   src/instance.rs       which instance this process is, and what it owns
   src/alarms.rs         rings a due alarm: full-screen takeover, notification, sound
   src/clipboard.rs      clipboard read/write and in-memory clip history
-scripts/        dev tooling (dev-instance.ts)
+scripts/        dev tooling (dev-instance.ts, dev-server.ts)
 demo/           Playwright demo recordings: mocked Rust core, seeded demo DB (see demo/README.md)
 video/          the showcase video: a standalone Remotion package (see video/README.md)
 ```
