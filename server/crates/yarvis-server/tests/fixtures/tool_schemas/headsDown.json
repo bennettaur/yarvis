@@ -56,7 +56,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "One line, shown on the Heads down page"
+          "description": "One line, shown on the Automations page"
         },
         "every": {
           "description": "How long between runs, such as 30m, 3h or 1d; 15m to 30d. Leave out for a one-off",

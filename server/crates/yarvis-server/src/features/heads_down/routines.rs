@@ -1026,7 +1026,7 @@ pub struct RoutineSchedule {
     pub held_by: Option<RoutineHold>,
 }
 
-/// Where each routine stands, for the Heads down page: whether the next pass
+/// Where each routine stands, for the Automations page: whether the next pass
 /// would take it, and if not, why and when. Uses the same rules as [`due_routines`].
 pub fn routine_schedules(input: &DueInput) -> BTreeMap<String, RoutineSchedule> {
     let timing = Timing(input);

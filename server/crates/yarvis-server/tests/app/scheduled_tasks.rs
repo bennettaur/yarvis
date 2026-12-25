@@ -17,7 +17,9 @@ use yarvis_server::features::chat::service::create_session;
 use yarvis_server::features::chat::tool_family::{
     ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, ToolFamily,
 };
+use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
 use yarvis_server::features::jobs::scheduler::{JobContext, JobDefinition, JobTrigger};
+use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
 use yarvis_server::features::scheduled_tasks::job::{
     ScheduledTaskTurnOutcome, ScheduledTaskTurnRunner, TurnInput, scheduled_task_message,
     scheduled_tasks_job,
@@ -961,5 +963,173 @@ mod heads_down_wake_ups {
         )
         .await;
         assert!(refusal(result).contains("already has"));
+    }
+}
+
+mod routes {
+    use axum::http::StatusCode;
+    use yarvis_server::auth::Scope;
+
+    use super::*;
+
+    const PATH: &str = "/api/scheduled-tasks";
+
+    #[tokio::test]
+    async fn list_every_chats_pending_tasks_soonest_first() {
+        let api = Api::new().await;
+        let db = api.db();
+        let later = schedule(
+            db,
+            ScheduleTaskInput {
+                delay_minutes: 30,
+                ..base(new_chat(db).await)
+            },
+        )
+        .await;
+        let wake = schedule(
+            db,
+            ScheduleTaskInput {
+                origin: ScheduledTaskOrigin::HeadsDown,
+                wakes_pass: true,
+                delay_minutes: 20,
+                ..base(new_chat(db).await)
+            },
+        )
+        .await;
+        // Already run, so no longer waiting.
+        schedule(db, base(new_chat(db).await)).await;
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        assert_eq!(
+            claim_due_scheduled_tasks(db, now, 5).await.unwrap().len(),
+            1
+        );
+
+        let (status, body) = api.get(PATH).await;
+        assert_eq!(status, StatusCode::OK);
+        let tasks = body["tasks"].as_array().unwrap();
+        let ids: Vec<_> = tasks.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [wake.id.to_string(), later.id.to_string()]);
+        assert_eq!(tasks[0]["wakesPass"], true);
+        assert_eq!(tasks[1]["prompt"], "are my PRs mergeable?");
+    }
+
+    #[tokio::test]
+    async fn show_a_wake_up_until_a_pass_finishes_with_it_and_cancel_it_meanwhile() {
+        let api = Api::new().await;
+        let db = api.db();
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        let wake = schedule(db, input).await;
+        let listed = || async { api.get(PATH).await.1["tasks"].as_array().unwrap().len() };
+        // The pass it was given to didn't finish.
+        claim_due_wakes(db, now).await.unwrap();
+        assert_eq!(listed().await, 1);
+        let (status, _) = api
+            .call("DELETE", &format!("{PATH}/{}", wake.id), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(claim_due_wakes(db, now).await.unwrap().is_empty());
+        assert_eq!(listed().await, 0);
+
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        schedule(db, input).await;
+        for _ in 0..3 {
+            claim_due_wakes(db, now).await.unwrap();
+        }
+        // No later pass gets it, so it is no longer waiting.
+        assert_eq!(listed().await, 0);
+    }
+
+    #[tokio::test]
+    async fn refuse_to_cancel_a_wake_up_a_running_pass_was_given() {
+        let api = Api::new().await;
+        let db = api.db();
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let wake_up = |session_id, delay_minutes| ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            delay_minutes,
+            ..base(session_id)
+        };
+        let given = schedule(db, wake_up(new_chat(db).await, 10)).await;
+        let waiting = schedule(db, wake_up(new_chat(db).await, 20)).await;
+        let cancel = |id: Uuid| {
+            let path = format!("{PATH}/{id}");
+            let api = &api;
+            async move { api.call("DELETE", &path, None).await }
+        };
+        claim_job(db, PASS_LEASE_NAME, DEFAULT_LEASE)
+            .await
+            .unwrap()
+            .unwrap();
+        claim_due_wakes(db, now).await.unwrap();
+
+        let (status, body) = cancel(given.id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "A pass is already working on this");
+        assert_eq!(cancel(waiting.id).await.0, StatusCode::OK);
+
+        // The server died mid-pass, so its lease ran out with the wake-up undelivered.
+        sqlx::query("UPDATE job_runs SET lease_until = now() - interval '1 minute'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(cancel(given.id).await.0, StatusCode::OK);
+        assert!(claim_due_wakes(db, now).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn drop_a_wake_up_once_a_pass_finished_with_it() {
+        let api = Api::new().await;
+        let db = api.db();
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        let wake = schedule(db, input).await;
+        claim_due_wakes(db, Utc::now() + chrono::Duration::minutes(11))
+            .await
+            .unwrap();
+        mark_wakes_delivered(db, &[wake.id]).await.unwrap();
+
+        let (_, body) = api.get(PATH).await;
+        assert_eq!(body["tasks"], json!([]));
+        let path = format!("{PATH}/{}", wake.id);
+        let (status, _) = api.call("DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn cancel_a_task_once_so_it_never_runs() {
+        let api = Api::new().await;
+        let db = api.db();
+        let task = schedule(db, base(new_chat(db).await)).await;
+        let kept = schedule(db, base(new_chat(db).await)).await;
+        let path = format!("{PATH}/{}", task.id);
+
+        let read_only = api.token_with(&[Scope::Read]).await;
+        let (status, _) = api.call_as(Some(&read_only), "DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body) = api.call("DELETE", &path, None).await;
+        assert_eq!((status, &body["cancelled"]), (StatusCode::OK, &json!(true)));
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let claimed = claim_due_scheduled_tasks(db, now, 5).await.unwrap();
+        assert_eq!(claimed.iter().map(|t| t.id).collect::<Vec<_>>(), [kept.id]);
+
+        // Neither a cancelled task nor one that ran can be cancelled.
+        for id in [task.id.to_string(), kept.id.to_string(), "nonsense".into()] {
+            let (status, _) = api.call("DELETE", &format!("{PATH}/{id}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        }
     }
 }

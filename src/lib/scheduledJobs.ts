@@ -1,5 +1,4 @@
 import { sidecarFetch } from "./api";
-import { searchMatches } from "./searchMatch";
 
 /**
  * Client for the user's scheduled agent jobs: a cron schedule, a prompt, and
@@ -7,7 +6,7 @@ import { searchMatches } from "./searchMatch";
  *
  * Separate from `lib/agents`, which covers the jobs the app ships as code. Those
  * are a configuration surface — is the nightly digest running — while these are
- * the user's own work, created and read from the Jobs panel.
+ * the user's own work, created and read from the Automations page.
  */
 
 /** The modes `claude --permission-mode` accepts, in the order the editor offers
@@ -125,6 +124,11 @@ export const updateScheduledJob = async (
   input: ScheduledJobInput,
 ): Promise<ScheduledJob> =>
   (await request<{ job: ScheduledJob }>(`/api/jobs/agent-jobs/${id}`, "PUT", input)).job;
+
+/** Changes only the switch, so an old copy of the job here can't undo a newer edit. */
+export const setScheduledJobEnabled = async (id: string, enabled: boolean): Promise<ScheduledJob> =>
+  (await request<{ job: ScheduledJob }>(`/api/jobs/agent-jobs/${id}/enabled`, "PUT", { enabled }))
+    .job;
 
 export const deleteScheduledJob = (id: string): Promise<{ deleted: boolean }> =>
   request(`/api/jobs/agent-jobs/${id}`, "DELETE");
@@ -249,14 +253,6 @@ export function canRunJobNow(
   startedHere: ReadonlySet<string>,
 ): boolean {
   return status !== undefined && !jobIsRunning(status, startedHere);
-}
-
-/** The jobs whose name or description holds every word of `query`. */
-export function filterJobs(
-  jobs: readonly ScheduledJobStatus[],
-  query: string,
-): ScheduledJobStatus[] {
-  return jobs.filter(({ job }) => searchMatches(query, [job.name, job.description]));
 }
 
 export const CRON_PRESETS: { label: string; cron: string }[] = [

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useAttentionItems } from "../../lib/attentionStore";
 import { useFind } from "../../lib/find/useFind";
 import FindBar from "../find/FindBar";
 import ApprovalsLock from "./ApprovalsLock";
 import NavRail from "./NavRail";
 import { type Tab, tabLabel } from "./nav";
+import { waitingByTab } from "./navAttention";
 import ShortcutsOverlay from "./ShortcutsOverlay";
 import { isCheatSheetShortcut } from "./shortcuts";
 import TopBar from "./TopBar";
@@ -51,6 +53,7 @@ export default function AppShell({
   const find = useFind(contentRef);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const showHints = useShortcutHints();
+  const waiting = waitingByTab(useAttentionItems());
 
   // Capture phase, like the other window-level shortcuts, so the Terminal's
   // xterm doesn't swallow the combo first.
@@ -75,6 +78,7 @@ export default function AppShell({
         onOpenSetupGuide={onOpenSetupGuide}
         onStartTour={onStartTour}
         attentionPending={attentionPending}
+        waiting={waiting}
         showHints={showHints}
       />
       <div className="flex min-w-0 flex-1 flex-col">

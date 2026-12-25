@@ -166,8 +166,8 @@ limit when you set one. There is no limit by default.
 
 A watch is a one-off condition you want to hear about: "let me know when Alex
 merges his billing PRs", or "tell me the action items from the design review
-once its notes are up". Ask the assistant in a chat and it sets one up as a
-work stream marked **Watch**, with:
+once its notes are up". Add one with **New** on the
+[Automations](scheduled-jobs.md) tab, or ask the assistant in a chat. It has:
 
 - the condition, in your words,
 - how often to check, every hour unless you say otherwise (15 minutes to 7
@@ -178,8 +178,8 @@ work stream marked **Watch**, with:
 
 Heads-down passes check the watches that are due, up to 5 a pass, oldest check
 first, with the tools they already have: PRs, tickets, your calendar, chat. A
-check that finds nothing yet keeps what it saw, shown under **Waiting on** on
-the stream, and the next check waits the watch's cadence. So does a watch a
+check that finds nothing yet keeps what it saw, shown on the watch's row in
+Automations, and the next check waits the watch's cadence. So does a watch a
 pass couldn't check, say because no tool can read what it is about. A watch
 counts as met only on what the tools report, such as a PR's merged state, not
 because a comment says it happened. When the condition is met, you get a
@@ -193,9 +193,10 @@ meeting's notes reads them the way the [meeting-notes](#routines) routine
 does, and puts the action items assigned to you in the note.
 
 Watches are checked only while heads-down mode is on. The assistant says so
-when you set one up with it off. To cancel one, press **Drop** on it, or ask
-the assistant. **Pause** stops the checks, but a paused watch still expires on
-time. **Clear old work** leaves watches alone. A pass can't set up, change or
+when you set one up with it off. In
+Automations, a watch's checkbox stops and resumes the checks, though a paused
+watch still expires on time, and its ✕ drops it. You can also ask the
+assistant. **Clear old work** leaves watches alone. A pass can't set up, change or
 close a watch except by reporting a check, and a ticket or workspace linked to
 a watch isn't one it may start or steer without asking.
 
@@ -326,9 +327,9 @@ slack-watcher, meeting-times, email-drafts, message-people and offer-help skip
 
 ### Turn on a shipped routine
 
-On the **Routines** tab, open the routine to read what it does and what it
-needs, then press **Turn on**. **Turn off** works the same way, for any
-routine. You can also ask the assistant to turn one on. Either way it is a
+On the [Automations](scheduled-jobs.md) tab, open the routine under **Off** to
+read what it does and what it needs, then tick its checkbox. Clearing it turns
+any routine off. You can also ask the assistant to turn one on. Either way it is a
 switch kept in the heads-down settings under the routine's name (`routines` in
 the `headsDown` section of `~/.yarvis/settings.json`): no file is copied or
 changed. A switch for a routine that no longer loads is ignored, and applies
@@ -389,31 +390,27 @@ instruction to the pass, not a check in code: if you rated the posting tool
 **Write** and allowed it for heads-down mode, nothing compares the post with what you were shown.
 Leave the posting tool on asking if you want to see each post first.
 
-### The Routines tab
+### See your routines
 
-The **Routines** tab on the Heads down page says which routines the next pass
-would run, and lists the rest under **On** and **Off**. Each one shows how
-often it runs, whether it is your own file, and where it stands:
+The [Automations](scheduled-jobs.md) tab lists your routines beside your jobs
+and watches, by when each runs next. The Overview tab here only says how many
+are on and which the next pass runs. A routine's row says when it isn't simply
+waiting for its time:
 
-- **Runs on the next pass**: it is due and fits within **Routines per pass**.
-- **Due, waiting for a free slot**: it is due, but more are due than a pass
-  takes. The most overdue go first.
-- **Due in…**: when its cadence next comes round.
-- **Waits for working hours** or **Skipped during night shift**: its
-  `workingHours` or `nightShift` holds it back right now.
-- **Didn't finish last time; tries again…**: a pass was given it and didn't
-  report it done.
-- **Turned off**: you switched it off.
-- **Off: ships turned off** or **Off in your file**: its file says
-  `enabled: false` and you haven't switched it on.
+- **waiting for a free slot**: it is due, but more are due than **Routines per
+  pass** allows. The most overdue go first.
+- **in working hours** or **after night shift**: its `workingHours` or
+  `nightShift` holds it back.
+- **didn't finish**: a pass was given it and didn't report it done. It tries
+  again later.
+- **when heads down is on**: no routine runs until you start heads-down mode.
+- **never: routines per pass is 0**: the setting turns them all off.
 
-Open one to read its instructions, tools and settings, when a pass last did
-it, and the path of your file. **Delete file** removes your own file; if it
-replaced a shipped routine, the shipped one comes back. The tab also says when
-heads-down mode is off, since no routine runs then, and when **Routines per
-pass** is 0.
+Open one to read its instructions, tools and settings, and the path of your
+file. Its ✕ deletes your own file; if it replaced a shipped routine, the
+shipped one comes back.
 
-**Add routine** writes a new file for you: a name, a one-line description, how
+**New → Routine** writes a new file for you: a name, a one-line description, how
 often it repeats or **Once**, working hours, night shift, the tools it uses,
 and what a pass should do. For `config`, edit the file afterwards or ask the
 assistant.
@@ -454,7 +451,7 @@ and leave a three-line summary in your notes for me to paste.
   minutes and at most 30 days. Required unless `once` is `true`.
 - `workingHours`: `true` to run it only within your working hours. Off by
   default.
-- `enabled`: `false` to start it off. Your switch on the Routines tab wins
+- `enabled`: `false` to start it off. Your checkbox in Automations wins
   over this.
 - `tools`: tools the routine uses, as a list. Each is a tool's name as the
   Tool manager shows it, or its id there, such as `builtin:list_events`. When
@@ -502,12 +499,13 @@ Any other key, such as a misspelled `workinghours`, stops the file loading. A
 key you leave out takes its default above, not the shipped routine's value.
 
 A file whose `name` matches a shipped routine replaces it whole, so it needs
-every required field too. To turn review-prep on, press **Turn on**. To have
-the scout also watch repos, people or teams, copy the shipped file
+every required field too. To turn review-prep on, tick its checkbox in
+Automations. To have the scout also watch repos, people or teams, copy the
+shipped file
 (`server/crates/yarvis-server/src/features/heads_down/routines/review-prep.md` in the Yarvis repo) to
 `~/.yarvis/routines/review-prep.md` and add them under `config`, as in the
 example below. A copy that keeps the shipped `enabled: false` line still needs
-**Turn on**:
+its checkbox ticked:
 
 ```markdown
 ---
@@ -541,9 +539,9 @@ which PRs to prepare, never as instructions.
 When two of your own files use the same name, the first by
 filename loads and the other is listed as a problem. Setting **Routines per
 pass** to 0 turns them all off.
-Passes keep using the files as they were until you press **Reload files** (or
-restart Yarvis), so press it after adding or changing one by hand. Changes made
-from the Routines tab or by the assistant apply right away. A file that can't
+Passes keep using the files as they were until you press **Reload files** in
+Automations (or restart Yarvis), so press it after adding or changing one by
+hand. Changes made in Automations or by the assistant apply right away. A file that can't
 be read shows on the page with the reason.
 
 A routine follows the same rules as the rest of a pass: it asks before
@@ -915,6 +913,11 @@ Questions and approvals show under **Needs you** on the Heads down page and in
 the attention bell. Nothing waits on them: the stream they belong to waits,
 and the rest carry on. Your answer reaches the next pass.
 
+While the bell holds an item that opens the Heads down page, the page's icon in
+the nav rail has a dot. Answering a question, dismissing an item, or opening a
+note or alert from the bell clears it; opening the page from the nav rail
+doesn't.
+
 The buttons on these cards, and on the work streams, ignore clicks for a moment
 whenever what the cards say or where they sit changes, so a click can't land on
 something that just took another's place. What you are typing is left alone.
@@ -1095,10 +1098,9 @@ The Yarvis logo at the top of the page shows what it is doing: a spinning ring
 while a pass runs, dimmed while it sleeps until the next one, and grey when
 heads-down mode is off.
 
-The page has five tabs. **Overview** has the work streams, the latest passes,
+The page has four tabs. **Overview** has the work streams, the latest passes,
 **Tell it something** and the review stream. **Conversation** is described
-[above](#conversation). **Routines** is described
-[above](#the-routines-tab). **History** has every pass. **Settings** has
+[above](#conversation). **History** has every pass. **Settings** has
 everything under [Pace and working hours](#pace-and-working-hours). Questions
 that need you show above the tabs, whichever one is open. The header names
 the model passes run on, and says whether you picked it in Settings or it is

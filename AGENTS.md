@@ -1173,7 +1173,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   typed turn runs the destructive tools without asking. It never counts as
   something the user typed, and a retry or resend keeps its marker
   (`not_users_own` in `chat/agent.rs`). And a chain is bounded
-  by an attempt counter that comes from the row, never from the model. Unlike
+  by an attempt counter that comes from the row, never from the model. The
+  agent's own cancel reaches only its chat's tasks; `/api/scheduled-tasks`
+  cancels any chat's and is the user's alone, never an agent tool. Unlike
   the memory jobs, a row is marked fired *before* its turn runs: a server that
   dies mid-turn loses one run rather than replaying it into the chat on every
   restart. A run that only schedules its next one (`parentId` points back at
