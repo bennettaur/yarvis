@@ -24,9 +24,16 @@ class RequestAnswererTest {
         details = mapOf("f1" to FactoryRunDetail(run(status = "pr_open").copy(shippedHeadSha = "abc")))
     }
     private var repos = listOf<Repo>()
+    private var failRepos = false
     private var reloads = 0
     private val notices = mutableListOf<String>()
-    private val answerer = RequestAnswerer(api, { repos }, CoroutineScope(UnconfinedTestDispatcher()), { reloads++ }, { notices += it })
+    private val answerer = RequestAnswerer(
+        api,
+        { if (failRepos) throw IOException("no repos") else repos },
+        CoroutineScope(UnconfinedTestDispatcher()),
+        { reloads++ },
+        { notices += it },
+    )
 
     private fun input(id: String) = answerer.inputs.value[id] ?: RequestInput()
 
@@ -70,6 +77,45 @@ class RequestAnswererTest {
         assertEquals(REQUEST_CHANGED, input("g").error)
         assertFalse(input("g").busy)
         assertEquals(1, reloads)
+    }
+
+    @Test
+    fun `any change to what is asked stops the answer, not only one to the body`() {
+        val changes = listOf(
+            gate.copy(title = "Other title"),
+            gate.copy(options = gate.options.reversed()),
+            gate.copy(checkerNotes = "Untestable"),
+            gate.copy(purpose = "gate_b"),
+            gate.copy(ticketId = "t2"),
+        )
+        for (changed in changes) {
+            api.requests = listOf(changed)
+            answerer.answer(ShownRequest(gate), "Approve")
+            assertEquals(REQUEST_CHANGED, input("g").error)
+        }
+        assertEquals(emptyList<String>(), api.writes)
+    }
+
+    @Test
+    fun `a question can be answered in the user's own words`() {
+        api.requests = listOf(request("q1"))
+        answerer.setText("q1", "Use v2")
+        answerer.answer(ShownRequest(request("q1")), null)
+
+        assertEquals(listOf("answer:q1/null/Use v2"), api.writes)
+    }
+
+    @Test
+    fun `an approval isn't sent when its repo or run can't be read`() {
+        failRepos = true
+        answerer.answer(ShownRequest(approve, commit = "abc"), "Approve")
+        assertEquals("no repos", input("a").error)
+
+        failRepos = false
+        api.failures["run:f1"] = IOException("no run")
+        answerer.answer(ShownRequest(approve, commit = "abc"), "Approve")
+        assertEquals("no run", input("a").error)
+        assertEquals(emptyList<String>(), api.writes)
     }
 
     @Test

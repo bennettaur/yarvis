@@ -98,5 +98,9 @@ class ShapingRulesTest {
         val doc = (1..120).joinToString("\n") { "line $it" } + "\n\n"
         assertEquals(3, docChunks(doc).size)
         assertEquals(doc, docChunks(doc).joinToString("\n"))
+
+        val longLine = "x".repeat(25_000)
+        assertEquals(listOf(10_000, 10_000, 5_000), docChunks(longLine).map { it.length })
+        assertEquals(longLine, docChunks(longLine).joinToString(""))
     }
 }

@@ -55,6 +55,22 @@ class FactoryRunViewModelTest {
     }
 
     @Test
+    fun `an answer is sent from the page and reloads it, and one to a request that is gone is reported there`() = runTest {
+        val gate = request("g", purpose = "gate", kind = "gate", options = listOf("Approve"))
+        api.requests = listOf(gate)
+        val vm = loaded()
+        vm.answerer.answer(ShownRequest(gate), "Approve")
+        assertEquals(listOf("answer:g/Approve/null"), api.writes)
+        assertEquals(2, reads)
+
+        api.requests = emptyList()
+        vm.answerer.answer(ShownRequest(gate), "Approve")
+        assertEquals(REQUEST_GONE, vm.now.actionError)
+        assertEquals(1, api.writes.size)
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun `a paused run is resumed`() = runTest {
         api.details = mapOf("f1" to FactoryRunDetail(run().copy(pausedAt = "2026-12-13T10:00:00Z")))
         loaded().togglePaused()

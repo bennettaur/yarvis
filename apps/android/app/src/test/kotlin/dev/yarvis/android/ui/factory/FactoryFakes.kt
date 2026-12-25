@@ -29,7 +29,7 @@ fun run(
 )
 
 fun ticket(id: String, repo: String = id, status: String = "build", criteria: List<String> = emptyList()) =
-    FactoryTicket(id = id, repoId = "repo-$repo", repoOwner = "acme", repoName = repo, status = status, criteria = criteria)
+    FactoryTicket(id = id, repoOwner = "acme", repoName = repo, status = status, criteria = criteria)
 
 fun prReview(round: Int, ticketId: String? = null) = FactoryPrReview("r$round", ticketId, round, prNumber = 4, verdict = "fix")
 

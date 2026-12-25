@@ -22,7 +22,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,12 +35,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
+import dev.yarvis.android.ui.Amber
+import dev.yarvis.android.ui.headsdown.Emerald
 import dev.yarvis.android.ui.workspaces.openUrl
-import kotlinx.coroutines.delay
-
-internal val Amber = Color(0xFFC08A00)
-private val Emerald = Color(0xFF10B981)
 
 @Composable
 internal fun toneColor(tone: FactoryTone): Color = when (tone) {
@@ -107,25 +103,23 @@ internal fun <T> Choice(label: String, choices: List<T>, chosen: T?, name: (T) -
     }
 }
 
-/** [requests] with their answers, under a heading. [onPage] is every request the page shows, in all its sections, and [pageErrors] what [PageErrors] shows above them. */
+/** [requests] with their answers, under a heading. [armed] is false for a moment after anything that may have moved the cards. */
 internal fun LazyListScope.requestCards(
     section: String,
     requests: List<ShownRequest>,
-    onPage: List<ShownRequest>,
-    pageErrors: List<String>,
+    armed: Boolean,
     inputs: Map<String, RequestInput>,
     answerer: RequestAnswerer,
     serverUrl: String,
 ) {
     if (requests.isEmpty()) return
-    val armingKey = armingKey(onPage, pageErrors, inputs)
     item(key = "requests:$section") { Heading("Waiting on you (${requests.size})") }
     items(requests, key = { "request:${it.request.id}" }) { shown ->
         val id = shown.request.id
         RequestCard(
             shown = shown,
             input = inputs[id] ?: RequestInput(),
-            armingKey = armingKey,
+            armed = armed,
             serverUrl = serverUrl,
             onText = { answerer.setText(id, it) },
             onAnswer = { answerer.answer(shown, it) },
@@ -133,24 +127,19 @@ internal fun LazyListScope.requestCards(
     }
 }
 
-/** One request with its answers. Its buttons wait again whenever [armingKey] changes, since the cards may have moved. */
+/** One request with its answers. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RequestCard(
     shown: ShownRequest,
     input: RequestInput,
-    armingKey: String,
+    armed: Boolean,
     serverUrl: String,
     onText: (String) -> Unit,
     onAnswer: (choice: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val request = shown.request
-    var armed by remember(armingKey) { mutableStateOf(false) }
-    LaunchedEffect(armingKey) {
-        delay(APPROVAL_ARMING_MS)
-        armed = true
-    }
     val context = LocalContext.current
     val ready = armed && !input.busy
     Card(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -200,9 +189,8 @@ private fun RequestCard(
 /** Says what a rendered page would hide in [text]. [subject] names the text when its place on the page doesn't. */
 @Composable
 internal fun HiddenWarning(text: String, subject: String = "This") {
-    val hidden = remember(text) { hiddenParts(text) }
-    if (hidden.isEmpty()) return
-    Text("$subject has${hidden.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall, color = Amber)
+    val warning = remember(text, subject) { hiddenWarning(text, subject) } ?: return
+    Text(warning, style = MaterialTheme.typography.bodySmall, color = Amber)
 }
 
 /** Text the app didn't write, or a line holding some, with anything hidden in it pointed out. */

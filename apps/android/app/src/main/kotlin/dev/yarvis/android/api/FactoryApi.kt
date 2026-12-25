@@ -18,7 +18,7 @@ interface FactoryApi {
     /** Leaves the user's note for a run. True when a running step's session got it now; otherwise the next step reads it. */
     suspend fun tellFactoryRun(id: String, text: String): Boolean
 
-    /** The open requests from every run, oldest first. */
+    /** The open requests from every run: the one holding up the most first, then the oldest. */
     suspend fun factoryRequests(): List<FactoryRequest>
     suspend fun answerFactoryRequest(id: String, answer: FactoryAnswer)
     suspend fun factoryConfig(): FactoryConfig

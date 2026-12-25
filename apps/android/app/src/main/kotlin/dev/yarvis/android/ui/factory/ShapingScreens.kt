@@ -33,11 +33,14 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,15 +48,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.rememberMarkdownState
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.ShapingDetail
 import dev.yarvis.android.api.ShapingRun
+import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.chat.relativeTime
+import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.workspaces.TerminalTarget
 import java.time.Instant
-import kotlinx.coroutines.delay
 
 /** The Factory page's part that starts shaping runs and lists them. */
 internal fun LazyListScope.shaping(state: FactoryState, viewModel: FactoryViewModel, onOpen: (runId: String) -> Unit) {
@@ -194,6 +199,7 @@ private fun ShapingHeader(
                     Text(if (isFinishing(run)) "Finishing…" else "Finish")
                 }
             }
+            if (editing) Muted("Save or cancel your edit first")
             if (!state.sessionLive) Muted(noSession(run))
         } else {
             SpokenText("What you said", run.pitch)
@@ -247,7 +253,8 @@ private fun Requirements(detail: ShapingDetail, state: ShapingRunState, viewMode
                 }) { Text(if (copied == content) "Copied" else "Copy markdown") }
                 if (detail.doc.hash != null) OutlinedButton(onClick = viewModel::startEdit) { Text("Edit") }
             }
-            ModelLinks(onOpenArtifact = null) { Markdown(content = content) }
+            // The old text stays up while a change is parsed, so the reader keeps their place as the session writes.
+            ModelLinks(onOpenArtifact = null) { Markdown(rememberMarkdownState(content, retainState = true)) }
         } else {
             Muted(noDoc(detail))
         }
@@ -260,7 +267,11 @@ internal fun PlanReviewScreen(viewModel: PlanReviewViewModel, onAccepted: () -> 
     LaunchedEffect(state.accepted) { if (state.accepted) onAccepted() }
     val draft = state.draft
     val doc = remember(draft?.plan) { docChunks(showInvisible(draft?.plan?.doc.orEmpty())) }
-    Column(modifier.fillMaxSize().imePadding()) {
+    // An approval banner above the page moves the button when it comes or goes.
+    var pageTop by remember { mutableFloatStateOf(0f) }
+    // Waits after a plan loads too, so a tap meant for the last one can't accept this one.
+    val armed = rememberArmed(listOf(draft?.plan, state.loadError, state.actionError, state.busy, pageTop), APPROVAL_ARMING_MS)
+    Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(listOfNotNull(state.loadError), state.actionError, onDismiss = viewModel::dismissActionError)
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
@@ -278,21 +289,14 @@ internal fun PlanReviewScreen(viewModel: PlanReviewViewModel, onAccepted: () -> 
             itemsIndexed(doc, key = { i, _ -> "doc:$i" }) { _, chunk ->
                 Text(chunk, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
-            item(key = "accept") { AcceptButton(draft, state.busy, viewModel::accept) }
+            item(key = "accept") {
+                Button(
+                    onClick = viewModel::accept,
+                    enabled = armed && !state.busy && draft.toAccept() != null,
+                    modifier = Modifier.padding(top = 16.dp),
+                ) { Text(if (state.busy) "Working…" else "Accept and build") }
+            }
         }
-    }
-}
-
-/** Waits after a plan loads, so a tap meant for the last one can't accept this one. */
-@Composable
-private fun AcceptButton(draft: PlanDraft, busy: Boolean, onAccept: () -> Unit) {
-    var armed by remember(draft.plan) { mutableStateOf(false) }
-    LaunchedEffect(draft.plan) {
-        delay(APPROVAL_ARMING_MS)
-        armed = true
-    }
-    Button(onClick = onAccept, enabled = armed && !busy && draft.toAccept() != null, modifier = Modifier.padding(top = 16.dp)) {
-        Text(if (busy) "Working…" else "Accept and build")
     }
 }
 

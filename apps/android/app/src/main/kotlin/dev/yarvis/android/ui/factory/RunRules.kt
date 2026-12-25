@@ -289,7 +289,8 @@ fun timeline(detail: FactoryRunDetail): List<TimelineEntry> {
             },
         )
     }
-    return entries.sortedBy { instant(it.at) }
+    // Each date is parsed once, not on every comparison: a run can have hundreds of events.
+    return entries.map { instant(it.at) to it }.sortedBy { it.first }.map { it.second }
 }
 
 private fun instant(iso: String): Instant = try {

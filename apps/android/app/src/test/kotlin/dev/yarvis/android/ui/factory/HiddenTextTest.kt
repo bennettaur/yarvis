@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui.factory
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** The first cases are the web's (`src/lib/hiddenText.test.ts`). */
@@ -38,6 +39,31 @@ class HiddenTextTest {
         )
         assertEquals(1, hiddenParts("[\u00A0BANK.test\u3000](\u2003<HTTPS://evil.test>)").size)
         assertEquals(emptyList<String>(), hiddenParts("[Bank.TEST](HTTPS://bank.test)"))
+    }
+
+    @Test
+    fun `it finds links the way the web's pattern does`() {
+        val evil = "](https://evil.test)"
+        fun links(text: String) = hiddenParts(text).size
+
+        assertEquals("a stray bracket belongs to the label", 0, links("[see [bank.test$evil"))
+        assertEquals("a new line ends a label", 0, links("[bank\n.test$evil"))
+        assertEquals("a bracket that closes no link starts over", 1, links("[x] [bank.test$evil"))
+        assertEquals("an empty label is no link", 1, links("[]() [bank.test$evil"))
+        assertEquals("a link with nowhere to go is skipped", 1, links("[bank.test]() [bank.test$evil"))
+        assertEquals("every link is checked", 2, links("[bank.test$evil[bank.test$evil"))
+    }
+
+    @Test(timeout = 5_000)
+    fun `a long line of brackets doesn't hold up the page`() {
+        assertEquals(emptyList<String>(), hiddenParts("[".repeat(500_000)))
+        assertEquals(emptyList<String>(), hiddenParts("[a" + " ".repeat(500_000) + "b](https://a.test)"))
+    }
+
+    @Test
+    fun `the warning is one sentence, and only when something is hidden`() {
+        assertEquals("This has 1 HTML comment(s), 1 collapsed section(s).", hiddenWarning("<!-- a --><details>", "This"))
+        assertNull(hiddenWarning("plain", "This"))
     }
 
     @Test

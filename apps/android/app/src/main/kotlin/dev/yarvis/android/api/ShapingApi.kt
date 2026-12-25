@@ -6,8 +6,6 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ShapingRun(
     val id: String,
-    /** `pitch` or `feature`. */
-    val kind: String,
     val title: String,
     val pitch: String,
     /** `active` or `done`. */

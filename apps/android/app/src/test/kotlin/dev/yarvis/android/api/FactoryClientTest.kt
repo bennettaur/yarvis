@@ -133,8 +133,41 @@ class FactoryClientTest {
     }
 
     @Test
+    fun `an answer in the user's own words sends only those`() = runTest {
+        server.enqueue(json(200, """{"ok":true}"""))
+
+        client.answerFactoryRequest("q1", FactoryAnswer(answer = "Use v2"))
+
+        assertJson("""{"answer":"Use v2"}""", server.next().text)
+    }
+
+    // Each has a default, so a wrong name would read as "no signature needed" or "commit unknown" and not fail.
+    @Test
+    fun `what an approval is checked against comes from the run`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"runs":[{"id":"f1","repoOwner":"acme","repoName":"widget","sourceKind":"description","sourceTitle":"Ship it",
+                    "status":"pr_open","shippedHeadSha":"abc","tickets":[{"id":"t1","repoOwner":"acme","repoName":"widget",
+                    "status":"pr_open","githubIdentity":"app","shippedHeadSha":"def"}]}]}""",
+            ),
+        )
+
+        val run = client.factoryRuns().single()
+
+        assertEquals("abc", run.shippedHeadSha)
+        assertEquals("def", run.tickets.single().shippedHeadSha)
+        assertEquals("app", run.tickets.single().githubIdentity)
+    }
+
+    @Test
     fun `the config is read and saved whole`() = runTest {
+        server.enqueue(json(200, """{"paused":false,"buildTimeoutMinutes":60}"""))
         server.enqueue(json(200, """{"paused":true,"buildTimeoutMinutes":90}"""))
+
+        assertEquals(FactoryConfig(false, 60), client.factoryConfig())
+        val get = server.next()
+        assertEquals("GET /api/sidecar/api/factory/config", "${get.method} ${get.url.encodedPath}")
 
         val saved = client.saveFactoryConfig(FactoryConfig(paused = true, buildTimeoutMinutes = 90))
 

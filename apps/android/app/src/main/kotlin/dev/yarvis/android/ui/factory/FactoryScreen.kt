@@ -36,20 +36,31 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
+import dev.yarvis.android.ui.Amber
+import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
+import dev.yarvis.android.ui.headsdown.rememberArmed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,15 +77,17 @@ fun FactoryScreen(
         viewModel.resume()
         onPauseOrDispose { viewModel.pause() }
     }
-    val startedShaping by viewModel.startedShaping.collectAsStateWithLifecycle()
-    LaunchedEffect(startedShaping) {
-        startedShaping?.let {
-            viewModel.shapingOpened()
-            onOpenShaping(it)
-        }
+    val openShaping by rememberUpdatedState(onOpenShaping)
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.startedShaping.collect { openShaping(it) } }
     }
     val shown = state.requests.map { request -> shownRequest(request, state.runs?.find { it.id == request.runId }) }
-    Column(modifier.fillMaxSize().imePadding()) {
+    val pageErrors = state.loadErrorLines + listOfNotNull(state.actionError)
+    // An approval banner above the page moves every card when it comes or goes.
+    var pageTop by remember { mutableFloatStateOf(0f) }
+    val armed = rememberArmed(armingKey(shown, pageErrors, inputs) to pageTop, APPROVAL_ARMING_MS)
+    Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(state.loadErrorLines, state.actionError, onDismiss = viewModel::dismissActionError)
         PullToRefreshBox(
             isRefreshing = state.refreshing && !state.loading,
@@ -82,15 +95,7 @@ fun FactoryScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                requestCards(
-                    "board",
-                    shown,
-                    onPage = shown,
-                    pageErrors = state.loadErrorLines + listOfNotNull(state.actionError),
-                    inputs,
-                    viewModel.answerer,
-                    serverUrl,
-                )
+                requestCards("board", shown, armed, inputs, viewModel.answerer, serverUrl)
                 item(key = "header") { FactoryHeader(state, viewModel) }
                 item(key = "form") { QueueFormFields(state, viewModel) }
                 if (state.loading) {
@@ -242,7 +247,7 @@ private fun RunCard(
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Muted(ticketRef(run))
-            Text(run.sourceTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(showInvisible(run.sourceTitle), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 waitingOn(run, open),
                 style = MaterialTheme.typography.bodySmall,
@@ -295,7 +300,7 @@ private fun FeedSkips(state: FactoryState) {
             if (skips.isEmpty()) continue
             Heading(line.name)
             for (skip in skips) {
-                Muted("#${skip.number} ${skip.title} — ${skip.reason}", Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                Muted("#${skip.number} ${showInvisible(skip.title)} — ${skip.reason}",Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             }
         }
     }

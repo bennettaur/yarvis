@@ -24,8 +24,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,7 +44,10 @@ import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactoryRunMetrics
 import dev.yarvis.android.api.FactoryStep
 import dev.yarvis.android.api.FactoryTicket
+import dev.yarvis.android.ui.Amber
+import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
 import dev.yarvis.android.ui.chat.relativeTime
+import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.headsdown.shipStageLabel
 import dev.yarvis.android.ui.workspaces.openUrl
 import java.time.Instant
@@ -59,7 +67,15 @@ fun FactoryRunScreen(
         viewModel.resume()
         onPauseOrDispose { viewModel.pause() }
     }
-    Column(modifier.fillMaxSize().imePadding()) {
+    val detail = state.detail
+    val shown = detail?.let { page -> openRequests(page).map { shownRequest(it, page.run) } }.orEmpty()
+    val pageErrors = listOfNotNull(state.loadError, state.actionError)
+    // An approval banner above the page moves every card when it comes or goes.
+    var pageTop by remember { mutableFloatStateOf(0f) }
+    // The run's own rows sit above its cards, so any change to it may move them.
+    val armed = rememberArmed(Triple(armingKey(shown, pageErrors, inputs), detail?.run, pageTop), APPROVAL_ARMING_MS)
+    val entries = remember(detail) { detail?.let(::timeline).orEmpty() }
+    Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(listOfNotNull(state.loadError), state.actionError, onDismiss = viewModel::dismissActionError)
         PullToRefreshBox(
             isRefreshing = state.refreshing,
@@ -68,14 +84,19 @@ fun FactoryRunScreen(
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (state.loading) item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)) }
-                state.detail?.let { runPage(it, state, inputs, viewModel, serverUrl, onOpenWorkspace, onOpenHeadsDown) }
+                if (detail == null) return@LazyColumn
+                runPage(detail, shown, entries, armed, state, inputs, viewModel, serverUrl, onOpenWorkspace, onOpenHeadsDown)
             }
         }
     }
 }
 
+/** [armed] is false for a moment after anything that may have moved the page's buttons. */
 private fun LazyListScope.runPage(
     detail: FactoryRunDetail,
+    shown: List<ShownRequest>,
+    entries: List<TimelineEntry>,
+    armed: Boolean,
     state: FactoryRunState,
     inputs: Map<String, RequestInput>,
     viewModel: FactoryRunViewModel,
@@ -85,13 +106,9 @@ private fun LazyListScope.runPage(
 ) {
     val run = detail.run
     val many = hasManyTickets(run)
-    val open = openRequests(detail)
-    val shown = open.map { shownRequest(it, run) }
-
-    val pageErrors = listOfNotNull(state.loadError, state.actionError)
 
     fun requests(section: String, belongs: (FactoryRequest) -> Boolean) =
-        requestCards(section, shown.filter { belongs(it.request) }, onPage = shown, pageErrors, inputs, viewModel.answerer, serverUrl)
+        requestCards(section, shown.filter { belongs(it.request) }, armed, inputs, viewModel.answerer, serverUrl)
 
     fun steps(section: String, steps: List<FactoryStep>) {
         if (steps.isEmpty()) return
@@ -99,11 +116,11 @@ private fun LazyListScope.runPage(
         items(steps, key = { "step:${it.id}" }) { StepRow(it, onOpenWorkspace) }
     }
 
-    item(key = "header") { RunHeader(run, state.busy, viewModel, onOpenHeadsDown) }
+    item(key = "header") { RunHeader(run, state.busy, armed, viewModel, onOpenHeadsDown) }
     requests("run") { isForWholeRun(run, it.ticketId) }
     if (many) {
         for (ticket in run.tickets) {
-            val ticketRequests = open.filter { it.ticketId == ticket.id }
+            val ticketRequests = shown.map { it.request }.filter { it.ticketId == ticket.id }
             item(key = "ticket:${ticket.id}") {
                 TicketHeader(
                     ticket,
@@ -128,7 +145,6 @@ private fun LazyListScope.runPage(
     items(run.criteriaReviews, key = { "criteria-review:${it.id}" }) { CriteriaReviewRow(it) }
     if (!many) items(run.prReviews, key = { "pr-review:${it.id}" }) { PrReviewRow(it, offset = 0) }
     detail.metrics?.let { item(key = "metrics") { Metrics(it) } }
-    val entries = timeline(detail)
     if (entries.isNotEmpty()) item(key = "timeline") { Heading("Timeline") }
     items(entries, key = { "timeline:${it.key}" }) { TimelineRow(it) }
 }
@@ -137,7 +153,7 @@ private val RowPadding = Modifier.fillMaxWidth().padding(horizontal = 16.dp, ver
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
+private fun RunHeader(run: FactoryRun, busy: Boolean, armed: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
     val context = LocalContext.current
     val many = hasManyTickets(run)
     val paused = isPaused(run)
@@ -178,7 +194,8 @@ private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewM
                 }
             }
             if (isLive(run)) {
-                OutlinedButton(onClick = viewModel::cancel, enabled = !busy) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
+                // It slides to where "Move down" was when a queued run starts.
+                OutlinedButton(onClick = viewModel::cancel, enabled = armed && !busy) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
             }
         }
         if (!many) run.error?.let { ErrorText(it) }

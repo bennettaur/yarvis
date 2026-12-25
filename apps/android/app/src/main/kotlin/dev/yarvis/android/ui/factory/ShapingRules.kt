@@ -123,7 +123,11 @@ fun PlanDraft(plan: PlanReview) = PlanDraft(
     repos = plan.repos.mapIndexed { key, repo -> RepoDraft(key, repo) },
 )
 
-/** The doc in pieces of at most [CHUNK_LINES] lines, since a phone screen can't lay out a very tall text in one go. */
-fun docChunks(doc: String): List<String> = doc.split("\n").chunked(CHUNK_LINES) { it.joinToString("\n") }
+/** The doc in pieces of at most [CHUNK_LINES] lines and [CHUNK_CHARS] characters, since a phone screen can't lay out a very tall text in one go. */
+fun docChunks(doc: String): List<String> =
+    doc.split("\n").chunked(CHUNK_LINES) { it.joinToString("\n") }.flatMap { if (it.length > CHUNK_CHARS) it.chunked(CHUNK_CHARS) else listOf(it) }
 
 private const val CHUNK_LINES = 50
+
+/** 50 lines of 200 characters, so only a doc with very long lines is split mid-line. */
+private const val CHUNK_CHARS = 10_000

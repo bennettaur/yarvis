@@ -64,7 +64,6 @@ class FakeShapingApi : ShapingApi {
 
 fun shapingRun(id: String = "s1", status: String = "active", workspaceStatus: String? = "active", workspaceId: String? = "w1") = ShapingRun(
     id = id,
-    kind = "pitch",
     title = "Refunds",
     pitch = "Let people get money back",
     status = status,

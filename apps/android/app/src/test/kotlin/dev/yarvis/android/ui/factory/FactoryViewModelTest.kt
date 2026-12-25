@@ -11,6 +11,8 @@ import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -51,7 +53,7 @@ class FactoryViewModelTest {
         assertFalse("skips" in api.reads)
 
         api.settings = FactorySettings(listOf(line("main").copy(feeder = FactoryFeeder("r1"))))
-        api.skips = listOf(FactoryFeedSkip("main", "r1", 9, "Old", "edited"))
+        api.skips = listOf(FactoryFeedSkip("main", 9, "Old", "edited"))
         vm.refresh()
         assertEquals(9, vm.now.skips.single().number)
     }
@@ -238,13 +240,34 @@ class FactoryViewModelTest {
         vm.startShaping()
         assertEquals(emptyList<String>(), shaping.writes)
 
+        val opened = mutableListOf<String>()
+        val page = launch(UnconfinedTestDispatcher(testScheduler)) { vm.startedShaping.collect { opened += it } }
         vm.editShapingForm { it.copy(kind = ShapingKind.Feature, title = "Refunds", pitch = "Money back") }
         vm.startShaping()
 
         assertEquals(listOf("start:${NewShapingRun("feature", "Refunds", "Money back")}"), shaping.writes)
-        assertEquals("started", vm.startedShaping.value)
+        assertEquals(listOf("started"), opened)
         assertEquals(ShapingForm(ShapingKind.Feature), vm.now.shapingForm)
-        vm.shapingOpened()
-        assertNull(vm.startedShaping.value)
+        page.cancel()
+    }
+
+    @Test
+    fun `a shaping run that starts after the page was left isn't opened on the way back`() = runTest {
+        val vm = loaded()
+        vm.editShapingForm { it.copy(title = "Refunds", pitch = "Money back") }
+        vm.startShaping()
+
+        val opened = mutableListOf<String>()
+        val page = launch(UnconfinedTestDispatcher(testScheduler)) { vm.startedShaping.collect { opened += it } }
+        assertEquals(1, shaping.writes.size)
+        assertEquals(emptyList<String>(), opened)
+        page.cancel()
+    }
+
+    @Test
+    fun `a run that ended between the server's two reads is listed once, as ended`() = runTest {
+        api.runs = listOf(run("1"), run("2"), run("1", status = "merged"))
+
+        assertEquals(listOf("1" to "merged", "2" to "building"), loaded().now.runs?.map { it.id to it.status })
     }
 }

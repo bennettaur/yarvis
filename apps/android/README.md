@@ -171,9 +171,11 @@ devices list, so you can revoke it there.
 - Tasks go through the server's `/api/tasks` routes. The list reloads when the
   page comes on screen, after each change, and on a pull to refresh. "Today" is
   the UTC day, as on the web, so every client groups a task the same way.
-- The factory goes through the server's `/api/factory` routes, polled while a
-  page is on screen (every 10 seconds, or 4 for a shaping run). An answer names
-  only its request, so the app reads the request again first and sends nothing
+- The factory goes through the server's `/api/factory` routes, and reads its
+  lines with the core's `get_settings`. Runs, requests and the list of shaping
+  runs are polled every 10 seconds while a page is on screen, and an open,
+  unfinished shaping run every 4. The rest loads when the page opens and on a pull to refresh. A plan under review
+  reloads only when the user asks. An answer names only its request, so the app reads the request again first and sends nothing
   if it changed or is gone. Approving a PR also needs the commit on the card to
   still be the one the factory ships. Accepting a plan sends the hash of the
   plan on screen, and the server refuses it if the session has changed the plan.

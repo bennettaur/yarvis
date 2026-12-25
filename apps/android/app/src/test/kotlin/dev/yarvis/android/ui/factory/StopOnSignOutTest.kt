@@ -6,6 +6,9 @@ import dev.yarvis.android.api.FactorySettings
 import dev.yarvis.android.api.PlanLine
 import dev.yarvis.android.api.PlanRepo
 import dev.yarvis.android.api.PlanReview
+import dev.yarvis.android.api.ShapingDetail
+import dev.yarvis.android.api.ShapingDoc
+import dev.yarvis.android.ui.terminal.FakePtyApi
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +30,7 @@ class StopOnSignOutTest {
         settings = FactorySettings(listOf(line("main", repos = listOf("r1"))))
     }
     private val shaping = FakeShapingApi().apply {
+        detail = ShapingDetail(shapingRun(), ShapingDoc("# One", "h1"))
         plan = PlanReview(
             hash = "h1",
             doc = "# Refunds",
@@ -55,23 +59,39 @@ class StopOnSignOutTest {
         assertEquals(emptyList<String>(), api.writes)
     }
 
+    private fun runPage() = FactoryRunViewModel(api, workspaces, "f1").also {
+        it.stopOnSignOut(signingOut)
+        it.refresh()
+    }
+
+    private fun shapingPage() = ShapingRunViewModel(shaping, FakePtyApi(), "s1").also {
+        it.stopOnSignOut(signingOut)
+        it.refresh()
+    }
+
+    // Each tap gets a page of its own: one that was cut off leaves its page busy, which would ignore the next.
     @Test
     fun `nothing tapped after sign-out starts is sent`() {
-        val board = factory()
-        val page = FactoryRunViewModel(api, workspaces, "f1").also {
-            it.stopOnSignOut(signingOut)
-            it.refresh()
+        val answering = factory()
+        val queueing = factory().apply { editForm { it.copy(number = "7") } }
+        val starting = factory().apply { editShapingForm { it.copy(title = "Refunds", pitch = "Money back") } }
+        val answeringRun = runPage()
+        val cancelling = runPage()
+        val saving = shapingPage().apply {
+            startEdit()
+            editDoc("# Two")
         }
+        val finishing = shapingPage()
         val plan = PlanReviewViewModel(shaping, "s1").also { it.stopOnSignOut(signingOut) }
-        board.editForm { it.copy(number = "7") }
-        board.editShapingForm { it.copy(title = "Refunds", pitch = "Money back") }
 
         signingOut.value = true
-        board.answerer.answer(ShownRequest(gate), "Approve")
-        board.queue()
-        board.startShaping()
-        page.answerer.answer(ShownRequest(gate), "Approve")
-        page.cancel()
+        answering.answerer.answer(ShownRequest(gate), "Approve")
+        queueing.queue()
+        starting.startShaping()
+        answeringRun.answerer.answer(ShownRequest(gate), "Approve")
+        cancelling.cancel()
+        saving.saveEdit()
+        finishing.confirmFinish()
         plan.accept()
 
         assertEquals(emptyList<String>(), api.writes + shaping.writes)
@@ -83,14 +103,23 @@ class StopOnSignOutTest {
     fun `the same taps are sent while signed in`() {
         val board = factory()
         val plan = PlanReviewViewModel(shaping, "s1").also { it.stopOnSignOut(signingOut) }
+        val shapingRun = shapingPage()
 
         board.editForm { it.copy(number = "7") }
+        board.editShapingForm { it.copy(title = "Refunds", pitch = "Money back") }
 
         board.answerer.answer(ShownRequest(gate), "Approve")
         board.queue()
+        board.startShaping()
+        runPage().cancel()
+        shapingRun.startEdit()
+        shapingRun.editDoc("# Two")
+        shapingRun.saveEdit()
+        shapingRun.confirmFinish()
         plan.accept()
 
-        assertEquals(listOf("answer", "queue"), api.writes.map { it.substringBefore(':') })
+        assertEquals(listOf("answer", "queue", "cancel"), api.writes.map { it.substringBefore(':') })
+        assertEquals(listOf("start", "save", "finish"), shaping.writes.map { it.substringBefore(':') })
         assertEquals(1, shaping.accepted.size)
     }
 }

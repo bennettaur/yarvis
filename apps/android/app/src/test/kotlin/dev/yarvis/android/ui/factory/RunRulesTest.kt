@@ -51,6 +51,15 @@ class RunRulesTest {
     }
 
     @Test
+    fun `a ticket that was built again doesn't count towards the criteria's numbers`() {
+        val rebuilt = several.copy(
+            tickets = listOf(ticket("t0", "api", status = "failed", criteria = listOf("a", "b")).copy(replaced = true)) + several.tickets,
+        )
+        assertEquals(listOf("acme/api" to 1, "acme/web" to 3), criteriaGroups(rebuilt).map { it.name to it.start })
+        assertEquals(2, criteriaBefore(rebuilt, rebuilt.tickets.last()))
+    }
+
+    @Test
     fun `tickets that share a repo keep their own criteria numbers`() {
         val split = run().copy(
             gateAPassedBy = "user",

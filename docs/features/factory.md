@@ -1565,6 +1565,9 @@ The Android app has the page under **More → Factory**, with these differences:
 - A run's page has no **Report a problem**.
 - A shaping run's session opens full screen with **Open session**, rather than
   beside the requirements.
+- The answer buttons, **Cancel** on a run's page and **Accept and build** go
+  grey for a moment whenever something that may have moved them changes, so a
+  tap can't land on the wrong one.
 - An answer isn't sent if the request changed or was answered elsewhere after
   it was shown. Approving a PR also stops if the commit on the card is no
   longer the one the factory ships.

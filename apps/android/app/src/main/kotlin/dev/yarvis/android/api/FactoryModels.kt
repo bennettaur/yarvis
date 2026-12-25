@@ -142,7 +142,6 @@ data class FactoryRequest(
 @Serializable
 data class FactoryTicket(
     val id: String,
-    val repoId: String,
     val repoOwner: String,
     val repoName: String,
     /** Its number in the run's breakdown; null when the run wasn't split. Two tickets may share a repo. */
@@ -303,7 +302,7 @@ data class FactoryConfig(
 
 /** An issue a line's feeder last passed over, and why. */
 @Serializable
-data class FactoryFeedSkip(val lineId: String, val repoId: String, val number: Int, val title: String, val reason: String)
+data class FactoryFeedSkip(val lineId: String, val number: Int, val title: String, val reason: String)
 
 /** How many of a line's tickets build at once: `hold` waits at [limit], `warn` starts anyway. */
 @Serializable

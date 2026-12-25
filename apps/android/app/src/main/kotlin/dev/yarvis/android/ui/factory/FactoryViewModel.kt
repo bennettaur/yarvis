@@ -16,8 +16,11 @@ import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
@@ -75,9 +78,10 @@ class FactoryViewModel(
     private val _state = MutableStateFlow(FactoryState())
     val state: StateFlow<FactoryState> = _state.asStateFlow()
 
-    /** A shaping run that was just started, for the screen to open. */
-    private val _startedShaping = MutableStateFlow<String?>(null)
-    val startedShaping: StateFlow<String?> = _startedShaping.asStateFlow()
+    private val _startedShaping = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    /** Shaping runs to open once they have started. One that starts while the page is off screen is only listed, not opened later. */
+    val startedShaping: SharedFlow<String> = _startedShaping.asSharedFlow()
 
     val answerer = RequestAnswerer(
         api,
@@ -92,7 +96,7 @@ class FactoryViewModel(
     /** What runs change. Re-read on a timer. */
     private var board: Job? = null
 
-    /** What only the user changes. Read when the page opens. */
+    /** What rarely changes, and the feeders' skips. Read when the page opens and on a pull to refresh. */
     private var setup: Job? = null
 
     /** Hides the refresh indicator once both loads end. */
@@ -135,7 +139,9 @@ class FactoryViewModel(
     private fun reloadBoard() {
         board?.cancel()
         board = viewModelScope.launch {
-            launch { load(FactoryPart.Runs, api::factoryRuns) { state, runs -> state.copy(runs = runs) } }
+            // The server reads live and finished runs apart, so one that ends in between comes twice, and
+            // a list with the same key twice crashes. The later copy is the finished one.
+            launch { load(FactoryPart.Runs, api::factoryRuns) { state, runs -> state.copy(runs = runs.associateBy { it.id }.values.toList()) } }
             launch { load(FactoryPart.Requests, api::factoryRequests) { state, requests -> state.copy(requests = requests) } }
             launch { load(FactoryPart.Shaping, shaping::shapingRuns) { state, runs -> state.copy(shaping = runs) } }
         }
@@ -194,12 +200,8 @@ class FactoryViewModel(
         act("Couldn't start shaping") {
             val run = shaping.startShapingRun(new)
             _state.update { if (it.shapingForm == form) it.copy(shapingForm = ShapingForm(form.kind)) else it }
-            _startedShaping.value = run.id
+            _startedShaping.tryEmit(run.id)
         }
-    }
-
-    fun shapingOpened() {
-        _startedShaping.value = null
     }
 
     fun move(run: FactoryRun, up: Boolean) = act("Couldn't move the run") {
