@@ -76,6 +76,8 @@ export const SUITES: Record<string, Suite> = {
       // Read the server's yarvis-guide prompt and playbook keys from disk.
       "./src/lib/appPlace.test.ts",
       "./src/lib/repos.test.ts",
+      // Walks the imports under src/ to check the lazy pages stay out of the entry chunk.
+      "./src/components/shell/lazyPages.test.tsx",
       // Reads the server's copy of the omni prompt.
       "./src/omni/prompt.test.ts",
       // Reads the approval key file and the workflow that uses it.
