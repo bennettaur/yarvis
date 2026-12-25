@@ -915,6 +915,11 @@ Questions and approvals show under **Needs you** on the Heads down page and in
 the attention bell. Nothing waits on them: the stream they belong to waits,
 and the rest carry on. Your answer reaches the next pass.
 
+While the bell holds an item that opens the Heads down page, the page's icon in
+the nav rail has a dot. Answering a question, dismissing an item, or opening a
+note or alert from the bell clears it; opening the page from the nav rail
+doesn't.
+
 The buttons on these cards, and on the work streams, ignore clicks for a moment
 whenever what the cards say or where they sit changes, so a click can't land on
 something that just took another's place. What you are typing is left alone.
