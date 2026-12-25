@@ -36,6 +36,7 @@ use crate::features::issues::service::{
 use crate::features::workspaces::agent_sessions::{
     ARCHIVED_END_REASON, end_workspace_agent_sessions,
 };
+use crate::features::workspaces::env_file::remove_env_file_for_archive;
 use crate::features::workspaces::integrity::{
     IntegrityFinding, check_repo_integrity, describe_findings,
 };
@@ -631,6 +632,23 @@ async fn delete_landed_extra_branches(
     Ok(())
 }
 
+/// Removes the env files Yarvis filled in, before anything that can stop the
+/// archive. A failure is logged, not returned: the worktree's removal takes
+/// the file with it, and the row stays when it doesn't, so the workspace still
+/// offers to remove it.
+async fn remove_env_files(state: &AppState, db: &PgPool, detail: &WorkspaceDetail) {
+    for wr in &detail.repos {
+        let _lock = state
+            .workspaces
+            .repo_locks()
+            .lock(&wr.repo_id.to_string())
+            .await;
+        if let Err(e) = remove_env_file_for_archive(db, wr.id, &wr.worktree_path).await {
+            tracing::warn!("[workspaces] couldn't remove the env file before archive: {e}");
+        }
+    }
+}
+
 /// Removes one repo's extra and own worktrees, under its repo lock.
 async fn tear_down_repo(
     state: &AppState,
@@ -713,6 +731,7 @@ async fn remove_worktrees_and_finish(
     end_workspace_agent_sessions(db, id, ARCHIVED_END_REASON, None).await?;
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
+    remove_env_files(state, db, detail).await;
     let tasks_stopped = crate::features::offload::harness::stop_workspace_tasks(state, id)
         .await
         .map_err(|e| format!("couldn't stop its offloaded tasks, so its worktrees stay: {e}"));

@@ -68,6 +68,20 @@ private struct RepoEditor: View {
             }
             script("Setup script", "Runs in each new worktree (e.g. install deps).", "bun install", field(\.setupScript, ""))
             script("Run script", "Command to start the service for testing.", "bun run dev", field(\.runScript, ""))
+            script("Env template",
+                   "One variable per line: KEY=op://vault/item/field is read from 1Password when you press Fill in a workspace, and KEY=value is written as it is. Plain values are saved and shown like any other setting, so use a reference for anything secret.",
+                   "PORT=3000\nAPI_KEY=op://Dev/my-service/api-key", field(\.envTemplate, ""))
+            ForEach(model.envWarnings) { w in
+                Text("Line \(w.line): \(w.message)").font(.caption).foregroundStyle(.orange)
+            }
+            HStack(alignment: .top) {
+                LabeledField(label: "Env file path") {
+                    TextField("", text: field(\.envPath, ""), prompt: Text(".env")).textFieldStyle(.roundedBorder)
+                }
+                LabeledField(label: "Remove env file after (minutes)") {
+                    TextField("", text: field(\.envTtlMinutes, ""), prompt: Text("blank keeps it until archive")).textFieldStyle(.roundedBorder)
+                }
+            }
             Toggle(isOn: field(\.pullIssues, false)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pull issues")
@@ -106,6 +120,7 @@ private struct RepoEditor: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+        .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
     }
 
     private func script(_ label: String, _ helper: String, _ placeholder: String, _ text: Binding<String>) -> some View {
@@ -149,7 +164,7 @@ private struct RepoEditor: View {
                 }
             }
             .font(.caption)
-            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. Playbook verification needs a Verify a PR playbook above.")
+            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. It runs the tests, linters and builds they name in a sandbox, without asking first if the repo has no setup script. Playbook verification needs a Verify a PR playbook above.")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]) {
                 ForEach(ReposRules.reportSections, id: \.key) { section in
@@ -182,6 +197,7 @@ private struct RepoCard: View {
             HStack(spacing: 12) {
                 Text(repo.setupScript == nil ? "no setup" : "setup ✓")
                 Text(repo.runScript == nil ? "no run" : "run ✓")
+                if repo.envTemplate != nil { Text("env ✓") }
                 if repo.pullIssues == true { Text("issues ✓").foregroundStyle(.indigo) }
                 if let tracker = repo.tracker { Text("tickets: \(ReposRules.trackerLabel(tracker))") }
                 if let count = repo.playbooks?.count, count > 0 { Text("playbooks: \(count)") }

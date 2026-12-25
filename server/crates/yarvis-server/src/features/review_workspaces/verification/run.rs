@@ -49,7 +49,7 @@ use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
     assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
 };
-use crate::features::review_workspaces::test_commands::test_runner_prefixes;
+use crate::features::review_workspaces::test_commands::AllowedCommands;
 use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
@@ -198,6 +198,8 @@ pub struct StartVerificationOptions {
     /// The harness every section this call starts runs with, over the user's setting.
     /// The second opinion keeps its own.
     pub harness: Option<String>,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -442,6 +444,7 @@ struct RunInputs<'a> {
     tickets: Option<LinkedTickets>,
     /// The tickets the reviewer named, kept on the run so the tab can offer them again.
     named_tickets: Vec<String>,
+    user_asked: bool,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
 }
@@ -574,6 +577,7 @@ pub async fn start_verification(
             detail,
             tickets,
             named_tickets: options.named_tickets,
+            user_asked: options.user_asked,
             settings,
             repo,
         };
@@ -649,7 +653,10 @@ async fn write_instructions(
         ),
         format!("REPO_INSTRUCTION_FILES={}", instructions.files.len()),
         format!("REPO_INSTRUCTIONS_OMITTED={}", instructions.omitted),
-        format!("RUNNABLE_COMMANDS={}", test_runner_prefixes().join(", ")),
+        format!(
+            "RUNNABLE_COMMANDS={}",
+            AllowedCommands::RepoChecks.prefixes().join(", ")
+        ),
         format!("MAX_COMMANDS={MAX_REPO_COMMANDS}"),
     ];
     let recorded = serde_json::to_value(&instructions).map_err(ReviewWorkspaceError::internal)?;
@@ -952,6 +959,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let head_sha = head_sha.clone();
         let run_id_cell = run_id_cell.clone();
         let requested = requested.clone();
+        let user_asked = inputs.user_asked;
         Box::new(move |mut report: Value, cancel| {
             Box::pin(async move {
                 let asked = std::mem::take(&mut *requested.lock().expect("requested lock"));
@@ -967,6 +975,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                     workspace_id: pr.workspace_id.to_string(),
                     pr_id: pr.id.to_string(),
                     head_sha,
+                    user_asked,
                 };
                 let results = run_repo_commands(&state, &run, &asked, cancel).await;
                 with_command_results(check, &results);

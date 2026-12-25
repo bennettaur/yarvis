@@ -224,6 +224,34 @@ describe("verificationReportMarkdown", () => {
     expect(tag(verificationReportMarkdown(input()))).not.toBe(first);
   });
 
+  it("lists the repo commands that didn't run", () => {
+    const command = (argv: string[], status: "passed" | "couldnt-run", reason: string | null) => ({
+      argv,
+      why: "AGENTS.md",
+      status,
+      exitCode: 1,
+      reason,
+      output: "",
+    });
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          repoVerify: {
+            status: "incomplete",
+            findings: [],
+            commands: [
+              command(["bun", "test"], "passed", null),
+              command(["bun", "run", "lint"], "couldnt-run", "`biome` isn't installed"),
+            ],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("Commands that didn't run:\n\n- bun run lint: ");
+    expect(md).not.toContain("- bun test");
+  });
+
   it("opens with the PR's title, link, branch and head", () => {
     const md = verificationReportMarkdown(input());
     expect(md).toContain("# Verification report: Retry uploads\n");
