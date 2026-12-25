@@ -310,6 +310,12 @@ public struct FactoryInFlightSummary: Sendable, Equatable {
     }
 }
 
+/// Cuts text to a server limit, which counts Unicode scalars. A Swift
+/// `Character` can hold several.
+func clipScalars(_ text: String, to limit: Int) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
+}
+
 /// The form that queues a ticket. Until the user picks, it queues on the
 /// first line, for the first of that line's repos.
 public struct FactoryQueueForm: Sendable, Equatable {
@@ -318,21 +324,16 @@ public struct FactoryQueueForm: Sendable, Equatable {
         public var label: String { self == .issue ? "GitHub issue" : "Description" }
     }
 
-    /// The server's limits, which count Unicode scalars. A Swift `Character`
-    /// can hold several.
+    /// The server's limits.
     public static let maxTitle = 256
     public static let maxDescription = 65_536
-
-    private static func clip(_ text: String, to limit: Int) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
-    }
 
     public var lineId = ""
     public var repoId = ""
     public var kind = Kind.issue
     public var number = "" { didSet { number = number.filter { $0.isASCII && $0.isNumber } } }
-    public var title = "" { didSet { title = Self.clip(title, to: Self.maxTitle) } }
-    public var description = "" { didSet { description = Self.clip(description, to: Self.maxDescription) } }
+    public var title = "" { didSet { title = clipScalars(title, to: Self.maxTitle) } }
+    public var description = "" { didSet { description = clipScalars(description, to: Self.maxDescription) } }
 
     public init() {}
 
@@ -372,8 +373,63 @@ public struct FactoryQueueForm: Sendable, Equatable {
 /// The build time limit typed into the header, in minutes, or nil when there's
 /// nothing valid to save. The server sets the 5 minute minimum. The 24 hour
 /// maximum is the web form's.
-public func factoryTimeLimit(_ text: String, saved: Int) -> Int? {
+func factoryTimeLimit(_ text: String, saved: Int) -> Int? {
     guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), (5...24 * 60).contains(minutes),
           minutes != saved else { return nil }
     return minutes
+}
+
+/// The time limit field in the header. A limit entered while something else
+/// is saving waits its turn, and a save never replaces what was typed since.
+public struct FactoryTimeLimitField: Sendable, Equatable {
+    public var text = ""
+    private var saved: Int?
+    /// What was entered, while its save runs.
+    private var saving: String?
+    /// What was entered during another action.
+    private var waiting: String?
+
+    public init() {}
+
+    /// Takes the server's limit. Something typed over the last one stays.
+    public mutating func show(saved minutes: Int) {
+        if saved == nil || text == saved.map(String.init) { text = String(minutes) }
+        saved = minutes
+    }
+
+    /// The user entered what's in the field. Returns the minutes to save now, if any.
+    public mutating func submit(busy: Bool) -> Int? {
+        guard !busy else {
+            waiting = text
+            return nil
+        }
+        return start(text)
+    }
+
+    /// Another action ended. Returns the minutes that waited for it, if any.
+    public mutating func submitWaiting() -> Int? {
+        guard let entered = waiting else { return nil }
+        waiting = nil
+        return start(entered)
+    }
+
+    /// The save ended, whether or not it worked.
+    public mutating func finish() {
+        if let saving { settle(saving) }
+        saving = nil
+    }
+
+    private mutating func start(_ entered: String) -> Int? {
+        guard let saved, let minutes = factoryTimeLimit(entered, saved: saved) else {
+            settle(entered)
+            return nil
+        }
+        saving = entered
+        return minutes
+    }
+
+    /// Shows the saved limit in place of `entered`, unless something else was typed since.
+    private mutating func settle(_ entered: String) {
+        if let saved, text == entered { text = String(saved) }
+    }
 }

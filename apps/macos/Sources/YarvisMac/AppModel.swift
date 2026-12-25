@@ -9,7 +9,7 @@ enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
     case chat, omni, terminal, workspaces, tasks, prs, review, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case voice, field, dashboard, settings
+    case factory, voice, field, dashboard, settings
 
     static let top: [Section] = [
         .chat,
@@ -26,6 +26,7 @@ enum Section: String, Hashable, CaseIterable {
         .jobs,
         .sessions,
         .headsDown,
+        .factory,
         .voice,
         .field,
     ]
@@ -52,6 +53,7 @@ enum Section: String, Hashable, CaseIterable {
         case .sessions: return "Sessions"
         case .jobs: return "Jobs"
         case .headsDown: return "Heads down"
+        case .factory: return "Factory"
         case .dashboard: return "Dashboard"
         case .field: return "Agent Field"
         case .voice: return "Voice"
@@ -75,6 +77,7 @@ enum Section: String, Hashable, CaseIterable {
         case .sessions: return "clock.arrow.circlepath"
         case .jobs: return "timer"
         case .headsDown: return "scope"
+        case .factory: return "hammer"
         case .dashboard: return "gauge.with.dots.needle.50percent"
         case .field: return "sparkles"
         case .voice: return "waveform"
@@ -119,6 +122,7 @@ final class AppModel {
     private(set) var alarms: AlarmsModel?
     private(set) var jobs: JobsModel?
     private(set) var headsDown: HeadsDownModel?
+    private(set) var factory: FactoryModel?
     private(set) var tasks: TasksModel?
     private(set) var sessions: SessionsModel?
     private(set) var field: AgentFieldModel?
@@ -200,6 +204,7 @@ final class AppModel {
         alarms = AlarmsModel(app: self, client: client)
         jobs = JobsModel(client: client)
         headsDown = HeadsDownModel(app: self, client: client)
+        factory = FactoryModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
         sessions = SessionsModel(app: self, client: client)
         field = AgentFieldModel(client: client)
@@ -207,9 +212,15 @@ final class AppModel {
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
-        if device == nil {
-            Task { self.device = try? await client.me() }
-        }
+        Task { await loadDevice() }
+    }
+
+    /// Reads this device unless it is already known. The read at launch fails
+    /// while the server is down, so what needs its scopes asks again.
+    func loadDevice() async {
+        guard device == nil, let client else { return }
+        guard let read = try? await client.me(), self.client === client else { return }
+        device = read
     }
 
     private func startEvents(server: URL, token: String, connection: UUID) {
@@ -262,6 +273,7 @@ final class AppModel {
         alarms?.resync()
         jobs?.resync()
         headsDown?.resync()
+        factory?.resync()
         tasks?.resync()
         sessions?.resync()
     }
@@ -320,6 +332,7 @@ final class AppModel {
         alarms?.stop()
         jobs?.stop()
         headsDown?.stop()
+        factory?.stop()
         tasks?.stop()
         sessions?.stop()
         field?.close()
@@ -351,6 +364,7 @@ final class AppModel {
         alarms = nil
         jobs = nil
         headsDown = nil
+        factory = nil
         tasks = nil
         sessions = nil
         field = nil
@@ -498,6 +512,11 @@ final class AppModel {
     func openWorkspace(id: String, focusSessionKey: String? = nil) {
         section = .workspaces
         workspaces?.open(id: id, focusSessionKey: focusSessionKey)
+    }
+
+    func openFactory(runId: String) {
+        section = .factory
+        factory?.openRunId = runId
     }
 
     /// Opens the page that owns a PTY session, as the web's

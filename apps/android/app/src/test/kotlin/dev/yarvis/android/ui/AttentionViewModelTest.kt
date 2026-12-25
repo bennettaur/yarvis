@@ -4,8 +4,6 @@ import dev.yarvis.android.FakeAttentionApi
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.AgentQuestion
 import dev.yarvis.android.api.ApiException
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
 import dev.yarvis.android.api.QuestionAnswer
@@ -219,28 +217,25 @@ class AttentionViewModelTest {
     }
 
     @Test
-    fun `a heads-down item loads its question, and answering closes it`() = runTest {
-        api.headsDown = HeadsDownQuestion(id = "h1", kind = "approval", question = "Merge #12?", options = listOf("approve", "deny"), status = "open", createdAt = "")
-        api.pending += item("a1", 1, kind = "permission", sessionKey = "heads-down:h1")
+    fun `a heads-down question opens its tab and stays until it is answered there`() = runTest {
+        val question = item("a1", 1, kind = "permission", sessionKey = "heads-down:h1")
+        api.pending += question
         val (vm, repo) = viewModel()
         repo.reloadAttention()
-        vm.openItem(api.pending.single())
-        advanceUntilIdle()
-        assertEquals("h1", (vm.opened.value!!.detail as ItemDetail.HeadsDown).question!!.id)
 
-        vm.answerHeadsDown(api.headsDown!!, HeadsDownAnswer(choice = "approve"))
+        assertEquals(AttentionDestination.HeadsDown, vm.open(question))
         advanceUntilIdle()
 
-        assertEquals(listOf("headsdown:h1:approve"), api.calls)
+        assertTrue(api.calls.isEmpty())
         assertNull(vm.opened.value)
-        assertTrue(repo.state.value.items.isEmpty())
+        assertEquals(listOf("a1"), repo.state.value.items.map { it.id })
     }
 
     @Test
     fun `a detail that fails to load says so`() = runTest {
         api.detailError = java.io.IOException("timeout")
         val (vm, _) = viewModel()
-        vm.openItem(item("a1", 1, kind = "permission", sessionKey = "heads-down:h1"))
+        vm.openItem(item("a1", 1, kind = "permission", sessionKey = "ws-1:claude", source = "claude-hook"))
         advanceUntilIdle()
 
         assertEquals(ItemDetail.Failed("timeout"), vm.opened.value!!.detail)

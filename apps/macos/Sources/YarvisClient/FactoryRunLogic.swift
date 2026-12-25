@@ -74,6 +74,9 @@ extension FactoryRequest {
         ticketId != nil && (runTickets ?? 1) > 1 && options.contains { Self.endingOptions.contains($0.label) }
     }
 
+    /// Shown when more than one ticket waits on the answer.
+    public var holdsUpText: String? { holdsUp.flatMap { $0 > 1 ? "Holds up \($0) tickets" : nil } }
+
     /// Whether picking `option` approves the bot's PR, which some repos want signed.
     public func approvesPr(_ option: String?) -> Bool { purpose == .approvePr && option == Self.approveOption }
 
@@ -86,11 +89,53 @@ extension FactoryRequest {
     }
 }
 
+/// What a request's card says under its buttons after a click that didn't answer it.
+public enum FactoryCardOutcome: Equatable, Sendable {
+    case needsSignature
+    case failed(String)
+}
+
+/// Everything that decides what the request cards say and where they sit. A
+/// click counts only once this has stayed the same for a moment. Text the user
+/// is typing is left out, since waiting again on every keystroke would keep
+/// the buttons off.
+public struct FactoryCardsShown: Equatable, Sendable {
+    var requests: [FactoryRequest]
+    /// By request id.
+    var outcomes: [String: FactoryCardOutcome]
+    /// The run whose page the cards are on, since its header and tickets sit above them.
+    var run: FactoryRun?
+    /// Anything else above the cards that can change height on its own.
+    var above: [String?]
+
+    /// The cards on a run's page, under its header and errors.
+    public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], run: FactoryRun, errors: [String?]) {
+        self.requests = requests
+        self.outcomes = outcomes
+        self.run = run
+        above = errors
+    }
+
+    /// The cards on the board page, under the header, the intro, the counts and the form.
+    public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], paused: Bool?,
+                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm) {
+        self.requests = requests
+        self.outcomes = outcomes
+        // Queueing empties the description, which can shrink its editor.
+        above = [paused.map(String.init), noLines ? "no lines" : nil, String(unreadableLines), form.kind.rawValue,
+                 form.description.isEmpty ? nil : "description", inFlight?.text]
+            + (inFlight?.lines.map(\.text) ?? [])
+    }
+}
+
 // MARK: Notes
 
 public enum FactoryNote {
     /// The server's `MAX_NOTE_CHARS`.
     public static let maxChars = 2000
+
+    public static func clip(_ text: String) -> String { clipScalars(text, to: maxChars) }
+
     static let sent = "Sent to the running session, and saved on the run."
     /// The same words as `NOTE_SAVED` in the server's `factory/notes.rs`.
     static let saved =
@@ -405,6 +450,18 @@ extension FactoryRunDetail {
     }
 
     public var openRequests: [FactoryRequest] { requests.filter { $0.status == "open" } }
+
+    /// The open requests shown at the top of the page: all of them, or with
+    /// several tickets, those no ticket's section shows.
+    public var openRequestsForRun: [FactoryRequest] {
+        guard run.hasManyTickets else { return openRequests }
+        let shown = Set(run.tickets.map(\.id))
+        return openRequests.filter { !shown.contains($0.ticketId ?? "") }
+    }
+
+    public func openRequests(for ticket: FactoryTicket) -> [FactoryRequest] {
+        openRequests.filter { $0.ticketId == ticket.id }
+    }
 }
 
 // MARK: Metrics

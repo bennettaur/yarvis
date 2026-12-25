@@ -33,7 +33,7 @@ const PINNED_REVIEWS: i64 = 20;
 /// now. Reads never need the remote URL (a blob fetch goes to the clone's
 /// `origin`) so only a sync resolves it, and only credentials are rebuilt per
 /// call.
-pub(super) async fn runners_for(pr_ref: &PrRef, deps: &dyn ReviewDeps) -> ReviewGit {
+pub async fn runners_for(pr_ref: &PrRef, deps: &dyn ReviewDeps) -> ReviewGit {
     deps.git(&ReviewGitOptions {
         credentials: deps.credentials_for(pr_ref).await,
         ..ReviewGitOptions::default()
@@ -79,7 +79,7 @@ pub async fn keep_reviewed_commit(
     Ok(pin_reviewed_commit(runners, clone_path, &ref_dom_key(pr_ref), sha).await?)
 }
 
-pub(super) async fn clone_lock(
+pub async fn clone_lock(
     state: &AppState,
     clone_path: &Path,
 ) -> crate::features::lib::keyed_lock::KeyedLockGuard {
@@ -362,16 +362,33 @@ async fn check_out(
     shas: &PrShas,
     run: &RunHandle,
 ) -> ReviewResult<()> {
-    let worktree = Path::new(&pr.worktree_path);
+    run.log("Checking out the worktree");
+    check_out_at(
+        state,
+        runners,
+        clone_path,
+        Path::new(&pr.worktree_path),
+        &shas.head_sha,
+    )
+    .await
+}
+
+/// Checks `sha` out in a worktree of its own at `worktree`.
+pub async fn check_out_at(
+    state: &AppState,
+    runners: &ReviewGit,
+    clone_path: &Path,
+    worktree: &Path,
+    sha: &str,
+) -> ReviewResult<()> {
     {
         let _guard = clone_lock(state, clone_path).await;
-        register_worktree(runners.local.as_ref(), clone_path, worktree, &shas.head_sha).await?;
+        register_worktree(runners.local.as_ref(), clone_path, worktree, sha).await?;
     }
-    run.log("Checking out the worktree");
     // The checkout itself runs without credentials, so whatever the tree
     // needs is downloaded first, in one batch.
-    prefetch_tree(runners, clone_path, &shas.head_sha).await?;
-    checkout_worktree(runners.local.as_ref(), worktree, &shas.head_sha).await?;
+    prefetch_tree(runners, clone_path, sha).await?;
+    checkout_worktree(runners.local.as_ref(), worktree, sha).await?;
     Ok(())
 }
 
@@ -379,7 +396,7 @@ async fn check_out(
 /// own folder: the row's path is checked to be there, and `remove_worktree`
 /// refuses to delete a leftover folder anywhere but directly under the root
 /// it is given.
-pub(super) async fn remove_pr_worktree(
+pub async fn remove_pr_worktree(
     state: &AppState,
     pr: &ReviewWorkspacePr,
     deps: &dyn ReviewDeps,

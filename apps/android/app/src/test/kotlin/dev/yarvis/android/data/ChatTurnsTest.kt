@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -77,6 +78,16 @@ class ChatTurnsTest {
         assertTrue(turns.replying.first().isEmpty())
         assertNull(turns.turn("s1").first())
         assertNull(turns.turn("s2").first())
+        assertFalse(turns.send("s1", "s1", "later", "anthropic", "m"))
+    }
+
+    // The app's main dispatcher also runs a cancelled turn's cleanup inside the cancel.
+    @Test
+    fun `sign-out survives turns that end while it stops them`() = runTest {
+        val turns = ChatTurns(api, CoroutineScope(scope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
+        listOf("s1", "s2", "s3").forEach { turns.send(it, it, "hi", "anthropic", "m") }
+        turns.stopAll()
+        assertTrue(turns.replying.first().isEmpty())
     }
 
     @Test

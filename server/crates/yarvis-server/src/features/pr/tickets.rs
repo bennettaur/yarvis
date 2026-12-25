@@ -15,7 +15,7 @@ use std::sync::{Arc, LazyLock};
 
 use futures_util::future::{BoxFuture, join_all};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yarvis_forge::azure::org_from_org_url;
 use yarvis_forge::types::issues::IssueDetail;
 use yarvis_llm::error::redact_secrets;
@@ -35,7 +35,7 @@ const MAX_COMMENT_CHARS: usize = 500;
 
 /// A ticket as read from its tracker. The title, body and comments are its
 /// authors', not ours.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadedTicket {
     pub key: String,
     pub title: String,
@@ -44,14 +44,14 @@ pub struct LoadedTicket {
     pub comments: Vec<TicketComment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketComment {
     pub author: String,
     pub body: String,
 }
 
 /// The tickets a PR is for, and the ones named or linked but not read, with why.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkedTickets {
     pub tickets: Vec<LoadedTicket>,
     pub notes: Vec<String>,

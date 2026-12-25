@@ -845,7 +845,7 @@ A delegated run has limits:
 - It can't delegate further.
 - A tool that writes where other people can see it (filing a JIRA ticket, say),
   or sends something out (searching the web, opening a page), is available only
-  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  if the definition grants it by name. `project-manager` and
   `deep-researcher` have such a grant. Settings marks them "acts unattended".
 - It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
@@ -961,8 +961,7 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
-  `deep-researcher`)
+- A specialist that acts unattended (`project-manager`, `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.

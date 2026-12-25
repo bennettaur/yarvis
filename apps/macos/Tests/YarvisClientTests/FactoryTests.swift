@@ -259,6 +259,56 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     }
 }
 
+@Suite struct FactoryTimeLimitFieldTests {
+    /// A field showing the saved limit, with `typed` over it.
+    private func field(saved: Int = 60, typed: String) -> FactoryTimeLimitField {
+        var field = FactoryTimeLimitField()
+        field.show(saved: saved)
+        #expect(field.text == String(saved))
+        field.text = typed
+        return field
+    }
+
+    @Test func anInvalidLimitGoesBackToTheSavedOne() {
+        var field = field(typed: "4")
+        #expect(field.submit(busy: false) == nil)
+        #expect(field.text == "60")
+    }
+
+    @Test func aFailedSavePutsTheSavedLimitBack() {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.finish()
+        #expect(field.text == "60")
+    }
+
+    @Test func whatIsTypedButNotEnteredStays() {
+        var field = field(typed: "12")
+        field.show(saved: 60)
+        #expect(field.text == "12")
+        // As when a pause reads back a limit changed on another device.
+        field.show(saved: 80)
+        field.finish()
+        #expect(field.text == "12")
+    }
+
+    /// The first save ends either way, and the second limit may be the one saved before it.
+    @Test(arguments: [("120", true), ("120", false), ("60", true)])
+    func aLimitEnteredDuringAnotherSaveIsSavedNext(second: String, firstWorks: Bool) {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.text = second
+        #expect(field.submit(busy: true) == nil)
+        if firstWorks { field.show(saved: 90) }
+        field.finish()
+        #expect(field.submitWaiting() == Int(second))
+        field.show(saved: Int(second)!)
+        field.finish()
+        #expect(field.text == second)
+        #expect(field.submitWaiting() == nil)
+    }
+}
+
 @Suite struct FactoryRequestTests {
     @Test func someOptionsNeedTheUsersWords() {
         #expect(request(.gate).needsText("Send back"))
@@ -323,9 +373,93 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(FactoryNote.outcome(delivered: true).hasPrefix("Sent to the running session"))
         #expect(FactoryNote.outcome(delivered: false).hasPrefix("Saved on the run."))
     }
+
+    @Test func aNoteIsCutWhereTheServerWouldRefuseIt() {
+        let limit = String(repeating: "x", count: FactoryNote.maxChars)
+        #expect(FactoryNote.clip(limit) == limit)
+        #expect(FactoryNote.clip(limit + "y") == limit)
+        // One character on screen, but two to the server.
+        let accents = String(repeating: "e\u{301}", count: FactoryNote.maxChars)
+        #expect(FactoryNote.clip(accents).unicodeScalars.count == FactoryNote.maxChars)
+    }
+
+    @Test func aRequestSaysHowMuchItHoldsUp() {
+        #expect(request(.gate) { $0.holdsUp = 3 }.holdsUpText == "Holds up 3 tickets")
+        #expect(request(.gate) { $0.holdsUp = 1 }.holdsUpText == nil)
+        #expect(request(.gate).holdsUpText == nil)
+    }
+}
+
+@Suite struct FactoryCardsShownTests {
+    private let open = request(.approvePr) { $0.body = "Approve abc1234?" }
+
+    private func shown(_ requests: [FactoryRequest]? = nil, outcomes: [String: FactoryCardOutcome] = [:],
+                       run shownRun: FactoryRun? = nil, errors: [String?] = [nil]) -> FactoryCardsShown {
+        FactoryCardsShown(requests: requests ?? [open], outcomes: outcomes, run: shownRun ?? run(), errors: errors)
+    }
+
+    @Test func everythingAboveTheCardsOnTheBoardCounts() throws {
+        let line = try JSONDecoder().decode(FactoryLine.self, from: json(#"""
+        {"id":"main","name":"Main","priority":"normal","repos":["r"],"harness":"x","merge":"ask",
+        "inFlight":{"limit":1,"mode":"hold"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto",
+        "criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2}
+        """#))
+        var renamed = line
+        renamed.name = "Other"
+        var describing = FactoryQueueForm()
+        describing.kind = .description
+        var described = FactoryQueueForm()
+        described.description = "Build it"
+        func board(_ requests: [FactoryRequest]? = nil, outcomes: [String: FactoryCardOutcome] = [:],
+                   paused: Bool? = false, runs: [FactoryRun] = [], line shownLine: FactoryLine? = nil,
+                   noLines: Bool = false, unreadable: Int = 0,
+                   form: FactoryQueueForm = FactoryQueueForm()) -> FactoryCardsShown {
+            FactoryCardsShown(requests: requests ?? [open], outcomes: outcomes, paused: paused,
+                              inFlight: FactoryInFlightSummary(runs: runs, lines: [shownLine ?? line], warningAt: nil),
+                              noLines: noLines, unreadableLines: unreadable, form: form)
+        }
+        let changes = [
+            board([request(.approvePr) { $0.body = "Approve def5678?" }]), board(outcomes: ["q1": .needsSignature]),
+            board(paused: true), board(paused: nil), board(runs: [run()]), board(line: renamed), board(noLines: true),
+            board(unreadable: 1), board(form: describing), board(form: described),
+        ]
+        #expect(changes.allSatisfy { $0 != board() })
+        #expect(board() == board())
+    }
+
+    @Test func anythingACardSaysOrSitsUnderCounts() {
+        let changes = [
+            shown([request(.approvePr) { $0.body = "Approved on GitHub.\n\nApprove abc1234?" }]),
+            shown([request(.approvePr) { $0.body = "Approve abc1234?"; $0.options = [.init(label: "Approve", recommended: true)] }]),
+            shown([request(.approvePr) { $0.body = "Approve abc1234?"; $0.holdsUp = 2 }]),
+            shown([open, request(.gate, id: "q2")]),
+            shown([request(.gate, id: "q2"), open]),
+            shown(outcomes: ["q1": .needsSignature]),
+            shown(outcomes: ["q1": .failed("offline")]),
+            shown(run: run { $0.tickets = [ticket()] }),
+            shown(errors: ["offline"]),
+        ]
+        #expect(changes.allSatisfy { $0 != shown() })
+        #expect(shown() == shown())
+    }
 }
 
 @Suite struct FactoryRunPageTests {
+    @Test func eachOpenRequestShowsOnce() {
+        let requests = [
+            request(.gateC, id: "whole"), request(.blocked, id: "a") { $0.ticketId = "t1" },
+            request(.blocked, id: "b") { $0.ticketId = "t2" }, request(.blocked, id: "lost") { $0.ticketId = "gone" },
+            request(.gate, id: "old") { $0.status = "answered" },
+        ]
+        func detail(_ tickets: [FactoryTicket]) -> FactoryRunDetail {
+            FactoryRunDetail(run: run { $0.tickets = tickets }, events: [], requests: requests, unreadNoteIds: [])
+        }
+        #expect(detail([ticket("t1")]).openRequestsForRun.map(\.id) == ["whole", "a", "b", "lost"])
+        let several = detail([ticket("t1"), ticket("t2")])
+        #expect(several.openRequestsForRun.map(\.id) == ["whole", "lost"])
+        #expect(several.run.tickets.map { several.openRequests(for: $0).map(\.id) } == [["a"], ["b"]])
+    }
+
     private var several: FactoryRun {
         run { r in
             r.gateAPassedBy = "user"
@@ -729,10 +863,49 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(try sent(id).1 == .object(["answer": .string("blue")]))
     }
 
-    @Test func savesTheConfigWhole() async throws {
-        let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":90}"#)
-        let saved = try await c.saveFactoryConfig(FactoryConfig(paused: true, buildTimeoutMinutes: 90))
-        #expect(saved.paused && saved.buildTimeoutMinutes == 90)
+    /// A client whose repo wants a signature or not, or whose repo list can't be read (nil).
+    private func approver(signed: Bool?) -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { request, _ in
+            guard request.url?.path.hasSuffix("/api/repos") == true else { return (200, json("{}")) }
+            guard let signed else { return (500, json("{}")) }
+            return (200, json("""
+            [{"id":"r","name":"w","owner":"Acme","repo":"Widget","cloneUrl":"x","defaultBranch":"main",
+            "provider":"github","createdAt":"","updatedAt":"","requireSignedApproval":\(signed)}]
+            """))
+        }
+        return (YarvisClient(baseURL: base, token: "t", session: session), id)
+    }
+
+    private func posts(_ id: String) -> Int {
+        StubProtocol.recorded(id).filter { $0.0.httpMethod == "POST" }.count
+    }
+
+    @Test func anApprovalThatNeedsAKeyIsNeverSent() async throws {
+        let (signed, signedId) = approver(signed: true)
+        #expect(try await signed.answer(request(.approvePr), choice: "Approve", text: nil) == .needsSignature)
+        #expect(posts(signedId) == 0)
+        // Its other options need no key.
+        #expect(try await signed.answer(request(.approvePr), choice: "Fail the run", text: nil) == nil)
+        #expect(posts(signedId) == 1)
+
+        let (unknown, unknownId) = approver(signed: nil)
+        await #expect(throws: (any Error).self) {
+            try await unknown.answer(request(.approvePr), choice: "Approve", text: nil)
+        }
+        #expect(posts(unknownId) == 0)
+
+        let (open, openId) = approver(signed: false)
+        #expect(try await open.answer(request(.approvePr), choice: "Approve", text: "ok") == nil)
+        #expect(try sent(openId) == ("POST /api/sidecar/api/factory/requests/q1/answer",
+                                     .object(["choice": .string("Approve"), "answer": .string("ok")])))
+    }
+
+    @Test func changingTheTimeLimitKeepsAPauseMadeElsewhere() async throws {
+        let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":60}"#)
+        let saved = try await c.updateFactoryConfig { $0.buildTimeoutMinutes = 90 }
+        // The stub answers with the same config whatever it's sent.
+        #expect(saved.paused && saved.buildTimeoutMinutes == 60)
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["GET", "PUT"])
         #expect(try sent(id) == ("PUT /api/sidecar/api/factory/config",
                                  .object(["paused": .bool(true), "buildTimeoutMinutes": .number(90)])))
     }

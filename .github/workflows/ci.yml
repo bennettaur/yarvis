@@ -52,18 +52,14 @@ jobs:
           # the base branch.
           fetch-depth: 2
           persist-credentials: false
-      # Once the verification gate can merge by itself, pushes to main run
-      # everything: verify-revert.yml backs out a bad merge only when the push's
-      # own run fails.
       - id: diff
         env:
           BEFORE: ${{ github.event.before }}
-          VERIFY_MODE: ${{ vars.VERIFY_MODE }}
         run: |
           base=""
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             base="$(git rev-parse HEAD^1)"
-          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$VERIFY_MODE" != enforce ] &&
+          elif [ "$GITHUB_EVENT_NAME" = push ] &&
             git fetch --no-tags --depth=1 origin "$BEFORE"; then
             base="$BEFORE"
           fi

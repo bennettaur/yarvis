@@ -134,7 +134,6 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("planner"),
     definition!("yarvis-guide"),
     definition!("deep-researcher"),
-    definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
     definition!("attention-triage"),
