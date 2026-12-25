@@ -382,7 +382,11 @@ pub struct CompleteStepArgs {
     /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
     /// acceptance criteria, needed unless the verdict is vague) and notes. A
     /// run that changes several repos takes repos instead of criteria: an
-    /// entry of repo (owner/name) and criteria for each
+    /// entry of repo (owner/name) and criteria for each. For a breakdown step
+    /// reporting done: tickets, each with title, scope, covers (numbers of the
+    /// approved criteria it finishes), dependsOn (numbers of earlier tickets),
+    /// expectedPaths, criteria of its own if any, and repo when the run
+    /// changes several; and optionally checks and notes
     pub data: Option<serde_json::Map<String, Value>>,
 }
 

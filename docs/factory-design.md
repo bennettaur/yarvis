@@ -369,7 +369,8 @@ shipped on its own. A plan has one live run at a time.
 ```
 
 Run gates B and C still happen when breakdown is skipped, unless the line sets
-them to `auto` or `skip`.
+them to `auto` or `skip`. As built, a line splits work into tickets when it is
+too big for one PR, or always, and a run that isn't split has no gate B.
 
 ### Refine
 
@@ -835,7 +836,7 @@ raw criteria or diff, since the model read text other people wrote.
 
 A run's tickets live in the factory's table, and the engine schedules from
 there. As built, a run has one ticket per repo of the plan it came from, or one
-for any other source. Each goes through build, PR review and shipping by itself
+for any other source, until breakdown replaces them at run gate B. Each goes through build, PR review and shipping by itself
 once the run's planning is done. Whether they also become tracker items depends on the line:
 
 - **From a source ticket:** the run's ticket mirrors it, and the PR links back.
@@ -845,7 +846,8 @@ once the run's planning is done. Whether they also become tracker items depends 
   EcoVadis that is Azure Boards: a parent item for the run, a child per ticket,
   and each PR linked to its ticket.
 
-How PRs link to tickets: on GitHub, PR bodies get `Closes #N`. On JIRA, the key
+How PRs link to tickets: on GitHub, PR bodies get `Closes #N`, or
+`Part of #N` when the run was split. On JIRA, the key
 goes in the branch name and PR title. On Azure Boards, the work item gets an
 artifact link to the PR. That needs new client work (see
 [What we reuse, change and add](#what-we-reuse-change-and-add)).
@@ -1927,7 +1929,8 @@ New tables in the `public` schema:
   stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
   line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
   created_at, updated_at`. As built, `stage` covers only the planning
-  (`refine`, `criteria_review`, `gate_a`), and `status` is `queued`,
+  (`refine`, `criteria_review`, `gate_a`, `breakdown`, `breakdown_review`,
+  `gate_b`), `breakdown` holds the split last proposed, and `status` is `queued`,
   `building`, `pr_open` or how the run ended. `repo_id` is the repo the source
   ticket lives in, or the plan's first. Everything about one PR, its criteria
   included, is on a ticket. The run's `status` follows its tickets: `building`
@@ -1939,8 +1942,11 @@ New tables in the `public` schema:
 - `factory_tickets`: `run_id, key, repo_id, title, scope, covers, depends_on,
   expected_paths, complexity, status, tracker_ref jsonb, workspace_id, pr_url,
   ship_stream_id, state jsonb`. As built, each run has one per
-  repo, made when the run is queued, and at most one that counts in a repo,
-  which a unique index holds. The columns are
+  repo, made when the run is queued. Gate B replaces them with the breakdown's,
+  which have a `number` and may share a repo. Unique indexes hold at most one
+  that counts per repo without a number, and one per number. Breakdown's
+  columns are `number, title, scope, depends_on, expected_paths`; what a
+  ticket covers is copied into its `criteria`. The others are
   `run_id, position, repo_id, criteria, repo_private, error,
   notes_read_through, replaced_at, status, status_changed_at, workspace_id, github_identity,
   builder_isolation, builder_instance, container_seeded_at,
@@ -1949,19 +1955,18 @@ New tables in the `public` schema:
   pr_ready_at, approval_review_id, approval_sha, approved_at,
   app_claimed_until, work_stream_id, work_stream_owned, ship_stage,
   ship_stage_changed_at, created_at, updated_at`. `status` is `waiting` until
-  gate A passes, then `build_queued`, `build`, `pr_review`, `pr_open`, and last
+  the plan is through, then `build_queued`, `build`, `pr_review`, `pr_open`, and last
   `merged`, `closed`, `handed_off`, `failed` or `cancelled`. The run's status
   is written with it in the same transaction. Building a failed or closed
   ticket again adds a row at the next `position` and sets `replaced_at` on the
   old one. The ticket at position 0 names its container, quarantine repo and
-  refs by the run's id, and any other by its own. The planned `key`, `title`,
-  `scope`, `covers`, `depends_on`, `expected_paths`, `complexity` and
-  `tracker_ref` come with breakdown.
+  refs by the run's id, and any other by its own. `tracker_ref` comes with
+  tracker tickets.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,
-  started_at, finished_at`. `ticket_id` is null for `refine` and
-  `criteria_review`, which are about the whole run, and set for `build` and
+  started_at, finished_at`. `ticket_id` is null for `refine`,
+  `criteria_review`, `breakdown` and `breakdown_review`, which are about the whole run, and set for `build` and
   `pr_review`. One step can be live per ticket, and one for the run itself.
 - `factory_requests`: `run_id, type, blocks, title, body, options, answer,
   answered_by, answered_via, status, attention_item_id, step_id, created_at,

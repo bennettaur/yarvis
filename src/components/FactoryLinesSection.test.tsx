@@ -208,6 +208,33 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  it("saves when to split work into tickets and who approves them", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = (label: string) =>
+      host.querySelector<HTMLSelectElement>(`[aria-label='${label}']`);
+    await waitFor(() => select("Split into tickets") !== null, "the line");
+    // Neither is set on the saved line.
+    expect(select("Split into tickets")?.value).toBe("whenTooBig");
+    expect(select("Ticket approval")?.value).toBe(SAVED.gateA);
+    for (const [label, value] of [
+      ["Split into tickets", "always"],
+      ["Ticket approval", "ask"],
+    ] as const) {
+      const field = select(label);
+      if (!field) throw new Error(`no ${label}`);
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => select(label)?.value === value, label);
+    }
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]).toEqual({ ...SAVED, breakdown: "always", gateB: "ask" });
+    unmount();
+  });
+
   it("shows a saved local line's URL, and drops it when the credential changes", async () => {
     stored.factoryLines = [
       { ...SAVED, containerCredential: "local", localModelUrl: "http://localhost:1234" },

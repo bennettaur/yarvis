@@ -266,6 +266,30 @@ function LineEditor({
             <option value="ask">Ask: I approve first</option>
           </select>
         </Field>
+        <Field label="Split into tickets">
+          <select
+            aria-label="Split into tickets"
+            value={line.breakdown ?? "whenTooBig"}
+            onChange={(e) =>
+              onChange({ ...line, breakdown: e.target.value as FactoryLine["breakdown"] })
+            }
+            className={inputClass}
+          >
+            <option value="whenTooBig">When too big for one PR</option>
+            <option value="always">Always</option>
+          </select>
+        </Field>
+        <Field label="Ticket approval">
+          <select
+            aria-label="Ticket approval"
+            value={line.gateB ?? line.gateA}
+            onChange={(e) => onChange({ ...line, gateB: e.target.value as FactoryLine["gateB"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: build once split</option>
+            <option value="ask">Ask: I approve first</option>
+          </select>
+        </Field>
         <Field label="Criteria checker">
           <select
             aria-label="Criteria checker"
@@ -275,7 +299,7 @@ function LineEditor({
             }
             className={inputClass}
           >
-            <option value="on">On: review the criteria</option>
+            <option value="on">On: review criteria and tickets</option>
             <option value="skip">Skip</option>
           </select>
         </Field>

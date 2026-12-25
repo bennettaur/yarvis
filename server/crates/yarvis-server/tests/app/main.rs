@@ -29,6 +29,7 @@ mod digest;
 mod events;
 mod factory;
 mod factory_app_identity;
+mod factory_breakdown;
 mod factory_build_containers;
 mod factory_container_wiring;
 mod factory_containers;
