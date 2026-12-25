@@ -13,15 +13,7 @@
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -322,6 +314,15 @@ function isRunning(pid: number): boolean {
   }
 }
 
+function readIfPresent(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw e;
+  }
+}
+
 /**
  * Takes the instance for this process. Two servers on one database and data
  * folder would do the same work twice, and the port search would otherwise hand
@@ -333,15 +334,13 @@ export function claimInstance(
   pid: number,
   alive: (pid: number) => boolean = isRunning,
 ): void {
-  if (existsSync(file)) {
-    const holder = readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number).find(alive);
-    if (holder) {
-      throw new Error(
-        `this instance is already running (process ${holder}). If that process isn't it, delete ${file}`,
-      );
-    }
-    unlinkSync(file);
+  const holder = readIfPresent(file).split("\n").filter(Boolean).map(Number).find(alive);
+  if (holder) {
+    throw new Error(
+      `this instance is already running (process ${holder}). If that process isn't it, delete ${file}`,
+    );
   }
+  rmSync(file, { force: true });
   writeFileSync(file, `${pid}\n`, { flag: "wx", mode: 0o600 });
 }
 
