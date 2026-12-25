@@ -12,7 +12,7 @@ pub mod criteria_review;
 pub mod engine;
 pub mod feeder;
 pub mod follow_up;
-mod forge;
+pub(crate) mod forge;
 pub mod gh_read;
 pub mod integration;
 pub mod isolation;

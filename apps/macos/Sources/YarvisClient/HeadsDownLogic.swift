@@ -423,8 +423,8 @@ public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
         commitLabel = "View commit \(short)"
         let isHash = !headSha.isEmpty && headSha.allSatisfy { $0.isASCII && $0.isHexDigit }
         // Azure DevOps shows a commit under its repo, not under the PR.
-        let page = ship.url.range(of: "/pullrequest/").map { "\(ship.url[..<$0.lowerBound])/commit" }
-            ?? "\(ship.url)/commits"
+        let azurePr = ship.url.range(of: #"/pullrequest/\d+$"#, options: .regularExpression)
+        let page = azurePr.map { "\(ship.url[..<$0.lowerBound])/commit" } ?? "\(ship.url)/commits"
         commitUrl = isHash ? URL(string: "\(page)/\(headSha)") : nil
     }
 }

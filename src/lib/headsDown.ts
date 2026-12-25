@@ -645,8 +645,10 @@ export const markSafeToShip = (id: string, headSha: string) =>
 export const prCommitUrl = (prUrl: string, sha: string): string | null => {
   if (!/^[0-9a-f]+$/i.test(sha)) return null;
   // Azure DevOps shows a commit under its repo, not under the PR.
-  const [azureRepo, azurePr] = prUrl.split("/pullrequest/");
-  return azurePr ? `${azureRepo}/commit/${sha}` : `${prUrl}/commits/${sha}`;
+  const azurePr = /\/pullrequest\/\d+$/;
+  return azurePr.test(prUrl)
+    ? `${prUrl.replace(azurePr, "/commit")}/${sha}`
+    : `${prUrl}/commits/${sha}`;
 };
 
 export const unmarkSafeToShip = (id: string) =>

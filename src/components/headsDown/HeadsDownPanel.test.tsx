@@ -1471,6 +1471,8 @@ describe("HeadsDownPanel pausing", () => {
     expect(prCommitUrl(`${azureRepo}/pullrequest/3`, "abc1234def")).toBe(
       `${azureRepo}/commit/abc1234def`,
     );
+    const namedLikeAzure = "https://github.com/acme/pullrequest/pull/3";
+    expect(prCommitUrl(namedLikeAzure, "abc1234def")).toBe(`${namedLikeAzure}/commits/abc1234def`);
     expect(prCommitUrl(SHIP.url, "../abc")).toBeNull();
     expect(prCommitUrl(SHIP.url, "abc/../evil")).toBeNull();
     expect(prCommitUrl(SHIP.url, "")).toBeNull();

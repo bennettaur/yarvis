@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
 use yarvis_db::Timestamp;
+use yarvis_forge::azure::AzureRef;
 
 use super::service::{
     UpdateOptions, UpdateStreamInput, WorkStream, find_streams_linked_to, get_stream, update_stream,
@@ -32,6 +33,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::factory::forge::azure_for;
 use crate::features::pr::source::pr_source_for;
 use crate::features::workspaces::service::list_repos;
 
@@ -249,7 +251,7 @@ pub type PrStateCheck =
     Arc<dyn Fn(String, i64) -> BoxFuture<'static, Result<PrState, String>> + Send + Sync>;
 
 /// Reads the PR with the user's token. GitHub's GraphQL state is OPEN, CLOSED
-/// or MERGED, and Azure's status `active`, `completed` or `abandoned`.
+/// or MERGED.
 pub fn pr_state_check(state: AppState) -> PrStateCheck {
     Arc::new(move |repo: String, number: i64| {
         let state = state.clone();
@@ -257,26 +259,33 @@ pub fn pr_state_check(state: AppState) -> PrStateCheck {
             let mut parts = repo.splitn(3, '/').map(str::to_string);
             let mut part = || parts.next().unwrap_or_default();
             let (first, second, third) = (part(), part(), part());
-            let pr_ref = if third.is_empty() {
-                PrRef::Github {
-                    owner: first,
-                    repo: second,
-                    number,
-                }
-            } else {
-                PrRef::Azure {
-                    org: first,
+            if !third.is_empty() {
+                let at = AzureRef {
                     project: second,
                     repo: third,
                     pr_id: number,
-                }
+                };
+                // The PR detail's head is from Azure's last test merge, which
+                // trails a push. This one is read from the branch.
+                let pr = azure_for(&state, &first)
+                    .await?
+                    .pr_head(&at)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(PrState {
+                    merged: pr.merged,
+                    head_sha: pr.head_sha,
+                });
+            }
+            let pr_ref = PrRef::Github {
+                owner: first,
+                repo: second,
+                number,
             };
             let source = pr_source_for(&state, &pr_ref).await?;
             let detail = source.detail().await.map_err(|e| e.to_string())?;
             Ok(PrState {
-                merged: ["merged", "completed"]
-                    .iter()
-                    .any(|merged| detail.state.eq_ignore_ascii_case(merged)),
+                merged: detail.state.eq_ignore_ascii_case("MERGED"),
                 head_sha: detail.head_sha,
             })
         })
