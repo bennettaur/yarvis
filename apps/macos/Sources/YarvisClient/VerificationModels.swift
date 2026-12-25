@@ -87,7 +87,7 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var secondOpinion: FindingOpinion?
 }
 
-/// One check's verdict: "pass" exactly when it has no findings, else "issues".
+/// One check's verdict and what it found.
 public struct VerificationCheck: Codable, Sendable, Equatable {
     /// "pass", "issues", or "incomplete" when it found nothing but a command
     /// it asked for didn't run.
@@ -124,10 +124,25 @@ public struct SkippedStep: Codable, Sendable, Equatable {
     public var reason: String
 }
 
+/// The instruction files the check followed, and the commit they came from.
+public struct RepoInstructions: Codable, Sendable, Equatable {
+    public var branch: String
+    public var commit: String
+    public var files: [String]
+    public var omitted: Int
+
+    public var sentence: String {
+        let more = omitted > 0 ? ", and \(omitted) more left out" : ""
+        let list = files.isEmpty ? "the repo has none" : files.joined(separator: ", ") + more
+        return "Instructions from \(branch) at \(commit.prefix(7)): \(list)."
+    }
+}
+
 /// The check that follows the repo's own instructions.
 public struct RepoVerifyCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
+    public var instructions: RepoInstructions?
     public var commands: [RepoCommand]?
     public var skipped: [SkippedStep]?
 }

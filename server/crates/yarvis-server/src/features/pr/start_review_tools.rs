@@ -58,6 +58,8 @@ pub struct ReportRequest {
     pub confirmed: bool,
     pub rerun: bool,
     pub run_choice: RunChoice,
+    /// Whether a person asked for it, so a PR's own commands may run.
+    pub user_asked: bool,
 }
 
 /// Why starting a report or a queue failed.
@@ -159,7 +161,7 @@ impl VerificationStarter for ReviewWorkspaces {
                 rerun: request.rerun,
                 quiet: false,
                 choice: request.run_choice,
-                user_asked: true,
+                user_asked: request.user_asked,
             };
             let result = kick_off_verification(&self.0, &pr, options)
                 .await
@@ -202,6 +204,8 @@ pub struct PrReviewStartDeps {
     pub state: AppState,
     pub starter: Arc<dyn VerificationStarter>,
     pub load_stack: LoadStack,
+    /// See [`ReportRequest::user_asked`].
+    pub user_asked: bool,
 }
 
 impl PrReviewStartDeps {
@@ -214,13 +218,17 @@ impl PrReviewStartDeps {
                 Box::pin(async move { open_stack_refs(&state, &pr).await })
             }),
             state,
+            user_asked: true,
         }
     }
 }
 
 /// The tools, with their confirmation flags.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
-    let tools = build_pr_review_start_tools(PrReviewStartDeps::new(deps.state.clone()));
+    let tools = build_pr_review_start_tools(PrReviewStartDeps {
+        user_asked: !deps.specialist_run,
+        ..PrReviewStartDeps::new(deps.state.clone())
+    });
     let confirm = |name: &str| match name {
         // Spends a report's runs on up to ten PRs in one call, and each PR's
         // budget check sees only its own cost, so the user agrees to the
@@ -755,6 +763,7 @@ fn start_pr_verification_report(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
                     confirmed: input.confirmed == Some(true),
                     rerun: input.rerun == Some(true),
                     run_choice: run_choice(input.model, input.effort),
+                    user_asked: deps.user_asked,
                 };
                 Ok(match deps.starter.kick_off_report(pr, request).await {
                     Ok(answer) => answer,

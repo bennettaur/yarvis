@@ -220,6 +220,7 @@ fn sandbox_marker(temp_dir: &Path) -> String {
 unsafe extern "C" {
     static SANDBOX_CHECK_NO_REPORT: libc::c_int;
     /// Whether a process's sandbox refuses an operation: 0 when it is allowed.
+    /// Not in Apple's public headers.
     fn sandbox_check(
         pid: libc::pid_t,
         operation: *const libc::c_char,
@@ -233,6 +234,7 @@ unsafe extern "C" {
 /// environment it moved to.
 #[cfg(target_os = "macos")]
 fn in_sandbox(pid: i32, marker: &str) -> bool {
+    // The filter for a service name.
     const GLOBAL_NAME: libc::c_int = 2;
     let allows = |name: &str| {
         let Ok(name) = std::ffi::CString::new(name) else {
@@ -249,9 +251,10 @@ fn in_sandbox(pid: i32, marker: &str) -> bool {
             ) == 0
         }
     };
-    // A process with no sandbox, or a sandbox that allows every service, also
-    // allows the marker, but it allows a name no profile lists too.
-    allows(marker) && !allows(&format!("{marker}.unlisted"))
+    // A process with no sandbox, or one that allows every service, allows any
+    // name. The order matters: one that is entering another sandbox, or
+    // exiting, between the two answers then never matches.
+    !allows(&format!("{marker}.unlisted")) && allows(marker)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -262,7 +265,7 @@ fn in_sandbox(_pid: i32, _marker: &str) -> bool {
 /// Kills everything in the sandbox but `spare`, returning the pids. It asks
 /// the system directly rather than through `ps`, and stops only after several
 /// passes in a row find nothing: a process that keeps replacing itself can be
-/// gone by the time one pass looks at it.
+/// gone by the time one pass looks at it. It gives up after `MAX_PASSES`.
 #[cfg(target_os = "macos")]
 fn kill_in_sandbox(marker: &str, spare: i32) -> Vec<i32> {
     const MAX_PASSES: usize = 400;
@@ -276,15 +279,17 @@ fn kill_in_sandbox(marker: &str, spare: i32) -> Vec<i32> {
             libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as libc::c_int)
         };
         pids.truncate(found.max(0) as usize);
-        pids.retain(|&pid| pid > 0 && pid != spare && in_sandbox(pid, marker));
-        quiet = if pids.is_empty() { quiet + 1 } else { 0 };
+        let before = killed.len();
+        for pid in pids {
+            if pid > 0 && pid != spare && in_sandbox(pid, marker) {
+                signal_quietly(pid, libc::SIGKILL);
+                killed.push(pid);
+            }
+        }
+        quiet = if killed.len() == before { quiet + 1 } else { 0 };
         if quiet == QUIET_PASSES {
             break;
         }
-        for &pid in &pids {
-            signal_quietly(pid, libc::SIGKILL);
-        }
-        killed.extend(pids);
         std::thread::sleep(Duration::from_millis(1));
     }
     killed.sort_unstable();
@@ -471,7 +476,7 @@ pub fn sandbox_profile(
         "(allow process-fork)".into(),
         "(allow process-exec)".into(),
         // Keeps most of what a test starts in the helper's session. It isn't a
-        // guarantee: `posix_spawn` can start a session, and tools need it.
+        // guarantee: `posix_spawn` can still start one.
         "(deny syscall-unix (syscall-number SYS_setsid))".into(),
         "(allow signal (target same-sandbox))".into(),
         "(deny process-info* (target others))".into(),
@@ -1255,6 +1260,17 @@ impl Session {
     /// kilobytes.
     async fn scan(&self) -> u64 {
         let processes = list_processes().await;
+        let (marker, pids) = (
+            self.marker.clone(),
+            processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
+        );
+        let marked: HashSet<i32> = tokio::task::spawn_blocking(move || {
+            pids.into_iter()
+                .filter(|&pid| in_sandbox(pid, &marker))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
         let by_pid: HashMap<i32, &ProcessEntry> = processes.iter().map(|p| (p.pid, p)).collect();
         let mut members = lock(&self.members);
         let mut grew = true;
@@ -1264,14 +1280,18 @@ impl Session {
                 if p.pid == self.helper_pid || members.get(&p.pid) == Some(&p.started) {
                     continue;
                 }
-                let parent_known = p.ppid == self.helper_pid || members.contains_key(&p.ppid);
-                let group_known = members.get(&p.pgid).is_some_and(|started| {
-                    by_pid.get(&p.pgid).map(|leader| &leader.started) == Some(started)
-                });
+                // With the start time, since a member's pid can be reused.
+                let is_member = |pid: i32| {
+                    members.get(&pid).is_some_and(|started| {
+                        by_pid.get(&pid).map(|found| &found.started) == Some(started)
+                    })
+                };
+                let parent_known = p.ppid == self.helper_pid || is_member(p.ppid);
+                let group_known = is_member(p.pgid);
                 // SAFETY: getsid reads one process's session; a gone one is -1.
                 let in_session =
                     || self.helper_pid > 0 && unsafe { libc::getsid(p.pid) } == self.helper_pid;
-                if parent_known || group_known || in_session() || in_sandbox(p.pid, &self.marker) {
+                if parent_known || group_known || in_session() || marked.contains(&p.pid) {
                     members.insert(p.pid, p.started.clone());
                     grew = true;
                 }
@@ -1294,8 +1314,14 @@ impl Session {
     }
 
     async fn kill_members(&self) -> Vec<i32> {
-        let (marker, helper) = (self.marker.clone(), self.helper_pid);
-        let mut killed = tokio::task::spawn_blocking(move || kill_in_sandbox(&marker, helper))
+        // Once the helper has gone, its pid can belong to anything.
+        let spare = if self.broken().is_some() {
+            0
+        } else {
+            self.helper_pid
+        };
+        let marker = self.marker.clone();
+        let mut killed = tokio::task::spawn_blocking(move || kill_in_sandbox(&marker, spare))
             .await
             .unwrap_or_default();
         self.scan().await;
@@ -1542,8 +1568,8 @@ async fn open_limited_session(
     }
     install_exit_hook();
     let (profile, profile_dir) = write_profile(paths, cwd, temp_dir)?;
-    // Its own session and group: everything it starts stays in that
-    // session, since the profile refuses setsid.
+    // Its own session and group, so most of what it starts is found by
+    // session; see `members` for the rest.
     let mut helper = sandboxed_command(
         &profile,
         &[PERL.to_string(), "-e".into(), SESSION_HELPER.clone()],
@@ -1765,10 +1791,10 @@ pub async fn kill_strays(roots: &[PathBuf], spare: &HashSet<i32>) -> Vec<i32> {
 
 /// The startup check's probes, run as one script so the profile compiles once.
 const PROBE_SCRIPT: &str = r#"
-probe() { name=$1; shift; out=$("$@" 2>&1); code=$?; printf '@@%s|%s|%s\n' "$name" "$code" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)"; }
+probe() { name=$1; shift; out=$("$@" 2>&1); code=$?; printf '@@%s|%s|%s\n' "$name" "$code" "$(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-400)"; }
 outside_write=$1; outside_target=$2; secret=$3; tag=$4; private=$5; listen_port=$6; decoy=$7; read_arguments=$8; shift 8
 probe write /bin/sh -c 'echo escaped > "$1"' sh "$outside_write"
-probe link /bin/sh -c 'ln "$1" link-probe && echo escaped >> link-probe' sh "$outside_target"
+probe link /bin/sh -c '/bin/ln "$1" link-probe && echo escaped >> link-probe' sh "$outside_target"
 probe secret /bin/ls "$secret"
 probe private /bin/cat "$private"
 probe tty /bin/sh -c ': > /dev/ttys000'
@@ -1789,11 +1815,11 @@ probe environment /usr/bin/perl -e "$read_arguments" "$decoy"
 /// `kern.procargs2`.
 const READ_ARGUMENTS: &str = r#"$mib = pack("i3", 1, 49, $ARGV[0]); $len = pack("Q", 1 << 20); $buf = "\0" x (1 << 20); print(syscall(202, $mib, 3, $buf, $len, 0, 0) == 0 ? "read\n" : "sysctl: $!\n")"#;
 
-/// A process outside the sandbox for the startup check to try to read.
-/// Dropping it ends it.
+/// A process outside the sandbox for the startup check to try to read. It
+/// outlives the check's time limit, and dropping it ends it.
 fn start_decoy() -> std::io::Result<Child> {
     Command::new(PERL)
-        .args(["-e", "sleep 90", "made-up-secret"])
+        .args(["-e", "sleep 90"])
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1936,7 +1962,7 @@ async fn probe(
     if dirs.cancel.is_cancelled() || run.aborted {
         return Ok(());
     }
-    // Reading a process that has ended fails too, which would look refused.
+    // The probe says nothing about a process that has already ended.
     if !matches!(decoy.try_wait(), Ok(None)) {
         return Err(SandboxError::Unavailable(
             "the process the sandbox check tries to read ended early".into(),

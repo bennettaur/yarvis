@@ -1238,7 +1238,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   instead: a deny-by-default `sandbox-exec` profile with no network or DNS,
   loopback only to the ephemeral port range, writes only to the scratch copy
   and a temp folder (which holds a fake `HOME`), no reads of the home folder
-  beyond the toolchains or of other checkouts, no setsid, and no launchd,
+  beyond the toolchains or of other checkouts, no `setsid` call, and no launchd,
   LaunchServices or keychain. One helper per pass runs every command, so the
   profile compiles once.
   A probe script checks it holds before any test runs, and where it can't
@@ -1248,7 +1248,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`review_workspaces/repo_commands.rs`) run in it too, and on a repo with no
   setup script nobody is asked first, so there it is the trust boundary:
   never run them outside it, and treat a change that loosens it as a security
-  change. Their wider command list (`AllowedCommands::RepoChecks`) isn't
+  change. A run nobody is watching (review prep, a specialist) passes
+  `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
   mutation testing's, and output that says a tool is missing makes a command
   "couldn't run", never a pass. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).

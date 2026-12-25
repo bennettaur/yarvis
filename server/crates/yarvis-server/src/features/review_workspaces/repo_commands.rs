@@ -7,8 +7,9 @@
 //! through the mutation executor with no mutants), and only as one of the
 //! commands `AllowedCommands::RepoChecks` lists. On a repo with a setup script
 //! the user must first agree to run the PR's code; on one without, they run
-//! without asking, but only in a run the user asked for (`repo_commands_gate`). A command outside those limits is
-//! recorded as not run, with the reason.
+//! without asking, but only in a run the user asked for
+//! (`repo_commands_gate`). A command outside those limits is recorded as not
+//! run, with the reason.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -230,9 +231,9 @@ pub async fn run_repo_commands(
 /// setup script runs outside the sandbox, so a repo with one still needs the
 /// user's consent to it, and so do the commands after it. With no script,
 /// everything the PR controls stays in the sandbox and nobody is asked, unless
-/// the user already said no to this PR's code. Review prep starts runs with
-/// nobody watching, heads-down passes included, on the promise that it never
-/// runs a PR's code, so its runs don't get that.
+/// the user already said no to this PR's code. Review prep, heads-down passes
+/// included, and specialists start runs with nobody watching, so theirs run no
+/// PR code the user hasn't agreed to.
 fn repo_commands_gate(
     pr: &ReviewWorkspacePr,
     has_setup_script: bool,
@@ -246,9 +247,9 @@ fn repo_commands_gate(
         (Some("declined"), _) => Some("you declined to run this pull request's code"),
         (_, Some("running")) => Some("setup is still running"),
         (_, Some("failed")) => Some("setup failed, so the commands can't be trusted to run"),
-        _ if !user_asked => {
-            Some("review prep doesn't run a PR's code; run this check from the Verification tab")
-        }
+        _ if !user_asked => Some(
+            "review prep and specialists don't run a PR's code; run this check from the Verification tab",
+        ),
         _ => None,
     };
     match refused {

@@ -303,6 +303,9 @@ struct ReviewReportView: View {
     // MARK: Checks
 
     @ViewBuilder private func repoVerifyDetails(_ check: RepoVerifyCheck) -> some View {
+        if let instructions = check.instructions {
+            Text(verbatim: instructions.sentence).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
         ForEach(Array((check.commands ?? []).enumerated()), id: \.offset) { _, c in
             ReviewFold(title: "\(c.statusLabel) \(c.argv.joined(separator: " "))\(c.reason.map { " (\($0))" } ?? "")") {
                 if let why = c.why { Text(verbatim: why).font(.caption).foregroundStyle(.secondary) }

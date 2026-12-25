@@ -283,7 +283,8 @@ for, suggests a decision, and lists every reason for it:
   blocks too),
   CI that hasn't passed on the current commit (still running, no checks, or
   not read yet), a check not yet run on that commit, or one that covered only
-  part of the change: it left files unread, or part of it failed.
+  part of the change: it left files unread, or part of it failed. A repo
+  verification command that didn't run or couldn't counts too.
 - **Looks ready to approve** when CI passed, the checks have run on this
   commit, and none of that is there.
 - **Run the checks first** when nothing has run on this commit.
@@ -765,7 +766,8 @@ is listed with how it went, why, and the end of its output:
 - **Not run**: Yarvis didn't start it.
 
 A check with a command that couldn't run or didn't run never shows as passing:
-it is **incomplete**, and the suggested decision says so.
+with no findings it is **incomplete**, and the suggested decision says so either
+way.
 
 #### What the sandbox stops
 
@@ -773,7 +775,8 @@ The PR controls everything that runs in the sandbox, build scripts and plugins
 included. The sandbox stops it from:
 
 - reaching the network or looking up names, and reaching Yarvis, its
-  database, or a local service that was listening when the commands started;
+  database, or a local service that was listening when Yarvis got ready to run
+  them;
 - writing outside the scratch copy and a temp folder, which are deleted after;
 - reading your home folder, apart from your toolchains' folders (without their
   known credential files) and folders of yours on `PATH`, or your other review
@@ -781,7 +784,9 @@ included. The sandbox stops it from:
 - using the keychain, opening apps, or starting background jobs;
 - signalling other programs that are running, or reading their environment.
 
-Yarvis checks this before it runs anything, and runs nothing if a check fails.
+Before it runs anything, Yarvis tries most of these from inside the sandbox,
+and runs nothing if one isn't refused. It doesn't try signalling another
+program or reading another review checkout.
 
 Commands run at low priority. Each ends at a time limit (5 minutes, or
 `testTimeoutCapSeconds` in [settings](../configuration.md)), and all of a
@@ -794,12 +799,13 @@ The sandbox doesn't stop a PR from:
 - using a lot of CPU until the time limit;
 - leaving a process running, if it tries hard to hide from that cleanup. Such
   a process stays in the sandbox, but can use CPU and memory until you end it;
-- filling shared memory, which isn't counted and lasts until a restart;
+- using shared memory, which is neither counted nor kept apart from other
+  programs', and can stay filled until a restart;
 - reading files outside your home folder that your account can read, and
   toolchain configuration such as a secret under `[env]` in mise's
   `config.toml`;
-- reaching a local service that starts on a port from 49152 up while the
-  commands run, or listening on some local ports itself;
+- reaching a local service that starts on a port from 49152 up after that, or
+  listening on some local ports itself;
 - using a flaw in macOS or its sandbox.
 
 If that is too much for a repo that takes PRs from people you don't trust,
@@ -1296,7 +1302,8 @@ checks from the workspace. A PR in a repo you haven't registered gets no
 workspace and no item: whoever asked for it is told, and it is left to you. Review prep never runs the repo's setup script, since that
 runs the PR's code: the item says so when there is one, and you run it from
 the workspace as usual. On a repo with no setup script, it doesn't run repo
-verification's commands either. It posts nothing to the PR.
+verification's commands either: they are listed as not run, so the PR is marked
+at least **Review deeper first**. It posts nothing to the PR.
 
 The [review-prep routine](heads-down.md#routines) runs it for the PRs the
 `review-scout` specialist picks, and the assistant runs it when you ask it to

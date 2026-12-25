@@ -582,8 +582,9 @@ nothing up. A pass can't create a specialist itself.
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
   to five PRs. Preparing clones a PR in a repo you registered and runs its
-  verification report within your budget. It never runs the PR's code or
-  setup script, and posts nothing. Any other pass asks first.
+  verification report within your budget. It never runs the setup script,
+  runs the PR's code only where you already agreed to on that commit, and
+  posts nothing. Any other pass asks first.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's

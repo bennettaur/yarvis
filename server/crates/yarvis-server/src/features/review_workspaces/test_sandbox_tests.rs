@@ -1,5 +1,5 @@
-//! The tests under "running a command" and "a sandbox session" start
-//! `sandbox-exec`, which can't nest inside another Seatbelt sandbox, and read
+//! The tests under "running a command", "a sandbox session" and "other
+//! processes" start `sandbox-exec`, which can't nest inside another Seatbelt sandbox, and read
 //! the process table with `ps` and `lsof`: run them outside any sandbox.
 
 use std::fs;
@@ -184,6 +184,69 @@ tcp4       0      0  10.0.0.2.60000         1.2.3.4.443            ESTABLISHED
     assert_eq!(parse_listening_ports(listing), Some(vec![55001, 55002]));
     // Not a listing at all, so nothing may run on the strength of it.
     assert_eq!(parse_listening_ports(""), None);
+}
+
+#[tokio::test]
+async fn the_startup_check_fails_when_any_probe_gets_through() {
+    let f = Fixture::new();
+    let check = async |through: Option<&str>| {
+        let output: String = [
+            "write",
+            "link",
+            "secret",
+            "private",
+            "tty",
+            "network",
+            "service5432",
+            "service6379",
+            "service11434",
+            "listen",
+            "dns",
+            "unix",
+            "launchd",
+            "launchservices",
+            "keychain",
+            "setsid",
+            "environment",
+        ]
+        .iter()
+        .map(|name| match through {
+            Some(t) if t == *name => format!("@@{name}|0|it worked\n"),
+            _ => format!("@@{name}|1|{REFUSED}\n"),
+        })
+        .collect();
+        let runner: SandboxRunner = Arc::new(move |_| {
+            let output = output.clone();
+            Box::pin(async move {
+                Ok(SandboxedRun {
+                    output,
+                    ..SandboxedRun::default()
+                })
+            })
+        });
+        let dirs = ProbeDirs {
+            cwd: &f.cwd,
+            temp_dir: &f.temp_dir,
+            outside: &f.root,
+            cancel: CancellationToken::new(),
+        };
+        check_sandbox(&runner, dirs, &f.sandbox()).await
+    };
+    check(None).await.unwrap();
+    for (probe, what) in [
+        ("secret", "credential folder"),
+        ("private", "private file"),
+        ("tty", "terminal"),
+        ("network", "outbound connection"),
+        ("service5432", "port 5432"),
+        ("listen", "listening on port"),
+        ("unix", "Unix socket"),
+        ("setsid", "setsid"),
+        ("environment", "another process's environment"),
+    ] {
+        let err = check(Some(probe)).await.unwrap_err().to_string();
+        assert!(err.contains(what), "{probe}: {err}");
+    }
 }
 
 #[test]
@@ -665,7 +728,7 @@ mod a_sandbox_session {
     async fn finds_an_escapee_that_tried_setsid_left_the_copy_and_became_a_system_binary() {
         let f = Fixture::new();
         let session = open(&f).await;
-        // The escapee can't leave the session; it changes group, leaves the
+        // The escapee fails to leave the session; it changes group, leaves the
         // copy, outlives its parent and becomes /usr/bin/perl.
         (session.runner)(f.command(&[
             "/bin/sh",
@@ -734,8 +797,8 @@ mod a_sandbox_session {
     }
 }
 
-/// What a command may do to a process outside its sandbox. The targets are
-/// decoys each test starts, holding a made-up secret.
+/// What a command may do to a process outside its sandbox, and what the sweep
+/// finds. The targets are decoys each test starts, holding a made-up secret.
 #[cfg(target_os = "macos")]
 mod other_processes {
     use super::*;
@@ -757,7 +820,6 @@ mod other_processes {
 int main(int argc, char **argv) {
   const char *what = argv[1];
   pid_t pid = argc > 2 ? atoi(argv[2]) : 0;
-  if (argc > 2 && !strcmp(argv[2], "self")) pid = getpid();
   if (!strcmp(what, "wait")) { sleep(120); return 0; }
   if (!strcmp(what, "environment")) {
     static char buf[1 << 20];
@@ -845,6 +907,14 @@ int main(int argc, char **argv) {
         }
     }
 
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn is_alive(pid: i32) -> bool {
         // SAFETY: signal 0 only asks whether the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
@@ -896,12 +966,12 @@ int main(int argc, char **argv) {
         let mut decoy = Decoy::start(&probe);
         let argv = [probe.as_str(), "signal", &decoy.pid()];
         assert_eq!(f.run(&argv).await.output.trim(), "refused");
-        assert!(decoy.0.try_wait().unwrap().is_none());
+        assert!(decoy.is_running());
         assert_eq!(unsandboxed(&argv), "sent");
     }
 
     #[tokio::test]
-    async fn cant_leave_a_process_in_a_session_of_its_own() {
+    async fn the_sweep_ends_a_process_in_a_session_of_its_own() {
         let f = Fixture::new();
         let probe = build_probe(&f);
         let session = open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())
@@ -917,8 +987,7 @@ int main(int argc, char **argv) {
         let killed = session.sweep().await;
         session.close().await;
         assert!(killed.contains(&pid), "{pid} isn't in {killed:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!is_alive(pid));
+        until("the process to end", || !is_alive(pid)).await;
     }
 
     #[tokio::test]
@@ -965,11 +1034,16 @@ int main(int argc, char **argv) {
         let neighbour = open_sandbox_session(&other.cwd, &other.temp_dir, &other.sandbox())
             .await
             .unwrap();
-        let running = tokio::spawn((neighbour.runner)(other.command(&["/bin/sleep", "2"])));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let running = tokio::spawn((neighbour.runner)(other.command(&[
+            "/bin/sh",
+            "-c",
+            "echo > started; exec /bin/sleep 2",
+        ])));
+        let started = other.cwd.join("started");
+        until("the neighbour's command", || started.exists()).await;
         assert_eq!(session.sweep().await, Vec::<i32>::new());
         assert_eq!(running.await.unwrap().unwrap().exit_code, Some(0));
-        assert!(decoy.0.try_wait().unwrap().is_none());
+        assert!(decoy.is_running());
         neighbour.close().await;
         session.close().await;
     }

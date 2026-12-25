@@ -33,6 +33,9 @@ use yarvis_server::features::pr::types::{
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
+use yarvis_server::features::review_workspaces::kickoff::{
+    KickoffOptions, KickoffResult, kick_off_verification,
+};
 use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
 use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
 use yarvis_server::features::review_workspaces::mutation_testing::MutationTestingDeps;
@@ -1115,6 +1118,39 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
     assert_eq!(empty["status"], "failed", "{empty}");
     assert_eq!(empty["reason"], "it ran no tests");
     v.finish().await;
+}
+
+#[tokio::test]
+async fn a_run_nobody_asked_for_leaves_the_repos_commands_unrun() {
+    for user_asked in [false, true] {
+        let v = Verify::new().await;
+        *v.deps.repo.lock().unwrap() = enabled();
+        let (ws, pr, _) = v.ready().await;
+        let started = kick_off_verification(
+            &v.env.api.state,
+            &github(1),
+            KickoffOptions {
+                sections: Some(vec![ReportSection::RepoVerify]),
+                confirmed: true,
+                user_asked,
+                ..KickoffOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(started, KickoffResult::Started(_)), "{started:?}");
+        v.release();
+        v.wait_for_result(&ws, &pr, "repoVerify").await;
+        let commands = v.commands(&ws, &pr).await;
+        assert!(!commands.is_empty());
+        assert_eq!(v.sandbox.ran().is_empty(), !user_asked, "{commands:?}");
+        if !user_asked {
+            assert_eq!(commands[0]["status"], "not-run", "{commands:?}");
+            let reason = commands[0]["reason"].as_str().unwrap();
+            assert!(reason.contains("review prep"), "{reason}");
+        }
+        v.finish().await;
+    }
 }
 
 #[tokio::test]
