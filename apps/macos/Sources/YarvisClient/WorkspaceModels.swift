@@ -23,6 +23,14 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var verificationChecks: [String]?
     /// Factory PRs are approved only with a security key's signature.
     public var requireSignedApproval: Bool?
+    /// Files and folders whose change sends a factory PR to the user.
+    public var protectedPaths: [String]?
+    /// `KEY=op://vault/item/field` and `KEY=value` lines, made into an env file on request.
+    public var envTemplate: String?
+    /// Where the filled file goes in a worktree; nil for `.env`.
+    public var envPath: String?
+    /// Minutes until a filled file is removed; nil keeps it until archive.
+    public var envTtlMinutes: Int?
 
     /// `owner/repo`, as the repo checklist shows it.
     public var fullName: String { "\(owner)/\(repo)" }
@@ -88,6 +96,17 @@ public struct WorkspaceRepoDetail: Codable, Sendable, Identifiable, Equatable, H
     public var prs: [WorkspaceRepoPr]?
     public var prsPolledAt: String?
     public var prsPollError: String?
+    /// The env file Yarvis filled in from 1Password, if any.
+    public var envFile: WorkspaceEnvFile?
+}
+
+/// An env file filled in from 1Password. Its values never reach the app.
+public struct WorkspaceEnvFile: Codable, Sendable, Equatable, Hashable {
+    /// Relative to the worktree.
+    public var path: String
+    public var writtenAt: String
+    /// When Yarvis removes it; nil keeps it until archive.
+    public var expiresAt: String?
 }
 
 /// One of the user's tasks (`/api/tasks`).

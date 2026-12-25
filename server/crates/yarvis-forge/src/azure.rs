@@ -21,12 +21,13 @@ use serde_json::{Value, json};
 
 use self::api_types::*;
 use self::diff::build_patch;
+use crate::github::PrFilesAtHead;
 pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
     AllPrFiles, CheckItem, ChecksSummary, CommitsSince, DiffSide, NewComment, PrDetail, PrFile,
-    PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
-    ViewerReview,
+    PrHead, PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
+    ViewerReview, is_commit_sha,
 };
 
 const API_VERSION: &str = "7.1";
@@ -553,6 +554,32 @@ impl AzureDevOpsClient {
         } else {
             "creatorId"
         };
+        let prs = self.active_prs(criterion, &id, project).await?;
+        Ok(prs.iter().map(|pr| self.to_summary(pr)).collect())
+    }
+
+    /// Active PRs of other people's that wait on the user's vote.
+    pub async fn review_requests(&self) -> Result<Vec<AzurePrSummary>, ClientError> {
+        let id = self.viewer_id().await?;
+        let is_me = |other: Option<&String>| other.is_some_and(|o| o.eq_ignore_ascii_case(&id));
+        let prs = self.active_prs("reviewerId", &id, None).await?;
+        Ok(prs
+            .iter()
+            .filter(|pr| !is_me(pr.created_by.as_ref().and_then(|u| u.id.as_ref())))
+            .filter(|pr| {
+                let mut reviewers = pr.reviewers.iter().flatten();
+                !reviewers.any(|r| is_me(r.id.as_ref()) && r.vote.unwrap_or(0) != 0)
+            })
+            .map(|pr| self.to_summary(pr))
+            .collect())
+    }
+
+    async fn active_prs(
+        &self,
+        criterion: &str,
+        id: &str,
+        project: Option<&str>,
+    ) -> Result<Vec<AzurePullRequest>, ClientError> {
         let base = match project.filter(|p| !p.is_empty()) {
             Some(project) => format!(
                 "{}/{}/_apis/git/pullrequests",
@@ -566,11 +593,7 @@ impl AzureDevOpsClient {
                 "{base}?searchCriteria.status=active&searchCriteria.{criterion}={id}&$top=50"
             ))
             .await?;
-        Ok(data
-            .into_vec()
-            .iter()
-            .map(|pr| self.to_summary(pr))
-            .collect())
+        Ok(data.into_vec())
     }
 
     /// Up to `top` (default 20) PRs from `branch`, newest first, merged and abandoned ones included.
@@ -644,8 +667,11 @@ impl AzureDevOpsClient {
         let project = project_of(pr).and_then(|p| p.name.as_deref()).unwrap_or("");
         let repo = repository.and_then(|r| r.name.as_deref()).unwrap_or("");
         format!(
-            "{}/{project}/_git/{repo}/pullrequest/{}",
-            self.org_url, pr.pull_request_id
+            "{}/{}/_git/{}/pullrequest/{}",
+            self.org_url,
+            encode_component(project),
+            encode_component(repo),
+            pr.pull_request_id
         )
     }
 
@@ -683,6 +709,88 @@ impl AzureDevOpsClient {
         self.get(&self.pr_base(r)).await
     }
 
+    /// Where the PR's branches point, never from the cache. An open PR's head is
+    /// read from its branch: the one on the PR is from Azure's last test merge,
+    /// which trails a push.
+    pub async fn pr_head(&self, r: &AzureRef) -> Result<PrHead, ClientError> {
+        let pr = self.pr_raw(r).await?;
+        if pr.fork_source.is_some() {
+            return Err(ClientError::Response(
+                "the pull request comes from a fork".into(),
+            ));
+        }
+        let commit = |commit: &Option<AzureCommitRef>, which: &str| {
+            commit_id(commit)
+                .filter(|sha| is_commit_sha(sha))
+                .ok_or_else(|| ClientError::Response(format!("Azure gave no {which} commit yet")))
+        };
+        let status = pr.status.as_deref();
+        let ended = matches!(status, Some("completed" | "abandoned"));
+        let head_ref = pr.source_ref_name.clone().unwrap_or_default();
+        let pushed = if ended {
+            None
+        } else {
+            self.branch_tip(r, &head_ref).await?
+        };
+        Ok(PrHead {
+            head_sha: match pushed {
+                Some(sha) => sha,
+                None => commit(&pr.last_merge_source_commit, "head")?,
+            },
+            head_ref,
+            base_sha: commit(&pr.last_merge_target_commit, "base")?,
+            node_id: String::new(),
+            base_ref: branch_name(pr.target_ref_name.as_deref()),
+            state: if ended { "closed" } else { "open" }.into(),
+            merged: status == Some("completed"),
+            title: pr.title.unwrap_or_default(),
+            body: pr.description.unwrap_or_default(),
+        })
+    }
+
+    /// The commit the full ref `name` (`refs/heads/x`) points at, or `None`
+    /// when there is no such branch.
+    async fn branch_tip(&self, r: &AzureRef, name: &str) -> Result<Option<String>, ClientError> {
+        let Some(short) = name.strip_prefix("refs/") else {
+            return Ok(None);
+        };
+        // The filter matches a prefix, so `heads/fix` also returns `heads/fix-2`.
+        let url = format!(
+            "{}/refs?filter={}",
+            self.repo_base(r),
+            encode_component(short)
+        );
+        let refs: AzureList<AzureGitRef> = self.get(&url).await?;
+        Ok(refs
+            .into_vec()
+            .into_iter()
+            .find(|found| found.name == name)
+            .map(|found| found.object_id)
+            .filter(|sha| is_commit_sha(sha)))
+    }
+
+    /// Whether only the organization's people can see the repo, or `None` when
+    /// Azure doesn't say. Read from the repo, which the token's Code scope
+    /// covers; the project itself needs a scope of its own.
+    pub async fn repo_is_private(
+        &self,
+        project: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let at = AzureRef {
+            project: project.into(),
+            repo: repo.into(),
+            pr_id: 0,
+        };
+        let repo: AzureRepository = self.get(&self.repo_base(&at)).await?;
+        let visibility = repo.project.and_then(|p| p.visibility);
+        Ok(match visibility.as_deref() {
+            Some("private" | "organization") => Some(true),
+            Some("public") => Some(false),
+            _ => None,
+        })
+    }
+
     /// The PR's base and head commit ids, cached briefly.
     async fn commit_pair(
         &self,
@@ -708,6 +816,35 @@ impl AzureDevOpsClient {
                 .insert(key, (base.clone(), head.clone(), Instant::now()));
         }
         Ok((base, head))
+    }
+
+    /// `head` and the merge base of the push that brought it, cached briefly.
+    /// The target branch's own commit would show what landed there since as
+    /// edits this PR undoes.
+    async fn commit_pair_at(
+        &self,
+        r: &AzureRef,
+        head: &str,
+    ) -> Result<(Option<String>, Option<String>), ClientError> {
+        let key = format!("{}/{}/{}/{}@{head}", self.org, r.project, r.repo, r.pr_id);
+        let cached = COMMIT_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(_, _, at)| at.elapsed() < COMMIT_CACHE_TTL)
+            .map(|(base, _, _)| base.clone());
+        if let Some(base) = cached {
+            return Ok((Some(base), Some(head.to_string())));
+        }
+        let iteration = self.iteration_at(r, head).await?;
+        let Some(base) = commit_id(&iteration.common_ref_commit) else {
+            return Ok((self.commit_pair(r).await?.0, Some(head.to_string())));
+        };
+        COMMIT_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (base.clone(), head.to_string(), Instant::now()));
+        Ok((Some(base), Some(head.to_string())))
     }
 
     /// The PR's head commit as Azure last merged it, or None before it has one.
@@ -895,6 +1032,7 @@ impl AzureDevOpsClient {
             auto_merge_enabled: false,
             can_enable_auto_merge: false,
             can_disable_auto_merge: false,
+            can_bypass_rules: false,
             checks,
             checks_unavailable: None,
             review_threads,
@@ -995,30 +1133,69 @@ impl AzureDevOpsClient {
 
     /// The changed files, without patches: those load one file at a time.
     pub async fn pr_files(&self, r: &AzureRef) -> Result<AllPrFiles, ClientError> {
-        let iterations: AzureList<AzureIteration> =
+        let listed = self.pr_files_at_head(r).await?;
+        Ok(AllPrFiles {
+            files: listed.files,
+            incomplete: listed.incomplete,
+        })
+    }
+
+    /// The PR's pushes, oldest first.
+    async fn iterations(&self, r: &AzureRef) -> Result<Vec<AzureIteration>, ClientError> {
+        let list: AzureList<AzureIteration> =
             self.get(&format!("{}/iterations", self.pr_base(r))).await?;
-        let Some(last) = iterations.into_vec().pop() else {
-            return Ok(AllPrFiles {
-                files: Vec::new(),
-                incomplete: false,
-            });
-        };
-        let url = format!("{}/iterations/{}/changes", self.pr_base(r), last.id);
+        Ok(list.into_vec())
+    }
+
+    /// The push that brought the PR to `head`: the latest one, when a
+    /// force-push went back to an earlier commit.
+    async fn iteration_at(&self, r: &AzureRef, head: &str) -> Result<AzureIteration, ClientError> {
+        self.iterations(r)
+            .await?
+            .into_iter()
+            .rfind(|it| commit_id(&it.source_ref_commit).as_deref() == Some(head))
+            .ok_or_else(|| {
+                ClientError::Refused(
+                    "Azure DevOps has no push of this pull request at the commit you were \
+                     viewing. Reload to review its current head."
+                        .into(),
+                )
+            })
+    }
+
+    /// What a push changes against the target branch, and whether the list
+    /// stops short of the last file.
+    async fn iteration_changes(
+        &self,
+        r: &AzureRef,
+        iteration: i64,
+    ) -> Result<(Vec<AzureChangeEntry>, bool), ClientError> {
+        let url = format!("{}/iterations/{iteration}/changes", self.pr_base(r));
         let mut entries = Vec::new();
         let mut skip = 0;
-        let mut incomplete = true;
         for _ in 0..MAX_CHANGE_PAGES {
             let page: AzureChanges = self.get(&format!("{url}?$top=2000&$skip={skip}")).await?;
             entries.extend(page.change_entries.unwrap_or_default());
             // Azure leaves `nextSkip` out, or sends 0, on the last page.
             match page.next_skip {
                 Some(next) if next > skip => skip = next,
-                _ => {
-                    incomplete = false;
-                    break;
-                }
+                _ => return Ok((entries, false)),
             }
         }
+        Ok((entries, true))
+    }
+
+    /// The changed files and the commit they belong to. An iteration is one
+    /// push, and names both, so a push landing mid-read can't mix them up.
+    pub async fn pr_files_at_head(&self, r: &AzureRef) -> Result<PrFilesAtHead, ClientError> {
+        let Some(last) = self.iterations(r).await?.pop() else {
+            return Ok(PrFilesAtHead {
+                head_sha: None,
+                files: Vec::new(),
+                incomplete: false,
+            });
+        };
+        let (entries, incomplete) = self.iteration_changes(r, last.id).await?;
         let files = entries
             .into_iter()
             .filter_map(|entry| {
@@ -1037,7 +1214,11 @@ impl AzureDevOpsClient {
                 })
             })
             .collect();
-        Ok(AllPrFiles { files, incomplete })
+        Ok(PrFilesAtHead {
+            head_sha: commit_id(&last.source_ref_commit),
+            files,
+            incomplete,
+        })
     }
 
     /// A file's full text at a commit; a missing path is empty.
@@ -1149,9 +1330,18 @@ impl AzureDevOpsClient {
         ))
     }
 
-    /// One file's unified diff between the PR's base and head commits.
-    pub async fn pr_file_diff(&self, r: &AzureRef, path: &str) -> Result<PrFile, ClientError> {
-        let (base, head) = self.commit_pair(r).await?;
+    /// One file's unified diff between the PR's base and head commits, or up
+    /// to `head` from the merge base it was pushed with.
+    pub async fn pr_file_diff(
+        &self,
+        r: &AzureRef,
+        path: &str,
+        head: Option<&str>,
+    ) -> Result<PrFile, ClientError> {
+        let (base, head) = match head {
+            Some(head) => self.commit_pair_at(r, head).await?,
+            None => self.commit_pair(r).await?,
+        };
         let filename = without_leading_slash(path).to_string();
         let (Some(base), Some(head)) = (base, head) else {
             return Ok(PrFile {
@@ -1240,7 +1430,20 @@ impl AzureDevOpsClient {
     /// Opens a comment thread on a line or range of the old or new file. A
     /// thread holds one side's start and end, so a range keeps to the side it
     /// ends on. Offsets are 1 because the caller knows lines, not columns.
-    pub async fn post_comment(&self, r: &AzureRef, input: &NewComment) -> Result<(), ClientError> {
+    ///
+    /// `viewed_head` is the commit the line was read at. Azure takes no commit,
+    /// so the thread names that commit's iteration, and Azure follows the line
+    /// from there. When it can't be named the comment isn't posted.
+    pub async fn post_comment(
+        &self,
+        r: &AzureRef,
+        input: &NewComment,
+        viewed_head: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let pinned_to = match viewed_head {
+            Some(head) => Some(self.thread_iteration(r, &input.path, head).await?),
+            None => None,
+        };
         let side = match input.side {
             Some(DiffSide::Left) => "left",
             _ => "right",
@@ -1258,11 +1461,14 @@ impl AzureDevOpsClient {
             format!("{side}FileEnd"),
             json!({ "line": input.line, "offset": 1 }),
         );
-        let thread = json!({
+        let mut thread = json!({
             "comments": [{ "content": input.body, "commentType": COMMENT_TYPE_TEXT }],
             "status": THREAD_STATUS_ACTIVE,
             "threadContext": context,
         });
+        if let Some(pinned_to) = pinned_to {
+            thread["pullRequestThreadContext"] = pinned_to;
+        }
         self.write(
             Method::POST,
             &format!("{}/threads", self.pr_base(r)),
@@ -1270,6 +1476,39 @@ impl AzureDevOpsClient {
             "post comment",
         )
         .await
+    }
+
+    /// The `pullRequestThreadContext` for a comment on `path` as it was at `head`.
+    async fn thread_iteration(
+        &self,
+        r: &AzureRef,
+        path: &str,
+        head: &str,
+    ) -> Result<Value, ClientError> {
+        let iteration = self.iteration_at(r, head).await?.id;
+        let path = without_leading_slash(path);
+        let (changes, _) = self.iteration_changes(r, iteration).await?;
+        let tracking_id = changes
+            .iter()
+            .find(|change| {
+                let changed = change.item.as_ref().and_then(|item| item.path.as_deref());
+                changed.map(without_leading_slash) == Some(path)
+            })
+            .and_then(|change| change.change_tracking_id)
+            .ok_or_else(|| {
+                ClientError::Refused(format!(
+                    "Azure DevOps doesn't list {path} among the changes at the commit you were \
+                     viewing, so the comment could land on the wrong line. Reload and try again."
+                ))
+            })?;
+        // The same iteration on both sides means the diff against the merge base.
+        Ok(json!({
+            "changeTrackingId": tracking_id,
+            "iterationContext": {
+                "firstComparingIteration": iteration,
+                "secondComparingIteration": iteration,
+            },
+        }))
     }
 
     /// Replies to a thread. With no `parent_comment_id` it answers the first

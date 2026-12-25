@@ -13,14 +13,20 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
+use yarvis_forge::azure::{
+    ClientError as AzureClientError, Request as AzureRequest, Response as AzureResponse, Transport,
+};
+use yarvis_forge::github::GithubEndpoints;
 use yarvis_git::{GitFuture, GitRunOptions, GitRunResult, GitRunner};
 use yarvis_server::features::core::{CoreError, SpawnReviewSession};
+use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::pr::review_marks::{
     ProviderMarkSync, ReviewMarkInput, ReviewMarkProvider, ReviewMarkSource, latest_review_mark,
     record_review_mark, store_provider_marks,
@@ -426,7 +432,7 @@ impl Env {
             .await
     }
 
-    fn set_setup_script(&self, script: Option<&str>) {
+    pub(crate) fn set_setup_script(&self, script: Option<&str>) {
         *self.knobs.setup_script.lock().unwrap() = script.map(str::to_string);
     }
 
@@ -2143,10 +2149,11 @@ async fn posts_the_accepted_drafts_together_with_the_edited_text_and_only_once()
         "/{ws}/prs/{pr}/drafts/{}",
         by_key(&list, "a")["id"].as_str().unwrap()
     );
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "This draft was already posted.");
 
     // The click recorded the review mark and the event.
     let (marks,): (i64,) =
@@ -2253,10 +2260,14 @@ async fn re_runs_on_a_new_head_move_drafts_and_keep_only_the_edited_ones_that_we
     );
     // A stale draft can only be dropped.
     let path = format!("/{ws}/prs/{pr}/drafts/{edited}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "The latest verification no longer reports this finding, so its draft can only be dropped."
+    );
     let (status, _) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
@@ -2450,6 +2461,82 @@ async fn asks_again_about_an_accepted_draft_whose_line_moved_and_wont_post_it() 
     assert!(env.poster.posts.lock().unwrap().is_empty());
 }
 
+fn shown(draft: &Value) -> Value {
+    json!({
+        "id": draft["id"],
+        "path": draft["path"],
+        "line": draft["line"],
+        "headSha": draft["headSha"],
+        "text": draft["editedBody"].as_str().or(draft["body"].as_str()),
+    })
+}
+
+#[tokio::test]
+async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let sync = |body: &'static str| {
+        sync_review_drafts(
+            &env.api.state,
+            &key,
+            SOURCE,
+            HEAD_A,
+            vec![draft("x", 3, body)],
+        )
+    };
+    sync("first").await.unwrap();
+    let first = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    let path = format!("/{ws}/prs/{pr}/drafts/{}", first["id"].as_str().unwrap());
+    let post = format!("/{ws}/prs/{pr}/drafts/post");
+
+    sync("second").await.unwrap();
+    for accept_first in [
+        json!({ "action": "accept", "shown": shown(&first) }),
+        json!({ "action": "accept", "body": "mine", "shown": shown(&first) }),
+    ] {
+        let (status, body) = env.call("PATCH", &path, Some(accept_first)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "This draft changed since it was shown, so it wasn't accepted. Read it again."
+        );
+    }
+    let second = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    assert_eq!(
+        (&second["status"], &second["editedBody"]),
+        (&json!("open"), &Value::Null)
+    );
+
+    let accept_second = json!({ "action": "accept", "shown": shown(&second) });
+    let (status, _) = env.call("PATCH", &path, Some(accept_second)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for stale in [json!([shown(&first)]), json!([])] {
+        let (status, body) = env
+            .call("POST", &post, Some(json!({ "shown": stale })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "The accepted drafts changed since they were shown, so nothing was posted. \
+             Check them, then post again."
+        );
+    }
+    for malformed in [json!("x"), json!({}), json!([{ "id": second["id"] }])] {
+        let (status, _) = env
+            .call("POST", &post, Some(json!({ "shown": malformed })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert!(env.poster.posts.lock().unwrap().is_empty());
+
+    let (status, result) = env
+        .call("POST", &post, Some(json!({ "shown": [shown(&second)] })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["posted"], 1);
+}
+
 #[tokio::test]
 async fn reopens_only_an_accepted_draft() {
     let env = Env::new().await;
@@ -2468,10 +2555,11 @@ async fn reopens_only_an_accepted_draft() {
         .unwrap()
         .to_string();
     let path = format!("/{ws}/prs/{pr}/drafts/{id}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "reopen" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "Only an accepted draft can be reopened.");
     env.call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     let (status, reopened) = env
@@ -2515,6 +2603,142 @@ async fn refuses_a_summary_on_azure_which_has_no_review_to_post_it_in() {
         body["error"],
         "Azure DevOps has no review summary to post it in"
     );
+}
+
+/// Azure with one push at `HEAD_A`, which changes a.ts, c.ts and d.ts.
+#[derive(Default)]
+struct AzureThreads {
+    /// The body of each comment thread sent.
+    sent: Mutex<Vec<Value>>,
+    /// The file whose comment Azure fails on, with a 500.
+    broken: Mutex<Option<&'static str>>,
+}
+
+impl Transport for AzureThreads {
+    fn send(
+        &self,
+        request: AzureRequest,
+    ) -> BoxFuture<'_, Result<AzureResponse, AzureClientError>> {
+        let path = request.url.split('?').next().unwrap_or_default();
+        let (status, body) = if path.ends_with("/iterations") {
+            let push = json!({ "id": 3, "sourceRefCommit": { "commitId": HEAD_A } });
+            (200, json!({ "value": [push] }))
+        } else if path.ends_with("/iterations/3/changes") {
+            let change =
+                |id: i64, path: &str| json!({ "changeTrackingId": id, "item": { "path": path } });
+            (
+                200,
+                json!({ "changeEntries": [change(11, "/src/a.ts"), change(13, "/src/c.ts"), change(14, "/src/d.ts")] }),
+            )
+        } else if path.ends_with("/threads") {
+            let thread: Value = serde_json::from_slice(&request.body.unwrap()).unwrap();
+            let file = thread["threadContext"]["filePath"]
+                .as_str()
+                .unwrap_or_default();
+            let broken = *self.broken.lock().unwrap();
+            let status = if broken.is_some_and(|b| file.ends_with(b)) {
+                500
+            } else {
+                200
+            };
+            self.sent.lock().unwrap().push(thread);
+            (status, json!({}))
+        } else {
+            (404, json!({}))
+        };
+        Box::pin(async move {
+            Ok(AzureResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        })
+    }
+}
+
+/// Accepts a draft on each of `paths` of an Azure PR and posts them through
+/// `azure`. Answers with the post's response and what is left accepted.
+async fn post_azure_drafts(
+    azure: Arc<AzureThreads>,
+    paths: &[&str],
+) -> (StatusCode, Value, Vec<String>) {
+    let mut env = Env::new().await;
+    env.api.state.review_workspaces.draft_poster = None;
+    crate::azure_boards::configure(&env.api, "https://dev.azure.com/acme");
+    env.api.state.forge = Forge::with_azure_transport(GithubEndpoints::default(), azure);
+    let (ws, pr, _) = insert_pr(&env, HEAD_A).await;
+    let key = "az:acme/Shop/web/4";
+    sqlx::query("UPDATE review_workspace_prs SET ref_key = $1, ref = $2")
+        .bind(key)
+        .bind(json!({ "provider": "azure", "org": "acme", "project": "Shop", "repo": "web", "prId": 4 }))
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    let on = |path: &&str| DraftInput {
+        path: (*path).into(),
+        ..draft(path, 1, "b")
+    };
+    sync_review_drafts(
+        &env.api.state,
+        key,
+        SOURCE,
+        HEAD_A,
+        paths.iter().map(on).collect(),
+    )
+    .await
+    .unwrap();
+    for d in drafts(&env, &ws, &pr).await {
+        let id = d["id"].as_str().unwrap();
+        env.call(
+            "PATCH",
+            &format!("/{ws}/prs/{pr}/drafts/{id}"),
+            Some(json!({ "action": "accept" })),
+        )
+        .await;
+    }
+    let (status, body) = env
+        .call("POST", &format!("/{ws}/prs/{pr}/drafts/post"), None)
+        .await;
+    let left = drafts(&env, &ws, &pr)
+        .await
+        .iter()
+        .filter(|d| d["status"] == "accepted")
+        .map(|d| d["path"].as_str().unwrap().to_string())
+        .collect();
+    (status, body, left)
+}
+
+#[tokio::test]
+async fn posts_the_other_azure_drafts_when_one_cant_be_placed_on_the_reviewed_commit() {
+    let azure = Arc::new(AzureThreads::default());
+    let paths = ["src/a.ts", "src/b.ts", "src/c.ts"];
+    let (_, body, left) = post_azure_drafts(azure.clone(), &paths).await;
+    assert_eq!(body["posted"], 2, "{body}");
+    let error = body["error"].as_str().unwrap_or_default();
+    assert!(error.contains("doesn't list src/b.ts"), "{body}");
+    assert_eq!(left, ["src/b.ts"]);
+    let sent = azure.sent.lock().unwrap();
+    let mut placed: Vec<_> = sent
+        .iter()
+        .map(|t| {
+            let at = &t["pullRequestThreadContext"];
+            let push = at["iterationContext"]["secondComparingIteration"].as_i64();
+            (at["changeTrackingId"].as_i64(), push)
+        })
+        .collect();
+    placed.sort_unstable();
+    assert_eq!(placed, [(Some(11), Some(3)), (Some(13), Some(3))]);
+}
+
+#[tokio::test]
+async fn stops_posting_azure_drafts_at_a_failure_and_keeps_the_rest_accepted() {
+    let azure = Arc::new(AzureThreads::default());
+    *azure.broken.lock().unwrap() = Some("c.ts");
+    let paths = ["src/a.ts", "src/c.ts", "src/d.ts"];
+    let (status, body, left) = post_azure_drafts(azure.clone(), &paths).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["posted"], 1, "{body}");
+    assert_eq!(azure.sent.lock().unwrap().len(), 2);
+    assert_eq!(left, ["src/c.ts", "src/d.ts"]);
 }
 
 // ---------------------------------------------------------------------------

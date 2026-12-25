@@ -198,15 +198,20 @@ async fn ingest_route(
             .await?;
         }
         HookEvent::SessionEnd => {
+            let claude_session_id = input.session_id;
             record_agent_session_end(
                 db,
                 &AgentSessionEnd {
                     session_key: session_key.to_string(),
-                    claude_session_id: input.session_id,
+                    claude_session_id: claude_session_id.clone(),
                     reason: input.reason,
                 },
             )
             .await?;
+            state
+                .activity
+                .sessions
+                .remove(session_key, &claude_session_id);
             // A session that ended is when anything it planted in the clone
             // is complete, so look then rather than at the next push. In the
             // background: the hook is waiting on this answer while Claude exits.

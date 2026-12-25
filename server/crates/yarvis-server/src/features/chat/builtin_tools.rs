@@ -23,6 +23,7 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
         events::tools::tools(deps),
         digest::tools::tools(deps),
         agents::tools::tools(deps),
+        improvements::tools::tools(deps),
         claude_tasks::tools::tools(deps),
         workspaces::tools::tools(deps),
         jira::tools::tools(deps),

@@ -12,8 +12,8 @@ const { default: PrFileDiffs } = await import("./PrFileDiffs");
 
 const prRef: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 1 };
 
-const render = (data: PrFile[]) => {
-  setPrFiles(data);
+const render = (data: PrFile[], error: string | null = null) => {
+  setPrFiles(data, { error });
   return renderToHtml(
     createElement(PrFileDiffs, { prRef, viewed: new Set<string>(), onToggleViewed: () => {} }),
   );
@@ -28,6 +28,14 @@ const anchoredPaths = (html: string, { openOnly = false } = {}) =>
   [...html.matchAll(/<details id="prfile-gh-octo-repo-1-([^"]+)"( open="")?/g)]
     .filter((m) => !openOnly || m[2])
     .map((m) => m[1]);
+
+describe("PrFileDiffs after a failed reload", () => {
+  it("keeps the diffs beside the reason", async () => {
+    const html = await render([file("a.ts")], "rate limited");
+    expect(html).toContain("rate limited");
+    expect(renderedOrder(html)).toEqual(["a.ts"]);
+  });
+});
 
 describe("PrFileDiffs ordering", () => {
   // The bug this guards: the tree sorts its rows while the diff list used to

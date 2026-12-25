@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,8 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Checkbox
@@ -65,12 +66,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.yarvis.android.api.PtyIds
+import dev.yarvis.android.api.UserTask
+import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockScreen
 import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
 import dev.yarvis.android.ui.approvals.ApprovalBanner
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ArtifactsScreen
+import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
@@ -78,8 +84,12 @@ import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
+import dev.yarvis.android.ui.tasks.TasksScreen
+import dev.yarvis.android.ui.tasks.TasksViewModel
+import dev.yarvis.android.ui.tasks.workspaceNameFor
 import dev.yarvis.android.ui.terminal.TerminalScreen
 import dev.yarvis.android.ui.terminal.TerminalSessionsScreen
 import dev.yarvis.android.ui.workspaces.NewWorkspaceScreen
@@ -150,7 +160,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Serializable
-internal enum class Tab { Chat, Workspaces, Terminal, Attention }
+internal enum class Tab { Chat, Workspaces, Attention, More }
+
+/** The pages the More tab lists, in order. They open on More's stack, so Back returns to the list. */
+internal enum class MorePage(val route: Route) {
+    Terminal(Route.TerminalSessions),
+    Tasks(Route.Tasks),
+    Artifacts(Route.Artifacts),
+}
 
 /** A screen within a tab. Each tab keeps a stack of these, and Back pops it. */
 @Serializable
@@ -170,8 +187,27 @@ internal sealed interface Route {
     @Serializable
     data class Workspace(val id: String, val name: String, val harness: String? = null) : Route
 
+    /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
+     * forms for the same task, so the second doesn't open with the first one's edits. */
     @Serializable
-    data object NewWorkspace : Route
+    data class NewWorkspace(
+        val name: String = "",
+        val task: WorkspaceTask? = null,
+        val startWork: Boolean = false,
+        val formId: String = "",
+    ) : Route
+
+    @Serializable
+    data object More : Route
+
+    @Serializable
+    data object Tasks : Route
+
+    @Serializable
+    data object Artifacts : Route
+
+    @Serializable
+    data class Artifact(val id: String) : Route
 
     @Serializable
     data object TerminalSessions : Route
@@ -186,8 +222,8 @@ internal sealed interface Route {
 internal fun Tab.root(): Route = when (this) {
     Tab.Chat -> Route.ChatList
     Tab.Workspaces -> Route.WorkspaceList
-    Tab.Terminal -> Route.TerminalSessions
     Tab.Attention -> Route.Attention
+    Tab.More -> Route.More
 }
 
 /** The open tab and every tab's stack, so switching tabs keeps where each one was. */
@@ -224,8 +260,16 @@ internal data class NavState(
             show(Tab.Workspaces, listOfNotNull(Route.WorkspaceList, Route.Workspace(destination.workspaceId, destination.name), terminal))
         }
         is AttentionDestination.Terminal ->
-            show(Tab.Terminal, listOf(Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
+            show(Tab.More, listOf(Route.More, Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
         is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
+        is AttentionDestination.Artifact ->
+            show(Tab.More, listOf(Route.More, Route.Artifacts, Route.Artifact(destination.id)))
+    }
+
+    /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
+    fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
+        val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
+        return show(Tab.Workspaces, listOf(Route.WorkspaceList, form))
     }
 
     private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
@@ -244,10 +288,16 @@ internal data class NavState(
 
 private val navJson = Json { ignoreUnknownKeys = true }
 
+internal fun NavState.encode(): String = navJson.encodeToString(NavState.serializer(), this)
+
+/** Starts over when another version of the app saved a tab or a route this one doesn't have. */
+internal fun decodeNavState(saved: String): NavState =
+    runCatching { navJson.decodeFromString(NavState.serializer(), saved) }.getOrDefault(NavState())
+
 /** Saved as JSON, so the stacks outlive a rotation and a process restart. */
 private val NavStateSaver = Saver<MutableState<NavState>, String>(
-    save = { navJson.encodeToString(NavState.serializer(), it.value) },
-    restore = { saved -> mutableStateOf(runCatching { navJson.decodeFromString(NavState.serializer(), saved) }.getOrDefault(NavState())) },
+    save = { it.value.encode() },
+    restore = { saved -> mutableStateOf(decodeNavState(saved)) },
 )
 
 /** A thread that gets its session when the first message is sent. Each "New chat" gets its own. */
@@ -327,7 +377,9 @@ private fun SignedInScreens(
                 title = { Text(title(top), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (nav.stack.size > 1) {
-                        IconButton(onClick = { nav = nav.pop() }) {
+                        // The same as the system's Back, so it closes an artifact open over a chat before leaving the chat.
+                        val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                        IconButton(onClick = { back?.onBackPressed() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
@@ -398,14 +450,14 @@ private fun RouteContent(
                     threadKey = top.key,
                 )
             }
-            ChatThreadScreen(vm)
+            ChatThreadScreen(vm, session.client)
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
             WorkspaceListScreen(
                 vm,
                 onOpen = { ws -> navigate { it.push(Route.Workspace(ws.id, ws.name)) } },
-                onNew = { navigate { it.push(Route.NewWorkspace) } },
+                onNew = { navigate { it.push(Route.NewWorkspace()) } },
             )
         }
         is Route.Workspace -> {
@@ -414,8 +466,10 @@ private fun RouteContent(
             }
             WorkspaceDetailScreen(vm, onOpenTerminal = openTerminal)
         }
-        Route.NewWorkspace -> {
-            val vm = viewModel(key = "new-workspace:${session.id}") { NewWorkspaceViewModel(session.client) }
+        is Route.NewWorkspace -> {
+            val vm = viewModel(key = "new-workspace:${session.id}") {
+                NewWorkspaceViewModel(session.client, top.name, top.task, top.startWork)
+            }
             NewWorkspaceScreen(
                 vm,
                 // The form's pick rides along on the route, so the detail's
@@ -426,6 +480,17 @@ private fun RouteContent(
                 onCancel = { navigate { it.pop() } },
             )
         }
+        Route.More -> MoreScreen(MorePage.entries, onOpen = { page -> navigate { it.push(page.route) } })
+        Route.Tasks -> {
+            val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
+            TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
+        }
+        Route.Artifacts -> {
+            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client) }
+            ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
+        }
+        is Route.Artifact ->
+            ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
             onOpen = { sessionId, title -> openTerminal(TerminalTarget(sessionId, title, null)) },
@@ -450,11 +515,15 @@ private fun RouteContent(
     }
 }
 
-private fun title(route: Route): String = when (route) {
+internal fun title(route: Route): String = when (route) {
     Route.ChatList, is Route.ChatThread -> "Chat"
     Route.WorkspaceList -> "Workspaces"
     is Route.Workspace -> route.name
-    Route.NewWorkspace -> "New workspace"
+    is Route.NewWorkspace -> "New workspace"
+    Route.More -> "More"
+    Route.Tasks -> "Tasks"
+    Route.Artifacts -> "Artifacts"
+    is Route.Artifact -> "Artifact"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
     Route.Attention -> "Attention"
@@ -495,8 +564,8 @@ private fun TabIcon(tab: Tab) {
     val icon = when (tab) {
         Tab.Chat -> Icons.Filled.Email
         Tab.Workspaces -> Icons.Filled.Build
-        Tab.Terminal -> Icons.AutoMirrored.Filled.KeyboardArrowRight
         Tab.Attention -> Icons.Filled.Notifications
+        Tab.More -> Icons.Filled.Menu
     }
     Icon(icon, contentDescription = null)
 }

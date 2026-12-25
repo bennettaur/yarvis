@@ -122,6 +122,14 @@ struct MainView: View {
             }
         }
         .headsDownPopups()
+        .overlay {
+            if let quickSwitch = app.quickSwitch {
+                QuickSwitcherView(model: quickSwitch).id(ObjectIdentifier(quickSwitch))
+            }
+        }
+        .onChange(of: app.placeOnScreen, initial: true) { _, place in
+            if let place { app.visit(place) }
+        }
     }
 
     @ViewBuilder private var page: some View {
@@ -247,11 +255,17 @@ struct CodePromptView: View {
 @MainActor @discardableResult
 func showMainWindow() -> Bool {
     NSApplication.shared.activate(ignoringOtherApps: true)
-    let main = NSApplication.shared.windows.first {
-        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
-    }
+    let main = mainWindow()
     main?.makeKeyAndOrderFront(nil)
     return main != nil
+}
+
+/// Yarvis's main window, whichever window is in front.
+@MainActor
+func mainWindow() -> NSWindow? {
+    NSApplication.shared.windows.first {
+        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
+    }
 }
 
 /// The id of the main window; its AppKit identifier starts with it.
@@ -299,6 +313,20 @@ struct AppCommands: Commands {
             Button("Previous Page") { inMainWindow { app.cycleSection(by: -1) } }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
             Divider()
+            Button("Quick Switcher") {
+                // Holding the keys would otherwise flicker it open and shut.
+                if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+                // Read before the main window is brought forward.
+                let inFront = mainWindow()?.isKeyWindow == true
+                inMainWindow {
+                    // Takes the keyboard from the Omni Chat panel at once, or a
+                    // quick A or D could answer an approval waiting there.
+                    showMainWindow()
+                    app.toggleQuickSwitch(inFront: inFront)
+                }
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(app.client == nil || app.settings?.vaultNeedsUnlock == true)
             Button("Attention") { inMainWindow { app.attentionOpen.toggle() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Omni Chat") { quickChat.toggle() }

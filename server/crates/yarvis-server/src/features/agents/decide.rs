@@ -89,6 +89,16 @@ pub struct AskDecision<'a> {
     pub cancel: CancellationToken,
 }
 
+/// Why [`ask_decision`] has no pick.
+#[derive(Debug, thiserror::Error)]
+pub enum AskError {
+    /// The model answered without picking one of the options.
+    #[error("{0}")]
+    NoPick(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Asks the decision model to pick one of the options. Errors on any
 /// failure, including options that can't be asked about, so the caller
 /// decides what a missing answer means.
@@ -96,9 +106,9 @@ pub async fn ask_decision(
     ctx: &ProviderContext,
     selection: &ModelSelection,
     request: AskDecision<'_>,
-) -> Result<DecisionAnswer, String> {
+) -> Result<DecisionAnswer, AskError> {
     if let Some(problem) = options_problem(request.options) {
-        return Err(problem);
+        return Err(AskError::Failed(problem));
     }
     let values: Vec<String> = request.options.iter().map(|o| o.value.clone()).collect();
     // `reason` first so a model decoding against the schema explains itself
@@ -127,17 +137,17 @@ pub async fn ask_decision(
         },
     )
     .await
-    .map_err(|e| describe_error(&e))?;
+    .map_err(|e| AskError::Failed(describe_error(&e)))?;
     if !values.contains(&answer.choice) {
         // System One's "not sure" arrives as an empty choice with the reason.
-        return Err(if answer.choice.is_empty() {
+        return Err(AskError::NoPick(if answer.choice.is_empty() {
             answer.reason
         } else {
             format!(
                 "the decision model answered \"{}\", which isn't an option",
                 answer.choice
             )
-        });
+        }));
     }
     // Bounded for wherever it is shown: the reason is model-written and may
     // quote the input.
@@ -347,7 +357,7 @@ async fn ask_specialist(
     match answer {
         Ok(answer) => Some(Ok(answer)),
         Err(e) => {
-            let e = redact_secrets(&e);
+            let e = redact_secrets(&e.to_string());
             tracing::warn!("[decision] {name}: failed, falling back: {e}");
             Some(Err(e))
         }

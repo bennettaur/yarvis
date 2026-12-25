@@ -85,7 +85,7 @@ class YarvisClient(
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi {
     private val rest = Rest(baseUrl, http, token)
 
     /**
@@ -317,6 +317,61 @@ class YarvisClient(
 
     override suspend fun stopAgent(workspaceId: String) {
         rest.postEmpty("$SIDECAR/workspaces/${encode(workspaceId)}/agent/stop")
+    }
+
+    // ---- tasks ----
+
+    override suspend fun openUserTasks(owner: TaskOwner): List<UserTask> =
+        rest.get("$SIDECAR/tasks?status=open&owner=${ownerParam(owner)}", ListSerializer(UserTask.serializer()))
+
+    override suspend fun doneUserTasks(owner: TaskOwner, limit: Int): List<UserTask> =
+        rest.get("$SIDECAR/tasks?status=done&owner=${ownerParam(owner)}&limit=$limit", ListSerializer(UserTask.serializer()))
+
+    override suspend fun createTask(new: NewTask) {
+        rest.post("$SIDECAR/tasks", new, NewTask.serializer(), Unit.serializer())
+    }
+
+    override suspend fun completeTask(id: String) {
+        rest.postEmpty("$SIDECAR/tasks/${encode(id)}/complete")
+    }
+
+    override suspend fun reopenTask(id: String) {
+        rest.patch("$SIDECAR/tasks/${encode(id)}", TaskStatusPatch("open"), TaskStatusPatch.serializer())
+    }
+
+    override suspend fun deleteTask(id: String) {
+        rest.delete("$SIDECAR/tasks/${encode(id)}")
+    }
+
+    private fun ownerParam(owner: TaskOwner): String = when (owner) {
+        TaskOwner.User -> "user"
+        TaskOwner.Yarvis -> "yarvis"
+    }
+
+    // ---- artifacts ----
+
+    override suspend fun artifacts(): List<ArtifactSummary> =
+        rest.get("$SIDECAR/artifacts", ListSerializer(ArtifactSummary.serializer()))
+
+    override suspend fun artifact(id: String): Artifact? = try {
+        rest.get("$SIDECAR/artifacts/${encode(id)}", Artifact.serializer())
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
+
+    override fun artifactStream(id: String): Flow<String> {
+        val call = streamHttp.newCall(
+            rest.request("$SIDECAR/artifacts/${encode(id)}/stream").header("Accept", "text/event-stream").build(),
+        )
+        return sseFlow(call).mapNotNull { runCatching { YarvisJson.decodeFromString(ArtifactFrame.serializer(), it) }.getOrNull()?.type }
+    }
+
+    override suspend fun deleteArtifact(id: String) {
+        rest.delete("$SIDECAR/artifacts/${encode(id)}")
+    }
+
+    override suspend fun deleteArtifacts(ids: List<String>) {
+        rest.post("$SIDECAR/artifacts/delete", ArtifactIds(ids), ArtifactIds.serializer(), Unit.serializer())
     }
 
     // ---- terminals ----

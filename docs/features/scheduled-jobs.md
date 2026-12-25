@@ -29,7 +29,11 @@ Code installed.
 Other controls:
 
 - **Run now** runs a job off-schedule. Its output appears in the history a
-  moment later.
+  moment later. It is off while the job is already running.
+- The search box filters the list by name or description.
+- Right-click a job for **Run now**, **Edit** and **Delete**, which asks first.
+- Opening another job, or **New job**, with unsaved edits asks before dropping
+  them.
 - A job you switch off keeps its history and can still be run by hand.
 
 A new job does **not** run as soon as you save it. It waits for its next
@@ -75,6 +79,9 @@ Other limits on a Claude Code job:
 ### Limits and retention
 
 - A run is abandoned after 15 minutes.
+- At most two scheduled runs go at once, counting the
+  [background jobs](#background-jobs-that-ship-with-the-app) that build memories.
+  Others that are due wait their turn. **Run now** never waits.
 - Output is scrubbed of anything shaped like a credential, then cut to 20,000
   characters before it is stored.
 - 100 runs are kept per job, and runs older than 90 days are deleted.
@@ -91,24 +98,23 @@ trigger are under **Settings → Assistant**.
 | --- | --- | --- |
 | GitHub review sync (`github-review-sync`) | Every hour. Needs a GitHub token. | Copies the approvals and change requests you gave on github.com into the activity log. Reviews you submitted in Yarvis are already there and are not logged twice. The first run reads the last 14 days. Covers every repo the token can see, private ones included. |
 | Revert investigation (`revert-investigation`) | Every hour. Needs a GitHub token. | Looks in your registered repos for a merged revert of a PR you wrote, or one a Yarvis workspace opened: a PR titled "Revert ..." that names the original, or a commit on the default branch saying "This reverts commit ...". Each one is handled once, and the first run looks back 3 days. It raises a [bell item](workspaces.md#revert-investigations) and tells you when a write-up is ready. |
-| Transcript digest (`cc-session-digest`) | Daily at 02:00. **Off until you turn it on.** | Reads new or grown Claude Code transcripts under `~/.claude/projects` in the directories you allow, and writes a `session-summary` memory for each. Also writes an `agent-feedback` memory when a session held instructions about how an agent should behave. |
+| Transcript digest (`cc-session-digest`) | Daily at 02:00. **Off until you turn it on.** | Reads new or grown Claude Code transcripts under `~/.claude/projects` in the directories you allow, or in all Yarvis workspaces, and writes a `session-summary` memory for each. Also writes an `agent-feedback` memory when a session held instructions about how an agent should behave. |
 | Event consolidation (`consolidate-events`) | Every 4 hours | Folds activity-log events nobody has summarized yet into one `activity-summary` memory |
 | Daily rollup (`daily-rollup`) | Daily at 03:00 | Folds yesterday's activity and session summaries into a single `day-summary` |
 | Review prep upkeep (`review-prep`) | Every 15 minutes | Archives the review workspaces that [review prep](review-workspaces.md#review-prep) opened once you're done with their PRs, or asks you to when one can't be archived on its own. Resolves a prepared PR's attention items once its workspace is archived, and picks up a prep a restart interrupted. |
 | PR updates (`pr-updates`) | Every 5 minutes | Checks the PRs you reviewed that are still in a review workspace for new commits, and once they stop arriving fetches them, runs What's changed over them and tells you. See [PR updated since your review](review-workspaces.md#pr-updated-since-your-review). |
 | Stalled work (`stalled-work`) | Every 30 minutes, in working hours | Reminds you about reviews you started and left, prepared reviews you haven't opened, and heads-down questions waiting on you. See [Reminders about stalled work](assistant.md#reminders-about-stalled-work). |
 | Disk watchdog (`disk-watchdog`) | Every 5 minutes | Checks the free space on the disks holding the workspaces folder and the temp folder, and rings the bell once when it drops below the warning or pause line. See [Disk space](workspaces.md#disk-space). |
+| Env file expiry (`env-file-expiry`) | Every minute | Removes env files filled in from 1Password once their time limit passes. See [Secrets from 1Password](workspaces.md#secrets-from-1password). |
 | Browsing history expiry (`browsing-history-expiry`) | Every hour | Deletes recorded [browsing history](browser.md#browsing-history) older than the limit you set. |
 | Scheduled tasks (`scheduled-tasks`) | Every minute | Runs the tasks the assistant scheduled for itself, each as a turn in the chat that asked for it, and rings the bell with what it found. See [Scheduled tasks](assistant.md#scheduled-tasks). |
 
-About the transcript digest: transcripts are local files that often hold
-pasted secrets and other people's data. Summarizing them sends them to your
-LLM provider. That's why it is off by default. Turn it on under **Settings →
-Assistant** and choose which project directories it may read. An empty list
-digests nothing.
-
 A few things about how the shipped jobs run:
 
+- Jobs run side by side, so a slow one doesn't hold up the others. The four that
+  build memories (GitHub review sync, transcript digest, event consolidation and
+  daily rollup) run one after another, since later ones read what earlier ones
+  wrote.
 - A machine asleep at 02:00 still gets its run once, late. Daily jobs compare
   calendar days, not elapsed time.
 - Events are marked processed only once their summary is stored. A failed or
@@ -118,6 +124,44 @@ A few things about how the shipped jobs run:
 
 See [The assistant](assistant.md) for how these memories feed planning and
 "where did we leave off?".
+
+### The transcript digest
+
+Transcripts are local files that often hold pasted secrets and other people's
+data. Summarizing them sends them to your LLM provider. That's why the digest
+is off by default. Turn it on under **Settings → Assistant** and choose what
+it may read. With nothing chosen it digests nothing. There are two choices:
+
+- **Projects it may read.** One Claude Code project directory at a time. A new
+  workspace gets a directory of its own, so it isn't covered until you tick it.
+- **All Yarvis workspaces, including new ones.** Off by default. It covers
+  every workspace under your current workspaces folder, archived ones
+  included, and every one you create later, without asking again. The Mac app
+  doesn't show this choice yet, and saving there keeps it.
+
+All Yarvis workspaces covers sessions started inside a workspace's folder. It
+leaves out these, because their sessions mostly follow text you didn't write,
+and a summary can become guidance the assistant reads:
+
+- review workspaces,
+- workspaces opened from a pull request, your own included,
+- factory plans and builds,
+- revert investigations,
+- the assistant's own Claude Code tasks.
+
+You can still tick any of them under **Other projects it may read**. A
+workspace started from an issue, or one you created by hand on someone else's
+branch, is not left out. [Offloaded tasks](mcp.md#offloading-tasks) are never
+digested, even in a project you ticked, since a model wrote their instructions.
+
+Each night it summarizes up to 24 sessions: the 12 most recent, then the 12
+oldest it hasn't read, so a backlog shrinks from both ends. Very short
+sessions don't count toward that. The rest wait for the next night, and the
+job's result says how many are left. **Run now** does another batch.
+
+A summary is filed under the day its session was last active. So a session
+digested more than a day late is kept as a memory but isn't in any
+`day-summary`.
 
 ## Writing your own specialist
 

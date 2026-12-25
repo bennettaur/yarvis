@@ -32,6 +32,8 @@ data class ThreadState(
     val error: String? = null,
     /** Something the user did, such as stopping a turn. Shown without alarm. */
     val notice: String? = null,
+    /** The artifact shown over the messages, if any. */
+    val openArtifact: String? = null,
 ) {
     val running: Boolean get() = turn?.running == true
 
@@ -144,6 +146,10 @@ class ChatThreadViewModel(
         _state.update { it.copy(provider = provider, model = model) }
         viewModelScope.launch { prefs.save(provider, model) }
     }
+
+    fun openArtifact(id: String) = _state.update { it.copy(openArtifact = id) }
+
+    fun closeArtifact() = _state.update { it.copy(openArtifact = null) }
 
     fun dismissMessage() = _state.update { it.copy(error = null, notice = null) }
 

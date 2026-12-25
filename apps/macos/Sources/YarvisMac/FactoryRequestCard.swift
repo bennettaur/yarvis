@@ -49,8 +49,8 @@ private struct FactoryRequestCard: View {
             }
             words(request.body, label: request.bodyLabel)
             words(request.checkerNotes, label: request.notesSpeaker)
-            if request.endsOneRepo {
-                Text(FactoryRequest.endsOneRepoText).font(.caption).foregroundStyle(.secondary)
+            if request.endsOneTicket {
+                Text(FactoryRequest.endsOneTicketText).font(.caption).foregroundStyle(.secondary)
             }
             if !request.options.isEmpty {
                 FlowLayout(spacing: 8) {

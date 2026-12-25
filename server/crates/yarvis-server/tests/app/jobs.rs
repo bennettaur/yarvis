@@ -18,7 +18,8 @@ use yarvis_server::features::jobs::agent_jobs::{
 use yarvis_server::features::jobs::registry::{all_jobs, all_jobs_with_agent_jobs, find_any_job};
 use yarvis_server::features::jobs::schedule::{JobSchedule, every_hours};
 use yarvis_server::features::jobs::scheduler::{
-    JobDefinition, JobResult, JobTrigger, RunOutcome, RunStatus, job_statuses, run_job, tick,
+    JobDefinition, JobLane, JobResult, JobTrigger, RunOutcome, RunStatus, Scheduler, job_statuses,
+    run_job,
 };
 use yarvis_server::features::jobs::store::{
     DEFAULT_LEASE, FinishJob, FinishStatus, claim_job, finish_job, get_job_run,
@@ -37,6 +38,67 @@ where
         schedule,
         run: Arc::new(move |ctx| Box::pin(run(ctx))),
         lease: None,
+        lane: JobLane::Independent,
+    }
+}
+
+async fn finish(started: Vec<tokio::task::JoinHandle<()>>) {
+    for run in started {
+        run.await.unwrap();
+    }
+}
+
+/// Ticks and waits for everything the tick started.
+pub async fn tick(scheduler: &Scheduler, jobs: &[JobDefinition], api: &Api) {
+    finish(scheduler.tick(jobs, &api.state, Utc::now()).await.unwrap()).await;
+}
+
+/// What the gated jobs did, in order, and the gate that holds each one open.
+struct Gated {
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+    gate: tokio::sync::watch::Sender<Vec<&'static str>>,
+}
+
+impl Gated {
+    fn new() -> Self {
+        Self {
+            log: Arc::default(),
+            gate: tokio::sync::watch::channel(Vec::new()).0,
+        }
+    }
+
+    /// Due on every tick. Logs its start, waits for `open`, logs its end.
+    fn job(&self, name: &'static str, lane: JobLane) -> JobDefinition {
+        let (log, gate) = (self.log.clone(), self.gate.subscribe());
+        let run = move |_| {
+            let (log, mut gate) = (log.clone(), gate.clone());
+            async move {
+                log.lock().unwrap().push(format!("{name} started"));
+                gate.wait_for(|open| open.contains(&name)).await.unwrap();
+                log.lock().unwrap().push(format!("{name} ended"));
+                Ok(JobResult::default())
+            }
+        };
+        JobDefinition {
+            lane,
+            ..job(name, JobSchedule::Interval(Duration::ZERO), run)
+        }
+    }
+
+    fn open(&self, name: &'static str) {
+        self.gate.send_modify(|open| open.push(name));
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn count(&self, entry: &str) -> usize {
+        self.log().iter().filter(|e| *e == entry).count()
+    }
+
+    async fn until(&self, entry: &str) {
+        crate::common::until(entry, || async { (self.count(entry) > 0).then_some(()) }).await;
     }
 }
 
@@ -266,35 +328,301 @@ async fn an_instance_takes_over_a_lease_the_other_left_to_expire() {
 #[tokio::test]
 async fn two_instances_ticking_at_once_run_a_due_job_once() {
     let api = Api::new().await;
-    // A second instance: its own state, the same database.
-    let other = api.state.clone();
+    let gated = Gated::new();
+    let jobs = [gated.job("slow", JobLane::Independent)];
+    // Two schedulers on one database, as two instances would be.
+    let first = Scheduler::default()
+        .tick(&jobs, &api.state, Utc::now())
+        .await
+        .unwrap();
+    gated.until("slow started").await;
+    let second = Scheduler::default()
+        .tick(&jobs, &api.state, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(
+        second.len(),
+        1,
+        "due to the second too, so the lease decides"
+    );
+    finish(second).await;
+    gated.open("slow");
+    finish(first).await;
+    assert_eq!(gated.count("slow started"), 1);
+}
+
+// What a tick runs side by side, and what waits.
+
+#[tokio::test]
+async fn a_slow_job_doesnt_hold_up_a_quick_one() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let jobs = [
+        gated.job("slow", JobLane::Independent),
+        gated.job("quick", JobLane::Independent),
+    ];
+    gated.open("quick");
+    let scheduler = Scheduler::default();
+    let first = scheduler.tick(&jobs, &api.state, Utc::now()).await.unwrap();
+    gated.until("quick ended").await;
+    // Its marker clears just after it ends, so wait for that before ticking.
+    let mut first = first.into_iter();
+    let slow = first.next().unwrap();
+    finish(first.collect()).await;
+    tick(&scheduler, &jobs, &api).await;
+    assert_eq!(gated.count("quick ended"), 2);
+    assert_eq!(gated.count("slow ended"), 0);
+    gated.open("slow");
+    slow.await.unwrap();
+}
+
+#[tokio::test]
+async fn doesnt_start_a_running_job_again_even_with_its_lease_gone() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let jobs = [gated.job("slow", JobLane::Independent)];
+    let scheduler = Scheduler::default();
+    let first = scheduler.tick(&jobs, &api.state, Utc::now()).await.unwrap();
+    gated.until("slow started").await;
+    // As after the machine slept through the lease.
+    sqlx::query("UPDATE job_runs SET lease_until = now() - interval '1 minute'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let second = scheduler.tick(&jobs, &api.state, Utc::now()).await.unwrap();
+    assert!(second.is_empty());
+
+    gated.open("slow");
+    finish(first).await;
+    tick(&scheduler, &jobs, &api).await;
+    assert_eq!(
+        gated.count("slow started"),
+        2,
+        "it can run once it has ended"
+    );
+}
+
+#[tokio::test]
+async fn runs_two_model_jobs_at_once_and_queues_the_rest_once() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let models = [
+        gated.job("model-1", JobLane::Model),
+        gated.job("model-2", JobLane::Model),
+    ];
+    let scheduler = Scheduler::default();
+    let mut started = scheduler
+        .tick(&models, &api.state, Utc::now())
+        .await
+        .unwrap();
+    gated.until("model-1 started").await;
+    gated.until("model-2 started").await;
+
+    let rest = [
+        gated.job("model-3", JobLane::Model),
+        gated.job("quick", JobLane::Independent),
+    ];
+    gated.open("quick");
+    for _ in 0..2 {
+        started.extend(scheduler.tick(&rest, &api.state, Utc::now()).await.unwrap());
+        started.pop().expect("quick").await.unwrap();
+    }
+    assert_eq!(gated.count("quick ended"), 2);
+    assert_eq!(gated.count("model-3 started"), 0);
+    // Waiting takes no lease, so a run by hand still goes ahead.
+    assert!(get_job_run(api.db(), "model-3").await.unwrap().is_none());
+
+    for name in ["model-1", "model-3", "model-2"] {
+        gated.open(name);
+        gated.until(&format!("{name} ended")).await;
+    }
+    finish(started).await;
+    assert_eq!(gated.count("model-3 started"), 1);
+    let log = gated.log();
+    let at = |entry: &str| log.iter().position(|e| e == entry).unwrap();
+    assert!(at("model-1 ended") < at("model-3 started"), "{log:?}");
+}
+
+#[tokio::test]
+async fn a_memory_job_waits_for_a_model_slot() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let scheduler = Scheduler::default();
+    let models = [
+        gated.job("model-1", JobLane::Model),
+        gated.job("model-2", JobLane::Model),
+    ];
+    let mut started = scheduler
+        .tick(&models, &api.state, Utc::now())
+        .await
+        .unwrap();
+    gated.until("model-1 started").await;
+    gated.until("model-2 started").await;
+    let memory = [gated.job("memory", JobLane::Memory)];
+    started.extend(
+        scheduler
+            .tick(&memory, &api.state, Utc::now())
+            .await
+            .unwrap(),
+    );
+    // A whole run of another job later, it still hasn't started.
+    gated.open("quick");
+    tick(
+        &scheduler,
+        &[gated.job("quick", JobLane::Independent)],
+        &api,
+    )
+    .await;
+    assert_eq!(gated.count("memory started"), 0);
+    for name in ["memory", "model-1", "model-2"] {
+        gated.open(name);
+    }
+    finish(started).await;
+    let log = gated.log();
+    let memory_started = log.iter().position(|e| e == "memory started").unwrap();
+    assert!(
+        log[..memory_started].iter().any(|e| e.ends_with("ended")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_memory_job_that_fails_doesnt_stop_the_ones_after_it() {
+    let api = Api::new().await;
     let runs = Arc::new(AtomicUsize::new(0));
-    let (release, gate) = tokio::sync::watch::channel(false);
-    let slow = {
+    let memory = |job: JobDefinition| JobDefinition {
+        lane: JobLane::Memory,
+        ..job
+    };
+    let jobs = [
+        memory(job("fails", every_hours(1), |_| async {
+            Err("boom".into())
+        })),
+        memory(job("panics", every_hours(1), |_| async { panic!("boom") })),
+        memory(counter("last", runs.clone())),
+    ];
+    tick(&Scheduler::default(), &jobs, &api).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    for name in ["fails", "panics"] {
+        let run = get_job_run(api.db(), name).await.unwrap().unwrap();
+        assert_eq!(run.last_status.as_deref(), Some("error"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn skips_a_queued_job_that_was_run_by_hand_while_it_waited() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let scheduler = Scheduler::default();
+    let busy = [
+        gated.job("model-1", JobLane::Model),
+        gated.job("model-2", JobLane::Model),
+    ];
+    let mut started = scheduler.tick(&busy, &api.state, Utc::now()).await.unwrap();
+    gated.until("model-1 started").await;
+    gated.until("model-2 started").await;
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let queued = JobDefinition {
+        lane: JobLane::Model,
+        ..counter("queued", runs.clone())
+    };
+    started.extend(
+        scheduler
+            .tick(std::slice::from_ref(&queued), &api.state, Utc::now())
+            .await
+            .unwrap(),
+    );
+    // The slots don't apply to a run by hand.
+    run_job(&queued, &api.state, Utc::now(), JobTrigger::Manual)
+        .await
+        .unwrap();
+    gated.open("model-1");
+    gated.open("model-2");
+    finish(started).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn runs_the_memory_jobs_in_order_across_ticks() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let scheduler = Scheduler::default();
+    let jobs = ["sync", "digest", "rollup"].map(|name| gated.job(name, JobLane::Memory));
+    let mut started = scheduler
+        .tick(&jobs[..2], &api.state, Utc::now())
+        .await
+        .unwrap();
+    gated.until("sync started").await;
+    // The rollup comes due while the digest is still to come.
+    started.extend(scheduler.tick(&jobs, &api.state, Utc::now()).await.unwrap());
+    // Opened last first, so only the lane can keep the order.
+    for name in ["rollup", "digest", "sync"] {
+        gated.open(name);
+    }
+    finish(started).await;
+    assert_eq!(
+        gated.log(),
+        [
+            "sync started",
+            "sync ended",
+            "digest started",
+            "digest ended",
+            "rollup started",
+            "rollup ended",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_job_that_panics_can_run_on_the_next_tick() {
+    let api = Api::new().await;
+    let runs = Arc::new(AtomicUsize::new(0));
+    let panicking = {
         let runs = runs.clone();
-        job("slow", every_hours(4), move |_| {
-            let (runs, mut gate) = (runs.clone(), gate.clone());
-            async move {
+        job(
+            "test-panics",
+            JobSchedule::Interval(Duration::ZERO),
+            move |_| {
                 runs.fetch_add(1, Ordering::SeqCst);
-                // Held open until both ticks have had their turn.
-                gate.wait_for(|open| *open).await.unwrap();
-                Ok(JobResult::default())
-            }
-        })
+                async { panic!("boom") }
+            },
+        )
     };
-    let jobs = [slow];
-    let first = {
-        let (state, jobs) = (api.state.clone(), jobs.clone());
-        tokio::spawn(async move { tick(&jobs, &state, Utc::now()).await })
+    let scheduler = Scheduler::default();
+    for _ in 0..2 {
+        tick(&scheduler, std::slice::from_ref(&panicking), &api).await;
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn renews_the_lease_of_a_run_that_outlasts_it() {
+    let api = Api::new().await;
+    let gated = Gated::new();
+    let mut long = gated.job("long", JobLane::Independent);
+    long.lease = Some(Duration::from_secs(3));
+    let running = {
+        let state = api.state.clone();
+        tokio::spawn(async move { run_job(&long, &state, Utc::now(), JobTrigger::Manual).await })
     };
-    crate::common::until("the first tick to start the job", || async {
-        (runs.load(Ordering::SeqCst) == 1).then_some(())
+    gated.until("long started").await;
+    crate::common::until("the run to outlast its first lease", || async {
+        let run = get_job_run(api.db(), "long").await.unwrap().unwrap();
+        let held = run.lease_until.unwrap().0 - run.last_started_at.unwrap().0;
+        (held.num_milliseconds() > 3_500).then_some(())
     })
     .await;
-    tick(&jobs, &other, Utc::now()).await.unwrap();
-    release.send(true).unwrap();
-    first.await.unwrap().unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(
+        claim_job(api.db(), "long", DEFAULT_LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    gated.open("long");
+    running.await.unwrap().unwrap();
+    let run = get_job_run(api.db(), "long").await.unwrap().unwrap();
+    assert!(run.lease_until.is_none());
 }
 
 // scheduler.test.ts: "the runner"
@@ -361,10 +689,11 @@ async fn runs_only_what_is_due() {
     let runs = Arc::new(AtomicUsize::new(0));
     let jobs = [counter("test-counter", runs.clone())];
 
-    tick(&jobs, &api.state, Utc::now()).await.unwrap();
+    let scheduler = Scheduler::default();
+    tick(&scheduler, &jobs, &api).await;
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     // Not due again for four hours, so a second tick is a no-op.
-    tick(&jobs, &api.state, Utc::now()).await.unwrap();
+    tick(&scheduler, &jobs, &api).await;
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
@@ -493,11 +822,22 @@ async fn honours_a_jobs_own_lease() {
 
 // registry.test.ts
 
-#[tokio::test]
-async fn runs_the_github_review_sync_before_consolidation_reads_the_log() {
-    let names: Vec<_> = all_jobs().into_iter().map(|j| j.name).collect();
-    let at = |name: &str| names.iter().position(|n| n == name).unwrap();
-    assert!(at("github-review-sync") < at("consolidate-events"));
+#[test]
+fn runs_the_memory_jobs_after_what_they_read() {
+    let names: Vec<_> = all_jobs()
+        .into_iter()
+        .filter(|j| j.lane == JobLane::Memory)
+        .map(|j| j.name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "github-review-sync",
+            "cc-session-digest",
+            "consolidate-events",
+            "daily-rollup",
+        ]
+    );
 }
 
 async fn tick_names(api: &Api) -> Vec<String> {
@@ -633,7 +973,9 @@ fn serializes_a_run_outcome_as_the_sidecar_did() {
 // config.test.ts
 
 mod config {
-    use yarvis_server::features::jobs::config::{JobConfig, get_job_config, save_job_config};
+    use yarvis_server::features::jobs::config::{
+        JobConfig, JobConfigUpdate, get_job_config, save_job_config,
+    };
     use yarvis_server::settings::SettingsStore;
 
     fn settings(dir: &tempfile::TempDir) -> SettingsStore {
@@ -647,6 +989,7 @@ mod config {
         assert_eq!(config, JobConfig::default());
         assert!(!config.cc_digest_enabled);
         assert!(config.cc_digest_project_dirs.is_empty());
+        assert!(!config.cc_digest_all_workspaces);
     }
 
     #[tokio::test]
@@ -655,15 +998,17 @@ mod config {
         let store = settings(&dir);
         let saved = save_job_config(
             &store,
-            JobConfig {
+            JobConfigUpdate {
                 cc_digest_enabled: true,
                 cc_digest_project_dirs: vec!["-Users-me-project".into()],
+                cc_digest_all_workspaces: Some(true),
             },
         )
         .await
         .unwrap();
         assert!(saved.cc_digest_enabled);
         assert_eq!(saved.cc_digest_project_dirs, vec!["-Users-me-project"]);
+        assert!(saved.cc_digest_all_workspaces);
         assert_eq!(get_job_config(&store).await.unwrap(), saved);
     }
 
@@ -674,9 +1019,10 @@ mod config {
         for dirs in [["a"], ["b"]] {
             save_job_config(
                 &store,
-                JobConfig {
+                JobConfigUpdate {
                     cc_digest_enabled: true,
                     cc_digest_project_dirs: dirs.map(String::from).to_vec(),
+                    ..Default::default()
                 },
             )
             .await
@@ -687,6 +1033,7 @@ mod config {
             JobConfig {
                 cc_digest_enabled: true,
                 cc_digest_project_dirs: vec!["b".into()],
+                cc_digest_all_workspaces: false,
             }
         );
     }
@@ -1404,7 +1751,11 @@ mod agent_job_routes {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body["config"],
-            json!({ "ccDigestEnabled": false, "ccDigestProjectDirs": [] })
+            json!({
+                "ccDigestEnabled": false,
+                "ccDigestProjectDirs": [],
+                "ccDigestAllWorkspaces": false,
+            })
         );
         let available = body["availableProjectDirs"].as_array().unwrap();
         assert_eq!(available.len(), 1);
@@ -1416,13 +1767,35 @@ mod agent_job_routes {
         let mut api = Api::new().await;
         let dir = tempfile::tempdir().unwrap();
         with_settings(&mut api, &dir);
-        let config = json!({ "ccDigestEnabled": true, "ccDigestProjectDirs": ["-Users-me-app"] });
+        let config = json!({
+            "ccDigestEnabled": true,
+            "ccDigestProjectDirs": ["-Users-me-app"],
+            "ccDigestAllWorkspaces": true,
+        });
         let (status, body) = api
             .call("PUT", "/api/jobs/config", Some(config.clone()))
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["config"], config);
         assert_eq!(api.get("/api/jobs/config").await.1["config"], config);
+    }
+
+    #[tokio::test]
+    async fn a_save_from_a_client_without_the_workspaces_choice_keeps_it() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        for (choice, enabled) in [(Some(true), true), (None, false)] {
+            let mut config = json!({ "ccDigestEnabled": enabled, "ccDigestProjectDirs": [] });
+            if let Some(choice) = choice {
+                config["ccDigestAllWorkspaces"] = json!(choice);
+            }
+            let (status, _) = api.call("PUT", "/api/jobs/config", Some(config)).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let config = &api.get("/api/jobs/config").await.1["config"];
+        assert_eq!(config["ccDigestEnabled"], false);
+        assert_eq!(config["ccDigestAllWorkspaces"], true);
     }
 
     #[tokio::test]

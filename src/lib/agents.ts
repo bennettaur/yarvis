@@ -110,6 +110,8 @@ export async function runJob(name: string): Promise<JobRunResult> {
 export interface JobConfig {
   ccDigestEnabled: boolean;
   ccDigestProjectDirs: string[];
+  /** Every Yarvis workspace, ones created later included. */
+  ccDigestAllWorkspaces: boolean;
 }
 
 export interface JobConfigResult {

@@ -98,7 +98,7 @@ final class FactoryModel {
             async let repos = client.repos()
             let loaded = try await (config, settings, repos)
             show(loaded.0)
-            lines = loaded.1.factoryLines ?? []
+            lines = loaded.1.factoryLines?.lines ?? []
             warningAt = loaded.1.factoryInFlightWarning
             self.repos = loaded.2
             skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips()

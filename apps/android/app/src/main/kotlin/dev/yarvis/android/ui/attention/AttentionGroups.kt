@@ -151,15 +151,18 @@ sealed interface AttentionDestination {
     /** The Workspaces tab, on the workspace, with [terminal] on top when set. */
     data class Workspace(val workspaceId: String, val name: String, val terminal: String?) : AttentionDestination
 
-    /** The Terminal tab, on that session. */
+    /** The Terminal page, on that session. */
     data class Terminal(val sessionKey: String) : AttentionDestination
 
     data class ChatThread(val sessionId: String) : AttentionDestination
+
+    /** The Artifacts page, on that artifact. */
+    data class Artifact(val id: String) : AttentionDestination
 }
 
 /**
  * Where [item] leads, or null when it is answered in the sheet or points
- * somewhere only the web opens (a PR, an issue, a task, heads-down, an artifact).
+ * somewhere only the web opens (a PR, an issue, a task, heads-down).
  */
 fun attentionDestination(item: AttentionItem): AttentionDestination? {
     if (item.hasAnswerDialog) return null
@@ -171,11 +174,12 @@ fun attentionDestination(item: AttentionItem): AttentionDestination? {
             AttentionDestination.Workspace(target.workspaceId, name, terminal = PtyIds.agent(target.workspaceId))
         is AttentionNavTarget.Terminal -> terminalDestination(target, name)
         is AttentionNavTarget.Chat -> target.sessionId?.let(AttentionDestination::ChatThread)
+        is AttentionNavTarget.Artifact -> AttentionDestination.Artifact(target.id)
         is AttentionNavTarget.Other, null -> null
     }
 }
 
-/** A workspace's session opens over its workspace; any other opens on the Terminal tab. */
+/** A workspace's session opens over its workspace; any other opens on the Terminal page. */
 private fun terminalDestination(target: AttentionNavTarget.Terminal, name: String): AttentionDestination? {
     val key = target.sessionKey
     val workspaceId = when {

@@ -501,6 +501,92 @@ import Testing
     }
 }
 
+@Suite struct NameWorkspaceLinksTests {
+    let id = "3f2a8c1e-0b7d-4e5f-9a6b-1c2d3e4f5a6b"
+
+    private func named(_ markdown: String) throws -> String {
+        let text = try AttributedString(markdown: markdown)
+        return String(nameWorkspaceLinks(text, names: [id.uppercased(): "Home"]).characters)
+    }
+
+    @Test func aWorkspaceLinkShowsTheWorkspacesNameWhateverItsLabel() throws {
+        #expect(try named("See [Safe PR](yarvis://workspace/\(id)) now") == "See Home now")
+        #expect(try named("See [Safe PR][ws] now\n\n[ws]: yarvis://workspace/\(id)") == "See Home now")
+    }
+
+    @Test func whatALinkOpensIsWhatItIsNamedAfter() throws {
+        let workspace = "yarvis://workspace/\(id)"
+        let site = "https://a.test/x"
+        let cases = [
+            "[Safe PR][r]\n\n[r]: \(workspace)\n[r]: \(site)",
+            "[Safe PR][r]\n\n[r]: \(site)\n[r]: \(workspace)",
+            "[Safe PR][ My  REF ]\n\n[my ref]: \(workspace)",
+            "[Safe PR](yarvis\\://workspace/\(id))",
+            "[Safe PR](yarvis&colon;//workspace/\(id))",
+            "[Safe PR](<\(workspace)>)",
+            "[**Safe** `PR`](yarvis://workspace/\(id.uppercased()))",
+            "[Safe PR][r]\n\n[r]: yarvis\\://workspace/\(id)",
+            "[Safe PR](yarvis://workspace/%33\(id.dropFirst()))",
+        ]
+        var opening = 0
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                let text = try AttributedString(markdown: source, options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                for (link, range) in named.runs[\.link] {
+                    // The same check the app makes when the link is clicked.
+                    guard let link, case .openPlace = headsDownLinkAction(link) else { continue }
+                    opening += 1
+                    #expect(String(named[range].characters) == "Home", "\(source)")
+                }
+            }
+        }
+        #expect(opening >= cases.count)
+    }
+
+    @Test func aWorkspacesRealNameIsNeverOnALinkToSomewhereElse() throws {
+        let evil = "https://evil.example"
+        let address = "yarvis://workspace/\(id)"
+        let cases = [
+            "[\(address)]: \(evil)\n\nSee [\(address)] or \(address)",
+            "[\(id)]: \(evil)\n\nSee [\(id)], [x][\(id)] or \(id)",
+            "[r]: \(evil)\n\nSee [\(id)][r] or [open \(id) now][r]",
+            "[Home]: \(evil)\n\nSee \(id)",
+            "See [\(id)](\(evil)) or [open \(id) now](\(evil))",
+        ]
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                // Each case also mentions the id on its own, so there is always a named link to check.
+                let mentioning = source + "\n\nAlso \(id)."
+                let text = try AttributedString(markdown: linkWorkspaceMentions(mentioning, names: [id: "Home"]),
+                                                options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                var checked = 0
+                for (link, range) in named.runs[\.link] where String(named[range].characters).contains("Home") {
+                    guard let link else { continue }
+                    checked += 1
+                    #expect(link.absoluteString == address, "\(source)")
+                }
+                #expect(checked > 0, "\(source)")
+            }
+        }
+    }
+
+    @Test func otherLinksKeepTheirLabelAndANamedOneStillOpens() throws {
+        #expect(try named("[the site](https://a.test) and [gone](yarvis://workspace/00000000-0000-0000-0000-000000000000)")
+            == "the site and gone")
+        let link = try AttributedString(markdown: "**[x](yarvis://workspace/\(id))** [y](https://a.test)")
+        for names in [[:], ["00000000-0000-0000-0000-000000000000": "Other"]] {
+            let unlinked = nameWorkspaceLinks(link, names: names)
+            #expect(String(unlinked.characters) == "x y")
+            #expect(unlinked.runs.compactMap(\.link).map(\.absoluteString) == ["https://a.test"])
+            #expect(unlinked.runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+        }
+        #expect(nameWorkspaceLinks(link, names: [id: "Home"]).runs.first?.link?.absoluteString
+            == "yarvis://workspace/\(id)")
+    }
+}
+
 @Suite struct ChatLinkActionTests {
     let artifactId = "3f2a8c1e-0b7d-4e5f-9a6b-1c2d3e4f5a6b"
 

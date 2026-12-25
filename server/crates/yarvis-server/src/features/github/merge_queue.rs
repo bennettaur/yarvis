@@ -89,7 +89,7 @@ pub struct MergeQueue {
     pub truncated: bool,
 }
 
-fn plural(n: i64, one: &str, many: &str) -> String {
+pub(super) fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -214,9 +214,16 @@ fn merge_state_blocker(
         ));
     }
     let base_name = base_ref.unwrap_or("the base branch");
+    if state.merge_queue == Some(true) {
+        // Merging it directly would skip the queue for a user who may.
+        return Some(blocker(
+            BlockedByRule,
+            format!("{base_name} has a merge queue; add it there on GitHub"),
+        ));
+    }
     match state.status.as_str() {
         // UNSTABLE is a failing check that isn't required, which GitHub merges past.
-        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => None,
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" if state.merge_queue.is_some() => None,
         "BEHIND" => Some(blocker(
             Behind,
             format!("Behind {base_name}; update the branch"),
@@ -495,6 +502,7 @@ mod tests {
         let state = |status: &str| MergeState {
             status: status.into(),
             head_sha: c.head_sha.clone(),
+            merge_queue: Some(false),
         };
         let verdict = |s: Option<&MergeState>| merge_state_blocker(&c.head_sha, Some("main"), s);
         assert_eq!(verdict(Some(&state("CLEAN"))), None);
@@ -509,8 +517,19 @@ mod tests {
         let moved = MergeState {
             status: "CLEAN".into(),
             head_sha: "b".repeat(40),
+            merge_queue: Some(false),
         };
         assert_eq!(kind(&moved), Some(BlockerKind::Unconfirmed));
+        for (merge_queue, expected) in [
+            (Some(true), BlockerKind::BlockedByRule),
+            (None, BlockerKind::MergeabilityUnknown),
+        ] {
+            let queued = MergeState {
+                merge_queue,
+                ..state("CLEAN")
+            };
+            assert_eq!(kind(&queued), Some(expected));
+        }
         assert_eq!(
             verdict(None).map(|b| b.kind),
             Some(BlockerKind::Unconfirmed)

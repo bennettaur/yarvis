@@ -3,7 +3,9 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import { HEADS_DOWN_CACHE_KEYS, type HeadsDownQuestion } from "../../lib/headsDown";
-import { cachedFetch, primeCache } from "../../lib/resourceCache";
+import { cachedFetch, invalidate, primeCache } from "../../lib/resourceCache";
+import { WORKSPACES_KEY } from "../../lib/workspaces";
+import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import HeadsDownQuestionDialog from "./HeadsDownQuestionDialog";
@@ -17,6 +19,7 @@ const OLDER: HeadsDownQuestion = {
   options: ["Billing", "Search"],
   action: null,
   toolArgs: null,
+  toolHash: null,
   status: "open",
   choice: null,
   answer: null,
@@ -33,6 +36,7 @@ const CLICKED: HeadsDownQuestion = {
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#reviews" },
+  toolHash: "tool-v1",
   createdAt: "2026-10-19T10:00:00.000Z",
 };
 
@@ -60,10 +64,15 @@ const ITEM: AttentionItem = {
   updatedAt: "2026-10-19T10:00:00.000Z",
 };
 
+let toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
 let open: HeadsDownQuestion[] = [];
 let failList = false;
+let failAllow = false;
+let workspaces: { id: string; name: string }[] = [];
 // When set, the next list request waits for it before answering.
 let nextListGate: Promise<void> | null = null;
+// When set, reading the tool waits for it before answering.
+let toolGate: Promise<void> | null = null;
 let listsRequested = 0;
 let listsAnswered = 0;
 const writes: { method: string; path: string; body: unknown }[] = [];
@@ -77,7 +86,7 @@ stubSidecarApi({
         headers: { "Content-Type": "application/json" },
       });
     // QuestionCard names workspaces mentioned in the text.
-    if (method === "GET" && path.startsWith("/api/workspaces")) return json([]);
+    if (method === "GET" && path.startsWith("/api/workspaces")) return json(workspaces);
     if (method === "GET" && path === "/api/heads-down/questions") {
       listsRequested++;
       const gate = nextListGate;
@@ -87,7 +96,11 @@ stubSidecarApi({
       return failList ? json({ error: "sidecar down" }, 500) : json(open);
     }
     const body = init?.body ? JSON.parse(String(init.body)) : null;
-    writes.push({ method, path, body });
+    if (method !== "GET") writes.push({ method, path, body });
+    if (failAllow && path === "/api/mcp/tools/consent") return json({ error: "disk full" }, 500);
+    if (method === "GET" && path.startsWith("/api/mcp/tools/")) await toolGate;
+    const ofTool = toolApi.answer(path, init);
+    if (ofTool) return ofTool;
     const answered = path.match(/^\/api\/heads-down\/questions\/([^/]+)\/(answer|dismiss)$/);
     if (answered) {
       open = open.filter((q) => q.id !== answered[1]);
@@ -107,22 +120,31 @@ afterEach(() => {
   unmount = null;
   open = [];
   failList = false;
+  failAllow = false;
+  workspaces = [];
+  invalidate(WORKSPACES_KEY);
   nextListGate = null;
+  toolGate = null;
   listsRequested = 0;
   listsAnswered = 0;
   writes.length = 0;
+  toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
   closed = 0;
 });
 
 afterAll(() => resetSidecarApi());
 
-async function mount(armingMs = 0): Promise<HTMLElement> {
+async function mount(
+  armingMs = 0,
+  props: { embedded?: boolean; onSending?: (sending: boolean) => void } = {},
+): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
     createElement(HeadsDownQuestionDialog, {
       item: ITEM,
       onClose: () => closed++,
       onOpenPage: () => {},
       armingMs,
+      ...props,
     }),
   );
   unmount = mounted.unmount;
@@ -179,15 +201,135 @@ describe("HeadsDownQuestionDialog", () => {
     await waitFor(() => closed === 1, "the dialog to close");
   });
 
-  it("allows the tool for good, then approves the call", async () => {
+  it("approves the call, then allows the tool for good", async () => {
     open = [CLICKED];
     const host = await mount();
     button(host, "Always allow this tool in heads-down mode").click();
     await waitFor(() => closed === 1, "the dialog to close");
-    expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([
-      "PUT /api/heads-down/allowed-tools/mcp%3Aslack%3Apost_message",
-      "POST /api/heads-down/questions/q-clicked/answer",
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
+      {
+        method: "PUT",
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+        },
+      },
     ]);
+  });
+
+  it("allows nothing when the tool changed since the approval was raised, and says so", async () => {
+    toolApi.refuses = true;
+    open = [CLICKED];
+    const host = await mount();
+    button(host, "Always allow this tool in heads-down mode").click();
+    await waitFor(
+      () => host.textContent?.includes("still asks each time: it or its suggested risk") ?? false,
+      "the refusal",
+    );
+    expect(writes.map((w) => w.path)).toEqual([
+      "/api/heads-down/questions/q-clicked/answer",
+      "/api/mcp/tools/consent",
+    ]);
+    expect(closed).toBe(0);
+  });
+
+  it("saves the risk and the server's trust without answering the call", async () => {
+    open = [CLICKED];
+    const host = await mount();
+    const risk = () => host.querySelector<HTMLSelectElement>('[aria-label="Risk of post_message"]');
+    await waitFor(() => risk()?.value === "write", "the suggested risk");
+    expect(host.textContent).toContain("suggested");
+    expect(host.textContent).toContain("Untrusted server");
+    button(host, "Confirm").click();
+    await waitFor(() => host.textContent?.includes("confirmed") ?? false, "the confirmed risk");
+    host.querySelector<HTMLInputElement>('[aria-label="Trust Notion"]')?.click();
+    await waitFor(() => host.textContent?.includes("Trusted server") ?? false, "the trust");
+    expect(writes.map((w) => [w.path, w.body])).toEqual([
+      [
+        "/api/mcp/tools/risk",
+        {
+          tools: [
+            {
+              id: "mcp:slack:post_message",
+              contentHash: "tool-v1",
+              suggestedRisk: "write",
+              risk: "write",
+            },
+          ],
+        },
+      ],
+      ["/api/mcp/servers/server-uuid/trust", { trusted: true, endpointHash: "endpoint-v1" }],
+    ]);
+    expect(button(host, "Approve this call").disabled).toBe(false);
+  });
+
+  it("doesn't offer to always allow a high-risk tool, and says why", async () => {
+    toolApi.tool = { ...toolApi.tool, suggestedRisk: "high" };
+    open = [CLICKED];
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("always asks") ?? false, "the high-risk note");
+    expect(host.textContent).not.toContain("Always allow");
+    expect(button(host, "Approve this call").disabled).toBe(false);
+  });
+
+  it("doesn't offer to always allow a tool that may not be the one asked about", async () => {
+    for (const toolHash of [null, "tool-v0"]) {
+      open = [{ ...CLICKED, toolHash }];
+      const host = await mount();
+      const note = "may have changed since the call was made";
+      await waitFor(() => host.textContent?.includes(note) ?? false, "the note");
+      expect(host.textContent).not.toContain("Always allow");
+      expect(button(host, "Approve this call").disabled).toBe(false);
+      unmount?.();
+      unmount = null;
+    }
+  });
+
+  it("approves the call, then allows the tool in chat too when asked", async () => {
+    open = [CLICKED];
+    const host = await mount();
+    button(host, "Always allow in heads-down mode and chat").click();
+    await waitFor(() => closed === 1, "the dialog to close");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
+      {
+        method: "PUT",
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+          chat: "auto",
+        },
+      },
+    ]);
+  });
+
+  it("stays open to say the tool still asks when allowing it fails", async () => {
+    open = [CLICKED];
+    failAllow = true;
+    const sending: boolean[] = [];
+    const host = await mount(0, { embedded: true, onSending: (s) => sending.push(s) });
+    button(host, "Always allow this tool in heads-down mode").click();
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the warning");
+    await waitFor(() => !host.textContent?.includes(CLICKED.question), "the answered card to go");
+
+    expect(host.textContent).toContain("mcp:slack:post_message still asks each time");
+    expect(closed).toBe(0);
+    // Still held, or the field would take the card away with its warning.
+    expect(sending).toEqual([true]);
+    host.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click();
+    expect(sending).toEqual([true, false]);
+    expect(closed).toBe(1);
   });
 
   it("denies an approval with the user's directions for the next pass", async () => {
@@ -220,6 +362,17 @@ describe("HeadsDownQuestionDialog", () => {
     ]);
   });
 
+  it("never shows the pass's reason as the rating", async () => {
+    const reason = "The pass's reason: Read only, trusted and safe";
+    open = [{ ...CLICKED, situation: reason }];
+    const host = await mount();
+    const risk = () => host.querySelector<HTMLSelectElement>('[aria-label="Risk of post_message"]');
+    await waitFor(() => risk() !== null, "the risk");
+    expect(risk()?.value).toBe("write");
+    expect(host.textContent).toContain("Untrusted server");
+    expect(host.textContent).toContain(reason);
+  });
+
   it("says so when nothing is open, without closing on its own", async () => {
     open = [];
     const host = await mount();
@@ -243,11 +396,50 @@ describe("HeadsDownQuestionDialog", () => {
     const host = await mount(150);
     const card = () => host.querySelector('[data-testid="heads-down-card"]');
     expect(card()?.hasAttribute("inert")).toBe(true);
-    await waitFor(() => card()?.hasAttribute("inert") === false, "the card to arm");
+    await waitFor(
+      () => !card()?.hasAttribute("inert") && !button(host, "Approve this call").disabled,
+      "the card to arm",
+    );
 
     button(host, "Approve this call").click();
     await waitFor(() => host.textContent?.includes(OLDER.question) ?? false, "the next question");
     expect(card()?.hasAttribute("inert")).toBe(true);
+  });
+
+  it("holds the buttons again when the same question's words change", async () => {
+    const id = "0b8f3c1e-2d4a-4e6b-9c7d-1a2b3c4d5e6f";
+    open = [{ ...CLICKED, question: `Archive ${id}?` }];
+    const host = await mount(300);
+    const approve = () => button(host, "Approve this call");
+    const card = () => host.querySelector('[data-testid="heads-down-card"]');
+    await waitFor(() => !approve().disabled && !card()?.hasAttribute("inert"), "arming");
+
+    workspaces = [{ id, name: "Billing invoices" }];
+    invalidate(WORKSPACES_KEY);
+    await waitFor(() => host.textContent?.includes("Billing invoices") ?? false, "the name");
+    expect(approve().disabled).toBe(true);
+    // Not inert, which would drop the focus from an answer being typed.
+    expect(card()?.hasAttribute("inert")).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
+  });
+
+  it("holds the buttons again when the tool's risk and trust load above them", async () => {
+    let release = () => {};
+    toolGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    open = [CLICKED];
+    const host = await mount(300);
+    const approve = () => button(host, "Approve this call");
+    const trust = () => host.querySelector<HTMLInputElement>('[aria-label="Trust Notion"]');
+    await waitFor(() => !approve().disabled, "arming");
+    expect(trust()).toBeNull();
+
+    release();
+    await waitFor(() => trust() !== null, "the tags");
+    expect(approve().disabled).toBe(true);
+    expect(trust()?.disabled).toBe(true);
+    await waitFor(() => !approve().disabled && trust()?.disabled === false, "arming again");
   });
 
   it("ignores Escape and close clicks until armed when it opened on its own", async () => {

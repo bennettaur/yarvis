@@ -248,8 +248,9 @@ private struct FactoryRunCard: View {
             if run.hasManyTickets {
                 Divider()
                 ForEach(run.currentTickets) { ticket in
-                    Text(verbatim: "\(ticket.repoName): ").foregroundStyle(.secondary)
-                        + Text(ticket.label(open: open.filter { $0.ticketId == ticket.id })).foregroundStyle(ticket.tone.color)
+                    Text(verbatim: "\(ticket.shortName): ").foregroundStyle(.secondary)
+                        + Text(ticket.label(open: open.filter { $0.ticketId == ticket.id }, in: run.tickets))
+                            .foregroundStyle(ticket.tone.color)
                     if let url = ticket.prUrl { FactoryPrLink(url: url, number: ticket.prNumber) }
                 }
             } else if let url = run.prUrl {

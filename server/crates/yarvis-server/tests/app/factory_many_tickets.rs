@@ -452,6 +452,112 @@ async fn an_accepted_plan_is_planned_once_then_becomes_a_pr_in_each_repo() {
     assert!(run.finished_at.is_some());
 }
 
+/// A plan whose planner is splitting its work.
+async fn plan_being_split() -> (Plan, Uuid) {
+    let plan = Plan::accepted().await;
+    sqlx::query(
+        "UPDATE factory_runs
+         SET line_config = jsonb_set(line_config, '{breakdown}', '\"always\"')",
+    )
+    .execute(plan.db())
+    .await
+    .unwrap();
+    // One of the two is public, which decides what its builders may recall.
+    sqlx::query(
+        "UPDATE factory_tickets SET repo_private = (repo_id = (SELECT id FROM repos WHERE repo = 'gadget'))",
+    )
+    .execute(plan.db())
+    .await
+    .unwrap();
+    plan.tick().await;
+    let planning = plan.run().await.planning_workspace_id.unwrap();
+    assert_eq!(plan.complete(planning, "done", refined()).await, None);
+    assert_eq!(plan.run().await.stage.as_deref(), Some("breakdown"));
+    (plan, planning)
+}
+
+#[tokio::test]
+async fn a_split_plan_keeps_each_ticket_in_its_own_repo() {
+    let (plan, planning) = plan_being_split().await;
+    let ticket = |repo: &str, title: &str, covers: &[u32]| {
+        json!({ "repo": repo, "title": title, "scope": "Do it.", "covers": covers,
+                "criteria": ["It works"], "expectedPaths": ["src"] })
+    };
+    let wrong = json!({ "tickets": [ticket("acme/widget", "Both", &[1, 2])] });
+    let refused = plan.complete(planning, "done", wrong).await.unwrap();
+    assert!(
+        refused.contains("criterion 2 is about acme/gadget"),
+        "{refused}"
+    );
+    let split = json!({ "tickets": [
+        ticket("acme/gadget", "Post it", &[2]),
+        ticket("acme/widget", "Show it", &[1]),
+        ticket("acme/widget", "Polish it", &[]),
+    ] });
+    assert_eq!(plan.complete(planning, "done", split).await, None);
+
+    let rows: Vec<(i32, String, Option<bool>)> = sqlx::query_as(
+        "SELECT t.number, r.repo, t.repo_private FROM factory_tickets t
+         JOIN repos r ON r.id = t.repo_id WHERE t.run_id = $1 ORDER BY t.number",
+    )
+    .bind(plan.run_id)
+    .fetch_all(plan.db())
+    .await
+    .unwrap();
+    let row = |n, repo: &str, private| (n, repo.to_string(), Some(private));
+    assert_eq!(
+        rows,
+        [
+            row(1, "gadget", true),
+            row(2, "widget", false),
+            row(3, "widget", false)
+        ]
+    );
+    // All three change `src`, but only two of them in the same repo.
+    plan.tick().await;
+    let started: Vec<i32> = sqlx::query_scalar(
+        "SELECT number FROM factory_tickets WHERE run_id = $1 AND status = 'build' ORDER BY number",
+    )
+    .bind(plan.run_id)
+    .fetch_all(plan.db())
+    .await
+    .unwrap();
+    assert_eq!(started, [1, 2]);
+}
+
+#[tokio::test]
+async fn a_run_that_failed_while_being_split_has_nothing_to_retry() {
+    let (plan, _) = plan_being_split().await;
+    fail_run(plan.db(), plan.run_id, "it broke").await.unwrap();
+    let widget = plan.ticket("widget").await;
+    assert_eq!(widget.status, "failed");
+    let (status, body) = plan.retry(widget.id).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn queueing_a_closed_pr_again_never_strands_what_waits_for_it() {
+    let plan = Plan::building().await;
+    plan.ship("widget", WIDGET_PR).await;
+    // Stands in for a split whose second ticket builds on the first.
+    sqlx::query(
+        "UPDATE factory_tickets t SET number = p.n,
+             depends_on = CASE WHEN p.n = 2 THEN ARRAY[1] ELSE '{}' END,
+             status = CASE WHEN p.n = 2 THEN 'build_queued' ELSE t.status END
+         FROM (SELECT x.id, CASE WHEN r.repo = 'widget' THEN 1 ELSE 2 END
+               FROM factory_tickets x JOIN repos r ON r.id = x.repo_id) p(id, n)
+         WHERE p.id = t.id",
+    )
+    .execute(plan.db())
+    .await
+    .unwrap();
+    let request = plan.close(WIDGET_PR).await;
+    let (status, body) = plan.answer(&request, "Queue it again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    plan.tick().await;
+    assert_eq!(plan.status_of("gadget").await, "build_queued");
+}
+
 #[tokio::test]
 async fn a_failed_ticket_leaves_the_others_alone_and_can_be_built_again() {
     let plan = Plan::building().await;
@@ -914,7 +1020,7 @@ async fn a_closed_pr_is_queued_again_in_the_same_run() {
 }
 
 /// Adds a building run with `count` tickets to the factory.
-async fn fill_factory(db: &PgPool, count: u32) {
+pub(crate) async fn fill_factory(db: &PgPool, count: u32) {
     sqlx::query(
         "WITH repo AS (
             INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
@@ -1170,6 +1276,20 @@ async fn a_cancel_drops_the_shipping_stream_and_leaves_a_merged_ticket_merged() 
 }
 
 #[tokio::test]
+async fn a_request_about_a_run_in_two_repos_holds_up_both_tickets() {
+    let plan = Plan::building().await;
+    sqlx::query(
+        "INSERT INTO factory_requests (run_id, kind, title, purpose)
+         VALUES ($1, 'escalation', 't', 'gate')",
+    )
+    .bind(plan.run_id)
+    .execute(plan.db())
+    .await
+    .unwrap();
+    assert_eq!(plan.open_requests().await[0]["holdsUp"], 2);
+}
+
+#[tokio::test]
 async fn the_list_names_the_request_that_has_waited_longest() {
     let plan = Plan::building().await;
     for (repo, purpose, minutes) in [("widget", "question", 1), ("gadget", "blocked", 5)] {
@@ -1195,6 +1315,6 @@ async fn the_list_names_the_request_that_has_waited_longest() {
     )
     .await
     .unwrap();
-    assert_eq!(read["where"], "building in 2 repos: see tickets", "{read}");
+    assert_eq!(read["where"], "building 2 tickets: see tickets", "{read}");
     assert!(read.to_string().contains("(and 1 more repo)"), "{read}");
 }

@@ -132,8 +132,8 @@ private struct FactoryTicketSection: View {
         let open = detail.openRequests.filter { $0.ticketId == ticket.id }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(ticket.repoFullName).font(.headline)
-                Text(ticket.label(open: open)).fontWeight(.medium).foregroundStyle(ticket.tone.color)
+                Text(ticket.name).font(.headline)
+                Text(ticket.label(open: open, in: run.tickets)).fontWeight(.medium).foregroundStyle(ticket.tone.color)
                 if let mode = ticket.builderIsolation { FactoryIsolationTag(mode: mode) }
                 if ticket.status == .prOpen, let sha = ticket.shippedHeadSha { FactoryReviewedAt(sha: sha) }
                 Spacer()
@@ -159,7 +159,8 @@ private struct FactoryTicketSection: View {
         }
         .headsDownCard(tint: open.isEmpty ? nil : .orange)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(ticket.replaced ? "\(ticket.repoFullName), earlier ticket" : "\(ticket.repoFullName) ticket")
+        .accessibilityLabel(ticket.replaced ? "\(ticket.name), earlier ticket"
+            : ticket.number == nil ? "\(ticket.name) ticket" : ticket.name)
     }
 }
 
@@ -192,7 +193,7 @@ private struct FactoryCriteria: View {
             if let passed = run.gateALabel { Text(passed) }
             Text(run.criteriaHeading).foregroundStyle(.secondary)
             ForEach(run.criteriaGroups.filter { !$0.criteria.isEmpty }, id: \.start) { group in
-                if let repo = group.repo { Text(repo).fontWeight(.medium) }
+                if let name = group.name { Text(name).fontWeight(.medium) }
                 ForEach(Array(group.criteria.enumerated()), id: \.offset) { i, criterion in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("\(group.start + i).").foregroundStyle(.secondary)
@@ -271,18 +272,16 @@ private struct FactoryCriteriaReviews: View {
     var body: some View {
         ForEach(reviews) { review in
             VStack(alignment: .leading, spacing: 4) {
-                Text("Criteria check, round \(review.round)").fontWeight(.medium) + Text(": \(review.outcome)")
+                Text(verbatim: "\(review.title), round \(review.round)").fontWeight(.medium) + Text(": \(review.outcome)")
                     + Text(review.checkoutDirty == true ? " (the planner's checkout had uncommitted changes)" : "")
                         .foregroundStyle(.orange)
                 if review.needsHuman == true { FactoryNeedsHuman(who: "checker", reason: review.needsHumanReason) }
                 if let evidence = review.evidence, !evidence.isEmpty {
-                    Text("The checker's evidence, criterion by criterion:").foregroundStyle(.secondary)
-                    ForEach(evidence, id: \.n) {
-                        FactoryBullet(lead: nil, text: criterionLine($0.n, met: $0.ok, evidence: $0.evidence))
-                    }
+                    Text(review.evidenceHeading).foregroundStyle(.secondary)
+                    ForEach(evidence, id: \.n) { FactoryBullet(lead: nil, text: review.line($0)) }
                 }
                 ForEach(Array((review.problems ?? []).enumerated()), id: \.offset) { _, problem in
-                    FactoryBullet(lead: problem.lead, text: problem.detail)
+                    FactoryBullet(lead: review.lead(problem), text: problem.detail)
                 }
             }
             .font(.callout)
