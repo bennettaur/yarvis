@@ -161,29 +161,65 @@ private func repo(_ id: String) -> Repo {
 
     @Test func refusesToSaveOverALineItCantRead() async throws {
         let stored = #"[\#(Self.otherLine),{"id":"new","gateA":{"mode":"x"}}]"#
-        let (c, id) = client(#"{"factoryLines":\#(stored)}"#)
-        let opened = try lines(stored)
-        await #expect(throws: FactoryLinesSaveError.unreadable(1)) {
-            _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+        // Unreadable from the start, or added since the lines were opened.
+        for opened in [try lines(stored), try lines("[\(Self.otherLine)]")] {
+            let (c, id) = client(#"{"factoryLines":\#(stored)}"#)
+            await #expect(throws: FactoryLinesSaveError.unreadable(1)) {
+                _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+            }
+            #expect(commands(id) == ["get_settings"])
         }
-        #expect(commands(id) == ["get_settings"])
         #expect(FactoryLinesSaveError.unreadable(1).localizedDescription.contains("saving here would delete it."))
     }
 
     @Test func refusesToSaveOverAChangeMadeElsewhere() async throws {
-        let (c, id) = client(#"{"factoryLines":[\#(Self.fullLine)]}"#)
-        let opened = try lines("[\(Self.otherLine)]")
-        await #expect(throws: FactoryLinesSaveError.changedElsewhere) {
-            _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+        let opened = try lines("[\(Self.fullLine)]")
+        // A field this app knows, one it doesn't, a line added and a line removed.
+        for now in [
+            "[\(Self.fullLine.replacingOccurrences(of: #""fixRounds":1"#, with: #""fixRounds":3"#))]",
+            "[\(Self.fullLine.replacingOccurrences(of: #""retries":{"limit":3}"#, with: #""retries":{"limit":4}"#))]",
+            "[\(Self.fullLine),\(Self.otherLine)]",
+            "[]",
+        ] {
+            let (c, id) = client(#"{"factoryLines":\#(now)}"#)
+            await #expect(throws: FactoryLinesSaveError.changedElsewhere) {
+                _ = try await c.setFactoryLines(FactoryLineDraft.drafts(opened), opened: opened)
+            }
+            #expect(commands(id) == ["get_settings"])
         }
-        #expect(commands(id) == ["get_settings"])
     }
 
-    @Test func savesAgainWhenTheServerAlreadyHasTheSameLines() async throws {
-        let (c, id) = client(#"{"factoryLines":[\#(Self.fullLine)]}"#)
-        let sent = FactoryLineDraft.drafts(try lines("[\(Self.fullLine)]"))
-        _ = try await c.setFactoryLines(sent, opened: FactoryLineList())
-        #expect(commands(id) == ["get_settings", "set_factory_lines"])
+    private func settings(_ lines: String) throws -> CoreSettings {
+        try JSONDecoder().decode(CoreSettings.self, from: json(#"{"factoryLines":\#(lines)}"#))
+    }
+
+    @Test func linesEditedDuringASaveStayAndSaveNext() throws {
+        var form = FactoryLinesForm()
+        form.adopt(try settings("[\(Self.otherLine)]"))
+        form.drafts[0].line.name = "Sent"
+        let sent = form.drafts
+        form.drafts[0].line.name = "Later"
+        let answer = try settings("[\(Self.otherLine.replacingOccurrences(of: #""name":"B""#, with: #""name":"Sent""#))]")
+        let tookOver = form.saved(answer, sent: sent)
+        #expect(!tookOver && form.drafts[0].line.name == "Later")
+        // The next save checks the server against what this one stored.
+        #expect(form.opened == answer.factoryLines)
+
+        let latest = form.drafts
+        let tookOverNext = form.saved(answer, sent: latest)
+        #expect(tookOverNext && form.drafts[0].line.name == "Sent" && form.drafts[0].id == latest[0].id)
+    }
+
+    @Test func aRefusedSaveKeepsTheEditsUntilAReload() throws {
+        var form = FactoryLinesForm()
+        form.adopt(try settings("[\(Self.otherLine)]"))
+        form.drafts[0].line.name = "Mine"
+        form.failed(YarvisError.http(status: 500, error: "down", detail: nil))
+        #expect(!form.needsReload)
+        form.failed(FactoryLinesSaveError.changedElsewhere)
+        #expect(form.needsReload && form.drafts[0].line.name == "Mine" && form.unreadableMessage == nil)
+        form.adopt(try settings(#"[\#(Self.fullLine),{"id":"new"}]"#))
+        #expect(!form.needsReload && form.drafts.map(\.line.id) == ["a"] && form.unreadableMessage != nil)
     }
 
     @Test func aSavedLineKeepsItsRow() throws {
@@ -205,9 +241,11 @@ private func repo(_ id: String) -> Repo {
         #expect(bodyJSON(StubProtocol.recorded(id).first?.1)?["value"] == .null)
     }
 
-    @Test func theWarningTakesOnlyDigits() {
-        #expect(FactoryLineRules.digits("1x2٣ ") == "12" && FactoryLineRules.warning("12") == 12)
-        #expect(FactoryLineRules.warning("") == nil)
+    @Test func theWarningTakesOnlyDigits() throws {
+        #expect(FactoryLineRules.digits("1x2٣ ") == "12")
+        #expect(try FactoryLineRules.warning("12") == 12)
+        #expect(try FactoryLineRules.warning("") == nil)
+        #expect(throws: SettingsFormError.self) { try FactoryLineRules.warning("99999999999999999999") }
     }
 
     @Test func looksUpALogin() async throws {
@@ -252,6 +290,28 @@ private func repo(_ id: String) -> Repo {
         #expect(try ReposRules.update(d, latest: latest).get().json == .object(["playbooks": .object([
             "ci": .string("newer"), "merge": .string("queue"), "future": .string("kept"), "deploy": .string("added"),
         ])]))
+    }
+
+    @Test func clearsAPlaybookAndDoesntBringBackADeletedOne() throws {
+        var opened = repo("r1")
+        opened.playbooks = ["ci": "old", "future": "gone"]
+        var latest = opened
+        latest.playbooks = ["ci": "old"]
+        var d = ReposRules.Draft(opened)
+        d.playbooks["ci"] = ""
+        #expect(try ReposRules.update(d, latest: latest).get().json
+            == .object(["playbooks": .object(["ci": .string("")])]))
+    }
+
+    @Test func aRepoTheFormWouldRefuseStillSendsOnlyTheEdit() throws {
+        var opened = repo("r1")
+        opened.verificationChecks = []
+        var latest = opened
+        latest.setupScript = "bun install"
+        var d = ReposRules.Draft(opened)
+        d.verificationChecks = ["summary"]
+        #expect(try ReposRules.update(d, latest: latest).get().json
+            == .object(["verificationChecks": .array([.string("summary")])]))
     }
 
     @Test func takingARepoOffTheAppTurnsSignedApprovalOffFirst() {

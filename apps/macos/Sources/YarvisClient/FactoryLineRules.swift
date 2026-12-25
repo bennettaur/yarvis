@@ -85,8 +85,13 @@ public enum FactoryLineRules {
         text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    /// The typed warning threshold: digits only, and nil for no warning.
-    public static func warning(_ text: String) -> Int? { Int(digits(text)) }
+    /// The typed warning threshold, or nil for no warning when it is empty.
+    public static func warning(_ text: String) throws -> Int? {
+        let typed = digits(text)
+        if typed.isEmpty { return nil }
+        guard let warning = Int(typed) else { throw SettingsFormError("That number is too big.") }
+        return warning
+    }
 
     public static func digits(_ text: String) -> String { text.filter { $0.isASCII && $0.isNumber } }
 }
@@ -104,8 +109,9 @@ public struct FactoryLineDraft: Sendable, Equatable, Identifiable {
         didSet { line.feeder?.labels = FactoryLineRules.parseLabels(labelsText) }
     }
 
-    /// The line as the server last sent it, or nil for a new one. A save starts
-    /// from this, so it keeps the fields this app doesn't know.
+    /// The line as the server sent it when this draft was made, or nil for one
+    /// added here. A save starts from this, so it keeps the fields this app
+    /// doesn't know.
     private let stored: JSONValue?
 
     public init(_ line: FactoryLine, stored: JSONValue? = nil, id: UUID = UUID()) {
@@ -199,9 +205,51 @@ public enum FactoryLinesSaveError: Error, Equatable, LocalizedError {
             return "This version of the app can't read \(count) of your factory lines, and saving here would delete "
                 + "\(count == 1 ? "it" : "them"). Change your lines in the web UI, or update the app."
         case .changedElsewhere:
-            return "Your factory lines were changed somewhere else since they were read here, so nothing was saved. "
+            return "Your factory lines aren't the ones that were read here any more, so nothing was saved. "
+                + "They may have been changed somewhere else, or by an earlier save from here that seemed to fail. "
                 + "Reload them, then make your changes again."
         }
+    }
+}
+
+/// The lines being edited, and what they were read as.
+public struct FactoryLinesForm: Sendable, Equatable {
+    public var drafts: [FactoryLineDraft] = []
+    /// The lines as last read or saved here, which a save checks against the server's.
+    public private(set) var opened = FactoryLineList()
+    /// A save was refused because of what the server has now, so only a reload helps.
+    public private(set) var needsReload = false
+
+    public init() {}
+
+    /// Why Save is off, when this app can't read every line.
+    public var unreadableMessage: String? {
+        opened.unreadable.isEmpty
+            ? nil : FactoryLinesSaveError.unreadable(opened.unreadable.count).localizedDescription
+    }
+
+    /// Shows the server's lines. A line already here keeps its row, so a login
+    /// lookup still under way finds it.
+    public mutating func adopt(_ settings: CoreSettings) {
+        opened = settings.factoryLines ?? FactoryLineList()
+        drafts = FactoryLineDraft.drafts(opened, previous: drafts)
+        needsReload = false
+    }
+
+    /// Takes on the answer to a save of `sent`. False when the lines were
+    /// edited while it ran: those edits stay, to be saved next.
+    public mutating func saved(_ settings: CoreSettings, sent: [FactoryLineDraft]) -> Bool {
+        guard drafts == sent else {
+            opened = settings.factoryLines ?? FactoryLineList()
+            return false
+        }
+        adopt(settings)
+        return true
+    }
+
+    /// Records that a save failed. The edits stay.
+    public mutating func failed(_ error: any Error) {
+        if error is FactoryLinesSaveError { needsReload = true }
     }
 }
 
@@ -212,8 +260,7 @@ extension YarvisClient {
         let lines = try drafts.map { try $0.json() }
         let current = try await coreSettings().factoryLines ?? FactoryLineList()
         guard current.unreadable.isEmpty else { throw FactoryLinesSaveError.unreadable(current.unreadable.count) }
-        // The same lines may already be there when an earlier save's answer was lost.
-        guard current == opened || current.stored == lines else { throw FactoryLinesSaveError.changedElsewhere }
+        guard current == opened else { throw FactoryLinesSaveError.changedElsewhere }
         return try Self.decode(CoreSettings.self, await core("set_factory_lines", ["lines": .array(lines)]))
     }
 

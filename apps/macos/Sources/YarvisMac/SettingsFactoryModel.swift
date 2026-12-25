@@ -8,24 +8,14 @@ final class FactoryLinesModel {
     let client: YarvisClient
 
     private(set) var loaded = false
-    var drafts: [FactoryLineDraft] = []
+    var form = FactoryLinesForm()
     var warning = ""
     private(set) var busy = false
     private(set) var error: String?
     private(set) var notice: String?
-    /// The lines as last read or saved here, which a save checks against the server's.
-    private(set) var opened = FactoryLineList()
-    /// A save was refused because of what the server has now, so only a reload helps.
-    private(set) var outOfDate = false
 
     init(client: YarvisClient) {
         self.client = client
-    }
-
-    /// Why Save is off, when this app can't read every line.
-    var unreadable: String? {
-        opened.unreadable.isEmpty
-            ? nil : FactoryLinesSaveError.unreadable(opened.unreadable.count).localizedDescription
     }
 
     /// Reads the lines again, dropping what was edited here.
@@ -34,7 +24,7 @@ final class FactoryLinesModel {
         busy = true
         defer { busy = false }
         do {
-            adoptLines(try await client.coreSettings())
+            form.adopt(try await client.coreSettings())
             error = nil
             notice = nil
         } catch {
@@ -45,20 +35,13 @@ final class FactoryLinesModel {
     func load() async {
         do {
             let settings = try await client.coreSettings()
-            adoptLines(settings)
+            form.adopt(settings)
             adoptWarning(settings)
             loaded = true
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
-    }
-
-    /// Saved rows keep their identity, so a login lookup still under way finds its line.
-    private func adoptLines(_ settings: CoreSettings) {
-        opened = settings.factoryLines ?? FactoryLineList()
-        drafts = FactoryLineDraft.drafts(opened, previous: drafts)
-        outOfDate = false
     }
 
     private func adoptWarning(_ settings: CoreSettings) {
@@ -70,31 +53,23 @@ final class FactoryLinesModel {
 
     func add() {
         notice = nil
-        drafts.append(.new(after: drafts))
+        form.drafts.append(.new(after: form.drafts))
     }
 
     func remove(_ id: UUID) {
         notice = nil
-        drafts.removeAll { $0.id == id }
+        form.drafts.removeAll { $0.id == id }
     }
 
     func saveLines() async {
-        let sent = drafts
+        let sent = form.drafts
         await save("Lines saved.") {
-            let settings: CoreSettings
             do {
-                settings = try await self.client.setFactoryLines(sent, opened: self.opened)
-            } catch let refusal as FactoryLinesSaveError {
-                self.outOfDate = true
-                throw refusal
+                return self.form.saved(try await self.client.setFactoryLines(sent, opened: self.form.opened), sent: sent)
+            } catch {
+                self.form.failed(error)
+                throw error
             }
-            // Lines edited while the save ran stay as edited.
-            guard self.drafts == sent else {
-                self.opened = settings.factoryLines ?? FactoryLineList()
-                return false
-            }
-            self.adoptLines(settings)
-            return true
         }
     }
 
@@ -127,8 +102,8 @@ final class FactoryLinesModel {
     func lookUp(_ login: String, for draftId: UUID) async -> String? {
         do {
             let id = try await client.githubUserId(login: login.trimmingCharacters(in: .whitespacesAndNewlines))
-            if let i = drafts.firstIndex(where: { $0.id == draftId }) {
-                drafts[i].addAuthor(id)
+            if let i = form.drafts.firstIndex(where: { $0.id == draftId }) {
+                form.drafts[i].addAuthor(id)
                 edited()
             }
             return nil

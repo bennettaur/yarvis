@@ -487,22 +487,13 @@ public struct RepoInput: Sendable, Equatable {
     public var factory: RepoFactoryInput?
     /// JSON keys an update leaves out, since the user didn't change them. The
     /// server keeps a field that isn't sent.
-    public var unchanged: Set<String> = []
+    var unchanged: Set<String> = []
+    /// Keys of the playbooks an update changes. The rest are the server's own.
+    var editedPlaybooks: Set<String> = []
 
-    var json: JSONValue {
-        guard case .object(let all) = allFields else { return allFields }
-        return .object(all.filter { !unchanged.contains($0.key) })
-    }
+    var json: JSONValue { .object(allFields.filter { !unchanged.contains($0.key) }) }
 
-    /// This input without the fields that say the same in `opened`.
-    func leavingOut(unchangedFrom opened: RepoInput) -> RepoInput {
-        guard case .object(let fields) = allFields else { return self }
-        var changes = self
-        changes.unchanged = Set(fields.filter { opened.allFields[$0.key] == $0.value }.keys)
-        return changes
-    }
-
-    private var allFields: JSONValue {
+    var allFields: [String: JSONValue] {
         var o: [String: JSONValue] = [
             "cloneUrl": .string(cloneUrl),
             "setupScript": optionalString(setupScript),
@@ -522,7 +513,7 @@ public struct RepoInput: Sendable, Equatable {
             o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
             o["containerBuilds"] = .bool(factory.containerBuilds)
         }
-        return .object(o)
+        return o
     }
 }
 

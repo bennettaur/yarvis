@@ -68,8 +68,8 @@ struct FactoryLinesCard: View {
                      help: "Every ticket the factory builds is queued on a line. A line names the repos it builds in, the harness its builder starts with, its priority in the queue, and how many of its tickets build at once: **hold** waits for a slot, **warn** starts anyway and shows the line over its limit. A line can only use a harness you let the assistant start. Only you can change lines; the assistant and the factory's own sessions can't.") {
             ErrorLine(text: model.error)
             // A refused save says the same in the error line.
-            if model.error == nil { NoticeLine(text: model.unreadable, color: .orange) }
-            if model.outOfDate || model.unreadable != nil {
+            if model.error == nil { NoticeLine(text: model.form.unreadableMessage, color: .orange) }
+            if model.form.needsReload || model.form.unreadableMessage != nil {
                 Button("Discard my edits and reload") { Task { await model.reloadLines() } }
                     .controlSize(.small)
                     .disabled(model.busy)
@@ -81,14 +81,14 @@ struct FactoryLinesCard: View {
     }
 
     @ViewBuilder private var editor: some View {
-        ForEach($model.drafts) { $draft in
+        ForEach($model.form.drafts) { $draft in
             LineEditor(model: model, draft: $draft.onEdit(model.edited), core: core, repos: repos)
         }
         HStack {
             Button("Add line") { model.add() }
             Button(model.busy ? "Saving…" : "Save lines") { Task { await model.saveLines() } }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.busy || model.unreadable != nil)
+                .disabled(model.busy || model.form.unreadableMessage != nil)
         }
         Divider()
         Text("Factory-wide warning").font(.caption.weight(.medium)).foregroundStyle(.secondary)

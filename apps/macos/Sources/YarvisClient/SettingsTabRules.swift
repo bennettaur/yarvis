@@ -525,6 +525,16 @@ public enum ReposRules {
         public var containerBuilds = false
         /// The repo as it was when the form opened; nil for a new one.
         fileprivate private(set) var opened: Repo?
+        /// What a save has already sent. The server may have it even when the
+        /// save failed, so the next save sends these again, put back or not.
+        fileprivate private(set) var sentFields: Set<String> = []
+        fileprivate private(set) var sentPlaybooks: Set<String> = []
+
+        public mutating func recordSent(_ update: RepoInput) {
+            sentFields.formUnion(Set(update.allFields.keys).subtracting(update.unchanged))
+            sentPlaybooks.formUnion(update.editedPlaybooks)
+        }
+
         /// Only a repo that builds as the yarvis GitHub App can require signatures.
         public var buildsAsApp: Bool { githubIdentity == "app" }
         public var requireSignedApproval = false
@@ -587,7 +597,7 @@ public enum ReposRules {
     /// refuses a clone URL for another repo and a move off the app, so turning
     /// it off along with either goes first.
     public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
-        guard d.buildsAsApp || d.opened?.githubIdentity == "app" else { return nil }
+        guard d.buildsAsApp || saved?.githubIdentity == "app" else { return nil }
         let required = d.buildsAsApp && d.requireSignedApproval
         guard required != d.openedRequireSignedApproval else { return nil }
         return SigningChange(required: required,
@@ -600,47 +610,61 @@ public enum ReposRules {
     /// user left alone come from there.
     public static func update(_ d: Draft, latest: Repo) -> Result<RepoInput, SettingsFormError> {
         input(d).map { edited in
-            guard let opened = d.opened, let before = try? input(Draft(opened)).get() else { return edited }
-            var changes = edited.leavingOut(unchangedFrom: before)
-            changes.playbooks = (latest.playbooks ?? [:])
-                .merging(edited.playbooks.filter { before.playbooks[$0.key] != $0.value }) { $1 }
+            guard let opened = d.opened else { return edited }
+            let before = fields(Draft(opened)), beforeFields = before.allFields
+            var changes = edited
+            changes.unchanged = Set(edited.allFields.filter { beforeFields[$0.key] == $0.value }.keys)
+                .subtracting(d.sentFields)
+            let playbooks = edited.playbooks.filter {
+                before.playbooks[$0.key] != $0.value || d.sentPlaybooks.contains($0.key)
+            }
+            changes.editedPlaybooks = Set(playbooks.keys)
+            changes.playbooks = (latest.playbooks ?? [:]).merging(playbooks) { $1 }
             return changes
         }
     }
 
-    /// What Save sends, or the web's refusal.
+    /// The whole form as the server takes it, or the web's refusal. A new repo
+    /// sends this, and an open one sends `update`.
     public static func input(_ d: Draft) -> Result<RepoInput, SettingsFormError> {
+        let input = fields(d)
+        if input.cloneUrl.isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
+        if input.tracker?.provider == "azure-boards", input.tracker?.project?.isEmpty != false {
+            return .failure(SettingsFormError("An Azure Boards project is required."))
+        }
+        if input.tracker?.provider == "jira", input.tracker?.projectKey?.isEmpty != false {
+            return .failure(SettingsFormError("A JIRA project key is required."))
+        }
+        if d.verificationChecks?.isEmpty == true {
+            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
+        }
+        if input.envTtlMinutes == nil, !d.envTtlMinutes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
+        return .success(input)
+    }
+
+    /// The form's fields, without checking them.
+    private static func fields(_ d: Draft) -> RepoInput {
         let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if trim(d.cloneUrl).isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
         let tracker: RepoTracker?
         switch d.trackerProvider {
         case "github":
             tracker = RepoTracker(provider: "github")
         case "azure-boards":
-            let project = trim(d.azureProject)
-            if project.isEmpty { return .failure(SettingsFormError("An Azure Boards project is required.")) }
             let area = trim(d.azureAreaPath)
-            tracker = RepoTracker(provider: "azure-boards", project: project, areaPath: area.isEmpty ? nil : area)
+            tracker = RepoTracker(provider: "azure-boards", project: trim(d.azureProject),
+                                  areaPath: area.isEmpty ? nil : area)
         case "jira":
-            let key = trim(d.jiraProjectKey)
-            if key.isEmpty { return .failure(SettingsFormError("A JIRA project key is required.")) }
-            tracker = RepoTracker(provider: "jira", projectKey: key)
+            tracker = RepoTracker(provider: "jira", projectKey: trim(d.jiraProjectKey))
         default:
             tracker = nil
-        }
-        if d.verificationChecks?.isEmpty == true {
-            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
-        }
-        let ttl = trim(d.envTtlMinutes)
-        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
-        if !ttl.isEmpty && minutes == nil {
-            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
         }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
         // A save replaces every playbook, so one this form doesn't show is sent back as it was.
         let playbooks = d.playbooks.merging(playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") }) { $1 }
-        return .success(RepoInput(
+        return RepoInput(
             cloneUrl: trim(d.cloneUrl),
             name: trim(d.name).isEmpty ? nil : trim(d.name),
             setupScript: trim(d.setupScript).isEmpty ? nil : trim(d.setupScript),
@@ -652,11 +676,11 @@ public enum ReposRules {
             protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
             envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
             envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
-            envTtlMinutes: minutes,
+            envTtlMinutes: Int(trim(d.envTtlMinutes)).flatMap { $0 > 0 ? $0 : nil },
             factory: d.id == nil ? nil : RepoFactoryInput(
                 githubIdentity: d.githubIdentity,
                 minBuilderIsolation: d.minBuilderIsolation.isEmpty ? nil : d.minBuilderIsolation,
-                containerBuilds: d.containerBuilds)))
+                containerBuilds: d.containerBuilds))
     }
 
     // MARK: Terminals

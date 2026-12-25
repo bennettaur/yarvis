@@ -120,14 +120,10 @@ final class ReposTabModel {
         defer { savingRepo = false }
         do {
             if let id = d.id {
-                guard let latest = try await client.repos().first(where: { $0.id == id }) else {
-                    throw SettingsFormError("This repo was removed somewhere else.")
-                }
-                let input = try ReposRules.update(d, latest: latest).get()
-                try await client.updateRepo(
-                    id: id, input,
-                    signing: ReposRules.signingChange(d, saved: latest, cloneUrl: input.cloneUrl),
+                try await client.saveRepo(
+                    id: id, d,
                     code: { [app = settings.app] in await app.askForCode(refusal: $0) },
+                    sent: { self.draft?.recordSent($0) },
                     stored: { self.draft?.signingStored($0) })
             } else {
                 try await client.createRepo(try ReposRules.input(d).get())

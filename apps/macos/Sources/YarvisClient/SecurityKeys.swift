@@ -159,6 +159,23 @@ extension YarvisClient {
                        body: .object(["required": .bool(required)]))
     }
 
+    /// Saves an open repo's form on top of the repo as the server has it now.
+    /// `sent` hears what is about to go out, so a save after a failed one can
+    /// send it again. `code` and `stored` are `updateRepo`'s.
+    public func saveRepo(id: String, _ d: ReposRules.Draft,
+                         code: @Sendable (_ refusal: String?) async -> String?,
+                         sent: @MainActor @Sendable (_ update: RepoInput) -> Void,
+                         stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+        guard let latest = try await repos().first(where: { $0.id == id }) else {
+            throw SettingsFormError("This repo was removed somewhere else.")
+        }
+        let update = try ReposRules.update(d, latest: latest).get()
+        await sent(update)
+        try await updateRepo(id: id, update,
+                             signing: ReposRules.signingChange(d, saved: latest, cloneUrl: update.cloneUrl),
+                             code: code, stored: stored)
+    }
+
     /// Saves a repo and any change to its signed-approval requirement, in the
     /// order the change asks for. `code` answers the server's request for a
     /// fresh code, as in `withFreshCode`. `stored` hears nil just before the
