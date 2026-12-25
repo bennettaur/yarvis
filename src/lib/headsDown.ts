@@ -633,9 +633,17 @@ export interface WorkStreamPatch {
 export const updateWorkStream = (id: string, patch: WorkStreamPatch) =>
   request<WorkStream>(`/api/work-streams/${id}`, "PATCH", patch);
 
-/** Marks a ship stream's PR safe to ship at the head commit GitHub shows now. */
-export const markSafeToShip = (id: string) =>
-  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST");
+/** The head commit GitHub shows for a ship stream's PR now, to show before marking it. */
+export const getSafeToShipHead = (id: string) =>
+  request<{ headSha: string }>(`/api/work-streams/${id}/safe-to-ship`);
+
+/** Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit. */
+export const markSafeToShip = (id: string, headSha: string) =>
+  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST", { headSha });
+
+/** A commit's page on the PR, or null when `sha` isn't one. */
+export const prCommitUrl = (prUrl: string, sha: string): string | null =>
+  /^[0-9a-f]+$/i.test(sha) ? `${prUrl}/commits/${sha}` : null;
 
 export const unmarkSafeToShip = (id: string) =>
   request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "DELETE");

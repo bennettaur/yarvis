@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import {
+  getSafeToShipHead,
   type ListedWorkStream,
   markSafeToShip,
+  prCommitUrl,
   SHIP_STAGE_LABEL,
   SHIP_STAGES,
   unmarkSafeToShip,
@@ -13,7 +15,9 @@ import {
 } from "../../lib/headsDown";
 import { requestOpenWorkspace } from "../../lib/nav";
 import { openExternal } from "../../lib/url";
+import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
+import ConfirmDialog from "../review/ConfirmDialog";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 import StreamComments from "./StreamComments";
 
@@ -123,6 +127,43 @@ export function everyLabel(minutes: number): string {
   return `${minutes}m`;
 }
 
+/** Asks before marking the PR safe to ship, naming the commit the mark is for. */
+function SafeToShipDialog({
+  ship,
+  headSha,
+  onConfirm,
+  onClose,
+}: {
+  ship: WorkStreamShip;
+  headSha: string;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const armed = useArmed(headSha, AUTO_OPEN_ARMING_MS);
+  const commitUrl = prCommitUrl(ship.url, headSha);
+  return (
+    <ConfirmDialog
+      title={`Mark ${ship.repo}#${ship.number} safe to ship at ${headSha.slice(0, 7)}?`}
+      confirmLabel="Mark safe to ship"
+      busyLabel="Marking…"
+      armed={armed}
+      onConfirm={onConfirm}
+      onClose={onClose}
+    >
+      <p>Lets heads-down mode merge and deploy this commit without asking.</p>
+      {commitUrl && (
+        <button
+          type="button"
+          onClick={() => openExternal(commitUrl)}
+          className="mt-2 text-indigo-300 hover:text-indigo-200"
+        >
+          View commit {headSha.slice(0, 7)}
+        </button>
+      )}
+    </ConfirmDialog>
+  );
+}
+
 /** What clicking a link does, when it goes anywhere. */
 function linkAction(link: WorkStreamLink): (() => void) | null {
   const ref = link.ref;
@@ -144,6 +185,8 @@ function StreamCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The PR's head the user is being asked to mark safe to ship. */
+  const [headToMark, setHeadToMark] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
 
   const paused = stream.pausedAt !== null;
@@ -151,18 +194,22 @@ function StreamCard({
 
   useEffect(() => onError(stream.id, error), [onError, stream.id, error]);
 
-  const runWrite = async (write: () => Promise<unknown>) => {
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await write();
-      onChanged();
+      await action();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+  const runWrite = (write: () => Promise<unknown>) =>
+    run(async () => {
+      await write();
+      onChanged();
+    });
   const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
   const shipping =
     stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
@@ -254,7 +301,9 @@ function StreamCard({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => void runWrite(() => markSafeToShip(stream.id))}
+              onClick={() =>
+                void run(async () => setHeadToMark((await getSafeToShipHead(stream.id)).headSha))
+              }
               aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
               title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -263,6 +312,18 @@ function StreamCard({
             </button>
           )}
         </div>
+      )}
+      {stream.ship && headToMark && (
+        <SafeToShipDialog
+          ship={stream.ship}
+          headSha={headToMark}
+          onConfirm={async () => {
+            await runWrite(() => markSafeToShip(stream.id, headToMark));
+            // Closed on a refusal too: the card says why, and the next press reads the head afresh.
+            setHeadToMark(null);
+          }}
+          onClose={() => setHeadToMark(null)}
+        />
       )}
       {stream.waitingOn && (
         <p className="mt-1 text-xs text-amber-200/80">

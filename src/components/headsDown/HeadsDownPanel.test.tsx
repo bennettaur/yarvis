@@ -96,6 +96,15 @@ const WATCH = {
   links: [],
 };
 
+const SHIP = {
+  repo: "acme/api",
+  number: 12,
+  url: "https://github.com/acme/api/pull/12",
+  stage: "merge",
+  stages: {},
+  log: [],
+};
+
 const PASS = {
   id: "p1",
   runId: "run-1",
@@ -316,6 +325,10 @@ let answerError: string | null = null;
 let allowError: string | null = null;
 let questionsAnswer: unknown[] = [QUESTION, APPROVAL];
 let allowedToolsAnswer: unknown[] = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+/** The PR head the safe-to-ship route answers; null makes the read fail. */
+let safeHead: string | null = "abc1234def";
+/** Why marking safe to ship is refused; null lets it through. */
+let markError: string | null = null;
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -371,6 +384,9 @@ stubSidecarApi({
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
       }
+      if (method === "POST" && path.endsWith("/safe-to-ship") && markError) {
+        return json({ error: markError }, 409);
+      }
       return json({ ...QUESTION, status: "answered" });
     }
     reads.push(path);
@@ -390,6 +406,9 @@ stubSidecarApi({
     }
     if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
+    if (path === "/api/work-streams/s1/safe-to-ship") {
+      return safeHead ? json({ headSha: safeHead }) : json({ error: "couldn't read the PR" }, 400);
+    }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
     if (path === "/api/heads-down/messages") return json([]);
@@ -422,7 +441,7 @@ stubSidecarApi({
 });
 
 const { default: HeadsDownPanel } = await import("./HeadsDownPanel");
-const { HEADS_DOWN_CACHE_KEYS, nextOccurrence } = await import("../../lib/headsDown");
+const { HEADS_DOWN_CACHE_KEYS, nextOccurrence, prCommitUrl } = await import("../../lib/headsDown");
 const { applyPassEvent, newLivePass } = await import("./useLivePass");
 const { linkLabel, ShipStages } = await import("./StreamList");
 const { routineStatus } = await import("./RoutineList");
@@ -446,6 +465,8 @@ afterEach(() => {
   allowError = null;
   questionsAnswer = [QUESTION, APPROVAL];
   allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+  safeHead = "abc1234def";
+  markError = null;
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
@@ -489,6 +510,13 @@ async function openTab(host: HTMLElement, label: string) {
   }
   if (!tab) throw new Error(`no tab "${label}"`);
   tab.click();
+}
+
+/** Waits for the step that asks before marking a PR safe to ship. */
+async function markDialog(host: HTMLElement): Promise<HTMLElement> {
+  const find = () => host.querySelector<HTMLElement>('[role="alertdialog"]');
+  await waitFor(() => find() !== null, "the confirm step");
+  return find() as HTMLElement;
 }
 
 function buttonNamed(host: HTMLElement, label: string): HTMLButtonElement {
@@ -1203,15 +1231,7 @@ describe("HeadsDownPanel pausing", () => {
   });
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
-    const ship = {
-      repo: "acme/api",
-      number: 12,
-      url: "https://github.com/acme/api/pull/12",
-      stage: "merge",
-      stages: {},
-      log: [],
-    };
-    streamsAnswer = [{ ...STREAM, ship }];
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
     let host = await mount();
     await waitForText(host, "Mark safe to ship");
     const mark = buttonNamed(host, "Mark safe to ship");
@@ -1220,14 +1240,33 @@ describe("HeadsDownPanel pausing", () => {
       "Mark Ship the billing PR safe to ship, acme/api#12",
     );
     mark.click();
+    const dialog = await markDialog(host);
+    expect(dialog.textContent).toContain("Mark acme/api#12 safe to ship at abc1234?");
+    expect(dialog.textContent).toContain(
+      "Lets heads-down mode merge and deploy this commit without asking.",
+    );
+    expect(buttonNamed(dialog, "View commit abc1234")).toBeDefined();
+    const confirm = buttonNamed(dialog, "Mark safe to ship");
+    expect(confirm.disabled).toBe(true);
+    expect(writes).toEqual([]);
+    await waitFor(() => !confirm.disabled, "the confirm button to arm");
+    confirm.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/work-streams/s1/safe-to-ship",
+        body: { headSha: "abc1234def" },
+      },
+    ]);
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
 
     for (const unmount of mounted.splice(0)) unmount();
     clearResourceCache();
     streamsAnswer = [
       {
         ...STREAM,
-        ship: { ...ship, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
+        ship: { ...SHIP, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
       },
     ];
     host = await mount();
@@ -1236,6 +1275,42 @@ describe("HeadsDownPanel pausing", () => {
     expect(host.textContent).not.toContain("Mark safe to ship");
     buttonNamed(host, "Unmark").click();
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
+  });
+
+  it("closes the confirm step when the PR moved, and reads the head again on the next press", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    markError = "The PR has a newer commit";
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(() => !confirm.disabled, "the confirm button to arm");
+    safeHead = "def5678abc";
+    confirm.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(host.textContent).toContain("The PR has a newer commit");
+    expect(writes).toHaveLength(1);
+
+    buttonNamed(host, "Mark safe to ship").click();
+    expect((await markDialog(host)).textContent).toContain("safe to ship at def5678?");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("asks nothing when the PR's head can't be read", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    safeHead = null;
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    await waitFor(() => host.textContent?.includes("couldn't read the PR") === true, "the error");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("links a commit only when the sha is hex", () => {
+    expect(prCommitUrl(SHIP.url, "abc1234def")).toBe(`${SHIP.url}/commits/abc1234def`);
+    expect(prCommitUrl(SHIP.url, "../../evil")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "")).toBeNull();
   });
 
   it("shows a ship stream's review gate, met or overridden", async () => {

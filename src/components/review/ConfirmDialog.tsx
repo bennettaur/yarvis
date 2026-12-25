@@ -4,6 +4,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
  * Asks before something that can't be taken back from here, in the shape the
  * workspace archive dialog uses: what will happen, then Cancel and the action.
  * The action's failure is shown in the dialog, which stays open for a retry.
+ * A dialog that opens after a wait passes `armed` false until it has been on
+ * screen a moment, so a click already on its way can't confirm it.
  */
 export default function ConfirmDialog({
   title,
@@ -11,6 +13,7 @@ export default function ConfirmDialog({
   confirmLabel,
   busyLabel,
   cancelLabel = "Cancel",
+  armed = true,
   onConfirm,
   onClose,
 }: {
@@ -19,6 +22,7 @@ export default function ConfirmDialog({
   confirmLabel: string;
   busyLabel: string;
   cancelLabel?: string;
+  armed?: boolean;
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -80,7 +84,7 @@ export default function ConfirmDialog({
           <button
             type="button"
             onClick={() => void confirm()}
-            disabled={busy}
+            disabled={busy || !armed}
             className="rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-medium hover:bg-indigo-500 disabled:opacity-40"
           >
             {busy ? busyLabel : confirmLabel}

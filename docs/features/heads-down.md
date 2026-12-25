@@ -737,8 +737,10 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 
 When you already know a PR is fine to go out, press **Mark safe to ship** on
 its ship stream on the Heads down page. Yarvis reads the PR's head commit from
-GitHub and pins the mark to it, and from then on heads-down mode ships that
-commit without asking you:
+GitHub and asks you to confirm it, with a link to look at it. If a newer commit
+lands before you confirm, nothing is marked and you're told to look again. The
+mark is pinned to the commit you confirmed, and from then on heads-down mode
+ships that commit without asking you:
 
 - It doesn't ask about the merge's risk, and the stream moves into the merge
   stage without the **Review before merge** check.

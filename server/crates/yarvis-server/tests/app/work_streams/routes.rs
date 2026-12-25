@@ -358,7 +358,7 @@ async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_sh
         .call(
             "POST",
             &format!("/api/work-streams/{}/safe-to-ship", plain.id),
-            None,
+            Some(json!({ "headSha": "abc123" })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -403,4 +403,61 @@ async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_sh
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cleared["ship"].get("safeToShip"), None);
+}
+
+#[tokio::test]
+async fn marks_only_the_commit_the_user_was_shown() {
+    use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+
+    let (api, fake) = crate::github::setup(Some("t")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": {
+        "number": 12, "headRefOid": "def456", "headRefName": "feature", "baseRefName": "main",
+    } } } }));
+    let plain = new_stream(&api, "not shipping", None).await;
+    let ship = initial_ship(ShipPr {
+        repo: "acme/api".into(),
+        number: 12,
+        url: PR_URL.into(),
+    });
+    let shipping = create_stream(
+        api.db(),
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new("Ship acme/api#12")
+        },
+    )
+    .await
+    .unwrap();
+    let path = |id: &str| format!("/api/work-streams/{id}/safe-to-ship");
+    let safe_path = path(&shipping.id.to_string());
+    let stored = async || {
+        let (_, stream) = api.get(&format!("/api/work-streams/{}", shipping.id)).await;
+        stream["ship"]["safeToShip"]["headSha"].clone()
+    };
+
+    assert_eq!(
+        api.get(&safe_path).await,
+        (StatusCode::OK, json!({ "headSha": "def456" }))
+    );
+    assert_eq!(
+        api.get(&path(&plain.id.to_string())).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let missing = path("00000000-0000-4000-8000-000000000000");
+    assert_eq!(api.get(&missing).await.0, StatusCode::NOT_FOUND);
+
+    for body in [None, Some(json!({})), Some(json!({ "headSha": "" }))] {
+        let (status, _) = api.call("POST", &safe_path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let older = json!({ "headSha": "abc123" });
+    let (status, refused) = api.call("POST", &safe_path, Some(older)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refused["error"].as_str().unwrap().contains("newer commit"));
+    assert_eq!(stored().await, Value::Null);
+
+    let shown = json!({ "headSha": "def456" });
+    let (status, _) = api.call("POST", &safe_path, Some(shown)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stored().await, "def456");
 }

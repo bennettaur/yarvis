@@ -332,6 +332,11 @@ pub struct ShipUpdated {
 pub enum ShipUpdateError {
     #[error("{0}")]
     Refused(String),
+    /// The PR's head isn't the commit the user was shown.
+    #[error(
+        "The PR has a newer commit than the one you were shown. Look at it before marking the PR safe to ship."
+    )]
+    HeadMoved,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -679,21 +684,64 @@ pub async fn update_ship_stage(
     Ok(result)
 }
 
-/// Marks a ship stream's PR safe to ship at its current head commit, read
-/// from GitHub. Heads-down mode then merges and deploys it without asking
-/// while the PR stays at that commit (`heads_down::policy`). Only the user's
-/// route calls this: no tool sets it. `None` when there is no such stream.
-pub async fn mark_safe_to_ship(
+/// The head commit GitHub shows for a ship stream's PR, for the user to look
+/// at before marking it. `None` when there is no such stream.
+pub async fn safe_to_ship_head(
     db: &PgPool,
     stream_id: uuid::Uuid,
     check_pr: &PrStateCheck,
+) -> Result<Option<String>, ShipUpdateError> {
+    let markable = read_markable(db, stream_id, check_pr).await?;
+    Ok(markable.map(|m| m.head_sha))
+}
+
+/// Marks a ship stream's PR safe to ship at `head_sha`, the commit the user
+/// was shown, refusing if GitHub's head is another one. Heads-down mode then
+/// merges and deploys it without asking while the PR stays at that commit
+/// (`heads_down::policy`). Only the user's route calls this: no tool sets it.
+/// `None` when there is no such stream.
+pub async fn mark_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    head_sha: &str,
+    check_pr: &PrStateCheck,
     now: Timestamp,
 ) -> Result<Option<WorkStream>, ShipUpdateError> {
+    let Some(markable) = read_markable(db, stream_id, check_pr).await? else {
+        return Ok(None);
+    };
+    if markable.head_sha != head_sha {
+        return Err(ShipUpdateError::HeadMoved);
+    }
+    let marked = WorkStreamShip {
+        safe_to_ship: Some(SafeToShip {
+            head_sha: markable.head_sha,
+            at: now.to_js_string(),
+        }),
+        ..markable.ship.clone()
+    };
+    replace_ship(db, stream_id, &markable.ship, marked)
+        .await
+        .map(Some)
+}
+
+struct Markable {
+    ship: WorkStreamShip,
+    head_sha: String,
+}
+
+/// A stream whose PR the user may mark safe to ship, with the PR's head on
+/// GitHub. `None` when there is no such stream.
+async fn read_markable(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    check_pr: &PrStateCheck,
+) -> Result<Option<Markable>, ShipUpdateError> {
     let Some(found) = get_stream(db, stream_id).await? else {
         return Ok(None);
     };
     let stream = found.stream;
-    let Some(ship) = &stream.ship else {
+    let Some(ship) = stream.ship else {
         return Err(refused("this work stream isn't shipping a PR"));
     };
     if ship.stage == ShipStage::Done || stream.status.is_closed() {
@@ -707,14 +755,10 @@ pub async fn mark_safe_to_ship(
                 js_slice(&e, 200)
             ))
         })?;
-    let marked = WorkStreamShip {
-        safe_to_ship: Some(SafeToShip {
-            head_sha: pr.head_sha,
-            at: now.to_js_string(),
-        }),
-        ..ship.clone()
-    };
-    replace_ship(db, stream.id, ship, marked).await.map(Some)
+    Ok(Some(Markable {
+        ship,
+        head_sha: pr.head_sha,
+    }))
 }
 
 /// Takes back the user's safe-to-ship mark. `None` when there is no such stream.
