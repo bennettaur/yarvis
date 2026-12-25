@@ -10,7 +10,9 @@ things:
   the turn ran, stopping a turn, and answering the turn's tool approvals. A
   reply's link to an artifact opens it over the messages, with the composer and
   approvals still below it. So does **Open artifact** under a tool call's
-  result.
+  result. You can also talk to it, as on the web: the microphone,
+  **Speak replies** and **Continuous** sit below the composer. See
+  [Voice](../../docs/features/voice.md#on-android).
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
   agents, heads-down questions and merge alerts, items the assistant or the app
@@ -71,8 +73,8 @@ things:
   (Android 13 and later). The lock doesn't cover notifications: on an
   unlocked phone the shade still shows their full text.
 
-Changed files, diffs, the editor, settings (other than heads-down mode's),
-devices and first-time setup stay in the web UI.
+Changed files, diffs, the editor, settings other than heads-down mode's
+(setting up voice included), devices and first-time setup stay in the web UI.
 
 ## Build
 
@@ -135,6 +137,14 @@ devices list, so you can revoke it there.
   A turn is a `POST /api/chat` whose response is a server-sent event stream.
   Stopping a turn closes that stream, which the server takes as the user's
   stop. Tool approvals are separate `POST`s while the stream stays open.
+- Voice wraps the thread the chat screen already has: `ui/voice/VoiceSession.kt`
+  sends through it, marking the turn `"source":"voice"`, and speaks the reply
+  text it gathers. It is plain Kotlin behind small interfaces for the
+  microphone, speaker and audio focus, which `PhoneAudio.kt` implements. Speech
+  goes through the server's `/api/voice` routes, never the phone's own speech
+  services, and continuous mode streams 16 kHz PCM to the server's turn
+  detector over `/api/voice/turn-detector/socket`. The microphone is open only
+  while the chat is on screen, and audio is never written to storage.
 - Attention is live from two places. The bell's items come from the
   SSE stream at `/api/sidecar/api/attention/stream`, not from server
   events, and the app reloads the pending list on every reconnect. Server

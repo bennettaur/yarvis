@@ -505,7 +505,7 @@ tagged JSON (`{"type": "...", ...}`).
 chat, the attention stream, workspaces, terminals, tasks, artifacts and heads-down mode: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, and running heads-down mode. Terminals render with xterm.js in a local WebView.
+shells over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, running heads-down mode, and talking to a chat with the server's speech providers and turn detector. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has

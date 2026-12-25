@@ -1,7 +1,7 @@
 # Voice
 
 Talk to the assistant and hear it answer. The microphone is on the Chat tab and
-in Omni Chat. A spoken message goes to whatever model that chat is set to, in
+in Omni Chat, and in the [Android app's](#on-android) chats. A spoken message goes to whatever model that chat is set to, in
 the same conversation, and shows up in the transcript labeled `spoken`.
 
 ## Set up
@@ -123,6 +123,36 @@ detector and the local speech server inherit them.
 
 If a spoken reply keeps cutting itself off, the microphone is hearing the
 speakers. Use headphones.
+
+## On Android
+
+The Android app has the same microphone, **Speak replies** and **Continuous**
+below the message box, and uses the same settings. Set voice up in the web UI
+first. Turning either switch on or off changes it for every client.
+
+The first tap on the microphone asks for permission. If you refused and Android
+no longer asks, **Open settings** goes to the app's permissions.
+
+A few things differ from the web:
+
+- Voice runs only while the chat is on screen. Leaving the chat, switching to
+  another app, locking the phone or signing out closes the microphone, stops
+  speech, and drops the recording and any queued turns. So does a call, or
+  another app taking over the sound. Opening another chat closes a continuous
+  microphone too, where the web keeps it open for the new chat.
+- Other apps' sound stops while the microphone is open, and from when a reply
+  starts being spoken until it ends, pauses for tools included. During a call the microphone doesn't open and replies aren't spoken.
+- There is no microphone to pick. The phone chooses one.
+- Stopping the reply with the message box's own **Stop** silences it too.
+- Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
+  carry on from the phone's speaker.
+- With Bluetooth headphones, replies play in the headphones and the phone's own
+  microphone listens.
+- In continuous mode the microphone turns off after 5 minutes with no speech and
+  no reply running or being spoken. A line above the message box says so.
+  **Continuous** stays on, so tap the microphone to carry on.
+- The screen stays on while the microphone is open, and until a reply being
+  spoken ends.
 
 ## The Voice page
 
