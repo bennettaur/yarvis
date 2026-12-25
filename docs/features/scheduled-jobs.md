@@ -29,7 +29,11 @@ Code installed.
 Other controls:
 
 - **Run now** runs a job off-schedule. Its output appears in the history a
-  moment later.
+  moment later. It is off while the job is already running.
+- The search box filters the list by name or description.
+- Right-click a job for **Run now**, **Edit** and **Delete**, which asks first.
+- Opening another job, or **New job**, with unsaved edits asks before dropping
+  them.
 - A job you switch off keeps its history and can still be run by hand.
 
 A new job does **not** run as soon as you save it. It waits for its next
@@ -75,6 +79,9 @@ Other limits on a Claude Code job:
 ### Limits and retention
 
 - A run is abandoned after 15 minutes.
+- At most two scheduled runs go at once, counting the
+  [background jobs](#background-jobs-that-ship-with-the-app) that build memories.
+  Others that are due wait their turn. **Run now** never waits.
 - Output is scrubbed of anything shaped like a credential, then cut to 20,000
   characters before it is stored.
 - 100 runs are kept per job, and runs older than 90 days are deleted.
@@ -98,6 +105,7 @@ trigger are under **Settings → Assistant**.
 | PR updates (`pr-updates`) | Every 5 minutes | Checks the PRs you reviewed that are still in a review workspace for new commits, and once they stop arriving fetches them, runs What's changed over them and tells you. See [PR updated since your review](review-workspaces.md#pr-updated-since-your-review). |
 | Stalled work (`stalled-work`) | Every 30 minutes, in working hours | Reminds you about reviews you started and left, prepared reviews you haven't opened, and heads-down questions waiting on you. See [Reminders about stalled work](assistant.md#reminders-about-stalled-work). |
 | Disk watchdog (`disk-watchdog`) | Every 5 minutes | Checks the free space on the disks holding the workspaces folder and the temp folder, and rings the bell once when it drops below the warning or pause line. See [Disk space](workspaces.md#disk-space). |
+| Env file expiry (`env-file-expiry`) | Every minute | Removes env files filled in from 1Password once their time limit passes. See [Secrets from 1Password](workspaces.md#secrets-from-1password). |
 | Browsing history expiry (`browsing-history-expiry`) | Every hour | Deletes recorded [browsing history](browser.md#browsing-history) older than the limit you set. |
 | Scheduled tasks (`scheduled-tasks`) | Every minute | Runs the tasks the assistant scheduled for itself, each as a turn in the chat that asked for it, and rings the bell with what it found. See [Scheduled tasks](assistant.md#scheduled-tasks). |
 
@@ -109,6 +117,10 @@ digests nothing.
 
 A few things about how the shipped jobs run:
 
+- Jobs run side by side, so a slow one doesn't hold up the others. The four that
+  build memories (GitHub review sync, transcript digest, event consolidation and
+  daily rollup) run one after another, since later ones read what earlier ones
+  wrote.
 - A machine asleep at 02:00 still gets its run once, late. Daily jobs compare
   calendar days, not elapsed time.
 - Events are marked processed only once their summary is stored. A failed or

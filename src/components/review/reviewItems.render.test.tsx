@@ -121,6 +121,7 @@ describe("a draft in its diff", () => {
   const mountLine = async () => {
     const answers: string[] = [];
     const actions = {
+      prId: "pr-1",
       answer: async (d: ReviewDraft, a: { action: string }) => {
         answers.push(`${a.action} ${d.id}`);
         return true;

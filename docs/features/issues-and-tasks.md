@@ -68,14 +68,15 @@ down. The buttons at the top choose whose tasks you see:
 Each task shows a date chip: Today, Tomorrow, a weekday, a date such as Oct 14,
 or "3d ago" for an overdue one.
 
-Hover a task to see its actions:
+Hover a task to see its actions. On Android, tap its check to complete it, and
+the menu beside it for the rest:
 
 | Action | What it does |
 | --- | --- |
 | Complete | Marks it done, which moves it to **Done** |
 | Create workspace (your open tasks) | Opens the New workspace form with the task's name and link filled in. A task a coding agent added gets a plain name, such as Task 1a2b3c4d, that you can change. You pick the repos. |
 | Start work (your open tasks) | The same, but the agent session starts on the task as soon as the workspace is ready |
-| Delete | Deletes the task at once, with **no confirmation**. The Mac app asks first for one of Yarvis's tasks. |
+| Delete | Deletes the task at once, with **no confirmation**. The Mac and Android apps ask first for one of Yarvis's tasks. |
 
 A task linked to a workspace is marked complete when you archive that
 workspace.

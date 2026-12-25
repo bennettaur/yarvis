@@ -192,6 +192,7 @@ export function resultVerdict(
     default: {
       const check = report[section];
       if (!check) return null;
+      if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
       if (check.findings.length === 0) return { text: "Pass", tone: "good" };
       const high = check.findings.some((f) => f.severity === "high");
       return {
@@ -914,7 +915,8 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           )}
         </div>
       </div>
-      <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] shrink-0 px-4">
+      {/* Capped by the pane, not the window, so an open form never covers the whole report. */}
+      <div className="mx-auto flex max-h-[60%] w-4/5 min-w-[min(100%,48rem)] shrink-0 flex-col px-4">
         <DecisionPanel
           prRef={ctx.prRef}
           seen={{ headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha }}

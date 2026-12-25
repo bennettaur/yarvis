@@ -454,6 +454,7 @@ const COMMAND_STATUS: Record<RepoCommand["status"], string> = {
   passed: "Passed",
   failed: "Failed",
   "not-run": "Not run",
+  "couldnt-run": "Couldn't run",
 };
 
 /**

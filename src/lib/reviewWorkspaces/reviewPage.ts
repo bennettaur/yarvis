@@ -24,11 +24,13 @@ import {
   type ChangeTheme,
   type ChecklistItem,
   type ClaimStatus,
+  commandsWithoutResult,
   coverageKnown,
   type EvidenceEntry,
   type EvidenceItem,
   type FindingOpinion,
   findingListLabel,
+  type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
   type Severity,
@@ -477,7 +479,7 @@ function notCoveredBy(
   if (coverageKnown(coverage)) {
     if (coverage.notExamined.length > 0) {
       add(
-        `No check read ${coverage.notExamined.length} of the ${plural(coverage.total, "file", "files")} changed. Review them yourself.`,
+        `No check read ${coverage.notExamined.length} of the ${plural(coverage.total, "changed file", "changed files")}. Review ${coverage.notExamined.length === 1 ? "it" : "them"} yourself.`,
         coverage.notExamined,
       );
     }
@@ -509,11 +511,19 @@ function notCoveredBy(
       );
     }
   }
-  const notRun = report?.repoVerify?.commands?.filter((c) => c.status === "not-run").length ?? 0;
-  if (notRun > 0) {
-    add(
-      `${CHECK_LABEL.repoVerify}: ${plural(notRun, "command", "commands")} not run, listed under Checks and scores.`,
-    );
+  for (const key of VERIFICATION_CHECKS) {
+    const unrun = key === "repoVerify" ? commandsWithoutResult(report?.repoVerify?.commands) : [];
+    if (report?.[key]?.status !== "incomplete" && unrun.length === 0) continue;
+    const named = (status: RepoCommand["status"], label: string) => {
+      const commands = unrun.filter((c) => c.status === status).map((c) => c.argv.join(" "));
+      return commands.length > 0 ? ` ${label}: ${commands.join(", ")}.` : "";
+    };
+    // With every command run, one failed, and what it found shows under another check.
+    const why =
+      unrun.length > 0
+        ? `${named("couldnt-run", "Couldn't run")}${named("not-run", "Not run")} See why under Checks and scores.`
+        : " Not every command passed; see Checks and scores.";
+    add(`${CHECK_LABEL[key]} is incomplete.${why}`);
   }
   if (mutation?.isCurrentHead && mutation.status === "failed") {
     add("Mutation testing: the last pass failed.");

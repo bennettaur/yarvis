@@ -1031,7 +1031,7 @@ describe("VerificationReportView", () => {
     try {
       const text = textOf(host.innerHTML);
       const section = host.querySelector('section[aria-label="Not covered"]');
-      expect(text).toContain("No check read 8 of the 20 files changed.");
+      expect(text).toContain("No check read 8 of the 20 changed files.");
       expect(text).toContain("only 800 of its patch's 2400 lines were read");
       expect(section?.querySelector("details")).toBeNull();
       expect(section?.closest("details")).toBeNull();
@@ -1145,6 +1145,23 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says a check is incomplete in plain view when one of its commands didn't run", async () => {
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: { mustRead: [], repoVerify: { status: "incomplete", findings: [] } },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const gaps = host.querySelector('section[aria-label="Not covered"]');
+      expect(gaps?.textContent).toContain("Repo verification is incomplete.");
+      expect(gaps?.closest("details")).toBeNull();
+      expect(host.querySelector("h2")?.textContent).not.toBe("Ready");
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows where the repo's instructions came from, how each command ran, and the steps left", async () => {
     const html = await renderToHtml(
       reportView({
@@ -1175,8 +1192,16 @@ describe("VerificationReportView", () => {
                 why: "lint",
                 status: "not-run",
                 exitCode: null,
-                reason: "not an allowed test runner",
+                reason: "not an allowed command",
                 output: "",
+              },
+              {
+                argv: ["bun", "run", "lint"],
+                why: "lint",
+                status: "couldnt-run",
+                exitCode: 127,
+                reason: "`biome` isn't installed",
+                output: "sh: biome: command not found",
               },
             ],
             skipped: [{ step: "Check the staging deploy", reason: "Needs the network." }],
@@ -1189,7 +1214,9 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Instructions from main at abcdef1");
     expect(text).toContain("AGENTS.md, .claude/skills/verify-pr/SKILL.md, and 2 more left out.");
     expect(text).toContain("Failed bun test (it exited with code 1)");
-    expect(text).toContain("Not run make lint (not an allowed test runner)");
+    expect(text).toContain("Not run make lint (not an allowed command)");
+    expect(text).toContain("Couldn't run bun run lint (`biome` isn't installed)");
+    expect(text).toContain("sh: biome: command not found");
     expect(text).toContain("1 step left for you");
     // The PR's test output is shown as text, never as markup.
     expect(html).not.toContain("<img");

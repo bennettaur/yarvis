@@ -111,6 +111,7 @@ pub async fn ask_about_code(params: AskAboutCodeParams) -> Result<AskAboutCodeRe
     options.messages = vec![Message::user(prompt)];
     options.tools = ToolSet::new(tools);
     options.stop_when = vec![StopCondition::StepCount(STEP_BUDGET)];
+    options.prompt_cache = true;
     options.cancel = params.cancel.clone();
 
     let result = generate_text(options).await.map_err(|e| {
@@ -184,6 +185,15 @@ mod tests {
             .await
             .unwrap();
         assert!(!model.sent(0).contains("report-item"));
+    }
+
+    #[tokio::test]
+    async fn asks_for_prompt_caching() {
+        let model = ScriptedModel::replies(vec![says("Because.")]);
+        ask_about_code(params(model.clone(), "why?", None))
+            .await
+            .unwrap();
+        assert!(model.requests.lock().unwrap()[0].prompt_cache);
     }
 
     #[tokio::test]

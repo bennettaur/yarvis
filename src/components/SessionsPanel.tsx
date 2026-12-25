@@ -10,8 +10,11 @@ import {
   listProjects,
   listSessions,
 } from "../lib/cc";
+import { ccSessionRows, ccSessionTitle } from "../lib/ccSessions";
 import LoadingIndicator from "./LoadingIndicator";
 import LiveSessionsList from "./workspaces/LiveSessionsList";
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type View = "live" | "sessions" | "plans";
 
@@ -20,10 +23,15 @@ export default function SessionsPanel() {
   const [projects, setProjects] = useState<CcProject[]>([]);
   const [projectDir, setProjectDir] = useState<string>("");
   const [sessions, setSessions] = useState<CcSession[]>([]);
+  const [sessionQuery, setSessionQuery] = useState("");
   const [transcript, setTranscript] = useState<CcTranscriptEntry[] | null>(null);
   const [plans, setPlans] = useState<CcPlan[]>([]);
   const [planContent, setPlanContent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // One per list, so a failed read hides only its own empty state. Each also
+  // holds a failure to open something from that list.
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [plansLoading, setPlansLoading] = useState(true);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -33,11 +41,6 @@ export default function SessionsPanel() {
   // already left can't overwrite the current one or clear its spinner.
   const latestProject = useRef(0);
 
-  const fail = useCallback(
-    (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    [],
-  );
-
   useEffect(() => {
     void (async () => {
       try {
@@ -45,68 +48,72 @@ export default function SessionsPanel() {
         setProjects(p);
         if (p[0]) {
           setProjectDir(p[0].dir);
-          setSessions(await listSessions(p[0].dir));
+          const seq = latestProject.current;
+          try {
+            const next = await listSessions(p[0].dir);
+            if (seq === latestProject.current) setSessions(next);
+          } catch (e) {
+            if (seq === latestProject.current) setSessionsError(errorText(e));
+          }
         }
       } catch (e) {
-        fail(e);
+        setProjectsError(errorText(e));
       } finally {
         setInitialLoading(false);
       }
     })();
     void listPlans()
       .then(setPlans)
-      .catch(fail)
+      .catch((e) => setPlansError(errorText(e)))
       .finally(() => setPlansLoading(false));
-  }, [fail]);
+  }, []);
 
-  const selectProject = useCallback(
-    async (dir: string) => {
-      const seq = ++latestProject.current;
-      setProjectDir(dir);
-      setTranscript(null);
-      setTranscriptLoading(false);
-      setSessionsLoading(true);
-      try {
-        const next = await listSessions(dir);
-        if (seq === latestProject.current) setSessions(next);
-      } catch (e) {
-        if (seq === latestProject.current) fail(e);
-      } finally {
-        if (seq === latestProject.current) setSessionsLoading(false);
-      }
-    },
-    [fail],
-  );
+  const selectProject = useCallback(async (dir: string) => {
+    const seq = ++latestProject.current;
+    setProjectDir(dir);
+    setSessions([]);
+    setTranscript(null);
+    setSessionsError(null);
+    setTranscriptLoading(false);
+    setSessionsLoading(true);
+    try {
+      const next = await listSessions(dir);
+      if (seq === latestProject.current) setSessions(next);
+    } catch (e) {
+      if (seq === latestProject.current) setSessionsError(errorText(e));
+    } finally {
+      if (seq === latestProject.current) setSessionsLoading(false);
+    }
+  }, []);
 
   const openTranscript = useCallback(
     async (id: string) => {
       const seq = latestProject.current;
+      setSessionsError(null);
       setTranscriptLoading(true);
       try {
         const next = await getTranscript(projectDir, id);
         if (seq === latestProject.current) setTranscript(next);
       } catch (e) {
-        if (seq === latestProject.current) fail(e);
+        if (seq === latestProject.current) setSessionsError(errorText(e));
       } finally {
         if (seq === latestProject.current) setTranscriptLoading(false);
       }
     },
-    [projectDir, fail],
+    [projectDir],
   );
 
-  const openPlan = useCallback(
-    async (name: string) => {
-      setPlanLoading(true);
-      try {
-        setPlanContent((await getPlan(name)).content);
-      } catch (e) {
-        fail(e);
-      } finally {
-        setPlanLoading(false);
-      }
-    },
-    [fail],
-  );
+  const openPlan = useCallback(async (name: string) => {
+    setPlansError(null);
+    setPlanLoading(true);
+    try {
+      setPlanContent((await getPlan(name)).content);
+    } catch (e) {
+      setPlansError(errorText(e));
+    } finally {
+      setPlanLoading(false);
+    }
+  }, []);
 
   const tab = (v: View, label: string) => (
     <button
@@ -118,6 +125,9 @@ export default function SessionsPanel() {
       {label}
     </button>
   );
+
+  const empty = (text: string) => <p className="text-sm text-zinc-500">{text}</p>;
+  const rows = ccSessionRows(sessions, sessionQuery);
 
   return (
     <div className="space-y-4">
@@ -131,17 +141,19 @@ export default function SessionsPanel() {
 
       {view === "sessions" && (
         <div className="space-y-3">
-          <select
-            value={projectDir}
-            onChange={(e) => void selectProject(e.target.value)}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
-          >
-            {projects.map((p) => (
-              <option key={p.dir} value={p.dir}>
-                {p.path ?? p.dir} ({p.sessionCount})
-              </option>
-            ))}
-          </select>
+          {projects.length > 0 && (
+            <select
+              value={projectDir}
+              onChange={(e) => void selectProject(e.target.value)}
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
+            >
+              {projects.map((p) => (
+                <option key={p.dir} value={p.dir}>
+                  {p.path ?? p.dir} ({p.sessionCount})
+                </option>
+              ))}
+            </select>
+          )}
 
           {initialLoading || sessionsLoading || transcriptLoading ? (
             <LoadingIndicator
@@ -166,26 +178,44 @@ export default function SessionsPanel() {
                 ))}
               </div>
             </div>
+          ) : projects.length === 0 ? (
+            // After a failed read the error shows instead, since there may be some.
+            !projectsError && empty("No Claude Code projects found.")
           ) : (
-            <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
-              {sessions.map((s) => (
-                <li key={s.id ?? Math.random()}>
-                  <button
-                    onClick={() => s.id && void openTranscript(s.id)}
-                    className="w-full px-4 py-3 text-left hover:bg-zinc-800/50"
-                  >
-                    <div className="text-sm text-zinc-100">
-                      {s.title ?? s.firstPrompt?.slice(0, 70) ?? s.id}
-                    </div>
-                    <div className="mt-0.5 text-xs text-zinc-500">
-                      {s.gitBranch ? `${s.gitBranch} · ` : ""}
-                      {s.messageCount} msgs
-                      {s.updatedAt ? ` · ${s.updatedAt.slice(0, 10)}` : ""}
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <input
+                type="search"
+                value={sessionQuery}
+                onChange={(e) => setSessionQuery(e.target.value)}
+                placeholder="Search sessions"
+                aria-label="Search sessions"
+                className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm"
+              />
+              {sessions.length === 0 ? (
+                !sessionsError && empty("No sessions in this project.")
+              ) : rows.length === 0 ? (
+                empty("No sessions match your search.")
+              ) : (
+                <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
+                  {rows.map(({ key, session: s }) => (
+                    <li key={key}>
+                      <button
+                        onClick={() => s.id && void openTranscript(s.id)}
+                        disabled={!s.id}
+                        className="w-full px-4 py-3 text-left enabled:hover:bg-zinc-800/50"
+                      >
+                        <div className="text-sm text-zinc-100">{ccSessionTitle(s)}</div>
+                        <div className="mt-0.5 text-xs text-zinc-500">
+                          {s.gitBranch ? `${s.gitBranch} · ` : ""}
+                          {s.messageCount} msgs
+                          {s.updatedAt ? ` · ${s.updatedAt.slice(0, 10)}` : ""}
+                        </div>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
         </div>
       )}
@@ -206,6 +236,8 @@ export default function SessionsPanel() {
                 {planContent}
               </pre>
             </div>
+          ) : plans.length === 0 ? (
+            !plansError && empty("No saved plans.")
           ) : (
             <ul className="divide-y divide-zinc-800 rounded-xl border border-zinc-800 bg-zinc-900/50">
               {plans.map((p) => (
@@ -224,7 +256,9 @@ export default function SessionsPanel() {
         </div>
       )}
 
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {projectsError && <p className="text-sm text-red-400">{projectsError}</p>}
+      {sessionsError && <p className="text-sm text-red-400">{sessionsError}</p>}
+      {plansError && <p className="text-sm text-red-400">{plansError}</p>}
     </div>
   );
 }

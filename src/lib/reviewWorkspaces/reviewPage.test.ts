@@ -563,7 +563,7 @@ describe("what isn't covered", () => {
     );
     expect(notCovered.map((n) => [n.text, n.files?.map((f) => f.path)])).toEqual([
       ["Bugs is incomplete: 1 changed file not read.", ["a.ts"]],
-      ["No check read 1 of the 2 files changed. Review them yourself.", ["big.ts"]],
+      ["No check read 1 of the 2 changed files. Review it yourself.", ["big.ts"]],
       ["Not examined by Test quality: 1 file.", ["b.ts"]],
     ]);
   });
@@ -596,11 +596,45 @@ describe("what isn't covered", () => {
     expect(texts({ playbookVerify: { status: "pass", findings: [], skipped } })).toEqual([
       "Playbook verification: 1 step left for you, listed under Checks and scores.",
     ]);
-    const commands = [{ status: "not-run" } as RepoCommand];
-    expect(texts({ repoVerify: { status: "pass", findings: [], commands } })).toEqual([
-      "Repo verification: 1 command not run, listed under Checks and scores.",
-    ]);
     const mutation = { status: "failed", isCurrentHead: true, summary: null } as MutationRun;
     expect(texts({}, { mutation })).toEqual(["Mutation testing: the last pass failed."]);
+  });
+
+  it("lists an incomplete check with the commands that gave no result, whatever else it found", () => {
+    const command = (status: RepoCommand["status"], ...argv: string[]): RepoCommand => ({
+      argv,
+      why: "",
+      status,
+      exitCode: null,
+      reason: null,
+      output: "",
+    });
+    const commands = [
+      command("passed", "bun", "test"),
+      command("couldnt-run", "bun", "run", "lint"),
+      command("not-run", "make", "e2e"),
+    ];
+    const gap =
+      "Repo verification is incomplete. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.";
+    for (const repoVerify of [
+      { status: "incomplete" as const, findings: [], commands },
+      { ...check(finding("A command failed")), commands },
+    ]) {
+      const p = page({ repoVerify });
+      expect(p.verdict).toBe("unknown");
+      expect(p.notCovered.map((g) => g.text)).toEqual([gap]);
+    }
+    // The failed command's finding is listed under the check that reported it first.
+    const failed = page({
+      repoVerify: {
+        status: "incomplete",
+        findings: [],
+        commands: [command("failed", "bun", "test")],
+      },
+    });
+    expect(failed.verdict).toBe("unknown");
+    expect(failed.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete. Not every command passed; see Checks and scores.",
+    ]);
   });
 });

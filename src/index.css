@@ -414,7 +414,7 @@
  */
 :is(li, section):has(> [data-review-item="finding"]:focus-within) {
   outline: 2px solid var(--color-sky-400);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 
 /* The shell owns the full viewport and manages its own scroll regions. */

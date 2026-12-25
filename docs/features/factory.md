@@ -728,7 +728,9 @@ works differently:
 - Yarvis's own **Merge**, **Auto-merge** and **Merge past branch rules…**
   buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
-  unless you approved its published commit in Yarvis. Merging any factory
+  unless you approved its published commit in Yarvis. **Merge all** stops at a
+  factory PR that is still building, in review, or changed after its review.
+  Merging any factory
   PR from Yarvis needs a device with the approve permission. A stack merge
   from a workspace's Stack tab holds every layer it would merge to the
   same rules.
@@ -1332,7 +1334,8 @@ Click a card to open the run's page. It shows:
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
-  workspace it ran in;
+  workspace it ran in (the workspace list can also
+  [group workspaces by run](workspaces.md#the-workspace-list));
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
   A note that a builder at work, or any session at all, hasn't been given yet

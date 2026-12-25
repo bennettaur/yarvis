@@ -265,7 +265,7 @@ export default function DecisionPanel({
       data-review-decision
       aria-label="Decision"
       tabIndex={-1}
-      className="max-h-[70vh] shrink-0 space-y-2 overflow-y-auto border-t border-zinc-700 bg-zinc-950 py-3 outline-none focus:ring-2 focus:ring-sky-400"
+      className="min-h-0 space-y-2 overflow-y-auto border-t border-zinc-700 bg-zinc-950 py-3 outline-none focus:ring-2 focus:ring-sky-400"
     >
       {mode === "approve" && (
         <ApproveForm page={page} onSubmit={(b) => void approve(b)} busy={busy} />

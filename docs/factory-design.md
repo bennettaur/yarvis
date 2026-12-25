@@ -1979,7 +1979,8 @@ New tables in the `public` schema:
 Changes to existing tables:
 
 - `work_streams.kind` gains `factory`.
-- `workspaces` gains `factory_run_id` (nullable), for grouping.
+- `workspaces` needs no column for grouping: the list reads each workspace's run
+  from `factory_runs.planning_workspace_id` and `factory_tickets.workspace_id`.
 - `repos` gains `gates jsonb`, `protected_paths jsonb` and `github_identity`
   (`user` or `app`, default `user`). The new playbook keys go in the existing
   `playbooks` jsonb.
@@ -1991,8 +1992,7 @@ store. `factory.reviews` (the factory-wide review instructions) is a normal
 setting.
 
 The engine is a loop owned by one instance through `instance.rs`, like
-heads-down's. It isn't a scheduled job, because the job scheduler runs jobs one
-after another. It wakes on:
+heads-down's. It isn't only a scheduled job, because events wake it too:
 
 - factory MCP calls;
 - Stop hooks from factory sessions;

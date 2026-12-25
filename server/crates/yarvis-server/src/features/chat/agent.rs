@@ -827,6 +827,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     // lower one that would cut a long answer short.
     generate.max_output_tokens = budget.max_output_tokens;
     generate.show_reasoning = show_reasoning;
+    generate.prompt_cache = true;
     generate.cancel = cancel.clone();
     if let Some(retries) = max_retries {
         generate.max_retries = retries;
