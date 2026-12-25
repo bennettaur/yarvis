@@ -633,7 +633,7 @@ export interface WorkStreamPatch {
 export const updateWorkStream = (id: string, patch: WorkStreamPatch) =>
   request<WorkStream>(`/api/work-streams/${id}`, "PATCH", patch);
 
-/** The head commit GitHub shows for a ship stream's PR now, to show before marking it. */
+/** A ship stream's PR's head commit now, to show before marking it. */
 export const getSafeToShipHead = (id: string) =>
   request<{ headSha: string }>(`/api/work-streams/${id}/safe-to-ship`);
 
@@ -641,9 +641,13 @@ export const getSafeToShipHead = (id: string) =>
 export const markSafeToShip = (id: string, headSha: string) =>
   request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST", { headSha });
 
-/** A commit's page on the PR, or null when `sha` isn't one. */
-export const prCommitUrl = (prUrl: string, sha: string): string | null =>
-  /^[0-9a-f]+$/i.test(sha) ? `${prUrl}/commits/${sha}` : null;
+/** A PR commit's page, or null when `sha` isn't a commit's hash. */
+export const prCommitUrl = (prUrl: string, sha: string): string | null => {
+  if (!/^[0-9a-f]+$/i.test(sha)) return null;
+  // Azure DevOps shows a commit under its repo, not under the PR.
+  const [azureRepo, azurePr] = prUrl.split("/pullrequest/");
+  return azurePr ? `${azureRepo}/commit/${sha}` : `${prUrl}/commits/${sha}`;
+};
 
 export const unmarkSafeToShip = (id: string) =>
   request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "DELETE");

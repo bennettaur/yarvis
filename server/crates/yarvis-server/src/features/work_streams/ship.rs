@@ -705,8 +705,8 @@ pub async fn update_ship_stage(
     Ok(result)
 }
 
-/// The head commit GitHub shows for a ship stream's PR, for the user to look
-/// at before marking it. `None` when there is no such stream.
+/// A ship stream's PR's head commit, read live for the user to look at before
+/// marking it. `None` when there is no such stream.
 pub async fn safe_to_ship_head(
     db: &PgPool,
     stream_id: uuid::Uuid,
@@ -717,7 +717,7 @@ pub async fn safe_to_ship_head(
 }
 
 /// Marks a ship stream's PR safe to ship at `head_sha`, the commit the user
-/// was shown, refusing if GitHub's head is another one. Heads-down mode then
+/// was shown, refusing if the PR's head is another one. Heads-down mode then
 /// merges and deploys it without asking while the PR stays at that commit
 /// (`heads_down::policy`). Only the user's route calls this: no tool sets it.
 /// `None` when there is no such stream.
@@ -751,8 +751,8 @@ struct Markable {
     head_sha: String,
 }
 
-/// A stream whose PR the user may mark safe to ship, with the PR's head on
-/// GitHub. `None` when there is no such stream.
+/// A stream whose PR the user may mark safe to ship, with the PR's head read
+/// live. `None` when there is no such stream.
 async fn read_markable(
     db: &PgPool,
     stream_id: uuid::Uuid,

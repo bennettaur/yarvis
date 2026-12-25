@@ -1467,6 +1467,10 @@ describe("HeadsDownPanel pausing", () => {
 
   it("links a commit only when the sha is hex", () => {
     expect(prCommitUrl(SHIP.url, "abc1234def")).toBe(`${SHIP.url}/commits/abc1234def`);
+    const azureRepo = "https://dev.azure.com/acme/My%20Shop/_git/web";
+    expect(prCommitUrl(`${azureRepo}/pullrequest/3`, "abc1234def")).toBe(
+      `${azureRepo}/commit/abc1234def`,
+    );
     expect(prCommitUrl(SHIP.url, "../abc")).toBeNull();
     expect(prCommitUrl(SHIP.url, "abc/../evil")).toBeNull();
     expect(prCommitUrl(SHIP.url, "")).toBeNull();

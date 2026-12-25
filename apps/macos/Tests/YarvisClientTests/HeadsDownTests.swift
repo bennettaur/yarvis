@@ -763,6 +763,10 @@ private var utc: Calendar {
         for notAHash in ["../../evil", ""] {
             #expect(SafeToShipConfirmation(ship: s, headSha: notAHash).commitUrl == nil)
         }
+        var azure = s
+        azure.url = "https://dev.azure.com/acme/My%20Shop/_git/web/pullrequest/3"
+        #expect(SafeToShipConfirmation(ship: azure, headSha: "abc1234def").commitUrl?.absoluteString
+            == "https://dev.azure.com/acme/My%20Shop/_git/web/commit/abc1234def")
     }
 
     @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {
