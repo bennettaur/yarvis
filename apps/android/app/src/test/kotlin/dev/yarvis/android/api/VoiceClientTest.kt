@@ -129,7 +129,9 @@ class VoiceClientTest {
         server.enqueue(json(200, """{"state":"starting","log":[],"error":null}"""))
         server.enqueue(json(200, """{"state":"failed","log":["x"],"error":"no uv"}"""))
         assertEquals("starting", client.startTurnDetector().state)
-        assertEquals("POST", server.next().method)
+        val start = server.next()
+        assertEquals("POST", start.method)
+        assertEquals("/api/sidecar/api/voice/turn-detector/start", start.url.encodedPath)
         assertEquals(TurnDetectorStatus("failed", listOf("x"), "no uv"), client.turnDetector())
         assertEquals("/api/sidecar/api/voice/turn-detector", server.next().url.encodedPath)
     }
@@ -170,6 +172,32 @@ class VoiceClientTest {
         assertEquals(2, messages.size)
         assertEquals(DetectorMessage.SpeechStart, messages[0])
         assertArrayEquals(byteArrayOf(5, 6), (messages[1] as DetectorMessage.Turn).pcm)
+    }
+
+    @Test
+    fun `a connection that drops with no close ends the detector's messages`() = runTest {
+        server.enqueue(
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) = webSocket.cancel()
+            }).build(),
+        )
+        assertTrue(client.openTurnDetector().messages.toList().isEmpty())
+    }
+
+    @Test
+    fun `speech uses its own HTTP client, so it can't hold up an approval's answer`() = runTest {
+        val voiceHttp = testHttp.newBuilder()
+            .addInterceptor { it.proceed(it.request().newBuilder().header("X-Client", "voice").build()) }
+            .build()
+        val client = YarvisClient(server.url("/"), "tok-123", testHttp, voiceHttp = voiceHttp) { null }
+        server.enqueue(json(200, """{"text":"hi"}"""))
+        server.enqueue(audio(1))
+        server.enqueue(json(200, "{}"))
+
+        client.transcribe(VoiceConfig(), byteArrayOf(1))
+        client.speak(VoiceConfig(), "hi")
+        client.answerToolApproval("c1", approved = false)
+        assertEquals(listOf("voice", "voice", null), List(3) { server.next().headers["X-Client"] })
     }
 
     @Test

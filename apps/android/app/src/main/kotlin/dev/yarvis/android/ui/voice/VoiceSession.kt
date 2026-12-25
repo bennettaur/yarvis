@@ -159,7 +159,7 @@ class VoiceSession(
     private var continuousMic = false
     private var utterance: Recording? = null
 
-    /** A push-to-talk recording is open, or continuous mode hears the user mid-turn. */
+    /** A push-to-talk recording is open or being opened, or continuous mode hears the user mid-turn. */
     private val userTalking get() = _state.value.hearing || (mic?.isActive == true && !continuousMic)
 
     // Finished turns: transcribed one at a time, so a quick second turn can't be sent ahead of the first.
@@ -184,7 +184,7 @@ class VoiceSession(
     /** The reply text queued for speech when the user's current turn started; "" when none was. */
     private var echoReference = ""
 
-    /** The user's current turn started after the reply ended, inside [ECHO_TAIL]. */
+    /** The user's current turn started after the reply's speech ended, inside [ECHO_TAIL]. */
     private var echoTail = false
     private var playbackEnded: TimeMark? = null
 
@@ -456,10 +456,10 @@ class VoiceSession(
      */
     private fun onSpeechStart() {
         _state.update { it.copy(hearing = true) }
-        val replyQueued = queue != null
+        val replyPlaying = queue?.playing == true
         val justPlayed = playbackEnded?.let { it.elapsedNow() < ECHO_TAIL } == true
-        echoReference = if (replyQueued || justPlayed) spokenText else ""
-        echoTail = !replyQueued && justPlayed
+        echoReference = if (replyPlaying || justPlayed) spokenText else ""
+        echoTail = !replyPlaying && justPlayed
         silenceReply()
     }
 
@@ -507,14 +507,15 @@ class VoiceSession(
 
     private fun sendOrHold(text: String) {
         if (busy || held.isNotEmpty()) {
-            hold(held + text)
+            setHeld(held + text)
         } else if (!send(text)) {
-            hold(listOf(text) + held)
+            // Tried once more, now or when the reply that got in first ends. A second refusal drops it.
+            setHeld(listOf(text))
             sendHeld()
         }
     }
 
-    private fun hold(texts: List<String>) {
+    private fun setHeld(texts: List<String>) {
         held = texts
         _state.update { it.copy(queued = texts.size) }
     }
@@ -523,7 +524,7 @@ class VoiceSession(
     private fun sendHeld() {
         if (busy || held.isEmpty()) return
         val text = held.joinToString(" ")
-        hold(emptyList())
+        setHeld(emptyList())
         if (!send(text)) fail(NOT_SENT)
     }
 
@@ -569,24 +570,31 @@ class VoiceSession(
     }
 
     private fun speakChunk(chunk: String) {
+        val playing = queue ?: return
         spokenText += " $chunk"
-        queue?.push(chunk)
+        playing.push(chunk)
         _state.update { it.copy(speaking = true) }
+        scope.launch {
+            playing.drain()
+            if (queue === playing && !playing.playing) onPlayed()
+        }
     }
 
-    /** Speaks the reply's last partial sentence, then waits for playback. */
+    /**
+     * Everything queued so far has played. The reply may still be running, such
+     * as while an approval waits, so the splitter stays for the rest of it.
+     */
+    private fun onPlayed() {
+        playbackEnded = clock.markNow()
+        if (splitter == null) endSpeech() else _state.update { it.copy(speaking = false) }
+    }
+
+    /** Speaks the reply's last partial sentence. [onPlayed] ends the speech once it has played. */
     private fun finishReply() {
-        val tail = splitter?.flush()
+        splitter?.flush()?.forEach(::speakChunk)
         splitter = null
         spokenThrough = 0
-        val finishing = queue ?: return
-        tail?.forEach(::speakChunk)
-        scope.launch {
-            finishing.drain()
-            if (queue !== finishing) return@launch
-            playbackEnded = clock.markNow()
-            endSpeech()
-        }
+        if (queue?.playing == false) endSpeech()
     }
 
     private fun endSpeech() {
@@ -620,7 +628,8 @@ class VoiceSession(
         if (listening) fail(MIC_STOPPED)
     }
 
-    private fun fail(message: String) = _state.update { it.copy(error = message) }
+    // Clears [VoiceState.permissionBlocked], so another error isn't shown with a button for the phone's settings.
+    private fun fail(message: String) = _state.update { it.copy(error = message, permissionBlocked = false) }
 }
 
 private val ThreadState.runningId: Long? get() = turn?.takeIf { it.running }?.id

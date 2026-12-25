@@ -1,5 +1,6 @@
 package dev.yarvis.android.api
 
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
@@ -401,7 +402,7 @@ class YarvisClient(
             text = text,
             voice = config.ttsVoice.ifEmpty { null },
             refAudio = config.ttsRefAudio.ifEmpty { null },
-            extras = config.ttsExtras.ifEmpty { null }?.let(::JsonObject),
+            extras = config.ttsExtras.takeIf { it.isNotEmpty() },
         )
         return speech.postForBytes("$SIDECAR/voice/speak", rest.json(body, DirectSpeech.serializer()))
     }
@@ -412,7 +413,9 @@ class YarvisClient(
     override suspend fun startTurnDetector(): TurnDetectorStatus =
         rest.post("$SIDECAR/voice/turn-detector/start", ByteArray(0).toRequestBody(null), TurnDetectorStatus.serializer())
 
-    override suspend fun openTurnDetector(): TurnDetectorSocket = OkHttpTurnDetectorSocket.open(baseUrl, token, streamHttp)
+    // The read timeout covers only the handshake: OkHttp lifts it once the socket is open.
+    override suspend fun openTurnDetector(): TurnDetectorSocket =
+        OkHttpTurnDetectorSocket.open(baseUrl, token, streamHttp.newBuilder().readTimeout(10, TimeUnit.SECONDS).build())
 
     // ---- terminals ----
 

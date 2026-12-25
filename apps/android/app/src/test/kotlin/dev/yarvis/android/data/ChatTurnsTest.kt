@@ -77,6 +77,7 @@ class ChatTurnsTest {
         assertTrue(turns.replying.first().isEmpty())
         assertNull(turns.turn("s1").first())
         assertNull(turns.turn("s2").first())
+        assertFalse(turns.send("s1", "s1", "later", "anthropic", "m"))
     }
 
     @Test

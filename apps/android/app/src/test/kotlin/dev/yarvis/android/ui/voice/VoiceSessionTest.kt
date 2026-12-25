@@ -393,6 +393,11 @@ class VoiceSessionTest {
         voice.permissionAnswered(granted = false, canAskAgain = false)
         assertTrue(voice.state.value.permissionBlocked)
         assertEquals(0, microphone.opens)
+
+        // Another error replaces the refusal, so the settings button goes too.
+        api.saveError = IOException("offline")
+        voice.setSpeakReplies(false)
+        assertFalse(voice.state.value.permissionBlocked)
     }
 
     @Test
@@ -451,6 +456,23 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `a call during a reply silences it and drops what was queued`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        detector.turn()
+        voice.stopListening()
+        assertEquals(1, voice.state.value.queued)
+        assertEquals(GREEN, speaker.playing)
+
+        focus.lose()
+        assertNull(speaker.playing)
+        assertEquals(0, voice.state.value.queued)
+        assertNull(voice.state.value.error)
+        endTurn()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `during a call the mic doesn't open and a reply stays silent`() = runTest {
         focus.available = false
         val voice = voice()
@@ -493,6 +515,36 @@ class VoiceSessionTest {
         assertEquals(api.spoken, speaker.started)
         assertFalse(voice.state.value.speaking)
         assertFalse(focus.held)
+    }
+
+    @Test
+    fun `speaking ends with the audio while the reply waits on a tool, then picks up again`() = runTest {
+        val voice = voice()
+        startTurn("$GREEN ")
+        speaker.finish()
+        assertFalse(voice.state.value.speaking)
+
+        reply("$GREEN $NEXT ")
+        assertEquals(NEXT, speaker.playing)
+        assertTrue(voice.state.value.speaking)
+        speaker.finish()
+        endTurn()
+        assertEquals(listOf(GREEN, NEXT), api.spoken)
+        assertFalse(voice.state.value.speaking)
+        assertFalse(focus.held)
+    }
+
+    @Test
+    fun `what the user says long after the audio ended isn't echo, though the reply still runs`() = runTest {
+        val voice = listening()
+        startTurn("$GREEN ")
+        speaker.finish()
+        advanceTimeBy(5_000)
+
+        detector.speechStart()
+        api.transcript = "green"
+        detector.turn()
+        assertEquals(1, voice.state.value.queued)
     }
 
     @Test

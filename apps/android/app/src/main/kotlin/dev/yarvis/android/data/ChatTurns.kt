@@ -73,6 +73,7 @@ class ChatTurns(
     private val turns = MutableStateFlow<List<Turn>>(emptyList())
     private val jobs = mutableMapOf<Long, Job>()
     private var nextId = 0L
+    private var closed = false
 
     /** The running or failed turn for a thread, or null when there is none. */
     fun turn(key: String): Flow<Turn?> = turns.map { all -> all.find(key) }.distinctUntilChanged()
@@ -83,9 +84,11 @@ class ChatTurns(
 
     /**
      * Starts a turn on the thread [key]; a null [sessionId] creates the session
-     * first. Returns false without sending while the thread already has a turn running.
+     * first. Returns false without sending while the thread already has a turn
+     * running, or after [stopAll].
      */
     fun send(key: String, sessionId: String?, text: String, provider: String, model: String, source: TurnSource? = null): Boolean {
+        if (closed) return false
         val id = nextId++
         var claimed = false
         turns.update { all ->
@@ -134,8 +137,13 @@ class ChatTurns(
         return true
     }
 
-    /** Ends every turn, on sign-out: the next session must not see them. */
+    /**
+     * Ends every turn, on sign-out: the next session must not see them. Later
+     * sends are refused, since a thread still on screen sends a queued spoken
+     * message as soon as its turn ends.
+     */
     fun stopAll() {
+        closed = true
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         turns.value = emptyList()

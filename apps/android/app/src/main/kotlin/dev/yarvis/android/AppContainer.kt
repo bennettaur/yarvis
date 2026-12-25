@@ -47,7 +47,10 @@ class SignedInSession(
     /** Chat turns, which outlive the thread that started them until sign-out. */
     val chatTurns: ChatTurns,
     val id: String = UUID.randomUUID().toString(),
-)
+) {
+    /** The user tapped Sign out. The screens stay up until the server has answered the revoke. */
+    val signingOut = MutableStateFlow(false)
+}
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -178,6 +181,7 @@ class AppContainer(private val context: Context) {
         val session = (auth.value as? AuthState.SignedIn)?.session ?: return
         if (signingOut === session) return
         signingOut = session
+        session.signingOut.value = true
         // Close the streams first so they don't reconnect on the 4401. The guard is what
         // keeps that 4401, or a 401, from signing out a second time.
         session.attention.stop()

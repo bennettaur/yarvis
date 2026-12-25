@@ -136,21 +136,20 @@ no longer asks, **Open settings** goes to the app's permissions.
 A few things differ from the web:
 
 - Voice runs only while the chat is on screen. Leaving the chat, switching to
-  another app or locking the phone closes the microphone, stops speech, and
-  drops the recording and any queued turns. So does a call, or another app
-  taking over the sound.
-- Pressing the microphone to record a message stops the spoken reply first.
-- A message you record while the assistant is replying, or waiting for an
-  approval, shows as **queued** and is sent when the reply ends. **Stop** beside
-  the microphone takes it back before then. On the web it is dropped.
-- A reply that starts while you're talking isn't spoken. The text still arrives.
+  another app, locking the phone or signing out closes the microphone, stops
+  speech, and drops the recording and any queued turns. So does a call, or
+  another app taking over the sound. Opening another chat closes a continuous
+  microphone too, where the web keeps it open for the new chat.
+- Other apps' sound stops while the microphone is open or a reply is being
+  spoken. During a call the microphone doesn't open and replies aren't spoken.
+- There is no microphone to pick. The phone chooses one.
 - Stopping the reply with the message box's own **Stop** silences it too.
 - Unplugging or disconnecting headphones stops the spoken reply, so it doesn't
   carry on from the phone's speaker.
 - With Bluetooth headphones, replies play in the headphones and the phone's own
   microphone listens.
 - In continuous mode the microphone turns off after 5 minutes with no speech and
-  no reply running or being spoken. A line below the controls says so.
+  no reply running or being spoken. A line above the message box says so.
   **Continuous** stays on, so tap the microphone to carry on.
 - The screen stays on while the microphone is open or a reply is being spoken.
 

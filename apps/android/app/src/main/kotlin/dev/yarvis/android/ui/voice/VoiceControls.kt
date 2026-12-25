@@ -62,28 +62,37 @@ fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
         onDispose { view.keepScreenOn = false }
     }
 
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
-        state.loadError?.let { error -> ErrorLine(error, action = "Retry", onAction = voice::loadConfig) }
-        if (!state.loaded) return@Column
-        if (!state.configured) {
-            Text(
-                "Set up speech under Settings → Voice in the web UI to talk to this chat.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            return@Column
+    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp)) {
+        if (state.loaded && !state.configured) {
+            Note("Set up speech under Settings → Voice in the web UI to talk to this chat.")
+            return@Box
         }
+        // Always the same controls, disabled when they do nothing. A row that grew or shrank
+        // would move the approval bar's buttons above it under the user's finger.
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             MicButton(voice, state)
-            state.status?.let { Note(it) }
             Toggle("Speak replies", state.config.speakReplies && state.config.canSpeak, state.config.canSpeak, voice::setSpeakReplies)
             Toggle("Continuous", state.config.continuous, state.config.canTranscribe, voice::setContinuous)
-            if (state.queued > 0) Note("${state.queued} queued")
-            if (state.canStop) TextButton(onClick = voice::cancel) { Text("Stop") }
+            TextButton(onClick = voice::cancel, enabled = state.canStop) { Text("Stop") }
         }
+    }
+}
+
+/**
+ * What voice is doing and what went wrong. Its height changes, so it goes above
+ * the approval bar, where the message list makes room for it.
+ */
+@Composable
+fun VoiceStatus(voice: VoiceSession, modifier: Modifier = Modifier) {
+    val state by voice.state.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        state.loadError?.let { error -> ErrorLine(error, action = "Retry", onAction = voice::loadConfig) }
+        val queued = if (state.queued > 0) "${state.queued} queued" else null
+        listOfNotNull(state.status, queued).takeIf { it.isNotEmpty() }?.let { Note(it.joinToString(" · ")) }
         state.startingDetail?.let {
             Text(
                 it,

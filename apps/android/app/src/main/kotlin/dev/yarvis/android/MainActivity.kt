@@ -453,7 +453,13 @@ private fun RouteContent(
                 )
             }
             val voice = viewModel(key = "voice:${session.id}:${top.key}") {
-                ChatVoiceViewModel(session.client, container.voiceDevices, vm, ProcessLifecycleOwner.get().lifecycle)
+                ChatVoiceViewModel(
+                    session.client,
+                    container.voiceDevices,
+                    vm,
+                    ProcessLifecycleOwner.get().lifecycle,
+                    session.signingOut,
+                )
             }
             ChatThreadScreen(vm, voice.session, session.client)
         }

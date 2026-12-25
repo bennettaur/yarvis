@@ -36,7 +36,6 @@ internal class FakeVoiceApi(var stored: VoiceConfig = CONFIGURED) : VoiceApi {
     val spoken = mutableListOf<String>()
 
     var detector = TurnDetectorStatus("running")
-    var detectorError: Exception? = null
     var openError: Exception? = null
     var openGate: CompletableDeferred<Unit>? = null
     val sockets = mutableListOf<FakeSocket>()
@@ -70,10 +69,7 @@ internal class FakeVoiceApi(var stored: VoiceConfig = CONFIGURED) : VoiceApi {
 
     override suspend fun turnDetector() = detector
 
-    override suspend fun startTurnDetector(): TurnDetectorStatus {
-        detectorError?.let { throw it }
-        return detector
-    }
+    override suspend fun startTurnDetector() = detector
 
     override suspend fun openTurnDetector(): TurnDetectorSocket {
         openGate?.await()

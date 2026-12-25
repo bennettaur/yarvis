@@ -24,6 +24,9 @@ class SpeechQueue(
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private var last: Job? = null
 
+    /** Something queued hasn't finished playing. */
+    val playing: Boolean get() = last?.isActive == true
+
     fun push(text: String) {
         val audio = scope.async { synthesize(text) }
         val previous = last

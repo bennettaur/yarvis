@@ -4,6 +4,8 @@ import dev.yarvis.android.FakeChatApi
 import dev.yarvis.android.FakePrefs
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ChatEvent
+import dev.yarvis.android.api.ChatMessage
+import dev.yarvis.android.api.ChatMessageMetadata
 import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
@@ -14,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -40,10 +43,12 @@ class ChatVoiceViewModelTest {
     }).also { it.currentState = Lifecycle.State.RESUMED }
 
     // Lazy, since a view model needs the rule's main dispatcher.
-    private val thread by lazy { ChatThreadViewModel(chat, FakePrefs(), ChatTurns(chat, scope), "s1") }
+    private val turns = ChatTurns(chat, scope)
+    private val signingOut = MutableStateFlow(false)
+    private val thread by lazy { ChatThreadViewModel(chat, FakePrefs(), turns, "s1") }
     private val voice by lazy {
         val devices = VoiceDevices({ true }, microphone, speaker, FakeFocus())
-        ChatVoiceViewModel(api, devices, thread, app).session.also { it.setVisible(true) }
+        ChatVoiceViewModel(api, devices, thread, app, signingOut).session.also { it.setVisible(true) }
     }
 
     @After
@@ -104,6 +109,58 @@ class ChatVoiceViewModelTest {
         thread.answerApproval(thread.state.value.approvals.single(), approved = false)
         advanceUntilIdle()
         assertEquals(listOf("c1" to false), chat.approvalAnswers)
+    }
+
+    @Test
+    fun `signing out closes the mic at once, and a queued message is never sent`() = runTest {
+        thread.send("a long question")
+        say("and one more thing")
+        assertEquals(1, voice.state.value.queued)
+        turns.stopAll()
+        advanceUntilIdle()
+        assertEquals(listOf("a long question"), chat.requests.map { it.message })
+
+        voice.startListening()
+        assertEquals(1, microphone.open)
+        signingOut.value = true
+        assertEquals(0, microphone.open)
+        voice.startListening()
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `a message queued during a reply that fails is still sent, as spoken`() = runTest {
+        thread.send("a long question")
+        say("and one more thing")
+        val failing = chat.turnEvents
+        chat.turnEvents = Channel(Channel.UNLIMITED)
+        failing.send(ChatEvent(type = "error", message = "overloaded"))
+        failing.close()
+        advanceUntilIdle()
+        assertEquals(listOf("a long question", "and one more thing"), chat.requests.map { it.message })
+        assertEquals(TurnSource.Voice, chat.requests.last().source)
+        assertEquals(0, voice.state.value.queued)
+    }
+
+    @Test
+    fun `words the chat can't send are reported`() = runTest {
+        chat.providerList.clear()
+        say("hello")
+        advanceUntilIdle()
+        assertTrue(chat.requests.isEmpty())
+        assertEquals(NOT_SENT, voice.state.value.error)
+    }
+
+    @Test
+    fun `a spoken message is labeled, loaded or just said`() = runTest {
+        chat.stored += ChatMessage("m1", "s1", "user", "hello", createdAt = "", metadata = ChatMessageMetadata("voice"))
+        chat.stored += ChatMessage("m2", "s1", "user", "typed", createdAt = "")
+        assertEquals(listOf(true, false), thread.state.value.messages.map { it.spoken })
+
+        say("what's next")
+        thread.stop()
+        advanceUntilIdle()
+        assertEquals("what's next" to true, thread.state.value.messages.last().let { it.content to it.spoken })
     }
 
     @Test
