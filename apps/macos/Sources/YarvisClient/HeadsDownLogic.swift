@@ -619,7 +619,8 @@ public struct ToolAllowError: Equatable, Sendable {
 
 /// Everything that decides what the question cards say and where they sit. A
 /// click counts only once this has stayed the same for a moment. Text the user
-/// is typing is left out, since that moves nothing under the pointer.
+/// is typing is left out, since waiting again on every keystroke would keep
+/// the buttons off.
 public struct QuestionCardsShown: Equatable, Sendable {
     var questions: [HeadsDownQuestion]
     /// The header above the cards; its focus, pause and stop time set its height.
@@ -628,19 +629,20 @@ public struct QuestionCardsShown: Equatable, Sendable {
     var model: HeadsDownPassModel?
     var loadError: String?
     var allowError: String?
-    /// The errors shown in the header and on the cards, by what they are on.
-    var cardErrors: [String: String]
+    /// What the header and the cards show beyond the lists, such as an error or
+    /// an open comment box, by what it is on.
+    var cardDetails: [String: String]
     var workspaceNames: [String: String]
 
     public init(questions: [HeadsDownQuestion], state: HeadsDownState?, loadError: String?, allowError: String?,
-                cardErrors: [String: String], workspaceNames: [String: String]) {
+                cardDetails: [String: String], workspaceNames: [String: String]) {
         self.questions = questions
         stateLoaded = state != nil
         run = state?.run
         model = state?.model
         self.loadError = loadError
         self.allowError = allowError
-        self.cardErrors = cardErrors
+        self.cardDetails = cardDetails
         self.workspaceNames = workspaceNames
     }
 }
@@ -650,8 +652,11 @@ public struct StreamCardsShown: Equatable, Sendable {
     var cards: QuestionCardsShown
     var approvals: [HeadsDownQuestion]
     var streams: [WorkStream]
+    /// Which streams say "Not before", a line that goes away as time passes
+    /// without the stream changing.
+    var snoozed: Set<String>
 
-    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream]) {
+    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream], now: Date = Date()) {
         self.cards = cards
         self.approvals = approvals
         // `updatedAt` isn't on the card, and a pass moves it without changing what the card says.
@@ -660,6 +665,7 @@ public struct StreamCardsShown: Equatable, Sendable {
             shown.updatedAt = ""
             return shown
         }
+        snoozed = Set(streams.filter { isSnoozed($0, now: now) }.map(\.id))
     }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   type ListedWorkStream,
   markSafeToShip,
@@ -135,12 +135,12 @@ function StreamCard({
   stream,
   armed,
   onChanged,
-  onError,
+  onDetail,
 }: {
   stream: ListedWorkStream;
   armed: boolean;
   onChanged: () => void;
-  onError: (id: string, error: string | null) => void;
+  onDetail: (id: string, detail: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -149,7 +149,10 @@ function StreamCard({
   const paused = stream.pausedAt !== null;
   const disabled = busy || !armed;
 
-  useEffect(() => onError(stream.id, error), [onError, stream.id, error]);
+  const snoozed = stream.wakeAt !== null && new Date(stream.wakeAt) > new Date();
+  // The "Not before" line goes away as time passes, without the stream changing.
+  const detail = error || snoozed ? JSON.stringify([error, snoozed]) : null;
+  useLayoutEffect(() => onDetail(stream.id, detail), [onDetail, stream.id, detail]);
 
   const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);
@@ -274,7 +277,7 @@ function StreamCard({
           Next: <WorkspaceMentionText text={stream.nextAction} names={workspaceNames} />
         </p>
       )}
-      {stream.wakeAt && new Date(stream.wakeAt) > new Date() && (
+      {snoozed && stream.wakeAt && (
         <p className="mt-1 text-xs text-zinc-500">
           Not before {new Date(stream.wakeAt).toLocaleString()}
         </p>
@@ -298,7 +301,7 @@ function StreamCard({
           })}
         </ul>
       )}
-      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onError={onError} />
+      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onDetail={onDetail} />
     </li>
   );
 }
@@ -309,7 +312,7 @@ export default function StreamList({
   loading,
   armed,
   onChanged,
-  onError,
+  onDetail,
 }: {
   streams: ListedWorkStream[];
   /** Nothing to show yet, so the empty state would be wrong. */
@@ -318,7 +321,7 @@ export default function StreamList({
   armed: boolean;
   onChanged: () => void;
   /** Told the error a card shows, or null for none, since showing one moves the cards below. */
-  onError: (id: string, error: string | null) => void;
+  onDetail: (id: string, detail: string | null) => void;
 }) {
   if (streams.length === 0) {
     if (loading) return <p className="text-sm text-zinc-500">Loading…</p>;
@@ -336,7 +339,7 @@ export default function StreamList({
           stream={stream}
           armed={armed}
           onChanged={onChanged}
-          onError={onError}
+          onDetail={onDetail}
         />
       ))}
     </ul>

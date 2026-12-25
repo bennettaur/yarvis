@@ -1034,6 +1034,40 @@ describe("HeadsDownPanel", () => {
     await waitFor(() => !option().disabled, "arming again");
   });
 
+  it("holds every stream's buttons when one card's comment box opens or closes", async () => {
+    const host = await mount(300);
+    const labelled = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const other = () => labelled("Drop Alex's PRs");
+    await waitFor(() => other()?.disabled === false, "arming");
+
+    labelled("Add a comment on Ship the billing PR")?.click();
+    await waitForText(host, "Send comment");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming with the box open");
+
+    buttonNamed(host, "Cancel").click();
+    await waitFor(() => !host.textContent?.includes("Send comment"), "the box to close");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming again");
+  });
+
+  it("holds the stream buttons when a stream's Not before line goes away", async () => {
+    streamsAnswer = [{ ...STREAM, wakeAt: new Date(Date.now() + 1_000).toISOString() }, WATCH];
+    const host = await mount(100);
+    const drop = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Drop Ship"]');
+    await waitForText(host, "Not before");
+    await waitFor(() => drop()?.disabled === false, "arming");
+
+    // The line only goes on the next render, so keep causing one that changes no list.
+    await waitFor(() => {
+      invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+      return !host.textContent?.includes("Not before");
+    }, "the line to go");
+    expect(drop()?.disabled).toBe(true);
+    await waitFor(() => drop()?.disabled === false, "arming again");
+  });
+
   it("holds the question and work stream buttons until the page has stayed the same", async () => {
     const host = await mount(300);
     const option = () => buttonNamed(host, "#billing-reviews");

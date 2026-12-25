@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   answerQuestion,
   denialAnswer,
@@ -96,9 +96,11 @@ export default function QuestionCard({
     question.toolHash !== null &&
     (prompt.tool === undefined ||
       (prompt.tool !== null && prompt.current && effectiveRisk(prompt.tool) !== "high"));
-  // `canAllow` covers the tool loading, or turning out to be gone or changed.
+  // JSON writes a tool still loading (undefined) and a missing one (null) the
+  // same, so `canAllow` is what tells them apart.
   const detail = JSON.stringify([error, prompt.tool, prompt.current, prompt.error, canAllow]);
-  useEffect(() => onDetail(question.id, detail), [onDetail, question.id, detail]);
+  // Before paint, so the buttons never show live in a new place.
+  useLayoutEffect(() => onDetail(question.id, detail), [onDetail, question.id, detail]);
 
   /** Approves this call, then lets heads-down mode call the tool without asking from now on. */
   const allowTool = async (inChatToo = false) => {
@@ -148,7 +150,7 @@ export default function QuestionCard({
         </p>
       )}
       {isApproval && question.toolArgs !== null && (
-        <pre className="mt-2 max-h-48 overflow-auto rounded-md bg-zinc-950 p-2 text-xs text-zinc-300">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-zinc-950 p-2 text-xs text-zinc-300">
           {JSON.stringify(question.toolArgs, null, 2)}
         </pre>
       )}

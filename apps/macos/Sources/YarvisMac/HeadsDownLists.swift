@@ -83,7 +83,7 @@ private struct HeadsDownStreamCard: View {
             }
         }
         .headsDownCard()
-        .onChange(of: error, initial: true) { _, error in model.noteCardError(stream.id, error) }
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail(stream.id, error) }
         .sheet(item: $confirmingMark) { ask in
             ArmedWhileUnchanged(shown: ask, delay: popupArmingDelay) { armed in
                 ReviewConfirmSheet(title: ask.title, message: ask.message, action: "Mark safe to ship",
@@ -273,7 +273,10 @@ private struct HeadsDownStreamComments: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .font(.caption)
-        .onChange(of: error, initial: true) { _, error in model.noteCardError("comment:\(stream.id)", error) }
+        // The open box resizes the card, and closes once a comment is sent.
+        .onChange(of: writing ? "writing \(error ?? "")" : error, initial: true) { _, detail in
+            model.noteCardDetail("comment:\(stream.id)", detail)
+        }
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }

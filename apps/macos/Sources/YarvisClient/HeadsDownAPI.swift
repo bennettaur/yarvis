@@ -152,17 +152,28 @@ extension YarvisClient {
 
     /// Approves an MCP tool's call, then lets heads-down mode call the tool
     /// without asking. In that order, so a refused answer allows nothing.
+    /// Allows only the definition `hash` names, the one the user was asked about.
     /// Returns why the tool still asks when only the second step failed.
-    public func approveAndAlwaysAllow(_ tool: String, questionId: String) async throws -> ToolAllowError? {
+    public func approveAndAlwaysAllow(_ tool: String, hash: String, questionId: String) async throws -> ToolAllowError? {
         try await answerHeadsDownQuestion(id: questionId, choice: "approve")
+        let why: String
         do {
-            try await setHeadsDownToolAllowed(tool, allowed: true)
-            return nil
+            if try await allowInHeadsDown(tool, hash: hash) { return nil }
+            why = "it or its suggested risk changed after this prompt was shown."
         } catch {
-            return ToolAllowError(
-                tool: tool,
-                message: "The call was approved, but \(tool) still asks each time: \(error.localizedDescription)")
+            why = error.localizedDescription
         }
+        return ToolAllowError(tool: tool, message: "The call was approved, but \(tool) still asks each time: \(why)")
+    }
+
+    /// False when the tool's definition is no longer the one `hash` names, so nothing was allowed.
+    private func allowInHeadsDown(_ tool: String, hash: String) async throws -> Bool {
+        struct Outcome: Decodable { var updated: [String] }
+        let outcome = try Self.decode(Outcome.self, await send(
+            "PUT", Self.sidecar("/api/mcp/tools/consent"),
+            body: .object(["tools": .array([.object(["id": .string(tool), "contentHash": .string(hash)])]),
+                           "headsDown": .bool(true)])))
+        return !outcome.updated.isEmpty
     }
 
     public func dismissHeadsDownQuestion(id: String) async throws {

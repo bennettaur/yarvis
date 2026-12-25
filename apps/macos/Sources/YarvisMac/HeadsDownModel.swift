@@ -53,7 +53,7 @@ final class HeadsDownModel {
     /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
     private(set) var allowError: ToolAllowError?
     /// The errors shown in the header and on the cards, by what they are on. Showing one moves the cards below.
-    private(set) var cardErrors: [String: String] = [:]
+    private(set) var cardDetails: [String: String] = [:]
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
@@ -104,15 +104,15 @@ final class HeadsDownModel {
 
     var questionCardsShown: QuestionCardsShown {
         QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError?.message,
-                           cardErrors: cardErrors, workspaceNames: workspaceNames)
+                           cardDetails: cardDetails, workspaceNames: workspaceNames)
     }
 
     var streamCardsShown: StreamCardsShown {
         StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: streams ?? [])
     }
 
-    func noteCardError(_ id: String, _ error: String?) {
-        if cardErrors[id] != error { cardErrors[id] = error }
+    func noteCardDetail(_ id: String, _ detail: String?) {
+        if cardDetails[id] != detail { cardDetails[id] = detail }
     }
 
     // MARK: Loading

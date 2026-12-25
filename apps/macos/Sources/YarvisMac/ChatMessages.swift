@@ -397,7 +397,8 @@ struct ArmedWhileUnchanged<Shown: Equatable & Sendable, Content: View>: View {
     @State private var armedFor: Shown?
 
     var body: some View {
-        // Compared here rather than reset in the task, so a change disarms in the same frame.
+        // The comparison disarms in the same frame as a change. The reset in the
+        // task makes content that changes away and back wait again.
         content(armedFor == shown)
             .task(id: shown) {
                 armedFor = nil

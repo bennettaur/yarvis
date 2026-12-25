@@ -47,6 +47,8 @@ struct QuestionPromptShown: Equatable, Sendable {
     var question: HeadsDownQuestion
     var error: String?
     var allowError: String?
+    /// The card's own error, beside its Dismiss button.
+    var cardError: String?
     var workspaceNames: [String: String]
 }
 
@@ -82,7 +84,7 @@ private struct HeadsDownQuestionDialog: View {
                         // or place change, so an answer being typed keeps its focus.
                         ArmedWhileUnchanged(shown: QuestionPromptShown(
                             question: current, error: dialog?.error, allowError: dialog?.allowError?.message,
-                            workspaceNames: model.workspaceNames)) { armed in
+                            cardError: model.cardDetails[current.id], workspaceNames: model.workspaceNames)) { armed in
                             HeadsDownQuestionCard(model: model, question: current, armed: armed) {
                                 model.dialogAnswered(allowError: $0)
                             }
@@ -119,7 +121,8 @@ private struct HeadsDownQuestionDialog: View {
 // MARK: - Merges
 
 /// How long a merge pop-up ignores clicks and Escape after it appears over
-/// whatever the user is doing, so input already on its way can't answer it.
+/// whatever the user is doing, and again whenever what it shows changes, so
+/// input already on its way can't answer it.
 private let mergePopupArmingDelay: Duration = .milliseconds(1200)
 
 /// Pops up over any page when heads-down mode merges a PR. The merge doesn't
@@ -252,7 +255,8 @@ private struct HeadsDownMergeReviewSheet: View {
             shown: Shown(question: item.body, review: review, remaining: remaining, heldCall: heldCall,
                          heldCallError: heldCallError, error: error),
             delay: mergePopupArmingDelay, content: sheet)
-            .task { if review.unchecked != nil { await loadHeldCall() } }
+            // A later pass can raise the same merge again, unchecked this time.
+            .task(id: review.unchecked != nil) { if review.unchecked != nil { await loadHeldCall() } }
     }
 
     private func sheet(armed: Bool) -> some View {

@@ -610,29 +610,43 @@ private var utc: Calendar {
         #expect(toolPath.hasSuffix("/heads-down/allowed-tools/mcp:gh:merge"))
     }
 
-    private func answering(_ statuses: [String: Int]) -> (YarvisClient, String) {
+    /// `allowed` is the tools the consent route says it updated.
+    private func answering(_ statuses: [String: Int], allowed: String = #"["mcp:gh:merge"]"#) -> (YarvisClient, String) {
         let (session, id) = StubProtocol.session { request, _ in
             let status = statuses.first { request.url?.path.contains($0.key) == true }?.value ?? 200
-            return (status, json(status == 200 ? "{}" : #"{"error":"nope"}"#))
+            return (status, json(status == 200 ? #"{"updated":\#(allowed),"changed":[],"missing":[]}"# : #"{"error":"nope"}"#))
         }
         return (YarvisClient(baseURL: base, token: "tok", session: session), id)
     }
 
     @Test func alwaysAllowApprovesTheCallFirst() async throws {
         let (c, id) = answering([:])
-        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q") == nil)
-        #expect(recorded(id).map(\.method) == ["POST", "PUT"])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q") == nil)
+        let reqs = recorded(id)
+        #expect(reqs.map(\.method) == ["POST", "PUT"])
+        #expect(reqs[1].path == "/api/sidecar/api/mcp/tools/consent")
+        #expect(reqs[1].body == .object([
+            "tools": .array([.object(["id": .string("mcp:gh:merge"), "contentHash": .string("v1")])]),
+            "headsDown": .bool(true),
+        ]))
+    }
+
+    @Test func aToolThatChangedSinceIsNotAllowedAndSaysSo() async throws {
+        let (c, _) = answering([:], allowed: "[]")
+        let error = try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
+        #expect(error?.message == "The call was approved, but mcp:gh:merge still asks each time: "
+            + "it or its suggested risk changed after this prompt was shown.")
     }
 
     @Test func aRefusedApprovalAllowsNothing() async throws {
         let (c, id) = answering(["/answer": 409])
-        await #expect(throws: YarvisError.self) { try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q") }
+        await #expect(throws: YarvisError.self) { try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q") }
         #expect(recorded(id).map(\.method) == ["POST"])
     }
 
     @Test func aToolThatCouldntBeAllowedSaysItStillAsks() async throws {
-        let (c, _) = answering(["/allowed-tools": 500])
-        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", questionId: "q")
+        let (c, _) = answering(["/tools/consent": 500])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
             == ToolAllowError(tool: "mcp:gh:merge",
                               message: "The call was approved, but mcp:gh:merge still asks each time: nope"))
     }
@@ -901,11 +915,11 @@ private var utc: Calendar {
     private let run = HeadsDownRun(id: "r", focus: "Ship billing", startedAt: "1")
 
     private func shown(_ question: HeadsDownQuestion? = nil, run: HeadsDownRun? = nil, passesToday: Int = 0,
-                       loadError: String? = nil, allowError: String? = nil, cardErrors: [String: String] = [:],
+                       loadError: String? = nil, allowError: String? = nil, cardDetails: [String: String] = [:],
                        names: [String: String] = [:]) -> QuestionCardsShown {
         QuestionCardsShown(questions: [question ?? self.question],
                            state: HeadsDownState(run: run ?? self.run, passesToday: passesToday),
-                           loadError: loadError, allowError: allowError, cardErrors: cardErrors, workspaceNames: names)
+                           loadError: loadError, allowError: allowError, cardDetails: cardDetails, workspaceNames: names)
     }
 
     @Test func anythingACardSaysOrSitsUnderCounts() {
@@ -914,7 +928,7 @@ private var utc: Calendar {
         var paused = run
         paused.pausedAt = "2"
         let changes = [shown(reworded), shown(run: paused), shown(loadError: "offline"), shown(allowError: "still asks"),
-                       shown(cardErrors: ["q": "refused"]), shown(names: ["w": "Home"])]
+                       shown(cardDetails: ["q": "refused"]), shown(names: ["w": "Home"])]
         #expect(changes.allSatisfy { $0 != shown() })
         #expect(shown(passesToday: 3) == shown())
     }
@@ -932,6 +946,18 @@ private var utc: Calendar {
         #expect(streams(try stream("Ship billing", updatedAt: "2")) == before)
         #expect(streams(try stream("Ship search", updatedAt: "1")) != before)
         #expect(streams(try stream("Ship billing", updatedAt: "1"), cards: shown(loadError: "offline")) != before)
+    }
+
+    @Test func aNotBeforeLineThatRunsOutCounts() throws {
+        let stream = try JSONDecoder().decode(WorkStream.self, from: json("""
+        {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"1","links":[],"wakeAt":"2026-10-19T10:00:00.000Z"}
+        """))
+        let wake = try #require(parseISODate("2026-10-19T10:00:00.000Z"))
+        func streams(_ offset: TimeInterval) -> StreamCardsShown {
+            StreamCardsShown(cards: shown(), approvals: [], streams: [stream], now: wake.addingTimeInterval(offset))
+        }
+        #expect(streams(-60) == streams(-30))
+        #expect(streams(-60) != streams(60))
     }
 
     @Test func onlyAWatchIsMarkedAsOne() throws {

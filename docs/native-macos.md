@@ -238,7 +238,8 @@ Native:
   feedback couldn't be checked reads its tool and arguments from
   `/api/heads-down/questions`, since the attention item doesn't carry them.
   Always allow answers the question first, then sends
-  `PUT /allowed-tools/:id` (`approveAndAlwaysAllow`).
+  `PUT /api/mcp/tools/consent` with the hash of the tool as it was asked about
+  (`approveAndAlwaysAllow`).
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and

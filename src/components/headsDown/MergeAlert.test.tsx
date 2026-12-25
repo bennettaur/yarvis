@@ -399,6 +399,20 @@ describe("MergeAlert with a merge held for review feedback", () => {
     expect(button(host, "Review, don't merge")?.disabled).toBe(false);
   });
 
+  it("waits again when the call loads, after a failed first try", async () => {
+    pending = [UNCHECKED];
+    const host = await mount(200);
+    const review = () => button(host, "Review, don't merge");
+    await waitFor(() => dialogText(host).includes("Couldn't load the call"), "the error");
+    await waitFor(() => review()?.disabled === false, "arming");
+
+    openQuestions = [{ id: "q9", action: "mcp:ci:merge", toolArgs: null }];
+    await waitFor(() => dialogText(host).includes("It would call"), "the retry", 5_000);
+    expect(review()?.disabled).toBe(true);
+    expect(button(host, "Approve merge")?.disabled).toBe(true);
+    await waitFor(() => button(host, "Approve merge")?.disabled === false, "arming again");
+  }, 10_000);
+
   it("waits again when what the question shows changes", async () => {
     pending = [HELD];
     const host = await mount(200);

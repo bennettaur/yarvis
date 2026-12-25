@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
   addStreamComment,
   deleteStreamComment,
@@ -17,12 +17,13 @@ export default function StreamComments({
   stream,
   armed,
   onChanged,
-  onError,
+  onDetail,
 }: {
   stream: ListedWorkStream;
   armed: boolean;
   onChanged: () => void;
-  onError: (id: string, error: string | null) => void;
+  /** Told what resizes this card beyond the stream itself: the open comment box, or an error. */
+  onDetail: (id: string, detail: string | null) => void;
 }) {
   const [writing, setWriting] = useState(false);
   const [body, setBody] = useState("");
@@ -31,7 +32,8 @@ export default function StreamComments({
 
   const disabled = busy || !armed;
 
-  useEffect(() => onError(`comment:${stream.id}`, error), [onError, stream.id, error]);
+  const detail = writing || error ? JSON.stringify([writing, error]) : null;
+  useLayoutEffect(() => onDetail(`comment:${stream.id}`, detail), [onDetail, stream.id, detail]);
 
   const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);

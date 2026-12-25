@@ -36,8 +36,8 @@ export default function HeadsDownQuestionDialog({
   /** Opens the Heads down page, for a question that needs more context. */
   onOpenPage: () => void;
   /**
-   * How long each question ignores clicks after it is shown, and the dialog
-   * ignores being closed. Set when it opens without a click on it; otherwise
+   * How long each question ignores clicks after it is shown, and again after
+   * its card changes, and the dialog ignores being closed. Set when it opens without a click on it; otherwise
    * only the answers wait, briefly, and closing works at once.
    */
   armingMs?: number;

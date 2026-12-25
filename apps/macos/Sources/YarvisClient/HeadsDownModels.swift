@@ -133,6 +133,9 @@ public struct HeadsDownQuestion: Codable, Sendable, Identifiable, Equatable {
     /// For an approval, the tool's registry id, such as `mcp:<server>:<tool>`.
     public var action: String?
     public var toolArgs: JSONValue?
+    /// The tool's content hash when the approval was raised, sent back to allow
+    /// only that definition. Nil when it isn't known.
+    public var toolHash: String?
     /// `open`, `answered` or `dismissed`.
     public var status: String
     public var choice: String?

@@ -4,7 +4,8 @@ import type { WorkspaceNames } from "./workspaceMentions";
 /**
  * Keys for `useArmed`, covering what the Heads down page's cards say and where
  * they sit. A button counts only once its key has stayed the same for a moment.
- * Text the user is typing is left out, since that moves nothing under the pointer.
+ * Text the user is typing is left out, since waiting again on every keystroke
+ * would keep the buttons off.
  */
 
 /** How long cards ignore clicks after they change, so a double click can't answer the next one. */

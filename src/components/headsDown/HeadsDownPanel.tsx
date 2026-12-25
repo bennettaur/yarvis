@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import {
   type AllowedTool,
   clearHeadsDown,
@@ -228,7 +228,7 @@ function RunHeader({
   const [error, setError] = useState<string | null>(null);
   const run = state?.run ?? null;
 
-  useEffect(() => onError("run", error), [onError, error]);
+  useLayoutEffect(() => onError("run", error), [onError, error]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -608,7 +608,7 @@ export default function HeadsDownPanel({
                   loading={streams.loading}
                   armed={streamsArmed}
                   onChanged={refreshAll}
-                  onError={noteCardDetail}
+                  onDetail={noteCardDetail}
                 />
               </Section>
 
