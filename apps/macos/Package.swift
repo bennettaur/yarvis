@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "YarvisMac", targets: ["YarvisMac"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.3"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
     ],
     targets: [
         // Networking, API models and the state rules every client shares
