@@ -1208,6 +1208,7 @@ mod agent {
     use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
 
     use crate::common::features::Api;
+    use crate::common::until;
 
     /// The replayed record line for a `list_tasks` call that worked.
     const LIST_TASKS_OK: &str = r#"{"tool":"list_tasks","args":{},"status":"ok""#;
@@ -1849,6 +1850,88 @@ mod agent {
         }
         assert!(error_message(&events).unwrap().contains("Turn stopped"));
         assert_eq!(roles(&api, session).await, [Role::User]);
+    }
+
+    /// Steps, input and output tokens of the session's recorded turns.
+    async fn recorded_use(api: &Api, session: Uuid) -> Vec<(i32, i64, i64)> {
+        sqlx::query_as(
+            "SELECT steps, input_tokens, output_tokens FROM chat_turn_usage
+             WHERE session_id = $1 AND model = 'scripted'",
+        )
+        .bind(session)
+        .fetch_all(api.db())
+        .await
+        .unwrap()
+    }
+
+    /// The scripted model reports 10 tokens in and 2 out for each step.
+    #[tokio::test]
+    async fn records_what_a_turn_used_over_its_steps() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::text("None."),
+        ]);
+        collect(&api, model.clone(), session).await;
+        until("the turn's use", async || {
+            (recorded_use(&api, session).await == [(2, 20, 4)]).then_some(())
+        })
+        .await;
+        let (first_token_ms, tools): (Option<i32>, i32) =
+            sqlx::query_as("SELECT first_token_ms, tools_offered FROM chat_turn_usage")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        assert!(first_token_ms.is_some());
+        assert_eq!(tools as usize, turn_request(&model).tools.len());
+    }
+
+    #[tokio::test]
+    async fn records_what_a_failed_and_a_stopped_turn_used() {
+        let (api, session) = setup().await;
+        let failure = LlmError::Api(ApiError {
+            message: "bad request".into(),
+            status: Some(400),
+            ..ApiError::default()
+        });
+        let failing = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::Fail(failure),
+        ]);
+        let events = collect(&api, failing, session).await;
+        assert!(error_message(&events).unwrap().contains("bad request"));
+        until("the failed turn's use", async || {
+            (recorded_use(&api, session).await == [(1, 10, 2)]).then_some(())
+        })
+        .await;
+
+        let stopped = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::Hang(vec![text_part("half a th")]),
+        ]);
+        let params = params(&api, stopped, session);
+        let cancel = params.cancel.clone();
+        let mut turn = run_agent_turn(params);
+        while let Some(event) = turn.next().await {
+            if matches!(event, AgentEvent::Delta { .. }) {
+                cancel.cancel();
+            }
+        }
+        until("the stopped turn's use", async || {
+            (recorded_use(&api, session).await == [(1, 10, 2), (1, 10, 2)]).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_replies_even_when_its_use_cant_be_recorded() {
+        let (api, session) = setup().await;
+        sqlx::query("DROP TABLE chat_turn_usage")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let events = collect(&api, ScriptedModel::new(vec![Step::text("hello")]), session).await;
+        assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
     }
 
     #[tokio::test]

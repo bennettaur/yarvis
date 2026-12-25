@@ -48,6 +48,7 @@ use super::tool_review::{create_tool_call_reviewer, recent_user_request};
 use super::types::{
     CUT_SHORT_RESULT, ChatMessageMetadata, MessageSource, ToolActivity, ToolActivityStatus,
 };
+use super::usage::TurnUsage;
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
 use crate::features::browser::tools::{BROWSER_READ_MARK, BROWSER_TOOLS, found_no_browser};
@@ -834,6 +835,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         generate.max_retries = retries;
     }
 
+    let mut usage = TurnUsage::start();
     let mut stream = stream_text(generate);
     let mut activity = Activity::default();
     let mut full = String::new();
@@ -842,6 +844,12 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let mut finish: Option<(FinishReason, usize)> = None;
     let tool_result_chars = budget.tool_result_chars as usize;
     while let Some(event) = stream.next().await {
+        if let StreamEvent::TextDelta(_)
+        | StreamEvent::ReasoningDelta(_)
+        | StreamEvent::ToolCall(_) = &event
+        {
+            usage.model_answered();
+        }
         match event {
             StreamEvent::TextDelta(text) => {
                 full.push_str(&text);
@@ -918,6 +926,10 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                     emit.send(event).await;
                 }
             }
+            StreamEvent::ModelFinish {
+                usage: step,
+                tools_offered,
+            } => usage.add_step(&step, tools_offered),
             StreamEvent::StepFinish { .. } => {}
             StreamEvent::Finish(result) => {
                 finish = Some((result.finish_reason, result.steps.len()));
@@ -929,6 +941,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
             }
         }
     }
+
+    // Before the checks below, so a turn that failed or was stopped counts too.
+    usage.save(db, session_id, model.model_id());
 
     // A call still pending when the stream ended was cut short with it.
     // Report that too: a surface that never hears back shows the call as
