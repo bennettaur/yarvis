@@ -926,18 +926,34 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the Tool Manager, and lets `assemble_agent_toolset` skip the approval wrapper for
   it. Built-ins are not covered by it: whether one is confirmed comes from
   `chat/destructive_tools.rs` and how the turn was composed — a spoken turn was
-  never proof-read — which no stored preference may waive. That reasoning binds
-  the stored consent too: a spoken turn ignores it and asks for every MCP tool,
-  and a resync that finds a tool's description or schema changed resets it to
-  "ask", since consent was given for the tool as it was described then. Heads-down
+  never proof-read — which no stored preference may waive. The other way past the
+  wrapper is a rating (`agent_tools/risk.rs`): a tool the user confirmed as
+  `read`, on a server the user trusts (`mcp/trust.rs`). A suggested rating, from
+  the tool's name, its arguments, its MCP annotations and the decision model, only ever makes a
+  tool ask: the model can raise it and nothing but the user can lower it. Only
+  `PUT /api/mcp/tools/risk` confirms one and only `PUT /api/mcp/servers/{id}/trust`
+  trusts a server, both from what the user was shown (a content or endpoint
+  hash). Never give an agent tool, the MCP endpoint, or the routes that add and
+  edit servers a way to do either. Trust is void once the server's address or
+  command changes. A tool rated `high`, suggested or confirmed, always asks in
+  heads-down mode, and auto mode there never reviews one; the exception is the
+  merge of a PR the user marked safe to ship.
+  A spoken turn ignores standing consent and ratings alike and asks for every MCP
+  tool. A resync that finds a tool's description, schema or annotations changed
+  drops its confirmed rating and resets its consent to
+  "ask", since both were given for the tool as it was described then. Heads-down
   mode's consent is a second column (`unattended`) that resets with it, and
   `reset_chat`/`reset_heads_down` remember what was lost until the user decides.
-  A bulk change (`set_tools_consent`) names tool ids with the content hash the
+  A bulk change (`set_tools_consent`, `set_tools_risk`) names tool ids with the content hash the
   user was shown, never a filter, and allows a tool only when the hash still
-  matches. No agent tool sets consent. A server's tools are callable only once
+  matches. An approval prompt carries that hash too (`ApprovalRequest`'s
+  `content_hash`), so what is set from it is refused once the tool has changed, and
+  setting it never answers the call. No agent tool sets consent. A server's tools are callable only once
   the registry sync that resets consent has succeeded (`McpManager::offer`). In
   heads-down mode the user's answer to an exact call outranks what they allowed
-  for its tool, and a call already waiting keeps waiting (`decide_call`). Neither
+  for its tool, and a call already waiting keeps waiting (`decide_call`). There,
+  auto mode's precedent and an approval being spent count only for the definition
+  they were given for, while a denial always counts. Neither
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model

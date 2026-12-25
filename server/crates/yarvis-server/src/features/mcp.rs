@@ -10,6 +10,7 @@ pub mod mounted_tools;
 pub mod oauth;
 pub mod routes;
 pub mod service;
+pub mod trust;
 
 pub use connection_manager::McpManager;
 
