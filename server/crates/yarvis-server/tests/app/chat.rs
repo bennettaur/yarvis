@@ -2175,7 +2175,7 @@ mod agent {
                 api.db(),
                 NewMessage {
                     metadata: first.user_metadata.clone(),
-                    ..NewMessage::new(session, Role::User, first.message.clone())
+                    ..NewMessage::new(session, Role::User, format!("{}\n", first.message))
                 },
             )
             .await

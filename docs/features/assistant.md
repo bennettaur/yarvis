@@ -226,6 +226,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
   want something done when it runs, ask once you've read what it found.
+  Resending its message doesn't make it yours: Yarvis's own tools stay limited to
+  reading, and any MCP tool asks first.
 - A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what

@@ -691,7 +691,8 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         .filter(|&i| {
             let last = &history[i];
             last.role == Role::User
-                && last.content == message
+                // The web app trims what it sends, and a scheduled prompt may not be trimmed.
+                && last.content.trim() == message.trim()
                 // Speech gets a row of its own, or it would be replayed as typed.
                 && (is_meeting(last) || source != Some(MessageSource::Meeting))
         });
