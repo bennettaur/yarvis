@@ -86,7 +86,7 @@ stubSidecarApi({
       const saved = id === PAUSED_JOB.id ? PAUSED_JOB : JOB;
       return json({ job: { ...saved, ...body } }, method === "POST" ? 201 : 200);
     }
-    if (path.endsWith("/runs")) return json({ runs: RUNS });
+    if (path.endsWith("/runs")) return json({ runs: path.includes(JOB.id) ? RUNS : [] });
     if (path.endsWith("/run")) {
       if (runGate) await runGate;
       if (runFailure) return json({ error: runFailure }, 500);
@@ -836,6 +836,26 @@ it("says only that there are no jobs when the list is empty", async () => {
   const html = await renderToHtml(createElement(ScheduledJobsPanel));
   expect(html).toContain("No scheduled jobs yet.");
   expect(html).not.toContain("No jobs match your search.");
+});
+
+it("keeps a running job's own history when the user leaves it and comes back", async () => {
+  running.add(JOB.id);
+  const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+  try {
+    const history = () => host.querySelectorAll("section")[1]?.textContent ?? "";
+    await waitFor(() => host.textContent?.includes("Repo audit") ?? false, "the jobs");
+    row(host, "Morning sweep").click();
+    await waitFor(() => history().includes("Run history"), "the editor");
+    await waitFor(() => !history().includes("This job hasn't run yet."), "its history");
+
+    row(host, "Repo audit").click();
+    await waitFor(() => history().includes("This job hasn't run yet."), "the other history");
+    row(host, "Morning sweep").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Morning sweep", "the first job");
+    await waitFor(() => !history().includes("This job hasn't run yet."), "its history again");
+  } finally {
+    unmount();
+  }
 });
 
 it("turns Run now back on once a scheduled run ends", async () => {

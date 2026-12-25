@@ -64,7 +64,7 @@ export default function ScheduledJobsPanel() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ScheduledJobInput | null>(null);
   // What the editor opened with, to tell whether the draft holds edits.
-  const [baseline, setBaseline] = useState<ScheduledJobInput | null>(null);
+  const baseline = useRef<ScheduledJobInput | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
@@ -117,19 +117,21 @@ export default function ScheduledJobsPanel() {
   const canRunNow = (id: string) => canRunJobNow(statusOf(id), startedHere);
   const openStatus = selectedId ? statusOf(selectedId) : undefined;
 
-  // The open job's history gains its result when a run on the schedule ends.
-  const openIsRunning = openStatus?.running ?? false;
-  useEffect(() => {
-    if (!selectedId || !openIsRunning) return;
-    return () => invalidate(runsKey(selectedId));
-  }, [selectedId, openIsRunning]);
-
   const runsRes = useCachedResource<ScheduledJobRun[]>(
     selectedId ? runsKey(selectedId) : null,
     // The key is null whenever there is no selection, so the loader only runs
     // with one — but it closes over the state, not the key, hence the guard.
     async () => (selectedId ? listScheduledJobRuns(selectedId) : []),
   );
+
+  // The open job's history gains its result when a run on the schedule ends.
+  // Order matters: `runsRes` has to let go of the old key first. Otherwise a
+  // switch would load the new job's runs into the old job's entry.
+  const openIsRunning = openStatus?.running ?? false;
+  useEffect(() => {
+    if (!selectedId || !openIsRunning) return;
+    return () => invalidate(runsKey(selectedId));
+  }, [selectedId, openIsRunning]);
 
   // `refresh` invalidates its own key first, so there is nothing to clear here.
   const reloadJobs = () => {
@@ -141,7 +143,7 @@ export default function ScheduledJobsPanel() {
   const setOpenJob = (id: string | null, input: ScheduledJobInput | null) => {
     openId.current = id;
     setSelectedId(id);
-    setBaseline(input);
+    baseline.current = input;
   };
 
   const openEditor = (id: string | null, input: ScheduledJobInput | null) => {
@@ -167,7 +169,7 @@ export default function ScheduledJobsPanel() {
   /** Opens a job or a blank one, first asking whether to drop unsaved edits. */
   const requestSwitch = (to: EditorTarget) => {
     if (to.kind === "job" && to.id === selectedId) return;
-    if (jobDraftIsDirty(draft, baseline)) setPendingSwitch(to);
+    if (jobDraftIsDirty(draft, baseline.current)) setPendingSwitch(to);
     else switchTo(to);
   };
 
@@ -185,7 +187,7 @@ export default function ScheduledJobsPanel() {
         const input = jobInputFrom(saved);
         // What the editor holds if nothing was typed since Save: the draft sent,
         // or, for a job left and opened again meanwhile, its values before it.
-        const untouched = stillOpen ? draft : (baseline ?? draft);
+        const untouched = stillOpen ? draft : (baseline.current ?? draft);
         setOpenJob(saved.id, input);
         setDraft((current) => current && keepJobEdits(current, untouched, input));
       }
