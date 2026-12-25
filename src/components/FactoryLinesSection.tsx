@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { FACTORY_CACHE_KEYS, lookupGithubUserId } from "../lib/factory";
 import { listRepos, type Repo } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
@@ -582,30 +582,27 @@ export default function FactoryLinesSection() {
    * `adopt` takes on only what was saved, so unsaved edits to the rest stay.
    * It answers false when what was saved has been edited since.
    */
-  const save = useCallback(
-    async (
-      action: () => Promise<Settings>,
-      adopt: (next: Settings) => boolean,
-      message: string,
-    ) => {
-      setError(null);
-      setNotice(null);
-      setBusy(true);
-      try {
-        const next = await action();
-        setSettings(next);
-        const adopted = adopt(next);
-        // The Factory page shows the lines and the threshold from its cache.
-        invalidate(FACTORY_CACHE_KEYS.settings);
-        setNotice(adopted ? message : `${message} Your later edits aren't saved yet.`);
-      } catch (e) {
-        setError(errorText(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [],
-  );
+  const save = async (
+    action: () => Promise<Settings>,
+    adopt: (next: Settings) => boolean,
+    message: string,
+  ) => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const next = await action();
+      setSettings(next);
+      const adopted = adopt(next);
+      // The Factory page shows the lines and the threshold from its cache.
+      invalidate(FACTORY_CACHE_KEYS.settings);
+      setNotice(adopted ? message : `${message} Your later edits aren't saved yet.`);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const saveLines = () =>
     save(

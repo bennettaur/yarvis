@@ -50,8 +50,9 @@ interface Draft {
   containerBuilds: boolean;
   requireSignedApproval: boolean;
   /** The setting when this form opened, or as this form last saved it. A save
-   *  compares against it, so an old form can't undo a change made elsewhere. */
-  signedApprovalBefore: boolean;
+   *  compares against it, so an old form can't undo a change made elsewhere.
+   *  Null after a failed change, which the server may still have made. */
+  signedApprovalBefore: boolean | null;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -215,19 +216,21 @@ export default function ReposSection() {
           signingChanged &&
           !requireSignedApproval &&
           (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        if (offFirst) {
-          await setRequireSignedApproval(id, false);
-          setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore: false } : d));
-        }
+        const changeSigning = async () => {
+          const setBefore = (signedApprovalBefore: boolean | null) =>
+            setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore } : d));
+          setBefore(null);
+          await setRequireSignedApproval(id, requireSignedApproval);
+          setBefore(requireSignedApproval);
+        };
+        if (offFirst) await changeSigning();
         await updateRepo(id, {
           ...payload,
           githubIdentity: draft.githubIdentity,
           minBuilderIsolation: draft.minBuilderIsolation || null,
           containerBuilds: draft.containerBuilds,
         });
-        if (signingChanged && !offFirst) {
-          await setRequireSignedApproval(id, requireSignedApproval);
-        }
+        if (signingChanged && !offFirst) await changeSigning();
       } else {
         await createRepo(payload);
       }

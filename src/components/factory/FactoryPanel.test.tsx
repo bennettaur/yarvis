@@ -137,6 +137,8 @@ let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
 let config: FactoryConfig = { paused: false, buildTimeoutMinutes: 120 };
+const configSaves: FactoryConfig[] = [];
+let configSaveFails = false;
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
 let unreadNoteIds: string[] = [];
@@ -200,7 +202,20 @@ stubSidecarApi({
       feedSkipReads += 1;
       return json({ skips: feedSkips });
     }
-    if (path === "/api/factory/config") return json(config);
+    if (path === "/api/factory/config") {
+      if (method === "PUT") {
+        const sent = JSON.parse(String(init?.body)) as FactoryConfig;
+        configSaves.push(sent);
+        if (configSaveFails) {
+          return new Response(JSON.stringify({ error: "config save failed" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        config = sent;
+      }
+      return json(config);
+    }
     const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
     if (detail) {
       const found = runs.find((r) => r.id === detail[1]);
@@ -232,6 +247,8 @@ beforeEach(() => {
   clearResourceCache();
   shapingRuns = [];
   config = { paused: false, buildTimeoutMinutes: 120 };
+  configSaves.length = 0;
+  configSaveFails = false;
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
@@ -311,6 +328,11 @@ async function typeInto(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => input.value === value, "the typed text");
 }
+
+const timeLimit = (host: HTMLElement) =>
+  [...host.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("Time limit (min)"))
+    ?.querySelector("input");
 
 /** A run's page, as opening its card shows it. */
 function runPage(
@@ -1271,15 +1293,14 @@ describe("FactoryPanel", () => {
     const { host, unmount } = await mountForInteraction(
       createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    const limit = () =>
-      [...host.querySelectorAll("label")]
-        .find((l) => l.textContent?.includes("Time limit (min)"))
-        ?.querySelector("input");
+    const limit = () => timeLimit(host);
     await waitFor(() => limit()?.value === "120", "the saved limit");
 
-    config = { paused: false, buildTimeoutMinutes: 90 };
-    invalidate(FACTORY_CACHE_KEYS.config);
-    await waitFor(() => limit()?.value === "90", "the new saved limit");
+    for (const saved of [90, 75]) {
+      config = { paused: false, buildTimeoutMinutes: saved };
+      invalidate(FACTORY_CACHE_KEYS.config);
+      await waitFor(() => limit()?.value === String(saved), "the new saved limit");
+    }
 
     const input = limit();
     if (!input) throw new Error("no time limit");
@@ -1290,6 +1311,33 @@ describe("FactoryPanel", () => {
     await waitFor(() => host.textContent?.includes("Resume factory") ?? false, "the reload");
     expect(limit()).toBe(input);
     expect(input.value).toBe("45");
+    unmount();
+  });
+
+  it("shows the time limit as saved, and the saved one again when a save fails", async () => {
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => timeLimit(host)?.value === "120", "the saved limit");
+    const input = timeLimit(host);
+    if (!input) throw new Error("no time limit");
+    const leave = () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+
+    await typeInto(input, "090");
+    leave();
+    await waitFor(() => input.value === "90", "the number as saved");
+    await waitFor(() => config.buildTimeoutMinutes === 90, "the save");
+
+    await typeInto(input, "2");
+    leave();
+    await waitFor(() => input.value === "90", "the saved limit back, as 2 is too low");
+
+    configSaveFails = true;
+    await typeInto(input, "45");
+    leave();
+    await waitFor(() => host.textContent?.includes("config save failed") ?? false, "the error");
+    await waitFor(() => input.value === "90", "the saved limit back");
+    expect(configSaves.map((c) => c.buildTimeoutMinutes)).toEqual([90, 45]);
     unmount();
   });
 
@@ -1316,13 +1364,18 @@ describe("FactoryPanel", () => {
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toContain(
       "Keep⟦U+2060⟧ it",
     );
-    const one = "This has 1 invisible or direction-changing character(s)";
+    const one = "has 1 invisible or direction-changing character(s)";
     expect([...host.querySelectorAll("[role=alert]")].map((a) => a.textContent)).toEqual([
-      `${one}.`,
-      `${one}, 1 HTML comment(s).`,
-      `${one}.`,
-      `${one}.`,
+      `The ticket's title ${one}.`,
+      `This ${one}, 1 HTML comment(s).`,
+      `This ${one}.`,
+      `The text on the buttons below ${one}.`,
     ]);
+
+    // The server matches the answer against the label as it was written.
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Keep⟦U+2060⟧ it")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toMatchObject({ choice: "Keep\u2060 it" });
     unmount();
   });
 

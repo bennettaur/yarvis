@@ -172,7 +172,7 @@ export function RequestCard({
     <li className="space-y-2 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3">
       <p className="text-sm font-medium text-zinc-100">{request.title}</p>
       <p className="text-xs text-zinc-500">{showInvisible(request.sourceTitle)}</p>
-      <HiddenWarning text={request.sourceTitle} />
+      <HiddenWarning text={request.sourceTitle} subject="The ticket's title" />
       {request.body ? (
         <div className="space-y-1">
           {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
@@ -192,7 +192,10 @@ export function RequestCard({
         </div>
       ) : null}
       {endsOneRepo(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_REPO}</p> : null}
-      <HiddenWarning text={request.options.map((o) => o.label).join("\n")} />
+      <HiddenWarning
+        text={request.options.map((o) => o.label).join("\n")}
+        subject="The text on the buttons below"
+      />
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (

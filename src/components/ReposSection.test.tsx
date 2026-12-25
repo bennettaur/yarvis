@@ -95,15 +95,19 @@ describe("ReposSection factory identity", () => {
 
 describe("ReposSection signed approvals", () => {
   const order: string[] = [];
+  /** Set to have the server make a signing change but answer with an error. */
+  let signingFails = false;
   const server = stubServerRoutes({
     "PUT /api/sidecar/api/repos/r1/signed-approval": (body) => {
       order.push(`required: ${(body as { required: boolean }).required}`);
+      if (signingFails) return Response.json({ error: "signing change failed" }, { status: 500 });
       return Response.json(REPO);
     },
   });
   afterAll(server.restore);
   beforeEach(() => {
     order.length = 0;
+    signingFails = false;
     stubReposApi({
       updateRepo: async (id: string, input: UpdateRepoInput) => {
         updates.push({ id, input });
@@ -193,6 +197,26 @@ describe("ReposSection signed approvals", () => {
     expect(order).toEqual(["required: false", "required: true"]);
   });
 
+  it("sends the setting again after a change that answered with an error", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    signedBox(host)?.click();
+    await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
+    signingFails = true;
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("signing change failed") ?? false, "the error");
+
+    // The server may have turned it off, so ticking the box again has to be sent.
+    signingFails = false;
+    signedBox(host)?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the box ticked again");
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["identity: app", "required: false", "identity: app", "required: true"]);
+  });
+
   it("leaves the setting alone when it didn't change", async () => {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
     const { host } = await mountWithRepo();
@@ -203,9 +227,9 @@ describe("ReposSection signed approvals", () => {
     expect(order).toEqual(["identity: app"]);
   });
 
-  /** An open form whose repo's setting was changed elsewhere, after a failed
-   *  save re-read the list. The next save goes through. */
-  async function formOpenedBefore(change: { from: boolean; to: boolean }) {
+  /** Opens the form, then changes the setting behind it. The first save fails,
+   *  so the page re-reads the repos and sees the change. The next goes through. */
+  async function openFormWithStaleSetting(change: { from: boolean; to: boolean }) {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: change.from };
     stubReposApi({
       updateRepo: async () => {
@@ -228,21 +252,21 @@ describe("ReposSection signed approvals", () => {
   }
 
   it("doesn't turn off a requirement turned on elsewhere while the form was open", async () => {
-    const host = await formOpenedBefore({ from: false, to: true });
+    const host = await openFormWithStaleSetting({ from: false, to: true });
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(order).toEqual(["identity: app"]);
   });
 
   it("doesn't turn on a requirement turned off elsewhere while the form was open", async () => {
-    const host = await formOpenedBefore({ from: true, to: false });
+    const host = await openFormWithStaleSetting({ from: true, to: false });
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(order).toEqual(["identity: app"]);
   });
 
   it("leaves a requirement the form never showed for the server to refuse", async () => {
-    const host = await formOpenedBefore({ from: false, to: true });
+    const host = await openFormWithStaleSetting({ from: false, to: true });
     pick(host, "user");
     await waitFor(() => !signedBox(host), "the box gone");
     button(host, "Save")?.click();
