@@ -302,7 +302,7 @@ function measuredReach(change: ReviewChange, facts: Facts): Reach {
  * one nobody judged. Only an interface or logic change names a whole folder:
  * otherwise one passive entry at `src/` would vouch for every file under it.
  * A file the graph has no reach for (Rust, TypeScript outside the source
- * roots) counts as shared, so an unjudged one still reaches the agent reviewer.
+ * roots) counts as shared, so an unjudged one still gets at least `agent`.
  */
 function unlistedChanges(review: Review, facts: Facts): ReviewChange[] {
   const named = new Set(
@@ -366,7 +366,7 @@ export function riskTier(review: Review, facts: Facts): Tier {
 /**
  * The verdict a report may give, which is never looser than the risk tier
  * and the checks allow. A low- or standard-risk PR with no blocker, major or
- * flagged check can merge on its own; minor findings don't hold it back.
+ * flagged check can get `auto`; minor findings don't hold it back.
  */
 export function finalVerdict(review: Review, facts: Facts): { verdict: Verdict; why: string[] } {
   const why: string[] = [];

@@ -196,7 +196,7 @@ finding's detail does.
   this rating's.
 - **supplyChain**: from step 6c. `n/a` only when no dependency manifest or
   lockfile changed; `report.ts` won't let an unchecked dependency change
-  merge on its own.
+  get an `auto` verdict.
 
 Coverage is rated by `report.ts` from the facts, so you don't rate it.
 
@@ -222,8 +222,8 @@ findings:
   changed.
 
 High means a person has to look, so keep it for the list above. Don't rate
-high for size, or for code that only looks important; standard and low both
-merge on a clean report. For a high PR, the reader's job is mostly to check
+high for size, or for code that only looks important; standard and low can
+both get `auto` on a clean report. For a high PR, the reader's job is mostly to check
 the safeguards around the risky path, so name them in the reasons: "types
 into the agent's PTY: check `prepare_instruction` still runs first", not
 "touches pty.rs".
@@ -255,7 +255,7 @@ listed here.
   `postinstall`) or `trustedDependencies`, or points a package at a git, path
   or URL source.
 - **Workflows and other `.github/` files**: these run with the repo's
-  secrets, and the merge credential is one any workflow can read. Standard
+  secrets, and any workflow can read a repo secret. Standard
   when steps change using the tools and SHA-pinned actions already in use,
   with read-only permissions. High when it:
   - adds a trigger or permission, or uses a secret or token somewhere new;
@@ -341,7 +341,7 @@ The risk tier asks whether a safeguard needs checking. The impact asks how
 likely the PR is to break something, and how much. You classify each change;
 `server/crates/yarvis-server/src/features/verify/impact.rs` turns that into a band from 1 to 5, so the same
 classification always scores the same. The band is a floor under the verdict:
-4 needs at least the agent reviewer and 5 a person, while a lower band leaves
+4 needs at least `agent` and 5 `human`, while a lower band leaves
 your own verdict from step 8 standing. The report lists every change at 4 or
 above under "Needs attention", so write each one for a reader who won't open
 the diff.

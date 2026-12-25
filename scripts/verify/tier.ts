@@ -156,7 +156,7 @@ const PRIVILEGED_WORKFLOW_TEXT = new RegExp(
     "\\bsecrets\\b",
     "YARVIS_",
     "github\\.token",
-    // The environment that holds the merge credential, or any other.
+    // An environment can hold secrets, such as the signed approval app's key.
     "^\\s*[\"']?environment[\"']?\\s*:",
     "create-github-app-token",
     ":\\s*[\"']?write\\b",

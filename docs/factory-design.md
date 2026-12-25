@@ -1285,8 +1285,10 @@ These stay, used by the factory's PR review step:
 - `features/verify/impact.rs`, which `report.ts` and
   `review_workspaces::verification` both use.
 
-Until `Signed approval` is a required check on `main`, your own PRs merge on
-passing CI and your click alone.
+The gate was removed without making `Signed approval` a required check, which
+was the user's choice: PRs opened as you merge on passing CI and a click. Signed
+approvals still work, and the setup in `docs/development.md` can make them
+required later.
 
 ### Builder isolation
 
@@ -2136,10 +2138,8 @@ Each phase is usable on its own.
      through the app.
 2. **Retire the verify gate.**
    - Signed device approvals for your own PRs (device registration, the
-     challenge and signature, and the GitHub Action that verifies it), before anything is
-     removed.
-   - Main's ruleset: dismiss stale approvals, require approval of the most
-     recent push, no bypass actors.
+     challenge and signature, and the GitHub Action that verifies it). Requiring
+     them on main is optional, and wasn't turned on.
    - Remove `verify.yml`, `verify-revert.yml`, the signing flow and the
      `merge-reviewer` specialist, as listed in
      [Retiring the verify gate](#retiring-the-verify-gate).

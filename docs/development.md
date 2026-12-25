@@ -586,7 +586,7 @@ your user can read it.
   that name is left out too.
 - **The shell's environment.** Provider keys exported there
   (`ANTHROPIC_API_KEY` and the like) are used when the vault has none. So are
-  `GITHUB_TOKEN`, `AZURE_DEVOPS_TOKEN`, `VERIFY_AGENT_SIGNING_KEY` and the `AWS_*`
+  `GITHUB_TOKEN`, `AZURE_DEVOPS_TOKEN` and the `AWS_*`
   variables. Unset them first if the test server shouldn't act as you.
 - **The Postgres login.** A terminal or agent in the instance can reach your
   other databases if that login can, as in any shell.
