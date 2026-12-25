@@ -1139,7 +1139,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   With always-on, a pass (and only a pass: `origin: "heads-down"`, no
   `scheduledTaskId`, attempt 0) also gets `wakePass` on `schedule_task`. That
   row (`wakes_pass`) is skipped by the `scheduled-tasks` job and claimed by the
-  next pass instead (`claim_due_wakes`, after the pass knows it will run). The
+  next pass instead (`claim_due_wakes`, after the pass knows it will run). It is
+  delivered only once a pass given it calls `finish_pass`. Until then later
+  passes get it again, counted before each one runs and capped by
+  `MAX_WAKE_DELIVERIES`, so a crash can't replay it forever. A pass whose model
+  never answered gives its count back. The user's answers and dismissals are delivered the same way, with no cap. The
   loop sleeps no later than the soonest one, but never under the shortest
   sleep, so wake-ups can't drive a pass a minute. The prompt reaches the pass
   fenced, as a reminder of what to look at rather than an instruction. At most

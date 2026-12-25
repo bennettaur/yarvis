@@ -5,6 +5,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use yarvis_llm::generate::{GenerateOptions, generate_text, tool};
@@ -13,6 +14,7 @@ use yarvis_llm::schema::input_schema;
 use super::*;
 use crate::features::agent_tools::store::ToolSource;
 use crate::features::chat::tool_family::FamilyTool;
+use crate::features::mcp::mounted_tools::MOUNT_TTL;
 use crate::features::pr::testing::{ScriptedModel, says};
 
 const SERVER_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -417,6 +419,37 @@ mod assembly {
             .mounted
             .mount("sess-b", &["builtin:create_task".to_string()]);
         assert!(active().contains(&"create_task".to_string()));
+    }
+
+    #[tokio::test]
+    async fn using_a_mounted_tool_keeps_it_mounted_and_an_unused_one_still_expires() {
+        let approvals = ToolApprovals::default();
+        let registry = vec![
+            row("builtin:create_task", ToolPolicy::Search, ToolApproval::Ask),
+            row("builtin:remember", ToolPolicy::Search, ToolApproval::Ask),
+        ];
+        let options = ToolsetOptions::new(
+            "sess-use",
+            family(vec![
+                FamilyTool::plain(fake("create_task")),
+                FamilyTool::plain(fake("remember")),
+            ]),
+        );
+        let built = build(&registry, options, &approvals);
+        let mounted_at = Instant::now() - MOUNT_TTL + Duration::from_secs(60);
+        built.mounted.mount_at(
+            "sess-use",
+            &["builtin:create_task".into(), "builtin:remember".into()],
+            mounted_at,
+        );
+
+        run(&built.toolset.tools, "create_task", json!({}), "c1").await;
+
+        let later = Instant::now() + Duration::from_secs(120);
+        assert_eq!(
+            built.mounted.active_at("sess-use", later),
+            ["builtin:create_task"]
+        );
     }
 
     #[tokio::test]
