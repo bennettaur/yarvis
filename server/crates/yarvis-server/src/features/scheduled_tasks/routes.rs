@@ -8,7 +8,7 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use super::service::{cancel_any_scheduled_task, list_all_pending_scheduled_tasks};
+use super::service::{CancelOutcome, cancel_any_scheduled_task, list_all_pending_scheduled_tasks};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::parse_uuid;
@@ -35,8 +35,12 @@ async fn cancel_route(
         )
     };
     let id = parse_uuid(&id).ok_or_else(gone)?;
-    if !cancel_any_scheduled_task(state.db.pool()?, id).await? {
-        return Err(gone());
+    match cancel_any_scheduled_task(state.db.pool()?, id).await? {
+        CancelOutcome::Cancelled => Ok(Json(json!({ "cancelled": true }))),
+        CancelOutcome::InPass => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "A pass is already working on this",
+        )),
+        CancelOutcome::Gone => Err(gone()),
     }
-    Ok(Json(json!({ "cancelled": true })))
 }

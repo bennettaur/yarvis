@@ -226,10 +226,13 @@ export default function AutomationsPanel() {
     workspaceNames: useWorkspaceNames(),
     headsDown: headsDownRes.data,
   });
-  useRefreshWhenDue(rows, () => {
-    void refreshJobs();
-    refreshPassLists();
-  });
+  useRefreshWhenDue(
+    rows.map((row) => row.nextAt),
+    () => {
+      void refreshJobs();
+      refreshPassLists();
+    },
+  );
   const visible = rows.filter(({ title, label, source }) =>
     searchMatches(query, [
       title,

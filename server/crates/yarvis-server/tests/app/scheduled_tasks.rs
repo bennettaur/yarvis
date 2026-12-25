@@ -17,7 +17,9 @@ use yarvis_server::features::chat::service::create_session;
 use yarvis_server::features::chat::tool_family::{
     ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, ToolFamily,
 };
+use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
 use yarvis_server::features::jobs::scheduler::{JobContext, JobDefinition, JobTrigger};
+use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
 use yarvis_server::features::scheduled_tasks::job::{
     ScheduledTaskTurnOutcome, ScheduledTaskTurnRunner, TurnInput, scheduled_task_message,
     scheduled_tasks_job,
@@ -1044,6 +1046,66 @@ mod routes {
         }
         // No later pass gets it, so it is no longer waiting.
         assert_eq!(listed().await, 0);
+    }
+
+    #[tokio::test]
+    async fn refuse_to_cancel_a_wake_up_a_running_pass_was_given() {
+        let api = Api::new().await;
+        let db = api.db();
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let wake_up = |session_id, delay_minutes| ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            delay_minutes,
+            ..base(session_id)
+        };
+        let given = schedule(db, wake_up(new_chat(db).await, 10)).await;
+        let waiting = schedule(db, wake_up(new_chat(db).await, 20)).await;
+        let cancel = |id: Uuid| {
+            let path = format!("{PATH}/{id}");
+            let api = &api;
+            async move { api.call("DELETE", &path, None).await }
+        };
+        claim_job(db, PASS_LEASE_NAME, DEFAULT_LEASE)
+            .await
+            .unwrap()
+            .unwrap();
+        claim_due_wakes(db, now).await.unwrap();
+
+        let (status, body) = cancel(given.id).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "A pass is already working on this");
+        assert_eq!(cancel(waiting.id).await.0, StatusCode::OK);
+
+        // The server died mid-pass, so its lease ran out with the wake-up undelivered.
+        sqlx::query("UPDATE job_runs SET lease_until = now() - interval '1 minute'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(cancel(given.id).await.0, StatusCode::OK);
+        assert!(claim_due_wakes(db, now).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn drop_a_wake_up_once_a_pass_finished_with_it() {
+        let api = Api::new().await;
+        let db = api.db();
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        let wake = schedule(db, input).await;
+        claim_due_wakes(db, Utc::now() + chrono::Duration::minutes(11))
+            .await
+            .unwrap();
+        mark_wakes_delivered(db, &[wake.id]).await.unwrap();
+
+        let (_, body) = api.get(PATH).await;
+        assert_eq!(body["tasks"], json!([]));
+        let path = format!("{PATH}/{}", wake.id);
+        let (status, _) = api.call("DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

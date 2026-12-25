@@ -3,21 +3,25 @@ import { type JobStatus, listJobs, runJob } from "../../lib/agents";
 import { formatWhen } from "../../lib/automations";
 import { useCachedResource } from "../../lib/resourceCache";
 import { everyLabel, formatRelativeTime } from "../../lib/time";
+import { useRefreshWhenDue } from "./useRefreshWhenDue";
 
 const BUILT_IN_JOBS_KEY = "jobs:built-in";
 
 const NO_JOBS: JobStatus[] = [];
 
+/** The scheduler looks once a minute, so nothing runs more often than that. */
+const runsEveryMinute = (schedule: JobStatus["schedule"]) =>
+  schedule.kind === "interval" && schedule.everyMs <= 60_000;
+
 function describeSchedule(schedule: JobStatus["schedule"]): string {
   if (schedule.kind === "daily") return `daily around ${String(schedule.hour).padStart(2, "0")}:00`;
-  // The scheduler looks once a minute, so nothing runs more often than that.
-  if (schedule.everyMs <= 60_000) return "every minute";
+  if (runsEveryMinute(schedule)) return "every minute";
   return `every ${everyLabel(schedule.everyMs / 60_000)}`;
 }
 
 /** When it next runs. Nothing for one that runs every minute, which is always about to. */
 function describeNext({ schedule, due, nextRunAt }: JobStatus): string {
-  if (schedule.kind === "interval" && schedule.everyMs <= 60_000) return "";
+  if (runsEveryMinute(schedule)) return "";
   if (due) return ", due now";
   return nextRunAt ? `, next ${formatWhen(nextRunAt)}` : "";
 }
@@ -26,6 +30,10 @@ function describeNext({ schedule, due, nextRunAt }: JobStatus): string {
 export default function BuiltInJobs() {
   const { data, error: loadError, refresh } = useCachedResource(BUILT_IN_JOBS_KEY, listJobs);
   const jobs = data ?? NO_JOBS;
+  useRefreshWhenDue(
+    jobs.map((job) => (runsEveryMinute(job.schedule) ? null : job.nextRunAt)),
+    () => void refresh(),
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
   const failed = jobs.filter((job) => job.lastStatus === "error").length;

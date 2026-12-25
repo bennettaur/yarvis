@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { type AutomationRow, needsPass } from "../../lib/automations";
 
 /** The server starts what came due once a minute, so what ran shows up to this much later. */
 const TICK_MS = 60_000;
@@ -10,19 +9,21 @@ const MAX_DELAY_MS = 2 ** 31 - 1;
  * Reads the lists again when a time they show passes, so none is left in the
  * past, and once more after the server has started what came due then.
  */
-export function useRefreshWhenDue(rows: readonly AutomationRow[], refresh: () => void) {
+export function useRefreshWhenDue(times: readonly (string | null)[], refresh: () => void) {
   const [followUp, setFollowUp] = useState<number | null>(null);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
   const now = Date.now();
-  const times = rows.flatMap((row) => {
-    if (!row.nextAt) return [];
-    const at = new Date(row.nextAt).getTime();
-    // A pass says when it is done; the rest only change in a list read again.
-    return needsPass(row) ? [at] : [at, at + TICK_MS];
+  const refreshAt = times.flatMap((time) => {
+    if (!time) return [];
+    const at = new Date(time).getTime();
+    return [at, at + TICK_MS];
   });
-  const next = Math.min(...times.filter((at) => at > now), followUp ?? Number.POSITIVE_INFINITY);
+  const next = Math.min(
+    ...refreshAt.filter((at) => at > now),
+    followUp ?? Number.POSITIVE_INFINITY,
+  );
 
   useEffect(() => {
     const delay = next - Date.now();

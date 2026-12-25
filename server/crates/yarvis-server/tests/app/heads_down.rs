@@ -1248,6 +1248,9 @@ mod routes {
             .bind(delay)
             .execute(api.db())
         };
+        // Due after the sleep ends, so it moves nothing.
+        wake(300).await.unwrap();
+        assert!((115.0..121.0).contains(&minutes_away().await));
         wake(60).await.unwrap();
         let next = minutes_away().await;
         assert!((55.0..61.0).contains(&next), "{next}");

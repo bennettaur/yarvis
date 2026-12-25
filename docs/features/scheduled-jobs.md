@@ -11,7 +11,8 @@ The **Automations** tab lists everything that runs without you, soonest first:
 | **Wake-up** | A reminder a heads-down pass left for a [later pass](heads-down.md#coming-back-later) | | Cancel |
 
 Each row shows how it last went and when it runs next. Click one for its
-details, or use its ✕ to delete, drop or cancel it, which asks first. Routines,
+details, or use its ✕ to delete, drop or cancel it, which asks first. A wake-up
+that a running pass already has can't be cancelled. Routines,
 watches and wake-ups run only inside a heads-down pass, so theirs is the time
 of the next pass, or "after" the time they come due, and the row says why when
 no pass is coming. A pass checks at most five watches, so any past that say they

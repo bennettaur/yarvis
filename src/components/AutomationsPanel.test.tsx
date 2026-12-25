@@ -1282,7 +1282,7 @@ describe("the other kinds of automation", () => {
     button(host, "Add a comment").click();
     await waitFor(() => host.querySelector("textarea") !== null, "the box");
     type(host, "Ask Sam", "also check the tag");
-    await settle(20);
+    await waitFor(() => !button(host, "Send comment").disabled, "the comment to count as typed");
     row(host, "triage").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
     dialogButton("Discard changes").click();
@@ -1308,24 +1308,46 @@ describe("the other kinds of automation", () => {
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
-  it("reads routines and watches again when a pass finishes", async () => {
+  it("reads everything a pass can change again when one finishes", async () => {
     await open();
-    const before = reads("/api/work-streams");
-    const routines = reads("/api/heads-down/routines");
+    const before = [
+      "/api/work-streams",
+      "/api/heads-down/routines",
+      "/api/scheduled-tasks",
+      "/api/heads-down",
+    ].map((path) => ({ path, count: reads(path) }));
     sendPassEvent({ type: "pass-finished", passId: "p1", sleepMinutes: 5, nextPassAt: soon(5) });
-    await waitFor(() => reads("/api/work-streams") > before, "the watches");
-    await waitFor(() => reads("/api/heads-down/routines") > routines, "the routines");
+    for (const { path, count } of before) await waitFor(() => reads(path) > count, path);
   });
 
   it("reads the lists again when a time it shows passes", async () => {
     await open({
-      tasks: { tasks: [{ ...TASK, dueAt: new Date(Date.now() + 700).toISOString() }] },
+      tasks: { tasks: [{ ...TASK, dueAt: new Date(Date.now() + 2_000).toISOString() }] },
     });
-    const before = [listReads(), reads("/api/scheduled-tasks")];
-    await waitFor(
-      () => listReads() > (before[0] ?? 0) && reads("/api/scheduled-tasks") > (before[1] ?? 0),
-      "the lists again",
-    );
+    // Nothing else reads the jobs again, so the second read is the refresh.
+    await waitFor(() => listReads() >= 2, "the jobs again", 4_000);
+    const since = requested.slice(requested.lastIndexOf("GET /api/jobs/agent-jobs"));
+    expect(since).toContain("GET /api/scheduled-tasks");
+  });
+
+  it("reads the built-in jobs again when a next run passes, but not for one that runs every minute", async () => {
+    const job = ALL.builtIn.jobs[0];
+    const due = Date.now() + 2_000;
+    await open({
+      builtIn: {
+        jobs: [
+          { ...job, nextRunAt: new Date(due).toISOString() },
+          {
+            ...job,
+            name: "scheduled-tasks",
+            schedule: { kind: "interval", everyMs: 0 },
+            nextRunAt: new Date(due - 1_000).toISOString(),
+          },
+        ],
+      },
+    });
+    await waitFor(() => reads("/api/jobs") >= 2, "the built-in jobs again", 4_000);
+    expect(Date.now()).toBeGreaterThanOrEqual(due);
   });
 
   it("reloads the list when a cancelled chat task had already run", async () => {
@@ -1367,17 +1389,18 @@ describe("the other kinds of automation", () => {
       dialogButton("Discard changes").click();
       await waitFor(() => field(host, "What this job is for") !== null, "the job");
       type(host, "What this job is for", "edited");
-      const before = reads("/api/work-streams");
-      if (fail) sources = { ...sources, streams: null };
+      if (!fail) {
+        sources = { ...ALL, streams: [WATCH, { ...WATCH, id: "w2", title: "Deploy done" }] };
+      }
       formGate = null;
       writeFailure = fail ? "watch refused" : null;
       gate.resolve();
       if (fail) {
         await waitFor(() => host.textContent?.includes("watch refused") ?? false, "the failure");
       } else {
-        await waitFor(() => reads("/api/work-streams") > before, "the save");
+        // Listed only after the save has decided whether to close the form.
+        await waitFor(() => host.textContent?.includes("Deploy done") ?? false, "the new watch");
       }
-      await settle(20);
       expect(field(host, "What this job is for")?.value).toBe("edited");
       writeFailure = null;
       row(host, "triage").click();
