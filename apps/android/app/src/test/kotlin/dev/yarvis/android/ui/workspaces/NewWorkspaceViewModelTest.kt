@@ -172,6 +172,43 @@ class NewWorkspaceViewModelTest {
     }
 
     @Test
+    fun `a form opened from a task starts with its name and link, and sends startWork only when asked`() = runTest {
+        for (startWork in listOf(false, true)) {
+            api.calls.clear()
+            val vm = NewWorkspaceViewModel(api, name = "Ship it", task = WorkspaceTask("t1", "Ship it"), startWork = startWork)
+            advanceUntilIdle()
+            assertEquals("Ship it", vm.state.value.name)
+            assertEquals("t1", vm.state.value.taskId)
+            assertEquals(listOf("t1"), vm.state.value.tasks.map { it.id })
+
+            vm.create()
+            advanceUntilIdle()
+
+            val sent = NewWorkspace("Ship it", repoIds = emptyList(), taskId = "t1", startWork = if (startWork) true else null)
+            assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+        }
+    }
+
+    @Test
+    fun `the task a form opened from can be seen and unlinked when the task list doesn't have it`() = runTest {
+        val task = WorkspaceTask("t9", "Fix login")
+        api.tasksFailure = IOException("offline")
+        val failed = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        advanceUntilIdle()
+        assertEquals(listOf(task), failed.state.value.tasks)
+
+        failed.setTask(null)
+        failed.create()
+        advanceUntilIdle()
+        assertEquals("create:${NewWorkspace("Task t9", repoIds = emptyList())}", api.calls.single { it.startsWith("create") })
+
+        api.tasksFailure = null
+        val loaded = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        advanceUntilIdle()
+        assertEquals(listOf("t9", "t1"), loaded.state.value.tasks.map { it.id })
+    }
+
+    @Test
     fun `it loads the configured harnesses for the picker`() = runTest {
         api.config = AgentConfig(
             harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),

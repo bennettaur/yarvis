@@ -31,6 +31,7 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
     var repos = listOf<Repo>()
     var branches = mapOf<String, List<String>>()
     var tasks = listOf<WorkspaceTask>()
+    var tasksFailure: Exception? = null
     var config = AgentConfig()
     var sessions = mutableListOf<PtySession>()
     var createFailure: Exception? = null
@@ -111,7 +112,10 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
         return branches[repoId] ?: throw IllegalStateException("no remote")
     }
 
-    override suspend fun openTasks(): List<WorkspaceTask> = tasks
+    override suspend fun openTasks(): List<WorkspaceTask> {
+        tasksFailure?.let { throw it }
+        return tasks
+    }
 
     override suspend fun agentConfig(): AgentConfig {
         configFailure?.let { throw it }

@@ -45,8 +45,14 @@ data class NewWorkspaceState(
 )
 
 /** The new-workspace form, with the web's and the Mac app's labels and validation. */
-class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
-    private val _state = MutableStateFlow(NewWorkspaceState())
+class NewWorkspaceViewModel(
+    private val api: WorkspacesApi,
+    name: String = "",
+    /** The task the form opened from. */
+    task: WorkspaceTask? = null,
+    private val startWork: Boolean = false,
+) : ViewModel() {
+    private val _state = MutableStateFlow(NewWorkspaceState(name = name, tasks = listOfNotNull(task), taskId = task?.id))
     val state: StateFlow<NewWorkspaceState> = _state.asStateFlow()
 
     init {
@@ -61,15 +67,17 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            // Linking a task is optional, so a failure only hides the picker.
-            val tasks = try {
+            // Linking a task is optional, so a failure says nothing. The task the form
+            // opened from stays in the picker, so its link can be seen and removed.
+            val open = try {
                 api.openTasks()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(tasks = tasks) }
+            val missing = task?.takeIf { linked -> open.none { it.id == linked.id } }
+            _state.update { it.copy(tasks = listOfNotNull(missing) + open) }
         }
         viewModelScope.launch {
             // The agent picker is a choice, not a requirement: a config that
@@ -146,6 +154,7 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             repoIds = repoIds,
             existingBranches = branches.ifEmpty { null },
             taskId = current.taskId,
+            startWork = if (startWork) true else null,
             harness = current.pickedHarness,
         )
         _state.update { it.copy(busy = true, error = null) }
