@@ -15,15 +15,20 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::features::review_workspaces::agent_context::{clip, positive_int};
 use crate::features::verify::impact::{ChangeKind, Evidence, Reach};
 
-/// Titles and details: the agents are asked for at most 12 and 40 words.
+/// Titles and details: a finding's are asked for at most 10 and 25 words, so these only cut what overran.
 pub const TITLE_CHARS: usize = 100;
 pub const DETAIL_CHARS: usize = 280;
-/// A fix is posted on the PR as written, so it gets room for the 40 words asked rather than being cut.
+/// A fix is posted on the PR as written, so it gets room for the words asked (40 at most, for a risk change) rather than being cut.
 pub const FIX_CHARS: usize = 360;
+/// The cited line a finding keeps; a longer one is cut.
+pub const QUOTE_CHARS: usize = 200;
 
-/// Most findings a check reports, and most must-read files a report lists.
+/// Most findings a check reports, but for the severe ones it always keeps.
 pub const MAX_FINDINGS: usize = 5;
-pub const MAX_MUST_READ: usize = 8;
+/// Most findings read before they are ranked and cut: every reading group's, so a severe one listed late isn't lost.
+pub const MAX_FINDINGS_READ: usize = 100;
+/// Most must-read files a report lists.
+pub const MAX_MUST_READ: usize = 4;
 /// Most things a must-read flags as already looking off or unclear.
 pub const MAX_MUST_READ_FLAGS: usize = 3;
 /// Most flags read from one must-read before duplicates are dropped: room for
@@ -137,6 +142,31 @@ fn text_schema<const N: usize>(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "string", "description": format!("At most {N} characters.") })
 }
 
+fn finding_title_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "description": "What goes wrong, in at most 10 words." })
+}
+
+fn finding_detail_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "string",
+        "description": "At most 25 words: what goes wrong, and when it does.",
+    })
+}
+
+fn finding_fix_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["string", "null"],
+        "description": "One sentence of at most 15 words: the change that fixes it.",
+    })
+}
+
+fn quote_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["string", "null"],
+        "description": "The text of the line at `path` and `line`, copied exactly.",
+    })
+}
+
 fn optional_text_schema<const N: usize>(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": ["string", "null"], "description": format!("At most {N} characters.") })
 }
@@ -233,12 +263,19 @@ pub struct LineRange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Finding {
     #[serde(deserialize_with = "bounded_text::<_, TITLE_CHARS>")]
-    #[schemars(schema_with = "text_schema::<TITLE_CHARS>")]
+    #[schemars(schema_with = "finding_title_schema")]
     pub title: String,
     #[serde(deserialize_with = "bounded_text::<_, DETAIL_CHARS>")]
-    #[schemars(schema_with = "text_schema::<DETAIL_CHARS>")]
+    #[schemars(schema_with = "finding_detail_schema")]
     pub detail: String,
     pub severity: Severity,
+    #[serde(
+        default,
+        deserialize_with = "optional_text::<_, FIX_CHARS>",
+        skip_serializing_if = "String::is_empty"
+    )]
+    #[schemars(schema_with = "finding_fix_schema")]
+    pub fix: String,
     #[serde(
         default,
         deserialize_with = "optional_path",
@@ -253,6 +290,23 @@ pub struct Finding {
     )]
     #[schemars(schema_with = "optional_number_schema")]
     pub line: Option<u64>,
+    /// The cited line's text, as the server found it at `path` and `line`.
+    #[serde(
+        default,
+        deserialize_with = "optional_text::<_, QUOTE_CHARS>",
+        skip_serializing_if = "String::is_empty"
+    )]
+    #[schemars(schema_with = "quote_schema")]
+    pub quote: String,
+    /// Set by the server when no quoted line was found for it: a missing or wrong quote, or a file with no text.
+    #[serde(
+        default,
+        rename = "noLine",
+        deserialize_with = "false_if_null",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    #[schemars(skip)]
+    pub no_line: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -272,7 +326,7 @@ pub fn status_of(findings: &[Finding]) -> CheckStatus {
 }
 
 pub fn by_severity(findings: &mut [Finding]) {
-    findings.sort_by_key(|f| f.severity);
+    findings.sort_by_key(|f| (f.no_line, f.severity));
 }
 
 /// A check's answer: its findings, most severe first, and the status they give.
@@ -288,7 +342,7 @@ pub struct CheckAnswer {
 pub struct CheckInput {
     #[allow(dead_code)]
     status: CheckStatus,
-    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS>")]
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
     #[schemars(schema_with = "list_schema::<Finding, MAX_FINDINGS>")]
     findings: Vec<Finding>,
 }
@@ -330,7 +384,7 @@ pub struct InstructedCheckAnswer {
 pub struct InstructedInput {
     #[allow(dead_code)]
     status: CheckStatus,
-    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS>")]
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
     #[schemars(schema_with = "list_schema::<Finding, MAX_FINDINGS>")]
     findings: Vec<Finding>,
     #[serde(default, deserialize_with = "optional_list::<_, _, MAX_SKIPPED>")]
@@ -508,16 +562,16 @@ fn severity_or_medium<'de, D: Deserializer<'de>>(d: D) -> Result<Severity, D::Er
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Concern {
     #[serde(deserialize_with = "bounded_text::<_, TITLE_CHARS>")]
-    #[schemars(schema_with = "text_schema::<TITLE_CHARS>")]
+    #[schemars(schema_with = "finding_title_schema")]
     pub title: String,
     #[serde(deserialize_with = "bounded_text::<_, DETAIL_CHARS>")]
-    #[schemars(schema_with = "text_schema::<DETAIL_CHARS>")]
+    #[schemars(schema_with = "finding_detail_schema")]
     pub detail: String,
     #[serde(default = "medium", deserialize_with = "severity_or_medium")]
     #[schemars(schema_with = "severity_or_null_schema")]
     pub severity: Severity,
     #[serde(default, deserialize_with = "optional_text::<_, FIX_CHARS>")]
-    #[schemars(schema_with = "fix_schema")]
+    #[schemars(schema_with = "finding_fix_schema")]
     pub fix: String,
     #[serde(
         default,
@@ -533,19 +587,27 @@ pub struct Concern {
     )]
     #[schemars(schema_with = "optional_number_schema")]
     pub line: Option<u64>,
+    /// As a [`Finding`]'s.
+    #[serde(
+        default,
+        deserialize_with = "optional_text::<_, QUOTE_CHARS>",
+        skip_serializing_if = "String::is_empty"
+    )]
+    #[schemars(schema_with = "quote_schema")]
+    pub quote: String,
+    /// As a [`Finding`]'s.
+    #[serde(
+        default,
+        rename = "noLine",
+        deserialize_with = "false_if_null",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    #[schemars(skip)]
+    pub no_line: bool,
 }
 
 fn medium() -> Severity {
     Severity::Medium
-}
-
-fn fix_schema(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = optional_text_schema::<FIX_CHARS>(generator);
-    description(
-        &mut schema,
-        "The change that would resolve or contain it. Empty when you have none.".into(),
-    );
-    schema
 }
 
 /// A control that limits a risk, and which risk: a concern's or a change's
@@ -685,7 +747,7 @@ pub struct RiskInput {
     #[serde(deserialize_with = "bounded_list::<_, _, MAX_MITIGATIONS>")]
     #[schemars(schema_with = "list_schema::<Mitigation, MAX_MITIGATIONS>")]
     pub mitigations: Vec<Mitigation>,
-    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS>")]
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
     #[schemars(schema_with = "list_schema::<Concern, MAX_FINDINGS>")]
     pub concerns: Vec<Concern>,
     // Not cut: every change counts toward the load and could be the highest,
@@ -728,14 +790,16 @@ fn path_1000<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 pub struct MustRead {
     #[serde(deserialize_with = "path_1000")]
     pub path: String,
+    /// No longer asked for; kept for reports that have it.
     #[serde(default, deserialize_with = "optional_text::<_, 200>")]
-    #[schemars(schema_with = "purpose_schema")]
+    #[schemars(skip)]
     pub purpose: String,
     #[serde(deserialize_with = "bounded_text::<_, 160>")]
-    #[schemars(schema_with = "text_schema::<160>")]
+    #[schemars(schema_with = "reason_schema")]
     pub reason: String,
+    /// No longer asked for; kept for reports that have it.
     #[serde(default, deserialize_with = "optional_text::<_, 200>")]
-    #[schemars(schema_with = "why_schema")]
+    #[schemars(skip)]
     pub why: String,
     #[serde(
         default,
@@ -753,22 +817,11 @@ pub struct MustRead {
     pub flags: Vec<MustReadFlag>,
 }
 
-fn purpose_schema(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = optional_text_schema::<200>(generator);
-    description(
-        &mut schema,
-        "What this file's change does or is trying to do.".into(),
-    );
-    schema
-}
-
-fn why_schema(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = optional_text_schema::<200>(generator);
-    description(
-        &mut schema,
-        "What goes wrong, and for whom, if the reviewer misses a mistake here.".into(),
-    );
-    schema
+fn reason_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "string",
+        "description": "One question, in at most 20 words, that reading this file answers.",
+    })
 }
 
 fn flags_schema(generator: &mut SchemaGenerator) -> Schema {
@@ -1027,7 +1080,7 @@ pub struct ClaimsInput {
     #[serde(deserialize_with = "bounded_list::<_, _, MAX_CLAIMS>")]
     #[schemars(schema_with = "list_schema::<Claim, MAX_CLAIMS>")]
     pub items: Vec<Claim>,
-    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS>")]
+    #[serde(deserialize_with = "bounded_list::<_, _, MAX_FINDINGS_READ>")]
     #[schemars(schema_with = "list_schema::<Finding, MAX_FINDINGS>")]
     pub gaps: Vec<Finding>,
 }

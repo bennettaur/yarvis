@@ -200,6 +200,7 @@ private struct RepoChip: View {
                         .controlSize(.small)
                         .help(script)
                 }
+                EnvControl(model: model, repo: repo, canFill: model.detail?.status == "active")
             }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
@@ -211,6 +212,48 @@ private struct RepoChip: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+/// Fills a repo's env template from 1Password into its worktree, and removes
+/// the file again. Shows where the file is, never what is in it.
+private struct EnvControl: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    let canFill: Bool
+    @State private var running: WorkspaceDetailModel.EnvAction?
+    @State private var error: String?
+
+    var body: some View {
+        if let file = repo.envFile {
+            Text("\(file.path) filled\(expiry(file))").font(.caption).foregroundStyle(.secondary)
+        }
+        if canFill, let label = envFillLabel(repo) {
+            Button(running == .fill ? "Waiting for 1Password…" : label) { run(.fill) }
+                .buttonStyle(.borderless).controlSize(.small)
+                .disabled(running != nil)
+                .help("Reads this repo's env template from 1Password and writes it into the worktree. Anything running there, coding agents included, can read the file.")
+        }
+        if repo.envFile != nil {
+            Button(running == .remove ? "Removing…" : "Remove secrets") { run(.remove) }
+                .buttonStyle(.borderless).controlSize(.small)
+                .disabled(running != nil)
+        }
+        if let error { Text(error).font(.caption).foregroundStyle(.red) }
+    }
+
+    private func expiry(_ file: WorkspaceEnvFile) -> String {
+        guard let at = file.expiresAt.flatMap(parseISODate) else { return "" }
+        return ", removed " + at.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    private func run(_ action: WorkspaceDetailModel.EnvAction) {
+        running = action
+        error = nil
+        Task {
+            defer { running = nil }
+            error = await model.changeEnv(repo: repo.id, action)
+        }
     }
 }
 

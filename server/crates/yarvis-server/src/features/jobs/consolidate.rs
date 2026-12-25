@@ -18,7 +18,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::schedule::{daily_at, every_hours};
-use super::scheduler::{JobContext, JobDefinition, JobResult};
+use super::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
 use crate::features::agents::run::{MAX_MATERIAL_CHARS, RunSpecialist, run_specialist};
 use crate::features::events::{
     EventRow, EventType, ListEvents, NewEvent, emit_event, list_events, mark_events_processed,
@@ -127,6 +127,7 @@ fn consolidate_events_job() -> JobDefinition {
                 .into(),
         schedule: every_hours(4),
         lease: None,
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(consolidate_events(ctx))),
     }
 }
@@ -277,6 +278,7 @@ fn daily_rollup_job() -> JobDefinition {
                 .into(),
         schedule: daily_at(3),
         lease: None,
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(daily_rollup(ctx))),
     }
 }
@@ -289,16 +291,30 @@ async fn daily_rollup(ctx: JobContext) -> Result<JobResult, String> {
 
     // Both halves of the day's record: the four-hourly windows and whatever
     // the Claude Code sweep digested. A day with neither had no work in it.
-    let pieces = store
-        .list(&MemoryListOptions {
-            kinds: vec![MemoryKind::ActivitySummary, MemoryKind::SessionSummary],
-            since: Some(from),
-            until: Some(to),
-            limit: Some(50),
-            ..Default::default()
-        })
+    let of_the_day = |kind, by_valid_from| MemoryListOptions {
+        kinds: vec![kind],
+        since: Some(from),
+        until: Some(to),
+        by_valid_from,
+        limit: Some(100),
+        ..Default::default()
+    };
+    let windows = store
+        .list(&of_the_day(MemoryKind::ActivitySummary, false))
         .await
         .map_err(|e| e.to_string())?;
+    // A session is digested the night after it, or weeks later from the
+    // backlog, so it belongs to the day it was last active.
+    let sessions = store
+        .list(&of_the_day(MemoryKind::SessionSummary, true))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut pieces: Vec<_> = windows
+        .into_iter()
+        .map(|m| (m.created_at.0, m))
+        .chain(sessions.into_iter().map(|m| (m.valid_from.0, m)))
+        .collect();
+    pieces.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     if pieces.is_empty() {
         return Ok(JobResult {
             skipped: true,
@@ -309,14 +325,7 @@ async fn daily_rollup(ctx: JobContext) -> Result<JobResult, String> {
 
     let material = pieces
         .iter()
-        .map(|m| {
-            format!(
-                "[{} {}]\n{}",
-                m.kind.as_str(),
-                iso(m.created_at.0),
-                m.content
-            )
-        })
+        .map(|(at, m)| format!("[{} {}]\n{}", m.kind.as_str(), iso(*at), m.content))
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut request = RunSpecialist::new(
@@ -379,7 +388,7 @@ async fn daily_rollup(ctx: JobContext) -> Result<JobResult, String> {
     })
 }
 
-/// Both consolidation jobs, in the order a tick considers them.
+/// Both consolidation jobs, in the order a tick runs them.
 pub fn jobs() -> Vec<JobDefinition> {
     vec![consolidate_events_job(), daily_rollup_job()]
 }

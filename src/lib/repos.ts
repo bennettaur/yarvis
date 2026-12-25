@@ -106,6 +106,12 @@ export interface Repo {
   minBuilderIsolation: BuilderIsolation | null;
   /** Whether the repo builds and tests on Linux, which container builds need. */
   containerBuilds: boolean;
+  /** `KEY=op://vault/item/field` and `KEY=value` lines, made into an env file on request; null for none. */
+  envTemplate: string | null;
+  /** Where the filled file goes in a worktree; null for `.env`. */
+  envPath: string | null;
+  /** Minutes until a filled file is removed; null keeps it until archive. */
+  envTtlMinutes: number | null;
   /** Factory PRs are approved only with a security key's signature. */
   requireSignedApproval: boolean;
   createdAt: string;
@@ -128,6 +134,9 @@ export interface CreateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  envTemplate?: string | null;
+  envPath?: string | null;
+  envTtlMinutes?: number | null;
 }
 
 export interface UpdateRepoInput {
@@ -142,6 +151,9 @@ export interface UpdateRepoInput {
   githubIdentity?: GithubIdentity;
   minBuilderIsolation?: BuilderIsolation | null;
   containerBuilds?: boolean;
+  envTemplate?: string | null;
+  envPath?: string | null;
+  envTtlMinutes?: number | null;
 }
 
 /**
@@ -287,6 +299,23 @@ export async function updateRepo(id: string, patch: UpdateRepoInput): Promise<Re
   });
   if (!res.ok) return readError(res, "update repo");
   return res.json();
+}
+
+export interface EnvTemplateWarning {
+  /** Counted from 1. */
+  line: number;
+  message: string;
+}
+
+/** What to point out about an env template, such as a plain value that looks like a secret. */
+export async function checkEnvTemplate(template: string): Promise<EnvTemplateWarning[]> {
+  const res = await sidecarFetch("/api/repos/env-template/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ template }),
+  });
+  if (!res.ok) return readError(res, "check env template");
+  return (await res.json()).warnings;
 }
 
 export async function deleteRepo(id: string): Promise<void> {

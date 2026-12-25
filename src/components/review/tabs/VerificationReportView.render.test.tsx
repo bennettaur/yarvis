@@ -136,6 +136,39 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says once in the header that CI is still running", async () => {
+    const running = {
+      source: "lint",
+      title: "lint: running",
+      detail: "",
+      severity: "info" as const,
+      path: null,
+      line: null,
+      url: null,
+    };
+    const ci = {
+      id: "ci-checks" as const,
+      theme: "correctness" as const,
+      label: "CI checks",
+      description: "",
+      summary: "1 of 2 still running",
+      tone: "muted" as const,
+      entries: [running],
+      hiddenEntries: 0,
+      note: null,
+    };
+    const host = await renderToHtml(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        input: { evidence: [ci] },
+      }),
+    );
+    const header = textOf(host.slice(0, host.indexOf("</header>")));
+    expect(header).toContain("CI: 1 check without a result");
+    expect(header).not.toContain("still running");
+  });
+
   it("steps in reading order, into a fold only once it is open", async () => {
     const finding = (title: string, severity: "high" | "low") => ({
       status: "issues" as const,
@@ -1055,7 +1088,7 @@ describe("VerificationReportView", () => {
     try {
       const text = textOf(host.innerHTML);
       const section = host.querySelector('section[aria-label="Not covered"]');
-      expect(text).toContain("No check read 8 of the 20 files changed.");
+      expect(text).toContain("No check read 8 of the 20 changed files.");
       expect(text).toContain("only 800 of its patch's 2400 lines were read");
       expect(section?.querySelector("details")).toBeNull();
       expect(section?.closest("details")).toBeNull();
@@ -1143,6 +1176,34 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("marks only the finding whose quoted code wasn't found", async () => {
+    const finding = { detail: "d", severity: "high" as const, path: "src/cache.ts" };
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              { ...finding, title: "Placed", line: 3 },
+              { ...finding, title: "Unplaced", noLine: true },
+            ],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const marked = [...host.querySelectorAll("li")].filter((li) =>
+        li.textContent?.includes("No line given"),
+      );
+      expect(marked).toHaveLength(1);
+      expect(marked[0]?.textContent).toContain("Unplaced");
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows no flag list for a must-read with nothing flagged", async () => {
     const html = await renderToHtml(
       reportView({
@@ -1164,6 +1225,23 @@ describe("VerificationReportView", () => {
       expect(host.querySelector('ul[aria-label="Looks off"]')).toBeNull();
       const paths = [...host.querySelectorAll("button")].map((b) => b.textContent);
       expect(paths).toContain("src/cache.ts");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("says a check is incomplete in plain view when one of its commands didn't run", async () => {
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: { mustRead: [], repoVerify: { status: "incomplete", findings: [] } },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const gaps = host.querySelector('section[aria-label="Not covered"]');
+      expect(gaps?.textContent).toContain("Repo verification is incomplete.");
+      expect(gaps?.closest("details")).toBeNull();
+      expect(host.querySelector("h2")?.textContent).not.toBe("Ready");
     } finally {
       unmount();
     }
@@ -1199,8 +1277,16 @@ describe("VerificationReportView", () => {
                 why: "lint",
                 status: "not-run",
                 exitCode: null,
-                reason: "not an allowed test runner",
+                reason: "not an allowed command",
                 output: "",
+              },
+              {
+                argv: ["bun", "run", "lint"],
+                why: "lint",
+                status: "couldnt-run",
+                exitCode: 127,
+                reason: "`biome` isn't installed",
+                output: "sh: biome: command not found",
               },
             ],
             skipped: [{ step: "Check the staging deploy", reason: "Needs the network." }],
@@ -1213,7 +1299,9 @@ describe("VerificationReportView", () => {
     expect(text).toContain("Instructions from main at abcdef1");
     expect(text).toContain("AGENTS.md, .claude/skills/verify-pr/SKILL.md, and 2 more left out.");
     expect(text).toContain("Failed bun test (it exited with code 1)");
-    expect(text).toContain("Not run make lint (not an allowed test runner)");
+    expect(text).toContain("Not run make lint (not an allowed command)");
+    expect(text).toContain("Couldn't run bun run lint (`biome` isn't installed)");
+    expect(text).toContain("sh: biome: command not found");
     expect(text).toContain("1 step left for you");
     // The PR's test output is shown as text, never as markup.
     expect(html).not.toContain("<img");

@@ -236,6 +236,9 @@ describe("the verdict", () => {
     const noCi = page({}, { evidence: null, evidenceNote: "CI results are for 0ld5678" });
     expect(noCi.verdict).toBe("unknown");
     expect(noCi.ci.tone).toBe("warn");
+    expect(noCi.reasons).toEqual([
+      { kind: "ci", text: "CI: no results for this commit", listedIn: "notCovered" },
+    ]);
     expect(noCi.notCovered.map((n) => n.text)).toEqual(["CI results are for 0ld5678"]);
 
     for (const over of [
@@ -342,11 +345,30 @@ describe("the verdict", () => {
         improvements: check(finding("i", { alsoIn: ["security"] })),
         risk: risk({ concerns: [finding("r")] }),
       },
-      { evidence: [evidence(), evidence({ id: "code-scanning", entries: [entry(low)] })] },
+      {
+        evidence: [
+          evidence(),
+          evidence({
+            id: "code-scanning",
+            entries: [entry(low), entry({ title: "m", severity: "medium" })],
+          }),
+        ],
+      },
     );
-    expect(shown.needsAnswer).toHaveLength(4);
+    expect(shown.needsAnswer).toHaveLength(5);
     expect(shown.verdict).toBe("ready");
     expect(shown.reasons).toEqual([]);
+  });
+
+  it("counts a security bot's comments, not the note that more are hidden", () => {
+    const bots = evidence({
+      id: "security-bots",
+      entries: [entry({ severity: "low" })],
+      hiddenEntries: 3,
+    });
+    expect(page({}, { evidence: [evidence(), bots] }).reasons.map((r) => r.text)).toEqual([
+      "1 finding to answer",
+    ]);
   });
 
   it("names a mixed mutation result that missed no bug", () => {
@@ -584,6 +606,28 @@ describe("the list", () => {
     ]);
   });
 
+  it("marks a finding whose quoted code wasn't found, and puts it last among equals", () => {
+    const { needsAnswer } = reviewPage({
+      report: {
+        bugs: check(finding("No place", { noLine: true, fix: "Close it" }), finding("Placed")),
+      } as VerificationReport,
+      evidence: [evidence()],
+      items: items(),
+      headSha: HEAD,
+    });
+    expect(needsAnswer.map((n) => [n.title, n.noLine])).toEqual([
+      ["Placed", undefined],
+      ["No place", true],
+    ]);
+    expect(needsAnswer[1]?.target?.item.detail).toBe("d\nSuggested fix: Close it");
+
+    const low = { severity: "low" as const };
+    const shown = page({
+      bugs: check(finding("No place", { ...low, noLine: true }), finding("Placed", low)),
+    });
+    expect(shown.low.map((n) => n.title)).toEqual(["Placed", "No place"]);
+  });
+
   it("keeps two identical findings apart", () => {
     const shown = page({ bugs: check(finding("x"), finding("x")) });
     expect(new Set(shown.needsAnswer.map((n) => n.id)).size).toBe(2);
@@ -598,7 +642,7 @@ describe("the list", () => {
       ["old", false],
       ["new", true],
     ]);
-    expect(shown.ranAt).toBe("Checks ran at abc1234, 1 check at an older commit");
+    expect(shown.ranAt).toBe("Checks ran at abc1234");
   });
 });
 
@@ -663,7 +707,8 @@ describe("what isn't covered", () => {
     });
     expect(none.verdict).toBe("unknown");
     expect(none.anyResult).toBe(false);
-    expect(none.ranAt).toBe("No check has run");
+    // The reasons count the checks not run.
+    expect(none.ranAt).toBe("");
     expect(none.notCovered.map((n) => n.text)).toEqual(["No check has run on this PR yet."]);
   });
 
@@ -735,7 +780,7 @@ describe("what isn't covered", () => {
     );
     expect(notCovered.map((n) => [n.text, n.files?.map((f) => f.path)])).toEqual([
       ["Bugs is incomplete: 1 changed file not read.", ["a.ts"]],
-      ["No check read 1 of the 2 files changed. Review them yourself.", ["big.ts"]],
+      ["No check read 1 of the 2 changed files. Review it yourself.", ["big.ts"]],
       ["Not examined by Test quality: 1 file.", ["b.ts"]],
     ]);
   });
@@ -768,11 +813,67 @@ describe("what isn't covered", () => {
     expect(texts({ playbookVerify: { status: "pass", findings: [], skipped } })).toEqual([
       "Playbook verification: 1 step left for you, listed under Checks and scores.",
     ]);
-    const commands = [{ status: "not-run" } as RepoCommand];
-    expect(texts({ repoVerify: { status: "pass", findings: [], commands } })).toEqual([
-      "Repo verification: 1 command not run, listed under Checks and scores.",
-    ]);
     const mutation = { status: "failed", isCurrentHead: true, summary: null } as MutationRun;
     expect(texts({}, { mutation })).toEqual(["Mutation testing: the last pass failed."]);
+  });
+
+  it("lists an incomplete check with the commands that gave no result, whatever else it found", () => {
+    const command = (status: RepoCommand["status"], ...argv: string[]): RepoCommand => ({
+      argv,
+      why: "",
+      status,
+      exitCode: null,
+      reason: null,
+      output: "",
+    });
+    const commands = [
+      command("passed", "bun", "test"),
+      command("couldnt-run", "bun", "run", "lint"),
+      command("not-run", "make", "e2e"),
+    ];
+    const gap =
+      "Repo verification is incomplete. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.";
+    for (const repoVerify of [
+      { status: "incomplete" as const, findings: [], commands },
+      { ...check(finding("A command failed")), commands },
+    ]) {
+      const p = page({ repoVerify });
+      expect(p.verdict).toBe("unknown");
+      expect(p.notCovered.map((g) => g.text)).toEqual([gap]);
+      expect(p.reasons).toContainEqual({
+        kind: "checks",
+        text: "2 repo commands without a result",
+        listedIn: "notCovered",
+      });
+    }
+    const both = page(
+      { repoVerify: { status: "incomplete", findings: [], commands } },
+      {
+        items: [
+          {
+            ...items()[0],
+            section: "repoVerify",
+            label: SECTION_LABEL.repoVerify,
+            result: run({ incomplete: "1 file not read" }),
+          } as ChecklistItem,
+        ],
+      },
+    );
+    expect(both.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete: 1 file not read. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.",
+    ]);
+    // The failed command's finding is listed under the check that reported it first.
+    const failed = page({
+      repoVerify: {
+        status: "incomplete",
+        findings: [],
+        commands: [command("failed", "bun", "test")],
+      },
+    });
+    expect(failed.verdict).toBe("unknown");
+    expect(failed.reasons.map((r) => r.text)).toEqual(["Repo verification is incomplete"]);
+    expect(failed.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete. Not every command passed; see Checks and scores.",
+    ]);
   });
 });

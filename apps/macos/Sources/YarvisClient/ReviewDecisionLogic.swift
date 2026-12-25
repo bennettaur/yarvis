@@ -100,6 +100,11 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         let medium = countFindings(report, severity: "medium")
         if medium > 0 { concerns.append(reportPlural(medium, "medium finding", "medium findings")) }
 
+        let unrun = report.repoVerify?.commands?.filter(\.hasNoResult).count ?? 0
+        if unrun > 0 {
+            concerns.append("Repo verification: \(reportPlural(unrun, "command", "commands")) didn't run, so nothing is known from \(unrun == 1 ? "it" : "them")")
+        }
+
         if let risk = report.risk, risk.level == "high" || (risk.impact?.band ?? 0) >= highImpactBand {
             concerns.append("High risk: \(risk.clientImpact)")
         }
@@ -192,12 +197,12 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                 path: first.path, line: first.lines?.start ?? 1, pickedByDefault: true)
         }
         for g in report.claims?.gaps ?? [] where g.severity != "low" {
-            add(section: "claims", source: "Unfinished work", title: g.title, detail: g.detail, severity: g.severity,
+            add(section: "claims", source: "Unfinished work", title: g.title, detail: g.commentDetail, severity: g.severity,
                 path: g.path, line: g.line, pickedByDefault: g.severity == "high")
         }
         for key in VerificationSections.checks {
             for f in report.check(key)?.findings ?? [] where f.severity != "low" {
-                add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.detail,
+                add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.commentDetail,
                     severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high")
             }
         }

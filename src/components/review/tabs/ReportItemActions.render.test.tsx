@@ -50,6 +50,8 @@ interface HostOptions {
   currentSections?: ReadonlySet<string>;
   mutation?: MutationRun;
   report?: VerificationReport;
+  /** Given the setter that replaces the report, as a finished check would. */
+  onMount?: (setReport: (next: VerificationReport) => void) => void;
   /** Makes every save fail. */
   failSaves?: boolean;
 }
@@ -62,6 +64,8 @@ function mountReport(options: HostOptions = {}) {
   const saved: FeedbackInput[] = [];
   function Host() {
     const [rows, setRows] = useState<ReportFeedback[]>(options.initial ?? []);
+    const [shown, setShown] = useState(options.report ?? report);
+    options.onMount?.(setShown);
     const actions: ReportActions = {
       feedback: {
         runFor: (section) => `run-${section}`,
@@ -97,7 +101,7 @@ function mountReport(options: HostOptions = {}) {
       ...options.extra,
     };
     return reportView({
-      report: options.report ?? report,
+      report: shown,
       onOpen: { open: () => {}, canOpen: () => true },
       actions,
       currentSections: options.currentSections,
@@ -221,6 +225,39 @@ describe("report item feedback", () => {
       ]);
       // One stop per problem for the shortcuts, however many it asks about.
       expect(high.querySelectorAll("[data-review-item]")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("asks about the risk level of a report with no impact score", async () => {
+    const { host, unmount, saved } = await mountReport();
+    try {
+      click(itemWith(host, "The mic keeps sending."), "Agree");
+      await waitFor(() => saved.length === 1, "the save");
+      expect(saved[0]).toMatchObject({ kind: "riskLevel", item: { rating: "high" } });
+      await waitFor(() => !!host.textContent?.includes("You agreed"), "it shown");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("drops a rejection being typed when the verdict it is about changes", async () => {
+    let setReport = (_: VerificationReport) => {};
+    const { host, unmount } = await mountReport({
+      onMount: (set) => {
+        setReport = set;
+      },
+    });
+    try {
+      const header = host.querySelector("header") as HTMLElement;
+      click(header, "Reject…");
+      await waitFor(() => header.querySelector("textarea") !== null, "the reason box");
+      typeInto(header.querySelector("textarea"), "The flagged test is a flake.");
+      const failing = { title: "Loses data", detail: "d", severity: "high" as const };
+      setReport({ ...report, bugs: { status: "issues", findings: [failing] } });
+      await waitFor(() => textOf(header.innerHTML).includes("Changes needed"), "the new verdict");
+      expect(header.querySelector("textarea")).toBeNull();
     } finally {
       unmount();
     }

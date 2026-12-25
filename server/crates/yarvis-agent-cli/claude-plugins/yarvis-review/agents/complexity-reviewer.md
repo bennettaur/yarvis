@@ -34,15 +34,16 @@ Not complexity: code you would merely have written differently, naming, style,
 formatting, length that comes from genuinely many cases, and code the PR didn't
 touch.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`, and its `detail` states the
-  simpler alternative concretely in at most 40 words.
-- `title` at most 12 words.
+- `detail` says what the complexity costs, and when; `fix` states the simpler
+  alternative concretely.
 - Severity: `high` the complexity is likely to hide bugs or block the next
   change; `medium` a clearly simpler design that is worth doing now; `low` a
   local simplification. Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 5 findings, most severe first.
 - If nothing is materially simpler, return `{"status":"pass","findings":[]}`.
   An invented finding costs the reviewer time, and a missed one ships.
 
@@ -52,7 +53,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "low", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```

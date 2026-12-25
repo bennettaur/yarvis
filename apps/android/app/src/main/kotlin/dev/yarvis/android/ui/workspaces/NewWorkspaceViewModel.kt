@@ -30,7 +30,7 @@ data class NewWorkspaceState(
     val tasks: List<WorkspaceTask> = emptyList(),
     val ticked: Set<String> = emptySet(),
     val branches: Map<String, Branches> = emptyMap(),
-    /** The existing branch picked per repo id; absent is a new branch. */
+    /** The existing branch picked or typed per repo id; blank or absent is a new branch. */
     val chosenBranch: Map<String, String> = emptyMap(),
     val taskId: String? = null,
     /** The configured harnesses, for the picker. Empty when the config can't be
@@ -45,8 +45,14 @@ data class NewWorkspaceState(
 )
 
 /** The new-workspace form, with the web's and the Mac app's labels and validation. */
-class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
-    private val _state = MutableStateFlow(NewWorkspaceState())
+class NewWorkspaceViewModel(
+    private val api: WorkspacesApi,
+    name: String = "",
+    /** The task the form opened from. */
+    task: WorkspaceTask? = null,
+    private val startWork: Boolean = false,
+) : ViewModel() {
+    private val _state = MutableStateFlow(NewWorkspaceState(name = name, tasks = listOfNotNull(task), taskId = task?.id))
     val state: StateFlow<NewWorkspaceState> = _state.asStateFlow()
 
     init {
@@ -61,15 +67,17 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            // Linking a task is optional, so a failure only hides the picker.
-            val tasks = try {
+            // Linking a task is optional, so a failure says nothing. The task the form
+            // opened from stays in the picker, so its link can be seen and removed.
+            val open = try {
                 api.openTasks()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
-            _state.update { it.copy(tasks = tasks) }
+            val missing = task?.takeIf { linked -> open.none { it.id == linked.id } }
+            _state.update { it.copy(tasks = listOfNotNull(missing) + open) }
         }
         viewModelScope.launch {
             // The agent picker is a choice, not a requirement: a config that
@@ -122,9 +130,9 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
         }
     }
 
-    /** A null [branch] goes back to a new branch. */
-    fun chooseBranch(repoId: String, branch: String?) {
-        _state.update { it.copy(chosenBranch = if (branch == null) it.chosenBranch - repoId else it.chosenBranch + (repoId to branch)) }
+    /** A blank [branch] asks for a new branch. */
+    fun chooseBranch(repoId: String, branch: String) {
+        _state.update { it.copy(chosenBranch = it.chosenBranch + (repoId to branch)) }
     }
 
     fun create() {
@@ -137,12 +145,16 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
         }
         // In the list's order, so the workspace's repos read as the form did.
         val repoIds = current.repos.map { it.id }.filter { it in current.ticked }
-        val branches = current.chosenBranch.filterKeys { it in current.ticked }
+        val branches = current.chosenBranch
+            .filterKeys { it in current.ticked }
+            .mapValues { it.value.trim() }
+            .filterValues { it.isNotEmpty() }
         val request = NewWorkspace(
             name = name,
             repoIds = repoIds,
             existingBranches = branches.ifEmpty { null },
             taskId = current.taskId,
+            startWork = if (startWork) true else null,
             harness = current.pickedHarness,
         )
         _state.update { it.copy(busy = true, error = null) }

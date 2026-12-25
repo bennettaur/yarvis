@@ -7,11 +7,12 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
-import type { MutationRun } from "./mutation";
+import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
   type ChecklistItem,
   changedUpstack,
+  commandsWithoutResult,
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
@@ -80,7 +81,8 @@ function ciReasons(
 }
 
 /**
- * The suggested decision. Changes are needed when CI fails, a scanner raised a
+ * The suggested decision. A reason added here is also counted by
+ * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
  * look is due for a risky change, an outlier, a partial claim, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
@@ -151,6 +153,15 @@ export function assessReview(
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
 
+    const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
+    if (unrun > 0) {
+      concerns.push(
+        `Repo verification: ${plural(unrun, "command", "commands")} didn't run, so nothing is known from ${unrun === 1 ? "it" : "them"}`,
+      );
+    } else if (report.repoVerify?.status === "incomplete") {
+      concerns.push("Repo verification is incomplete: not every command passed");
+    }
+
     const { risk } = report;
     if (risk && (risk.level === "high" || (risk.impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {
       concerns.push(`High risk: ${risk.clientImpact}`);
@@ -170,8 +181,7 @@ export function assessReview(
   }
 
   // Mutation testing runs the PR's code, so it is opt-in: not having run it isn't a gap.
-  const summary =
-    mutation?.isCurrentHead && mutation.status === "succeeded" ? mutation.summary : null;
+  const summary = currentMutationSummary(mutation);
   if (summary && (summary.verdict === "weak" || summary.verdict === "mixed")) {
     concerns.push(
       `Mutation testing: ${summary.verdict}, ${plural(summary.survived, "mutant", "mutants")} the tests missed`,
@@ -214,6 +224,10 @@ interface DraftInput {
   line?: number;
   pickedByDefault: boolean;
 }
+
+/** What goes wrong and the fix, for a comment to the author. */
+export const withFix = (f: { detail: string; fix?: string }) =>
+  f.fix ? `${f.detail}\nSuggested fix: ${f.fix}` : f.detail;
 
 /**
  * Comments for a "request changes" review: unmet claims, outlier questions,
@@ -283,6 +297,7 @@ export function draftComments(
       if (g.severity === "low") continue;
       add({
         ...g,
+        detail: withFix(g),
         section: "claims",
         source: "Unfinished work",
         pickedByDefault: g.severity === "high",
@@ -293,6 +308,7 @@ export function draftComments(
         if (f.severity === "low") continue;
         add({
           ...f,
+          detail: withFix(f),
           section: key,
           source: CHECK_LABEL[key],
           pickedByDefault: f.severity === "high" && !FOLLOW_UP_CHECKS.has(key),
@@ -305,7 +321,7 @@ export function draftComments(
       const severity = c.severity ?? "medium";
       add({
         ...c,
-        detail: c.fix ? `${c.detail}\nSuggested fix: ${c.fix}` : c.detail,
+        detail: withFix(c),
         section: "risk",
         source: "Risk",
         severity,

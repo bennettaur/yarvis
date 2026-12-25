@@ -16,21 +16,24 @@ import {
   HIGH_IMPACT_BAND,
   isRequiredCheck,
   type Suggestion,
+  withFix,
 } from "./decision";
 import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
-import type { MutationRun } from "./mutation";
+import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
   CHECK_LABEL,
   type ChangeTheme,
   type ChecklistItem,
   type ClaimStatus,
+  commandsWithoutResult,
   coverageKnown,
   type EvidenceEntry,
   type EvidenceItem,
   type FindingOpinion,
   findingListLabel,
   type ImpactBand,
+  type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
   type Severity,
@@ -126,6 +129,8 @@ export interface PageItem {
   details: { label?: string; text: string }[];
   path?: string;
   line?: number;
+  /** The server didn't find the code it quotes, so it names no line. */
+  noLine?: true;
   /** The checks that reported it, by name. */
   foundBy: string[];
   /** False when its check last answered at an older commit, whose lines may have moved. */
@@ -163,7 +168,7 @@ export interface ReviewPage {
   reasons: VerdictReason[];
   assessment: Assessment;
   ci: { text: string; tone: EvidenceItem["tone"] };
-  /** Which commit the checks ran at. */
+  /** Which commit the checks ran at; empty when `reasons` says it all. */
   ranAt: string;
   intent?: string;
   /** Whether any check has a result, whatever its commit. */
@@ -343,8 +348,9 @@ export function impactTarget(risk: Risk, impact: VerificationImpact): ItemTarget
 
 /** Null until a pass has a result for the PR's head. */
 export function mutationTarget(run: MutationRun | null): ItemTarget | null {
-  if (!run?.isCurrentHead || run.status !== "succeeded" || !run.summary) return null;
-  const { verdict, killed, survived, uncovered, valid } = run.summary;
+  const summary = currentMutationSummary(run);
+  if (!run || !summary) return null;
+  const { verdict, killed, survived, uncovered, valid } = summary;
   return {
     section: "tests",
     runId: run.id,
@@ -369,21 +375,22 @@ export function verdictTarget(
   section: ReportSection,
 ): ItemTarget {
   const { blockers, concerns, notRun } = assessment;
+  const said: [string, readonly string[]][] = [
+    // Counts and names first: the reflection reads only the start, and claims run long.
+    ["Why", reasons.map((r) => r.text)],
+    ["Not run on this commit", notRun],
+    ["Needs changes for", blockers],
+    ["Needs a closer look for", concerns],
+  ];
   return {
     section,
     sectionLabel: "Suggested verdict",
     kind: "verdict",
     item: {
       title: VERDICT_LABEL[verdict],
-      // Counts and names first: the reflection reads only the start, and claims run long.
-      detail: [
-        ["Why", reasons.map((r) => r.text)],
-        ["Not run on this commit", notRun],
-        ["Needs changes for", blockers],
-        ["Needs a closer look for", concerns],
-      ]
-        .filter(([, said]) => said.length > 0)
-        .map(([label, said]) => `${label}: ${(said as string[]).join("; ")}.`)
+      detail: said
+        .filter(([, list]) => list.length > 0)
+        .map(([label, list]) => `${label}: ${list.join("; ")}.`)
         .join(" "),
       rating: verdict,
     },
@@ -423,6 +430,7 @@ function problem(
     ],
     path: f.path,
     line: f.line,
+    noLine: f.noLine,
     foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
     current,
     opinion: f.secondOpinion,
@@ -523,6 +531,24 @@ function evidenceGaps(evidence: readonly EvidenceItem[]): string[] {
   return gaps;
 }
 
+/** Why a check's own answer is incomplete, naming the commands that gave no result. */
+function incompleteWhy(report: VerificationReport | null, section: ReportSection): string | null {
+  const key = VERIFICATION_CHECKS.find((k) => k === section);
+  if (!key) return null;
+  const unrun = key === "repoVerify" ? commandsWithoutResult(report?.repoVerify?.commands) : [];
+  if (unrun.length === 0) {
+    // With every command run, one failed, and what it found shows under another check.
+    return report?.[key]?.status === "incomplete"
+      ? " Not every command passed; see Checks and scores."
+      : null;
+  }
+  const named = (status: RepoCommand["status"], label: string) => {
+    const commands = unrun.filter((c) => c.status === status).map((c) => c.argv.join(" "));
+    return commands.length > 0 ? ` ${label}: ${commands.join(", ")}.` : "";
+  };
+  return `${named("couldnt-run", "Couldn't run")}${named("not-run", "Not run")} See why under Checks and scores.`;
+}
+
 function notCoveredBy(
   input: ReviewPageInput,
   assessment: Assessment,
@@ -565,21 +591,24 @@ function notCoveredBy(
 
   const coverage = report?.coverage;
   const laneGaps = coverageKnown(coverage) ? [...coverage.laneGaps] : [];
+  // Checks whose unrun commands are named with their other gap, so neither repeats.
+  const saidWith = new Set<ReportSection>();
   for (const i of items) {
     const reason =
       i.result?.incomplete ?? (failedSections.has(i.section) ? "part of it failed" : null);
     if (!reason) continue;
     const at = laneGaps.findIndex((g) => g.check === i.label);
     const [gap] = at < 0 ? [] : laneGaps.splice(at, 1);
+    saidWith.add(i.section);
     add(
-      `${i.label} is incomplete: ${reason}.`,
+      `${i.label} is incomplete: ${reason}.${incompleteWhy(report, i.section) ?? ""}`,
       gap?.paths.map((path) => ({ path })),
     );
   }
   if (coverageKnown(coverage)) {
     if (coverage.notExamined.length > 0) {
       add(
-        `No check read ${coverage.notExamined.length} of the ${plural(coverage.total, "file", "files")} changed. Review them yourself.`,
+        `No check read ${coverage.notExamined.length} of the ${plural(coverage.total, "changed file", "changed files")}. Review ${coverage.notExamined.length === 1 ? "it" : "them"} yourself.`,
         coverage.notExamined,
       );
     }
@@ -611,11 +640,9 @@ function notCoveredBy(
       );
     }
   }
-  const notRun = report?.repoVerify?.commands?.filter((c) => c.status === "not-run").length ?? 0;
-  if (notRun > 0) {
-    add(
-      `${CHECK_LABEL.repoVerify}: ${plural(notRun, "command", "commands")} not run, listed under Checks and scores.`,
-    );
+  for (const key of VERIFICATION_CHECKS) {
+    const why = saidWith.has(key) ? null : incompleteWhy(report, key);
+    if (why) add(`${CHECK_LABEL[key]} is incomplete.${why}`);
   }
   if (mutation?.isCurrentHead && mutation.status === "failed") {
     add("Mutation testing: the last pass failed.");
@@ -626,7 +653,7 @@ function notCoveredBy(
   return gaps;
 }
 
-/** Whether a listed problem keeps the verdict from ready, by `assessReview`'s rules. CI's are in `ciReasons`. */
+/** Whether a listed problem keeps the verdict from ready, by `assessReview`'s rules. CI's are in `ciVerdictReasons`. */
 function holdsVerdict({ source, severity, target, claims }: PageItem): boolean {
   if (claims.length > 0) return true;
   switch (source.kind) {
@@ -652,7 +679,7 @@ function unfinishedState({ latest, result }: ChecklistItem): string | null {
 }
 
 /** Why CI holds the verdict. Its summary counts only failed and running checks, so it can say all passed. */
-function ciReasons(
+function ciVerdictReasons(
   item: EvidenceItem | undefined,
   text: string,
   evidenceNote: ReviewPageInput["evidenceNote"],
@@ -685,7 +712,7 @@ function ciReasons(
 
 /** Why the verdict isn't ready. Every reason in `assessReview` has to be counted in one of these. */
 function verdictReasons(
-  { items, evidence, evidenceNote }: ReviewPageInput,
+  { report, items, evidence, evidenceNote }: ReviewPageInput,
   needs: readonly PageItem[],
   ci: ReviewPage["ci"],
 ): VerdictReason[] {
@@ -707,16 +734,32 @@ function verdictReasons(
       .join(", ");
     reasons.push({ kind: "checks", text, listedIn: "notCovered" });
   }
+  // It holds the verdict without being a required check.
+  if (incompleteWhy(report, "repoVerify")) {
+    const unrun = commandsWithoutResult(report?.repoVerify?.commands).length;
+    const text =
+      unrun > 0
+        ? `${plural(unrun, "repo command", "repo commands")} without a result`
+        : "Repo verification is incomplete";
+    reasons.push({ kind: "checks", text, listedIn: "notCovered" });
+  }
 
   const ciChecks = evidence?.find((e) => e.id === "ci-checks");
-  return [...reasons, ...ciReasons(ciChecks, ci.text, evidenceNote)];
+  return [...reasons, ...ciVerdictReasons(ciChecks, ci.text, evidenceNote)];
 }
 
-function ranAt(items: readonly ChecklistItem[], headSha: string | null): string {
+/** Empty when no check ran at the head and the reasons already say why. */
+function ranAt(
+  items: readonly ChecklistItem[],
+  headSha: string | null,
+  reasons: readonly VerdictReason[],
+): string {
   const results = items.filter((i) => i.result);
-  if (results.length === 0) return "No check has run";
   const current = results.filter((i) => i.result?.current).length;
-  if (current === results.length) return `Checks ran at ${short(headSha)}`;
+  const saidAbove = reasons.some((r) => r.kind === "checks");
+  if (saidAbove && current === 0) return "";
+  if (results.length === 0) return "No check has run";
+  if (saidAbove || current === results.length) return `Checks ran at ${short(headSha)}`;
   const older = `${plural(results.length - current, "check", "checks")} at an older commit`;
   return current > 0
     ? `Checks ran at ${short(headSha)}, ${older}`
@@ -776,7 +819,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
         section: key,
         sectionLabel: CHECK_LABEL[key],
         kind: "finding",
-        item: { ...f, rating: f.severity },
+        item: { ...f, detail: withFix(f), rating: f.severity },
         canPost: true,
         ratings: SEVERITY_RATINGS,
       };
@@ -789,7 +832,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       section: "claims",
       sectionLabel: "Unfinished work",
       kind: "gap",
-      item: { ...g, rating: g.severity },
+      item: { ...g, detail: withFix(g), rating: g.severity },
       canPost: true,
       ratings: SEVERITY_RATINGS,
     };
@@ -807,7 +850,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       kind: "concern",
       item: {
         title: c.title,
-        detail: [c.detail, c.fix ? `Suggested fix: ${c.fix}` : ""].filter(Boolean).join("\n"),
+        detail: withFix(c),
         rating: c.severity,
         path: c.path,
         line: c.line,
@@ -897,8 +940,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       target: approachTarget(approach),
     });
   }
-  const mutants =
-    mutation?.isCurrentHead && mutation.status === "succeeded" ? mutation.summary : null;
+  const mutants = currentMutationSummary(mutation);
   if (mutation && mutants && (mutants.verdict === "weak" || mutants.verdict === "mixed")) {
     place(needs, {
       severity: "medium",
@@ -919,8 +961,10 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   const rank = (n: PageItem) =>
     n.claims.some((c) => c.status !== "partial") ? RANK.high : RANK[n.severity];
   const safetyFirst = (n: PageItem) => (n.target && SAFETY_CHECKS.has(n.target.section) ? 0 : 1);
-  needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b));
-  const byRank = (a: PageItem, b: PageItem) => RANK[a.severity] - RANK[b.severity];
+  const lineFirst = (a: PageItem, b: PageItem) => Number(!!a.noLine) - Number(!!b.noLine);
+  needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b) || lineFirst(a, b));
+  const byRank = (a: PageItem, b: PageItem) =>
+    RANK[a.severity] - RANK[b.severity] || lineFirst(a, b);
 
   const raisedAbove = (m: VerificationMustRead) => {
     const { lines, flags } = m;
@@ -950,12 +994,13 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   const ci: ReviewPage["ci"] = ciChecks
     ? { text: `CI: ${ciChecks.summary}`, tone: ciChecks.tone }
     : { text: "CI: no results for this commit", tone: "warn" };
+  const reasons = verdictReasons(input, needs, ci);
   return {
     verdict: VERDICT_FOR[assessment.suggestion],
-    reasons: verdictReasons(input, needs, ci),
+    reasons,
     assessment,
     ci,
-    ranAt: ranAt(items, headSha),
+    ranAt: ranAt(items, headSha, reasons),
     intent: report?.changeMap?.intent || report?.summary,
     anyResult: items.some((i) => i.result),
     ran: currentSections.size,
@@ -965,7 +1010,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     reads: toRead.slice(0, MAX_READS).map((m) => m.entry),
     moreReads: [...toRead.slice(MAX_READS), ...mustRead.filter((m) => m.raisedAbove)],
     notCovered: notCoveredBy(input, assessment, failedSections),
-    low: folds.low,
+    low: folds.low.sort(byRank),
     followUps: folds.followUps.sort(byRank),
     settled: folds.settled.sort(byRank),
     claims: foldedClaims,

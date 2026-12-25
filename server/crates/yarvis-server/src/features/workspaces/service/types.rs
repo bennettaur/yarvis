@@ -102,6 +102,13 @@ pub struct Repo {
     pub min_builder_isolation: Option<String>,
     /// Whether the repo builds and tests on Linux, which `container` needs.
     pub container_builds: bool,
+    /// `KEY=op://…` and `KEY=value` lines, made into an env file on request;
+    /// see `env_template.rs`. What a reference points to is never here.
+    pub env_template: Option<String>,
+    /// Where the filled file goes in a worktree. `None` is `.env`.
+    pub env_path: Option<String>,
+    /// Minutes until a filled file is removed. `None` keeps it until archive.
+    pub env_ttl_minutes: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -210,6 +217,21 @@ pub struct WorkspaceExtraWorktree {
     pub created_at: Timestamp,
 }
 
+/// The env file Yarvis filled in from 1Password in a repo's worktree.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEnvFile {
+    #[serde(skip)]
+    pub workspace_repo_id: Uuid,
+    pub path: String,
+    /// On the file's first line, to tell it from a file the user wrote.
+    #[serde(skip)]
+    pub marker: Uuid,
+    pub written_at: Timestamp,
+    /// When it is removed. `None` keeps it until archive.
+    pub expires_at: Option<Timestamp>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRepoDetail {
@@ -222,6 +244,7 @@ pub struct WorkspaceRepoDetail {
     pub prs: Vec<WorkspaceRepoPr>,
     /// Worktrees added beside this one (`add_extra_worktree`).
     pub extra_worktrees: Vec<WorkspaceExtraWorktree>,
+    pub env_file: Option<WorkspaceEnvFile>,
 }
 
 impl std::ops::Deref for WorkspaceRepoDetail {
@@ -274,6 +297,17 @@ pub struct WorkspaceSummaryPr {
     pub review_decision: Option<String>,
 }
 
+/// The factory run a workspace was made for, as the list names it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFactoryRun {
+    pub id: Uuid,
+    /// The run's ticket title. An issue's is text from outside Yarvis.
+    pub title: String,
+    /// The issue's number; `None` for a ticket written in Yarvis.
+    pub source_number: Option<i32>,
+}
+
 /// A workspace list row: everything on the workspace except the pending
 /// kick-off brief and harness. The brief holds a whole ticket body and is
 /// wanted only by the one workspace being opened, and this list is polled for
@@ -305,6 +339,8 @@ pub struct WorkspaceSummary {
     pub last_active_at: Option<Timestamp>,
     /// See [`Workspace::code_in_container`].
     pub code_in_container: bool,
+    /// The factory run that plans or builds a ticket in this workspace.
+    pub factory_run: Option<WorkspaceFactoryRun>,
 }
 
 /// A workspace the PR view can link back to, keyed by a cached PR match.

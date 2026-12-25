@@ -1349,6 +1349,14 @@ mod agent {
     }
 
     #[tokio::test]
+    async fn asks_for_prompt_caching() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::text("hello")]);
+        collect(&api, model.clone(), session).await;
+        assert!(turn_request(&model).prompt_cache);
+    }
+
+    #[tokio::test]
     async fn reports_the_turn_to_the_agent_field_page_under_the_surface_it_came_from() {
         let (api, session) = setup().await;
         let mut events = api.state.activity.subscribe();
@@ -2398,12 +2406,21 @@ mod routes {
 
     impl Env {
         async fn custom_provider(&self, base_url: &str) -> String {
+            self.custom_provider_of(CustomProviderApiKind::Openai, base_url)
+                .await
+        }
+
+        async fn custom_provider_of(
+            &self,
+            api_kind: CustomProviderApiKind,
+            base_url: &str,
+        ) -> String {
             let row = create_custom_provider(
                 &self.api.state.settings,
                 CustomProviderInput {
                     name: "litellm".into(),
                     base_url: base_url.into(),
-                    api_kind: CustomProviderApiKind::Openai,
+                    api_kind,
                     models: vec![ModelInfo {
                         id: "gpt-4o".into(),
                         capabilities: vec![ModelCapability::Chat],
@@ -2539,6 +2556,79 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// A compressor would hold the first words back until it had enough to pack.
+    #[tokio::test]
+    async fn a_reply_arrives_piece_by_piece_for_a_client_that_accepts_compression() {
+        let chunk = |delta: Value, finish: Value| {
+            let data = json!({
+                "id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "gpt-4o",
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+            });
+            Ok::<_, std::io::Error>(format!("data: {data}\n\n"))
+        };
+        let (send_piece, pieces) = tokio::sync::mpsc::unbounded_channel();
+        let pieces = std::sync::Arc::new(std::sync::Mutex::new(Some(pieces)));
+        let model_server = axum::Router::new().fallback(move || {
+            let pieces = pieces.lock().unwrap().take().expect("one model call");
+            let body = futures_util::stream::unfold(pieces, async |mut pieces| {
+                pieces.recv().await.map(|piece| (piece, pieces))
+            });
+            async move {
+                (
+                    [("content-type", "text/event-stream")],
+                    axum::body::Body::from_stream(body),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, model_server).await.unwrap() });
+
+        let env = env().await;
+        let provider = env
+            .custom_provider_of(CustomProviderApiKind::OpenaiChat, &base_url)
+            .await;
+        let session = env.session().await;
+        let body = json!({ "sessionId": session, "message": "hi", "provider": provider, "model": "gpt-4o" });
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/sidecar/api/chat")
+            .header("content-type", "application/json")
+            .header("host", "localhost")
+            .header("accept-encoding", "gzip, br")
+            .header("authorization", format!("Bearer {}", env.api.token))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response =
+            tower::ServiceExt::oneshot(yarvis_server::app(env.api.state.clone()), request)
+                .await
+                .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("content-encoding"));
+
+        let mut stream = response.into_body().into_data_stream();
+        let mut seen = String::new();
+        let mut read_until = async |wanted: &str| {
+            while !seen.contains(wanted) {
+                let next = tokio::time::timeout(std::time::Duration::from_secs(20), stream.next());
+                let piece = next
+                    .await
+                    .unwrap_or_else(|_| panic!("no {wanted:?} in {seen}"));
+                let piece = piece.unwrap_or_else(|| panic!("ended without {wanted:?}: {seen}"));
+                seen.push_str(&String::from_utf8_lossy(&piece.unwrap()));
+            }
+        };
+        // Each piece is sent only once the one before it was read.
+        send_piece
+            .send(chunk(json!({ "content": "alpha" }), Value::Null))
+            .unwrap();
+        read_until("alpha").await;
+        send_piece
+            .send(chunk(json!({ "content": "omega" }), json!("stop")))
+            .unwrap();
+        read_until("omega").await;
     }
 
     #[tokio::test]

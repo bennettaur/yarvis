@@ -131,6 +131,29 @@ describe("the suggested decision", () => {
     });
   });
 
+  it("doesn't suggest approving when a repo command couldn't run", () => {
+    const withCommand = (status: "passed" | "couldnt-run" | "not-run"): VerificationReport => ({
+      ...clean,
+      repoVerify: {
+        status: status === "passed" ? "pass" : "incomplete",
+        findings: [],
+        commands: [
+          { argv: ["bun", "test"], why: "w", status, exitCode: 1, reason: null, output: "" },
+        ],
+      },
+    });
+    expect(assessReview(withCommand("passed"), green, items()).suggestion).toBe("approve");
+    for (const status of ["couldnt-run", "not-run"] as const) {
+      const a = assessReview(withCommand(status), green, items());
+      expect(a.suggestion).toBe("review_deeper");
+      expect(a.concerns).toEqual([
+        "Repo verification: 1 command didn't run, so nothing is known from it",
+      ]);
+    }
+    const noCommands = { ...clean, repoVerify: { status: "incomplete" as const, findings: [] } };
+    expect(assessReview(noCommands, green, items()).suggestion).toBe("review_deeper");
+  });
+
   it("still suggests approving beside improvements, which are follow-ups", () => {
     const idea = (severity: "high" | "medium", line: number) => ({
       title: `Capture the selection, not the whole screen (${severity})`,
@@ -579,6 +602,23 @@ describe("drafting a request for changes", () => {
     expect(drafts[6]?.body).toContain(
       "Hidden controls leave it recording.\n> Suggested fix: Stop it on hide.",
     );
+  });
+
+  it("gives a finding's and a gap's fix after what goes wrong", () => {
+    const fixed = { title: "Leak", detail: "d", severity: "high", fix: "Close it." } as const;
+    const drafts = draftComments(
+      {
+        ...clean,
+        claims: { items: [], gaps: [fixed] },
+        tests: { status: "issues", findings: [fixed] },
+      },
+      [],
+      all,
+    );
+    expect(drafts.map((d) => d.body.split("\n").slice(2))).toEqual([
+      ["> d", "> Suggested fix: Close it."],
+      ["> d", "> Suggested fix: Close it."],
+    ]);
   });
 
   it("names each comment by what it's about, so the name holds when the report changes", () => {

@@ -334,7 +334,7 @@ async fn questions_stop_at_the_lines_round_cap() {
 }
 
 #[tokio::test]
-async fn a_too_big_ticket_is_flagged_and_still_builds() {
+async fn a_too_big_ticket_is_flagged_and_goes_to_breakdown() {
     let refine = Refine::start(json!({})).await;
     refine
         .report_ok(json!({
@@ -349,7 +349,7 @@ async fn a_too_big_ticket_is_flagged_and_still_builds() {
         run.refine_notes.as_deref(),
         Some("Split the API and the UI.")
     );
-    assert_eq!(run.stage.as_deref(), Some("build_queued"));
+    assert_eq!(run.stage.as_deref(), Some("breakdown"));
 }
 
 #[tokio::test]

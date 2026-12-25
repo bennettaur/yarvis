@@ -6,6 +6,7 @@ import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.WorkspaceTask
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -91,6 +92,60 @@ class NewWorkspaceViewModelTest {
     }
 
     @Test
+    fun `a typed branch is sent trimmed, even for a repo whose list failed to load`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r2")
+        advanceUntilIdle()
+        assertTrue(vm.state.value.branches["r2"] is Branches.Failed)
+        vm.toggle("r1")
+        vm.chooseBranch("r1", " fix/typed ")
+        vm.chooseBranch("r2", "pasted")
+
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "x", repoIds = listOf("r1", "r2"), existingBranches = mapOf("r1" to "fix/typed", "r2" to "pasted"))
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a branch typed while the list loads is kept and sent`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        api.branchesGate = gate
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r1")
+        assertEquals(Branches.Loading, vm.state.value.branches["r1"])
+        vm.chooseBranch("r1", "fix/typed")
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.branches["r1"] is Branches.Loaded)
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "x", repoIds = listOf("r1"), existingBranches = mapOf("r1" to "fix/typed"))
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a blank branch field asks for a new branch`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("x")
+        vm.toggle("r1")
+        vm.chooseBranch("r1", "  ")
+
+        vm.create()
+        advanceUntilIdle()
+
+        assertEquals("create:${NewWorkspace(name = "x", repoIds = listOf("r1"))}", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
     fun `a scratch workspace sends no repos and no branches`() = runTest {
         val vm = NewWorkspaceViewModel(api)
         advanceUntilIdle()
@@ -114,6 +169,43 @@ class NewWorkspaceViewModelTest {
 
         val sent = NewWorkspace(name = "explore", repoIds = emptyList(), harness = "pi")
         assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `a form opened from a task starts with its name and link, and sends startWork only when asked`() = runTest {
+        for (startWork in listOf(false, true)) {
+            api.calls.clear()
+            val vm = NewWorkspaceViewModel(api, name = "Ship it", task = WorkspaceTask("t1", "Ship it"), startWork = startWork)
+            advanceUntilIdle()
+            assertEquals("Ship it", vm.state.value.name)
+            assertEquals("t1", vm.state.value.taskId)
+            assertEquals(listOf("t1"), vm.state.value.tasks.map { it.id })
+
+            vm.create()
+            advanceUntilIdle()
+
+            val sent = NewWorkspace("Ship it", repoIds = emptyList(), taskId = "t1", startWork = if (startWork) true else null)
+            assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+        }
+    }
+
+    @Test
+    fun `the task a form opened from can be seen and unlinked when the task list doesn't have it`() = runTest {
+        val task = WorkspaceTask("t9", "Fix login")
+        api.tasksFailure = IOException("offline")
+        val failed = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        advanceUntilIdle()
+        assertEquals(listOf(task), failed.state.value.tasks)
+
+        failed.setTask(null)
+        failed.create()
+        advanceUntilIdle()
+        assertEquals("create:${NewWorkspace("Task t9", repoIds = emptyList())}", api.calls.single { it.startsWith("create") })
+
+        api.tasksFailure = null
+        val loaded = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        advanceUntilIdle()
+        assertEquals(listOf("t9", "t1"), loaded.state.value.tasks.map { it.id })
     }
 
     @Test

@@ -452,6 +452,7 @@ const COMMAND_STATUS: Record<RepoCommand["status"], string> = {
   passed: "Passed",
   failed: "Failed",
   "not-run": "Not run",
+  "couldnt-run": "Couldn't run",
 };
 
 /**
@@ -1215,6 +1216,14 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
       ))}
       <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-500">
         <span>{item.foundBy.join(", ")}</span>
+        {item.noLine && (
+          <span
+            className="text-amber-300"
+            title="Yarvis couldn't find the code this quotes, so check it before acting on it."
+          >
+            No line given
+          </span>
+        )}
         {!item.current && <span className="text-amber-300">older head</span>}
         {item.tests && (
           <span title="From the risk check's score of this change.">{item.tests}</span>
@@ -1587,10 +1596,10 @@ export default function VerificationReportView({
             {VERDICT_LABEL[page.verdict]}
           </h2>
           <VerdictReasons reasons={page.reasons} onShow={showSection} />
-          {!page.reasons.some((r) => r.text === page.ci.text) && (
+          {!page.reasons.some((r) => r.kind === "ci") && (
             <span className={TONE_TEXT[page.ci.tone]}>{page.ci.text}</span>
           )}
-          <span className="text-zinc-500">{page.ranAt}</span>
+          {page.ranAt && <span className="text-zinc-500">{page.ranAt}</span>}
           <VerdictFeedback page={page} actions={actions} />
           {tools && <span className="ml-auto">{tools}</span>}
         </div>

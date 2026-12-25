@@ -98,6 +98,8 @@ How the tool is offered:
   do: a built-in's category is its area (`browser`, `jira`, `workspaces`,
   `prReview` and so on), and an MCP tool's is `mcp:` and its server's name. When it mounts
   a tool, it is told the other tools in that category it hasn't mounted yet.
+  A mounted tool goes away after 30 minutes without use. In a heads-down pass
+  it stays until the pass ends.
 - **Disabled.** Hidden from the assistant.
 
 Whether it needs approval:
@@ -499,8 +501,8 @@ to the new branch.
 The agent terminal of a [factory](factory.md#steps-and-reports) step that is
 running or waiting on you also gets `factory_get_context`,
 `factory_complete_step` and `factory_ask_human`. Two kinds of session use
-them: a run's planner, refining the ticket in its planning workspace, and its
-builder. The step comes from the terminal's session token, so no other
+them: a run's planner, refining the ticket or splitting it in its planning
+workspace, and its builders. The step comes from the terminal's session token, so no other
 session can report for it. While the step waits on you, the tools stay listed
 but refuse calls until the session works again or you answer.
 
@@ -511,6 +513,7 @@ shape depends on the step:
 | Step | `data` |
 | --- | --- |
 | Refine (the planner) | `verdict`: `complete`, `gaps`, `vague` or `too_big`; `criteria`: up to 20 acceptance criteria, each one line of at most 500 characters, required unless the verdict is `vague`; `notes`: optional, at most 2000 characters, required for `vague` |
+| Breakdown (the planner) | `tickets`: 1 to 10, each with `title`, `scope`, `expectedPaths` and, as needed, `covers` (numbers of the approved criteria), `dependsOn` (numbers of earlier tickets), `criteria` of its own and `repo`; `checks`: optional, how to check the finished whole; `notes`: optional |
 | Build | `prNumber`: optional, the pull request it opened. In a fix round, after the PR reviewer sent findings back, the report has to be on the run's own PR: naming another one, or reporting while the run's PR is closed or unlinked, is refused |
 
 A refine step can't report `done` while its question is unanswered.

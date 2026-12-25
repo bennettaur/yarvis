@@ -762,7 +762,7 @@ describe("VerificationTab", () => {
     expect(notices).toContain(
       "1 file is bulk (a lockfile, or generated, vendored or minified code)",
     );
-    // Nothing asks first: picking the checks is the budget.
+    // Nothing asks first: the user picks which checks run.
     button(row(host, "Risk"), "Run")?.click();
     await waitFor(() => started.length > 0, "the run to start");
     expect(textOf(host.innerHTML)).not.toContain("Run anyway");
@@ -948,6 +948,11 @@ describe("resultVerdict", () => {
         { text: "Not drawn", tone: "muted" },
       ],
       ["tests", { ...base, tests: check }, { text: "Pass", tone: "good" }],
+      [
+        "repoVerify",
+        { ...base, repoVerify: { status: "incomplete", findings: [] } },
+        { text: "Incomplete", tone: "warn" },
+      ],
       [
         "tests",
         { ...base, tests: { status: "issues", findings: [finding("low"), finding("high")] } },

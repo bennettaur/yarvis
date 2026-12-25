@@ -33,6 +33,9 @@ use yarvis_server::features::pr::types::{
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
+use yarvis_server::features::review_workspaces::kickoff::{
+    KickoffOptions, KickoffResult, kick_off_verification,
+};
 use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
 use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
 use yarvis_server::features::review_workspaces::mutation_testing::MutationTestingDeps;
@@ -55,8 +58,13 @@ fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
 }
 
+/// A finding citing line 1 or 2 of src/a.ts as the test remote's PR leaves it.
 fn at(title: &str, line: u32) -> Value {
-    json!({ "title": title, "detail": "d", "severity": "medium", "path": "src/a.ts", "line": line })
+    let quote = ["export const a = 2;", "export const b = 3;"][line as usize - 1];
+    json!({
+        "title": title, "detail": "d", "severity": "medium", "fix": "Fix it.",
+        "path": "src/a.ts", "line": line, "quote": quote,
+    })
 }
 
 /// Every agent's answer, as one report.
@@ -190,7 +198,7 @@ impl VerificationDeps for FakeVerification {
         };
         let tier = |model: &str| BTreeMap::from([(VerificationModel::Haiku, model.to_string())]);
         Ok(VerificationRunConfig {
-            max_budget_usd: *self.budget.lock().unwrap(),
+            max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))
@@ -299,6 +307,7 @@ impl FakeSandbox {
                     aborted: false,
                     duration_ms: 10,
                     output,
+                    over_limit: None,
                 })
             })
         })
@@ -348,6 +357,11 @@ ctx=""; prev=""
 for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; prev="$a"; done
 while [ -d "{d}" ] && [ ! -f "{d}/release" ]; do sleep 0.02; done
 printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
+# Asked to put its citations right: keep the prompt, and give the test's answer when it has one.
+case "$input" in *"You have already answered this task"*)
+  printf '%s' "$input" > "{d}/again.$$" && mv "{d}/again.$$" "{d}/again.txt"
+  if [ -f "{d}/again.jsonl" ]; then cat "{d}/again.jsonl"; exit 0; fi ;;
+esac
 # A follow-up pass: keep its prompt and group, and read the group once the test says to.
 group=$(printf '%s\n' "$input" | sed -n 's/^GROUP=\(.*-unread-.*\)/\1/p')
 if [ -n "$group" ]; then
@@ -386,6 +400,7 @@ fi
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(MutationTestingConfig::default()),
                 ..MutationTestingDeps::default()
@@ -961,8 +976,9 @@ async fn follows_the_repos_instructions_from_its_default_branch_never_the_prs_ow
 }
 
 #[tokio::test]
-async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_code() {
+async fn doesnt_run_the_commands_of_a_repo_with_a_setup_script_until_the_user_agreed() {
     let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, _) = v.ready().await;
     let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
@@ -984,8 +1000,25 @@ async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_c
 }
 
 #[tokio::test]
-async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_runner() {
+async fn runs_the_commands_without_asking_when_the_repo_has_no_setup_script() {
     let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    *v.sandbox.answer.lock().unwrap() = (0, " 4 pass\n 0 fail\nRan 4 tests across 1 file.".into());
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+    assert_eq!(v.sandbox.ran(), [["bun", "test"]]);
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands[0]["status"], "passed", "{commands:?}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_on_the_list() {
+    let v = Verify::new().await;
+    v.env.set_setup_script(Some("true"));
     *v.deps.repo.lock().unwrap() = enabled();
     let (ws, pr, worktree) = v.ready().await;
     v.consent(&pr).await;
@@ -1019,7 +1052,7 @@ async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_
         commands[1]["reason"]
             .as_str()
             .unwrap()
-            .contains("is not an allowed test runner"),
+            .contains("is not an allowed command"),
         "{commands:?}"
     );
     // A failed command is the server's finding, beside the agent's.
@@ -1082,6 +1115,7 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
         workspace_id: ws,
         pr_id: pr.clone(),
         head_sha: v.head_sha(&pr).await,
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,
@@ -1097,6 +1131,39 @@ async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
 }
 
 #[tokio::test]
+async fn a_run_nobody_asked_for_leaves_the_repos_commands_unrun() {
+    for user_asked in [false, true] {
+        let v = Verify::new().await;
+        *v.deps.repo.lock().unwrap() = enabled();
+        let (ws, pr, _) = v.ready().await;
+        let started = kick_off_verification(
+            &v.env.api.state,
+            &github(1),
+            KickoffOptions {
+                sections: Some(vec![ReportSection::RepoVerify]),
+                confirmed: true,
+                user_asked,
+                ..KickoffOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(started, KickoffResult::Started(_)), "{started:?}");
+        v.release();
+        v.wait_for_result(&ws, &pr, "repoVerify").await;
+        let commands = v.commands(&ws, &pr).await;
+        assert!(!commands.is_empty());
+        assert_eq!(v.sandbox.ran().is_empty(), !user_asked, "{commands:?}");
+        if !user_asked {
+            assert_eq!(commands[0]["status"], "not-run", "{commands:?}");
+            let reason = commands[0]["reason"].as_str().unwrap();
+            assert!(reason.contains("review prep"), "{reason}");
+        }
+        v.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
@@ -1106,6 +1173,7 @@ async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
         workspace_id: ws,
         pr_id: pr,
         head_sha: "0".repeat(40),
+        user_asked: true,
     };
     let results = run_repo_commands(
         &v.env.api.state,
@@ -1469,6 +1537,84 @@ async fn counts_a_check_complete_once_a_follow_up_reads_what_it_skipped() {
     let list = v.checklist(&ws, &pr).await;
     assert_eq!(item(&list, "tests")["result"].get("incomplete"), None);
     assert!(!v.fake_file("1-unread-2.txt").exists());
+    v.finish().await;
+}
+
+// Citations
+
+/// A bug finding whose quote is nowhere in the PR.
+fn miscited(title: &str) -> Value {
+    let mut finding = at(title, 2);
+    finding["quote"] = json!("export const c = 4;");
+    finding["severity"] = json!("high");
+    finding
+}
+
+impl Verify {
+    /// The bugs check's findings, from an agent that first answered `findings`.
+    async fn bugs_after(&self, findings: &[Value]) -> Vec<Value> {
+        let mut report = report();
+        report["bugs"] = json!({ "status": "issues", "findings": findings });
+        write_agent_answers(self.fake.path(), &report).unwrap();
+        let (ws, pr, _) = self.ready().await;
+        self.run_to_end(&ws, &pr, &["bugs"]).await;
+        let list = self.checklist(&ws, &pr).await;
+        let findings = list["report"]["bugs"]["findings"].as_array().unwrap();
+        findings.clone()
+    }
+}
+
+#[tokio::test]
+async fn asks_a_check_again_for_a_line_that_isnt_there_and_uses_the_one_it_gives() {
+    let v = Verify::new().await;
+    let mut corrected = at("b shadows the import", 2);
+    // Only its place is taken: a second answer can't play a finding down.
+    corrected["severity"] = json!("low");
+    let line = json!({
+        "type": "result", "subtype": "success", "is_error": false, "result": "done",
+        "total_cost_usd": 0.01, "duration_ms": 1000, "session_id": "session-2",
+        "structured_output": { "status": "issues", "findings": [corrected] },
+    });
+    std::fs::write(v.fake_file("again.jsonl"), format!("{line}\n")).unwrap();
+    let findings = v.bugs_after(&[miscited("b shadows the import")]).await;
+    let mut expected = at("b shadows the import", 2);
+    expected["severity"] = json!("high");
+    assert_eq!(findings, [expected]);
+    let prompt = v.read_fake("again.txt");
+    assert!(
+        prompt.contains("the line it quotes isn't at the line it gives"),
+        "{prompt}"
+    );
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn keeps_a_finding_that_still_cites_nothing_marked_and_ranked_last() {
+    let v = Verify::new().await;
+    // The base's line 1, found through the patch.
+    let mut removed = at("a's old value is lost", 1);
+    removed["quote"] = json!("export const a = 1;");
+    let findings = v
+        .bugs_after(&[
+            miscited("b shadows the import"),
+            at("a is never read", 1),
+            removed.clone(),
+        ])
+        .await;
+    assert_eq!(findings[..2], [at("a is never read", 1), removed]);
+    assert_eq!(
+        findings[2],
+        json!({
+            "title": "b shadows the import", "detail": "d", "severity": "high",
+            "fix": "Fix it.", "path": "src/a.ts", "noLine": true,
+        })
+    );
+    // Recorded on the run, to be audited.
+    v.env
+        .until("the audit", || async {
+            v.runs().await[0].3["unplacedFindings"] == json!(["b shadows the import"])
+        })
+        .await;
     v.finish().await;
 }
 

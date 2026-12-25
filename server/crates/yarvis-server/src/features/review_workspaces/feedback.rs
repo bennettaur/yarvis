@@ -61,12 +61,13 @@ const MAX_ITEM_KEY_CHARS: usize = 1000;
 /// model can weigh.
 pub const MAX_FEEDBACK_READ: i64 = 200;
 
-/// One change to an item's feedback. `run_id` is the verification run that
-/// wrote `section`, or for a `mutation` item, the mutation run. `verdict` present (`Some(None)` clears
-/// it) sets the verdict, rating and reason together; `action` adds what the
+/// One change to an item's feedback. `verdict` present (`Some(None)` clears it)
+/// sets the verdict, rating and reason together; `action` adds what the
 /// reviewer did, once. Either or both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedbackInput {
+    /// The verification run that wrote `section`, or for a `mutation` item,
+    /// the mutation run.
     pub run_id: Uuid,
     pub section: ReportSection,
     pub kind: String,

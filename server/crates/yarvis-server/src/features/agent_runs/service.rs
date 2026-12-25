@@ -105,6 +105,20 @@ pub type AfterAnswer =
 /// on the same lane, and its answer reaches `combine` beside the part's own.
 pub type FollowUp = Arc<dyn Fn(usize, usize, &[FileRead]) -> Option<RunPart> + Send + Sync>;
 
+type Ask = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+type Settle = Arc<dyn Fn(Value, Value) -> Value + Send + Sync>;
+
+/// Sends an answer that fits its shape back to its agent, once, when the
+/// caller finds something in it that doesn't hold up. It shares the part's one
+/// retry, so an answer that took a second try to fit isn't sent back again.
+#[derive(Clone)]
+pub struct Recheck {
+    /// What to add to the task for the second try, or `None` when the answer holds up.
+    pub ask: Ask,
+    /// The answer to keep, given the first and the second.
+    pub settle: Settle,
+}
+
 type Validate = Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>;
 
 /// An answer's shape: the JSON schema Claude Code is handed as
@@ -220,6 +234,7 @@ pub struct FanOutRunOptions {
     /// as given, not the parsed one, so a schema that scores or cuts does so
     /// once, on the combined answer.
     pub part_schema: OutputSpec,
+    pub recheck: Option<Recheck>,
     /// A pass it asks for that fails or runs out of time is dropped, and the
     /// answers the part already gave stand.
     pub follow_up: Option<FollowUp>,
@@ -883,6 +898,7 @@ struct FanOut {
     signal: CancellationToken,
     slots: Arc<Semaphore>,
     part_schema: OutputSpec,
+    recheck: Option<Recheck>,
     follow_up: Option<FollowUp>,
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
@@ -1031,6 +1047,69 @@ impl FanOut {
         }
     }
 
+    /// The reads behind the answers `lane` has given.
+    fn lane_reads(&self, lane: &str) -> Vec<FileRead> {
+        Self::lock(&self.answered_reads)
+            .iter()
+            .filter(|r| r.subagent_id.as_deref() == Some(lane))
+            .cloned()
+            .collect()
+    }
+
+    fn set_lane_reads(&self, lane: &str, reads: Vec<FileRead>) {
+        let mut answered = Self::lock(&self.answered_reads);
+        answered.retain(|r| r.subagent_id.as_deref() != Some(lane));
+        answered.extend(reads);
+    }
+
+    /// `answer`, put right by its agent when [`Recheck`] asks for that. It
+    /// already fits, so a second try that fails, or that there is no time for,
+    /// leaves it as it was.
+    async fn recheck(&self, part: &RunPart, index: usize, lane: &str, answer: Value) -> Value {
+        let Some(Recheck { ask, settle }) = self.recheck.clone() else {
+            return answer;
+        };
+        // Leaves a follow-up pass its time: reading what was skipped matters more.
+        let reserve = match &self.follow_up {
+            Some(_) => self.timeout * 2 / 5,
+            None => self.timeout / 10,
+        };
+        if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
+            return answer;
+        }
+        // Both read files, so they stay off the async workers.
+        let checked = answer.clone();
+        let Ok(Some(note)) = tokio::task::spawn_blocking(move || ask(&checked)).await else {
+            return answer;
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Asking again about part of the answer: {}",
+            part.description
+        )));
+        let again = RunPart {
+            prompt: format!("{}\n\n{note}", part.prompt),
+            ..part.clone()
+        };
+        let reads = self.lane_reads(lane);
+        let error = match self.attempt(&again, index, lane, reserve).await {
+            Ok(PartResult::Answered(second)) => {
+                // It was told not to review again, so what it opened doesn't count as reviewed.
+                self.set_lane_reads(lane, reads);
+                let first = answer.clone();
+                return tokio::task::spawn_blocking(move || settle(first, second))
+                    .await
+                    .unwrap_or(answer);
+            }
+            Ok(PartResult::Failed(error)) | Err(error) => error,
+            Ok(PartResult::Stopped) => "it ran out of time".into(),
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Kept the first answer of {}: {error}",
+            part.description
+        )));
+        answer
+    }
+
     /// The passes a [`FollowUp`] asks for once a part has answered.
     async fn follow_up(&self, index: usize, lane: &str) -> Vec<Value> {
         let mut more = Vec::new();
@@ -1044,11 +1123,7 @@ impl FanOut {
             if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
                 break;
             }
-            let reads: Vec<FileRead> = Self::lock(&self.answered_reads)
-                .iter()
-                .filter(|r| r.subagent_id.as_deref() == Some(lane))
-                .cloned()
-                .collect();
+            let reads = self.lane_reads(lane);
             let Some(part) = next(index, pass, &reads) else {
                 break;
             };
@@ -1058,7 +1133,7 @@ impl FanOut {
             )));
             let error = match self.attempt(&part, index, lane, reserve).await {
                 Ok(PartResult::Answered(answer)) => {
-                    more.push(answer);
+                    more.push(self.recheck(&part, index, lane, answer).await);
                     continue;
                 }
                 Ok(PartResult::Failed(error)) | Err(error) => error,
@@ -1102,6 +1177,13 @@ impl FanOut {
                     break;
                 }
             };
+            if let PartResult::Answered(answer) = &mut result
+                && tries < PART_ATTEMPTS
+            {
+                *answer = self
+                    .recheck(part, index, &lane, std::mem::take(answer))
+                    .await;
+            }
             if !matches!(result, PartResult::Failed(_)) {
                 break;
             }
@@ -1241,6 +1323,7 @@ pub async fn start_claude_fan_out_run(
             .clone()
             .unwrap_or_else(|| state.agent_runs.slots.clone()),
         part_schema: options.part_schema,
+        recheck: options.recheck,
         follow_up: options.follow_up,
         prepare,
         reads: Mutex::default(),

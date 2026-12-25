@@ -99,7 +99,7 @@ keeps the run itself, with its focus and stop time.
 
 It works in passes. Each pass starts fresh, with no memory of the last one, so
 it reads where things stand from the work streams, your messages and answers,
-and a short note the last pass left. Then it goes through the open streams,
+and the last note a pass left. Then it goes through the open streams,
 most urgent first:
 
 - **A ticket with no workspace:** it starts work on it, which creates a
@@ -140,7 +140,8 @@ what the pass does still follows your words and the usual approval rules. A
 wake-up is at least 5 minutes out, never wakes it sooner than the shortest
 sleep after a pass, and up to 10 can wait at once. One that comes due while
 the run is paused, or once the daily pass limit is reached, runs on the first
-pass after that. A pass can also schedule a task that only looks and reports,
+pass after that. If the pass it woke fails or is stopped, the next ones get the
+reminder again, up to three passes in all. A pass can also schedule a task that only looks and reports,
 which reaches you through the attention bell (see
 [Scheduled tasks](assistant.md#scheduled-tasks)).
 
@@ -265,7 +266,7 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   at most five per run, keeps at most five PRs ready for you at once (you
   can change that) and [backlogs the rest](review-workspaces.md#review-prep),
   and never comments on, approves or requests anything on a PR. Preparing
-  spends a verification report on each PR, within your report budget. A
+  spends a verification report on each PR, within your report budget if you set one. A
   large or over-budget PR is checked out but waits for you to run the
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
@@ -281,7 +282,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   in a review workspace: what you accepted, rejected or rerated, your reasons,
   and what you posted or asked about. It weighs that above the comment
   matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. The review comments
+  changing, become suggestions aimed at your reasons. Rejecting the suggested
+  verdict, the risk level, the impact score or a mutation testing result says
+  it was wrong, so it becomes a suggestion about what produced it, not noise. The review comments
   Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
   verification report is skipped, and a week with fewer than three reports,
   no feedback and no decided drafts has too little to learn from.
@@ -582,8 +585,9 @@ nothing up. A pass can't create a specialist itself.
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
   to five PRs. Preparing clones a PR in a repo you registered and runs its
-  verification report within your budget. It never runs the PR's code or
-  setup script, and posts nothing. Any other pass asks first.
+  verification report, within your budget if you set one. It never runs the
+  setup script, runs the PR's code only where you already agreed to on that
+  commit, and posts nothing. Any other pass asks first.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
@@ -877,8 +881,9 @@ page instead.
 
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
-  situation, it goes with what you said. See
-  [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  situation, it goes with what you said. If your embeddings provider is down,
+  the answer still counts at once, and Yarvis keeps trying to save the decision.
+  See [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
 - **An approval** shows the exact call it wants to make, and the reason the
   pass gave for it. A call that sends something to a workspace's session
   says so and quotes the text it would send. Approving lets that call, with
@@ -912,7 +917,9 @@ approval next time, so it can't talk itself into more. Built-in actions, like
 archiving a workspace, always ask you.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
-recorded as a decision or a denial, so a later pass may ask again.
+recorded as a decision or a denial, so a later pass may ask again. The next
+pass is told you dismissed it, and a work stream that was waiting on you only
+for that goes back to active.
 
 ## Tell it something
 
@@ -1038,6 +1045,11 @@ A pass that still fails, runs out of time, or is stopped keeps what it did:
 its tool calls show when you open it, with the error. The next pass is told
 the error and the calls the failed one made, so it checks where things stand
 instead of starting over.
+
+Your answers and dismissals, and any wake-up that was due, aren't used up by a
+pass that didn't finish. The next pass gets them again (a wake-up up to three
+passes in all), marked as already shown, with the calls made since, so it checks
+what was done before acting on them twice.
 
 ## Pace and working hours
 

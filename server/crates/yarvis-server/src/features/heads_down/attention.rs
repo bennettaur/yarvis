@@ -14,8 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::service::{
-    HeadsDownQuestion, ListQuestionsOptions, QuestionInput, QuestionKind, ask_question,
-    dismiss_question, list_questions,
+    HeadsDownQuestion, QuestionInput, QuestionKind, ask_question, put_away_questions,
 };
 use crate::features::attention::category::stream_category;
 use crate::features::attention::nav_target::AttentionNavTarget;
@@ -102,22 +101,13 @@ pub async fn settle_question_attention(db: &PgPool, question_id: Uuid) -> sqlx::
     Ok(())
 }
 
-/// Dismisses every open question when heads-down mode stops. Their answers
-/// would reach no pass, and an approval only holds within its run, so
-/// leaving them in the bell would ask the user for nothing.
+/// Dismisses every open question when heads-down mode stops or its old work is
+/// cleared, without telling a later pass. Their answers would reach no pass,
+/// and an approval only holds within its run, so leaving them in the bell
+/// would ask the user for nothing.
 pub async fn dismiss_open_questions(db: &PgPool) -> sqlx::Result<()> {
-    let open = list_questions(
-        db,
-        &ListQuestionsOptions {
-            limit: 500,
-            ..Default::default()
-        },
-    )
-    .await?;
-    for question in open {
-        if dismiss_question(db, question.id).await? {
-            settle_question_attention(db, question.id).await?;
-        }
+    for id in put_away_questions(db).await? {
+        settle_question_attention(db, id).await?;
     }
     Ok(())
 }

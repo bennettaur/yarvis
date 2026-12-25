@@ -36,15 +36,15 @@ Only flag it when the input can realistically be large or the path is hot, and
 say which in the finding. Not performance: micro-optimisations, code that runs
 once at startup or over a handful of items, and code the PR didn't touch.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`. `detail` at most 40 words: the
-  cost, the size it grows with, and the fix.
-- `title` at most 12 words.
+- `detail` gives the cost and the size it grows with.
 - Severity: `high` will be slow or fall over at normal production sizes;
   `medium` will degrade as data grows; `low` a cheap win on a warm path. Drop
   anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 5 findings, most severe first.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.
 
@@ -54,7 +54,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```
