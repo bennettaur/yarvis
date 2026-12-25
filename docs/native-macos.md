@@ -230,7 +230,8 @@ Native:
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists. A ship stream's stages
   and review gate come from `ship` on its work stream. Mark safe to ship
-  and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`.
+  and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`,
+  which need the `approve` scope.
   The app sends no commit: the server reads the PR's head from GitHub, and
   the card shows the commit it saved.
 - Voice: the web's Voice page (the local speech server, saved voices
