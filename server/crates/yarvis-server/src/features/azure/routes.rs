@@ -97,6 +97,9 @@ fn respond(method: &Method, uri: &Uri, result: RouteResult) -> Response {
             Json(json!({ "error": "azure devops not configured", "reason": gate.as_str() })),
         )
             .into_response(),
+        Err(Failure::Azure(ClientError::Refused(message))) => {
+            ApiError::conflict(message).into_response()
+        }
         Err(Failure::Azure(e)) => {
             tracing::error!("[azure] {method} {} failed: {e}", uri.path());
             let unauthorized =
@@ -332,17 +335,31 @@ async fn pr_detail(
     respond(&method, &uri, result)
 }
 
-/// The changed files without patches; each diff loads through `/file`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FilesQuery {
+    #[serde(default)]
+    with_head: bool,
+}
+
+/// The changed files without patches; each diff loads through `/file`. Older
+/// apps expect a bare list, so the commit comes only with `withHead=true`.
 async fn pr_files(
     State(state): State<AppState>,
     path: RefPath,
+    Query(query): Query<FilesQuery>,
     method: Method,
     uri: Uri,
 ) -> Response {
     let result = async {
         let az = client(&state).await?;
         let r = ref_from(path)?;
-        Ok(Json(az.pr_files(&r).await?.files).into_response())
+        let listed = az.pr_files_at_head(&r).await?;
+        Ok(if query.with_head {
+            Json(listed).into_response()
+        } else {
+            Json(listed.files).into_response()
+        })
     }
     .await;
     respond(&method, &uri, result)
@@ -363,7 +380,8 @@ fn file_path_from(query: &FileQuery) -> Result<String, ApiError> {
         .ok_or_else(|| ApiError::bad_request("invalid path"))
 }
 
-/// One file's unified diff, computed when its diff is opened.
+/// One file's unified diff, computed when its diff is opened. `ref` is the
+/// commit of the file list on screen; without it the PR's newest one is used.
 async fn pr_file_diff(
     State(state): State<AppState>,
     path: RefPath,
@@ -375,7 +393,11 @@ async fn pr_file_diff(
         let az = client(&state).await?;
         let r = ref_from(path)?;
         let file = file_path_from(&query)?;
-        Ok(Json(az.pr_file_diff(&r, &file).await?).into_response())
+        if query.commit.as_deref().is_some_and(|c| !is_full_sha(c)) {
+            return Err(ApiError::bad_request("expected a commit sha").into());
+        }
+        let diff = az.pr_file_diff(&r, &file, query.commit.as_deref()).await?;
+        Ok(Json(diff).into_response())
     }
     .await;
     respond(&method, &uri, result)
@@ -540,7 +562,8 @@ async fn post_comment(
             start_line: comment.start_line,
             start_side: comment.start_side,
         };
-        az.post_comment(&r, &input).await?;
+        az.post_comment(&r, &input, comment.seen.head_sha.as_deref())
+            .await?;
         record_azure_seen(&state, &az, &r, &comment.seen, ReviewMarkSource::Comment).await;
         let payload = json!({ "ref": pr_ref(&az, &r).key(), "path": comment.path });
         emit(&db, EventType::PrCommented, payload).await;

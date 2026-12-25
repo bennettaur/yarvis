@@ -386,6 +386,28 @@ extension View {
     }
 }
 
+/// Tells its content whether what it shows has stayed the same for `delay`, so
+/// a click aimed at something else can't answer what took its place. The content
+/// disables its own buttons, since disabling a whole card would drop the focus
+/// from an answer being typed in it.
+struct ArmedWhileUnchanged<Shown: Equatable & Sendable, Content: View>: View {
+    let shown: Shown
+    var delay: Duration = approvalArmingDelay
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var armedFor: Shown?
+
+    var body: some View {
+        // The comparison disarms in the same frame as a change. The reset in the
+        // task makes content that changes away and back wait again.
+        content(armedFor == shown)
+            .task(id: shown) {
+                armedFor = nil
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { armedFor = shown }
+            }
+    }
+}
+
 private struct ArmedAfterAppearing: ViewModifier {
     let id: String
     let delay: Duration

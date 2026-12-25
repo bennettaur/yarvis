@@ -147,6 +147,18 @@ private let head = String(repeating: "a", count: 40)
         #expect(button(ref, head: "abc1234") == .disabled("There's no reviewed commit to sign yet"))
     }
 
+    @Test func signsOnlyTheCommitOfAWholeDiff() {
+        func button(_ files: PrFileSet?) -> SignedApprovalState {
+            let pin = prsMergePin(files, provider: .github)
+            return self.button(ref, head: pin.head, refusal: pin.refusal)
+        }
+        #expect(button(PrFileSet(headSha: head, files: [], incomplete: false)) == .ready(page: base, head: head))
+        #expect(button(PrFileSet(headSha: head, files: [], incomplete: true)) == .disabled(tooManyFilesToMerge))
+        #expect(button(PrFileSet(headSha: nil, files: [], incomplete: false))
+            == .disabled("There's no reviewed commit to sign yet"))
+        #expect(button(nil) == .disabled("There's no reviewed commit to sign yet"))
+    }
+
     @Test func warnsOnlyWhenThePrHasANewerCommit() {
         let newer = String(repeating: "b", count: 40)
         #expect(SecurityKeyRules.movedWarning(signing: head, latest: newer)?.contains("moved past") == true)

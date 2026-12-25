@@ -270,7 +270,11 @@ export default function ClipboardPalette({
         onClick={onClose}
         className="absolute inset-0 h-full w-full cursor-default bg-black/40"
       />
-      <div className="relative z-10 flex max-h-[70vh] w-[680px] max-w-[92vw] flex-col gap-3 rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl">
+      <div
+        role="dialog"
+        aria-label="Clipboard palette"
+        className="relative z-10 flex max-h-[70vh] w-[680px] max-w-[92vw] flex-col gap-3 rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl"
+      >
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-zinc-300">Clipboard</span>
           <div className="flex gap-1">

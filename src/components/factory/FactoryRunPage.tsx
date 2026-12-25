@@ -22,6 +22,7 @@ import {
   type PrFinding,
   type PrReview,
   type RefineVerdict,
+  reportFactoryProblem,
   retryFactoryTicket,
   setFactoryRunPaused,
   tellFactoryRun,
@@ -33,7 +34,14 @@ import { useCachedResource } from "../../lib/resourceCache";
 import type { BuilderIsolation } from "../../lib/settings";
 import { formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText, STATUS_CLASS, statusLabel, ticketClass, ticketLabel } from "./board";
+import {
+  errorText,
+  formatDuration,
+  STATUS_CLASS,
+  statusLabel,
+  ticketClass,
+  ticketLabel,
+} from "./board";
 import { RequestCard } from "./FactoryRequests";
 
 /** Steps finish on the server's minute tick, so the page re-reads on its own. */
@@ -260,16 +268,6 @@ function prReviewOutcome(review: PrReview): string {
   return review.error ? "the review failed" : "reviewing";
 }
 
-/** What the PR reviewer said each time, labelled as its words. Failed
- *  attempts show only that they failed. */
-/** A duration as the metrics block shows it: "42s", "7m", "2h 5m". */
-function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
 /** The ended run's numbers. "Not recorded" stands for a null: no transcript
  *  was found, or the number doesn't apply to this run. */
 function RunMetricsBlock({ metrics }: { metrics: FactoryRunMetrics }) {
@@ -320,8 +318,10 @@ function RunMetricsBlock({ metrics }: { metrics: FactoryRunMetrics }) {
   );
 }
 
-/** `offset` is how many of the page's criteria come before the reviewed
- *  repo's, since a reviewer numbers only that repo's. */
+/** What the PR reviewer said each time, labelled as its words. Failed
+ *  attempts show only that they failed. `offset` is how many of the page's
+ *  criteria come before the reviewed repo's, since a reviewer numbers only
+ *  that repo's. */
 function PrReviews({ reviews, offset = 0 }: { reviews: PrReview[]; offset?: number }) {
   if (reviews.length === 0) return null;
   return (
@@ -626,6 +626,8 @@ const EVENT_LABEL: Record<string, string> = {
   reminded: "The session was reminded to report",
   escalated: "Asked you to step in",
   requeue_refused: "Couldn't queue the ticket again",
+  problem_reported: "You reported a problem",
+  follows_up: "Queued for a problem with",
   failed: "Failed",
   cancelled: "Cancelled",
   ticket_queued_again: "You built it again",
@@ -770,6 +772,87 @@ function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unkno
   );
 }
 
+/** Reports a problem with merged work, which queues a new run to fix it. */
+function ReportProblem({
+  run,
+  tickets,
+  onQueued,
+}: {
+  run: FactoryRun;
+  /** The run's merged tickets; at least one. */
+  tickets: FactoryTicket[];
+  onQueued: () => Promise<unknown>;
+}) {
+  const [ticketId, setTicketId] = useState(tickets[0].id);
+  const [title, setTitle] = useState("");
+  const [details, setDetails] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      await reportFactoryProblem(run.id, ticketId, { title, details });
+      setTitle("");
+      setDetails("");
+      setResult("Queued a new run to fix it, with this work's PR and criteria in its ticket.");
+      await onQueued();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field =
+    "w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-sm text-zinc-200";
+  return (
+    <section className="space-y-1">
+      <h2 className="text-sm font-semibold text-zinc-200">Report a problem</h2>
+      {hasManyTickets(run) ? (
+        <select
+          aria-label="Ticket with the problem"
+          className={field}
+          value={ticketId}
+          onChange={(e) => setTicketId(e.target.value)}
+        >
+          {tickets.map((ticket) => (
+            <option key={ticket.id} value={ticket.id}>
+              {ticketName(ticket)}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      <input
+        aria-label="What's wrong"
+        className={field}
+        placeholder="What's wrong, in a line"
+        maxLength={256}
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+      />
+      <textarea
+        aria-label="Details of the problem"
+        className={field}
+        placeholder="How to see it, and what should happen instead"
+        rows={3}
+        value={details}
+        onChange={(e) => setDetails(e.target.value)}
+      />
+      <div className="flex items-center gap-2 text-xs">
+        <ActionButton disabled={busy || title.trim() === ""} onClick={() => void send()}>
+          Queue a fix
+        </ActionButton>
+        {result ? <span className="text-zinc-400">{result}</span> : null}
+        {error ? <span className="text-red-400">{error}</span> : null}
+      </div>
+    </section>
+  );
+}
+
 /** The page's outlined action button. */
 function ActionButton({
   disabled,
@@ -870,6 +953,7 @@ export default function FactoryRunPage({
   }
   const { run, events, requests } = detail;
   const open = requests.filter((r) => r.status === "open");
+  const merged = currentTickets(run).filter((t) => t.status === "merged");
   const paused = isPaused(run);
   const many = hasManyTickets(run);
   const reload = () => Promise.all([refresh(), onChanged()]);
@@ -993,6 +1077,7 @@ export default function FactoryRunPage({
         : null}
 
       {LIVE.includes(run.status) ? <TellRun runId={run.id} onSent={reload} /> : null}
+      {merged.length > 0 ? <ReportProblem run={run} tickets={merged} onQueued={reload} /> : null}
 
       <Criteria run={run} />
 

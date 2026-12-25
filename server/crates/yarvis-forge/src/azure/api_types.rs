@@ -43,6 +43,15 @@ pub struct AzureUser {
 pub struct AzureProject {
     pub id: Option<String>,
     pub name: Option<String>,
+    /// `private`, `public` or `organization`.
+    pub visibility: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AzureGitRef {
+    pub name: String,
+    pub object_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +191,8 @@ pub struct AzureReviewer {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzureChangeEntry {
+    /// Follows a file through the PR's iterations; a comment thread needs it.
+    pub change_tracking_id: Option<i64>,
     pub change_type: Option<String>,
     pub item: Option<AzureChangeItem>,
 }

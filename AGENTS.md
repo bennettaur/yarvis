@@ -238,7 +238,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
+smaller (chat, the attention bell, workspaces, terminals, tasks and artifacts); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -582,6 +582,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/auto_merge.rs`): then the engine merges as the user, only the
   commit a clean review read (never one the review sent to the user), and
   only once a check passed, none failed and GitHub reports the merge clean.
+  A repo in Azure DevOps takes the same path, except that the engine never
+  merges there. Whatever differs by provider goes in `factory/forge.rs`.
   On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
   the builder's commits as the bot, read from a bare repo it keeps per ticket

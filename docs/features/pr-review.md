@@ -55,7 +55,16 @@ The PRs tab has four lists:
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
 
-The box above the lists jumps straight to a PR you can already name. It
+The filter box above a list narrows it to the PRs whose title, repo, author or
+`#number` hold every word you type. It stays as you switch lists. ↑ and ↓ pick
+a PR and Enter opens it; going back lands on the PR you left. Right-click a PR
+to open it, open it externally, copy its link, star it or open it in a review
+workspace.
+
+On GitHub each row shows its CI state. **CI unknown** means the checks couldn't
+be read; hover it for why. They are read again when you come back to the list.
+
+The box at the top of the page jumps straight to a PR you can already name. It
 accepts:
 
 - a link, such as `https://github.com/owner/repo/pull/123` or
@@ -142,8 +151,33 @@ added on and on a device with the `admin` scope.
   since a key signs only for a web address. Paste the PR's link into the PRs
   page there and approve it the same way.
 
+### Keep an open PR current
+
+An open PR is read again every minute while the page is visible, so its checks,
+reviews and stack stay up to date. While you are writing a comment this waits,
+so the text isn't lost; it catches up within a minute of you finishing. The
+header's refresh button works then too, but leaves the diff as it is. When you
+aren't writing, it reloads the diff as well, new commits included.
+
+When someone pushes, the diff stays on the commit you are reading, and so does
+anything you approve or merge. A question about a line has to wait until the new
+commits are loaded. A line under the header says new commits were
+pushed; **Load new commits** brings in the diff, checks and viewed files. If the
+checks on screen are already for the new commits, that line says so. If a
+force-push removed the commit you are reading, GitHub refuses the review and
+Yarvis asks you to reload. An Azure DevOps vote covers the whole PR, new commits
+included, and the line says that instead.
+
+If a push lands while the diff itself is loading, Yarvis can't tell which commit
+it shows. Approving, requesting changes and commenting are refused until you
+press **Reload the diff**. On Azure DevOps they are also refused when Yarvis
+connects to a server too old to name the commit; update the server then.
+
 ### Read a diff
 
+- **J** and **K** go to the next and previous file, **N** to the next one you
+  haven't viewed, and **V** marks the picked file viewed. **Esc** goes back to
+  the list. See [Keyboard shortcuts](keyboard-shortcuts.md#prs).
 - Files open as you scroll toward them. **Collapse all** and **Expand all**
   fold the whole set.
 - **Unified** and **Split** switch between one column and old-beside-new. The
@@ -244,12 +278,17 @@ used, your text is kept, and nothing changes. A control is hidden when GitHub sa
 
 Some differences between the providers:
 
+- **Azure DevOps**: a comment is tied to the push you were reading, and Azure
+  follows its line through later ones. If Azure has no push at that commit, or
+  doesn't list the file as changed there, the comment isn't posted and Yarvis
+  asks you to reload.
 - **Azure DevOps**: resolving sets the thread to *Fixed*, and unresolving sets
   it back to *Active*. A thread marked *Won't fix*, *By design* or *Closed*
   counts as resolved too.
 - **GitHub** tags a thread **outdated** when a push moves the code out from
   under it. An outdated thread can't be placed on a line any more, so it is
-  listed under **Comments** in the PR's description instead. A range someone
+  listed under **Comments** in the PR's description instead, along with any
+  reply you were writing to it. A range someone
   made on github.com can start in the old file and end in the new one; its
   label names both.
 - A PR with more than 50 threads loads the rest in further pages, up to 550 in

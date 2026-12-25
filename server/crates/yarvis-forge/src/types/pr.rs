@@ -176,9 +176,12 @@ pub struct PrStatus {
 pub struct PrHead {
     /// The head commit, a full SHA.
     pub head_sha: String,
+    /// The ref the head can be fetched by from the repo's remote.
+    pub head_ref: String,
     /// The commit the base branch is at, a full SHA.
     pub base_sha: String,
     /// GitHub's GraphQL node ID for the PR, which other API calls can name it by.
+    /// Empty on Azure DevOps.
     pub node_id: String,
     /// The branch the PR targets.
     pub base_ref: String,

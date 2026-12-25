@@ -26,6 +26,8 @@ export function CommentComposer({
   placeholder = "Leave a comment…",
   submitLabel = "Comment",
   suggestion,
+  initialBody = "",
+  onChange,
 }: {
   onSubmit: (body: string) => Promise<void>;
   onCancel: () => void;
@@ -38,8 +40,15 @@ export function CommentComposer({
    * as a `suggestion` block for the reviewer to edit, which GitHub can apply.
    */
   suggestion?: string;
+  /** Text brought back from an earlier box, which then doesn't take focus. */
+  initialBody?: string;
+  onChange?: (body: string) => void;
 }) {
-  const [body, setBody] = useState("");
+  const [body, setBodyState] = useState(initialBody);
+  const setBody = (text: string) => {
+    setBodyState(text);
+    onChange?.(text);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -47,8 +56,9 @@ export function CommentComposer({
   // The composer only mounts when the user asks for it, so focusing it is
   // expected. Done via a ref rather than the autoFocus attribute (which fires
   // on initial page render and is an accessibility anti-pattern there).
+  const restored = useRef(initialBody !== "");
   useEffect(() => {
-    textareaRef.current?.focus();
+    if (!restored.current) textareaRef.current?.focus();
   }, []);
 
   const submit = async () => {
@@ -175,6 +185,12 @@ export interface PendingReply {
   body: string;
 }
 
+/** The text of a reply being written, kept by the host so a remount brings it back. */
+export interface ReplyDraft {
+  text: () => string;
+  save: (text: string) => void;
+}
+
 export interface ThreadViewProps {
   thread: ReviewThread;
   pendingReplies?: PendingReply[];
@@ -185,6 +201,7 @@ export interface ThreadViewProps {
   showLocation?: boolean;
   /** Omitted, the thread is read-only: no reply box is offered. */
   onReply?: (body: string) => Promise<void>;
+  draft?: ReplyDraft;
   onResolve?: () => Promise<void>;
   onUnresolve?: () => Promise<void>;
 }
@@ -200,10 +217,15 @@ export function ThreadView({
   pendingReplies = [],
   showLocation = false,
   onReply,
+  draft,
   onResolve,
   onUnresolve,
 }: ThreadViewProps) {
-  const [replying, setReplying] = useState(false);
+  const [replying, setReplying] = useState(() => Boolean(draft?.text()));
+  const closeReply = () => {
+    draft?.save("");
+    setReplying(false);
+  };
   const [isTogglingResolved, setIsTogglingResolved] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
 
@@ -277,9 +299,11 @@ export function ThreadView({
             submitLabel="Reply"
             onSubmit={async (body) => {
               await onReply(body);
-              setReplying(false);
+              closeReply();
             }}
-            onCancel={() => setReplying(false)}
+            onCancel={closeReply}
+            initialBody={draft?.text()}
+            onChange={draft?.save}
           />
         </div>
       ) : (

@@ -16,6 +16,7 @@ use sqlx::PgPool;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{Next, judge_merge, mark_ready_now, under_lock};
+use super::forge::is_azure;
 use super::lines::current_lines;
 use super::requests::RequestPurpose;
 use super::ship::{end_as_merged, tell_user_pr_is_ready};
@@ -44,9 +45,11 @@ pub(super) fn wanted(state: &AppState, run: &FactoryRun) -> bool {
         })
 }
 
-/// Whether the run's line merged its own PRs when the run was queued.
+/// Whether the run's line merged its own PRs when the run was queued. Never on
+/// Azure DevOps, whose merge rules the engine doesn't read.
 fn line_merges(run: &FactoryRun) -> bool {
     run.ticket.github_identity() == GithubIdentity::User
+        && !is_azure(&run.ticket.repo_clone_url)
         && run.line().is_some_and(|line| line.merge == LineMerge::Auto)
 }
 

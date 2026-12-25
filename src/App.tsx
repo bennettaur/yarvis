@@ -106,7 +106,13 @@ export default function App() {
   } = useAttentionBarOpen();
   const dialogs = useAnswerDialogs();
   const { questionItem, headsDownItem, permissionItem } = dialogs;
-  const { wip, loading: wipLoading } = useWip(attentionBarOpen);
+  const {
+    wip,
+    unavailable: wipUnavailable,
+    error: wipError,
+    loading: wipLoading,
+    refresh: refreshWip,
+  } = useWip(attentionBarOpen);
   // A PR another view (workspaces, omni) has asked us to open. PrsPanel reads
   // this on mount/change, selects the PR, and we clear it. One-shot, not
   // persisted — refreshing the app drops it.
@@ -519,8 +525,11 @@ export default function App() {
             onCollapse={() => setAttentionBarOpen(false)}
             onOpenAttention={openAttentionItem}
             wip={wip}
+            wipUnavailable={wipUnavailable}
+            wipError={wipError}
             wipLoading={wipLoading}
             onOpenWip={openWipItem}
+            onRefreshWip={refreshWip}
             onOpenAlarms={() => {
               setTab("alarms");
               collapseIfCoveringPage();
@@ -611,7 +620,7 @@ export default function App() {
             />
           ) : (
             <div className="h-full overflow-y-auto p-6">
-              {tab === "tasks" && <TasksPanel />}
+              {tab === "tasks" && <TasksPanel onOpenWip={openWipItem} />}
               {tab === "memory" && <MemoryPanel />}
               {tab === "calendar" && <CalendarView />}
               {tab === "alarms" && <AlarmsPanel />}

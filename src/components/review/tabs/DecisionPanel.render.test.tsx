@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { NewComment, PrRef } from "../../../lib/pr/types";
+import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -114,12 +114,17 @@ function stubReview({
 }
 
 async function mount(
-  over: { report?: VerificationReport; items?: ChecklistItem[]; evidence?: EvidenceItem[] } = {},
+  over: {
+    report?: VerificationReport;
+    items?: ChecklistItem[];
+    evidence?: EvidenceItem[];
+    seen?: SeenCommits;
+  } = {},
 ) {
   const mounted = await mountForInteraction(
     createElement(DecisionPanel, {
       prRef,
-      seen,
+      seen: over.seen ?? seen,
       page: pageOf(over.report ?? report, {
         evidence: over.evidence ?? green,
         items: over.items ?? ranAll,
@@ -237,6 +242,21 @@ describe("DecisionPanel", () => {
     button(host, "Request changes (2)").click();
     await waitFor(() => reviews.length > 0, "the verdict");
     expect(comments).toHaveLength(2);
+  });
+
+  it("sends nothing while the PR is still being cloned", async () => {
+    stubReview();
+    const { host } = await mount({ seen: { headSha: null } });
+    const refusals = () => textOf(host.innerHTML).split("still being fetched").length - 1;
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => refusals() === 1, "the refused request");
+    button(host, "Approve").click();
+    await waitFor(() => !!button(host, "Submit approval"), "the approval form");
+    button(host, "Submit approval").click();
+    await waitFor(() => refusals() === 1, "the refused approval");
+    expect(comments).toEqual([]);
+    expect(reviews).toEqual([]);
   });
 
   it("leaves out an unticked comment", async () => {

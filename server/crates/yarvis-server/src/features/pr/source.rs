@@ -481,7 +481,7 @@ impl PrCodeSource for AzurePrSource {
     fn file_diff<'a>(&'a self, path: &'a str) -> SourceResult<'a, PrFile> {
         Box::pin(async move {
             self.client
-                .pr_file_diff(&self.az_ref, path)
+                .pr_file_diff(&self.az_ref, path, None)
                 .await
                 .map_err(failed)
         })

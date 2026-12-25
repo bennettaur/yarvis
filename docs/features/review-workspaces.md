@@ -48,7 +48,8 @@ The nav and the description show straight away. The PR's commits are fetched
 in the background, and the PR's header in the nav says how far that has got.
 The description, reviewers, checks and comments come from the provider, so
 they work before the clone finishes. Changed files and the file tree fill in
-when it does.
+when it does. Until then, approving, requesting changes and commenting on code
+are refused, since there is no commit to put them on.
 
 The Review tab remembers the workspace you had open. **←** goes back to the
 list, newest workspace first. Opening a workspace doesn't move it in the
@@ -159,8 +160,10 @@ request changes. GitHub only takes a line comment on a line inside the diff,
 so a draft on an unchanged line goes into the review's summary under the file
 and line it is about. On Azure DevOps, which has no review summary, each draft
 posts as a thread of its own. If one fails there, the ones before it stay
-posted and a retry sends the rest. If the accepted drafts aren't the ones you
-were shown, nothing posts and you are asked to check them.
+posted and a retry sends the rest. A draft on a file the PR doesn't change
+can't be tied to the commit there, so it is refused and the others still post.
+If the accepted drafts aren't the ones you were shown, nothing posts and you
+are asked to check them.
 
 When verification runs again, the drafts follow it. A finding it still
 reports moves to its new line and text. If you had accepted it and its line

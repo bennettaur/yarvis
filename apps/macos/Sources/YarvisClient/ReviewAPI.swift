@@ -527,14 +527,16 @@ extension YarvisClient {
 
     /// A slow agent run; answers with the new insight.
     public func askAboutLines(_ ref: PrRef, _ ask: AskAboutLines) async throws -> PrInsight {
-        try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object([
+        var body: [String: JSONValue] = [
             "ref": ref.json,
             "path": .string(ask.path),
             "startLine": .number(Double(ask.startLine)),
             "endLine": .number(Double(ask.endLine)),
             "selection": .string(ask.selection),
             "question": .string(ask.question),
-        ]))
+        ]
+        if let head = ask.headSha { body["headSha"] = .string(head) }
+        return try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object(body))
     }
 
     /// Posts the answer on the PR; `placement` says where it landed.

@@ -240,7 +240,8 @@ const button = (within: HTMLElement | undefined, label: string) =>
   [...(within?.querySelectorAll("button") ?? [])].find(
     (b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label,
   );
-const isArmed = (el: Element | undefined) => el !== undefined && el.closest("[inert]") === null;
+const isArmed = (el: Element | undefined) =>
+  el !== undefined && el.closest("[inert]") === null && !el.matches(":disabled");
 
 describe("FieldPrompts", () => {
   it("shows each prompt once, with everything its dialog shows", async () => {
