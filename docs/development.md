@@ -658,17 +658,19 @@ your user can read it.
   token splits that bot's messages between the two servers.
 - **Your logins.** Claude Code sessions use your own `~/.claude`: its login,
   settings and session history. `git`, `gh` and your SSH agent are yours too,
-  except a Yarvis server's own ssh-agent, which is left out: a socket named
-  `ssh-agent.sock` or one in `~/.yarvis`.
+  except a Yarvis server's own ssh-agent, which is left out. That goes by the
+  socket: any named `ssh-agent.sock` or in `~/.yarvis`, so one of your own with
+  that name is left out too.
 - **The shell's environment.** Provider keys exported there
   (`ANTHROPIC_API_KEY` and the like) are used when the vault has none. So are
   `GITHUB_TOKEN`, `AZURE_DEVOPS_TOKEN`, `VERIFY_AGENT_SIGNING_KEY` and the `AWS_*`
   variables. Unset them first if the test server shouldn't act as you.
 - **The Postgres login.** A terminal or agent in the instance can reach your
   other databases if that login can, as in any shell.
-- **The checkout's build.** This builds `yarvis-server` in the checkout's own
-  target folder. If your main app is `tauri dev` from the same checkout, that
-  replaces the binary it runs, so use a separate worktree.
+- **The Cargo target folder.** If your main app is `tauri dev` from the same
+  checkout, or from one with the same `CARGO_TARGET_DIR`, this build replaces the
+  `yarvis-server` binary it runs. Use a separate worktree, and unset
+  `CARGO_TARGET_DIR` if a Yarvis terminal set it.
 - **Its files aren't hidden from agents.** The rules that keep agents out of
   `~/.yarvis` don't cover `~/.yarvis-dev`, so an agent run by either instance
   may be able to read `server.toml`, the setup code and the settings there. Use

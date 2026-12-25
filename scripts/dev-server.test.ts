@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   existsSync,
@@ -378,127 +378,202 @@ describe("serverReady", () => {
 // The whole command, with stubs for psql, cargo and the server. The server stub
 // exits when asked to serve, so no run gets as far as Vite.
 describe("bun run dev:server", () => {
+  // macOS checks each new executable on its first run, which can take seconds.
+  const TIMEOUT_MS = 60_000;
+  let bin: string;
   let dir: string;
   let home: string;
   let root: string;
   const at = (name: string) => join(dir, name);
   const log = (name: string) => (existsSync(at(name)) ? readFileSync(at(name), "utf8") : "");
   const script = (name: string, body: string) =>
-    writeFileSync(at(name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, name), `#!/bin/sh\ndir="$HOME/.."\n${body}\n`, { mode: 0o755 });
+
+  beforeAll(() => {
+    bin = mkdtempSync(join(tmpdir(), "dev-server-bin-"));
+    // Answers the lookup from `found`, which COMMENT ON DATABASE fills in.
+    script(
+      "psql",
+      `echo "$*" >> "$dir/psql.log"
+case "$*" in
+  *"SELECT 'found '"*) cat "$dir/found" 2>/dev/null; exit 0 ;;
+  *"CREATE DATABASE"*)
+    [ ! -e "$dir/fail-create" ] || exit 1
+    echo "$*" | sed "s/.* IS '\\([^']*\\)'.*/found \\1/" > "$dir/found" ;;
+esac`,
+    );
+    const artifact = {
+      reason: "compiler-artifact",
+      target: { name: "yarvis-server" },
+      executable: join(bin, "server"),
+    };
+    script(
+      "cargo",
+      `[ ! -e "$dir/steal" ] || echo 1 > "$HOME/.yarvis-dev/try-it/running.pid"
+echo '${JSON.stringify(artifact)}'`,
+    );
+    script(
+      "server",
+      `echo "ran $*" >> "$dir/server.log"
+env | grep -E '^(YARVIS_|SSH_AUTH_SOCK)' >> "$dir/server.log"
+case "$*" in *"vault init") touch "$HOME/.yarvis-dev/try-it/data/vault.json"; exit 0 ;; esac
+[ -e "$dir/stay" ] || exit 1
+trap 'echo stopped >> "$dir/server.log"; exit 0' TERM
+echo up >> "$dir/server.log"
+while [ -e "$dir/stay" ]; do sleep 0.05; done`,
+    );
+  });
+  afterAll(() => rmSync(bin, { recursive: true, force: true }));
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "dev-server-run-"));
     home = at("home");
     root = join(home, ".yarvis-dev", "try-it");
     mkdirSync(home);
-    // Answers the lookup from `found`, which COMMENT ON DATABASE fills in.
-    script(
-      "psql",
-      `echo "$*" >> '${at("psql.log")}'
-case "$*" in
-  *"SELECT 'found '"*) cat '${at("found")}' 2>/dev/null; exit 0 ;;
-  *"CREATE DATABASE"*)
-    [ ! -e '${at("fail-create")}' ] || exit 1
-    echo "$*" | sed "s/.* IS '\\([^']*\\)'.*/found \\1/" > '${at("found")}' ;;
-esac`,
-    );
-    const artifact = {
-      reason: "compiler-artifact",
-      target: { name: "yarvis-server" },
-      executable: at("server"),
-    };
-    script("cargo", `echo '${JSON.stringify(artifact)}'`);
-    script(
-      "server",
-      `echo "ran $*" >> '${at("server.log")}'
-env | grep -E '^(YARVIS_|SSH_AUTH_SOCK)' >> '${at("server.log")}'
-case "$*" in *"vault init") touch '${root}/data/vault.json'; exit 0 ;; esac
-exit 1`,
-    );
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const run = async (env: Record<string, string> = {}) => {
+  const launch = (env: Record<string, string> = {}) => {
     const child = spawn(process.execPath, [join(import.meta.dirname, "dev-server.ts"), "try-it"], {
-      env: { PATH: `${dir}:/usr/bin:/bin`, HOME: home, TMPDIR: dir, ...env },
+      // Bun reads a `.env` in the working folder, and the repo may have one.
+      cwd: dir,
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: dir, ...env },
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
-    const code = await new Promise((done) => child.once("close", done));
-    return { code, stderr };
+    const ended = new Promise<{ code: number | null; stderr: string }>((done) =>
+      child.once("close", (code) => done({ code, stderr })),
+    );
+    return { child, ended };
   };
+  const run = (env?: Record<string, string>) => launch(env).ended;
 
-  it("starts the server only on the instance's own state", async () => {
-    const { stderr } = await run({
-      YARVIS_DATABASE_URL: "postgres://localhost/yarvis",
-      YARVIS_SETTINGS_PATH: "/main/settings.json",
-      YARVIS_SESSION_TOKEN: "main-token",
-      SSH_AUTH_SOCK: `${home}/.yarvis/server/ssh-agent.sock`,
-    });
-    expect(stderr).toContain("yarvis-server stopped (code 1)");
-    const config = join(root, "server.toml");
-    const [, init, serve] = log("server.log").split("ran ");
-    expect(init).toStartWith(`--config ${config} vault init\n`);
-    expect(serve).toStartWith(`--config ${config}\n`);
-    for (const started of [init, serve]) {
-      expect(started?.trim().split("\n").slice(1).sort()).toEqual([
-        `YARVIS_AGENTS_DIR=${root}/agents`,
-        "YARVIS_BACKGROUND_WORKERS=0",
-        `YARVIS_BROWSER_INSTANCES_DIR=${root}/browser/instances`,
-        "YARVIS_DATABASE_URL=postgres://localhost:5432/yarvis_dev_try_it",
-        "YARVIS_INSTANCE=try-it",
-        `YARVIS_ROUTINES_DIR=${root}/routines`,
-        `YARVIS_SETTINGS_PATH=${root}/settings/settings.json`,
-        `YARVIS_WORKSPACES_ROOT=${root}/workspaces`,
-      ]);
-    }
-    expect(statSync(config).mode & 0o777).toBe(0o600);
-    expect(existsSync(join(home, ".yarvis"))).toBe(false);
-    expect(existsSync(join(root, "running.pid"))).toBe(false);
-  });
+  it(
+    "starts the server only on the instance's own state",
+    async () => {
+      const { stderr } = await run({
+        YARVIS_DATABASE_URL: "postgres://localhost/yarvis",
+        YARVIS_SETTINGS_PATH: "/main/settings.json",
+        YARVIS_SESSION_TOKEN: "main-token",
+        SSH_AUTH_SOCK: `${home}/.yarvis/server/ssh-agent.sock`,
+      });
+      expect(stderr).toContain("yarvis-server stopped (code 1)");
+      const config = join(root, "server.toml");
+      const [, init, serve] = log("server.log").split("ran ");
+      expect(init).toStartWith(`--config ${config} vault init\n`);
+      expect(serve).toStartWith(`--config ${config}\n`);
+      for (const started of [init, serve]) {
+        expect(started?.trim().split("\n").slice(1).sort()).toEqual([
+          `YARVIS_AGENTS_DIR=${root}/agents`,
+          "YARVIS_BACKGROUND_WORKERS=0",
+          `YARVIS_BROWSER_INSTANCES_DIR=${root}/browser/instances`,
+          "YARVIS_DATABASE_URL=postgres://localhost:5432/yarvis_dev_try_it",
+          "YARVIS_INSTANCE=try-it",
+          `YARVIS_ROUTINES_DIR=${root}/routines`,
+          `YARVIS_SETTINGS_PATH=${root}/settings/settings.json`,
+          `YARVIS_WORKSPACES_ROOT=${root}/workspaces`,
+        ]);
+      }
+      expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
+        secrets: { backend: "vault" },
+        database: { url: "postgres://localhost:5432/yarvis_dev_try_it" },
+      });
+      expect(statSync(config).mode & 0o777).toBe(0o600);
+      expect(existsSync(join(home, ".yarvis"))).toBe(false);
+      expect(existsSync(join(root, "running.pid"))).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
 
-  it("uses the database it created again", async () => {
-    await run();
-    const { stderr } = await run();
-    expect(stderr).toContain("yarvis-server stopped (code 1)");
-    expect(log("psql.log").match(/CREATE DATABASE/g)).toHaveLength(1);
-  });
+  it(
+    "uses the database it created again",
+    async () => {
+      await run();
+      const { stderr } = await run();
+      expect(stderr).toContain("yarvis-server stopped (code 1)");
+      expect(log("psql.log").match(/CREATE DATABASE/g)).toHaveLength(1);
+    },
+    TIMEOUT_MS,
+  );
 
-  it("leaves a database it didn't create alone, even after an earlier run", async () => {
-    for (const comment of ["", "yarvis dev:server another-instance"]) {
-      writeFileSync(at("found"), `found ${comment}\n`);
-      const { code, stderr } = await run();
+  it(
+    "leaves a database it didn't create alone, even after an earlier run",
+    async () => {
+      for (const comment of ["", "yarvis dev:server another-instance"]) {
+        writeFileSync(at("found"), `found ${comment}\n`);
+        const { code, stderr } = await run();
+        expect(code).toBe(1);
+        expect(stderr).toContain("without this instance's mark");
+      }
+      expect(log("psql.log")).not.toContain("CREATE");
+      expect(log("server.log")).toBe("");
+
+      rmSync(at("found"));
+      await run();
+      rmSync(at("server.log"));
+      writeFileSync(at("found"), "found \n");
+      expect((await run()).stderr).toContain("without this instance's mark");
+      expect(log("server.log")).toBe("");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "refuses the shell's own database without connecting",
+    async () => {
+      const { code, stderr } = await run({
+        YARVIS_DATABASE_URL: "postgres://localhost/yarvis_dev_try_it",
+      });
       expect(code).toBe(1);
-      expect(stderr).toContain("didn't create it");
-    }
-    expect(log("psql.log")).not.toContain("CREATE");
-    expect(log("server.log")).toBe("");
+      expect(stderr).toContain("may be your main one");
+      expect(log("psql.log")).toBe("");
+    },
+    TIMEOUT_MS,
+  );
 
-    rmSync(at("found"));
-    await run();
-    rmSync(at("server.log"));
-    writeFileSync(at("found"), "found \n");
-    expect((await run()).stderr).toContain("didn't create it");
-    expect(log("server.log")).toBe("");
-  });
+  it(
+    "finishes a first run that couldn't create the database",
+    async () => {
+      writeFileSync(at("fail-create"), "");
+      expect((await run()).stderr).toContain("psql failed");
+      expect(log("server.log")).toBe("");
+      rmSync(at("fail-create"));
+      expect((await run()).stderr).toContain("yarvis-server stopped (code 1)");
+    },
+    TIMEOUT_MS,
+  );
 
-  it("refuses the shell's own database without connecting", async () => {
-    const { code, stderr } = await run({
-      YARVIS_DATABASE_URL: "postgres://localhost/yarvis_dev_try_it",
-    });
-    expect(code).toBe(1);
-    expect(stderr).toContain("may be your main one");
-    expect(log("psql.log")).toBe("");
-  });
+  it(
+    "stops the server and frees the instance when the terminal closes",
+    async () => {
+      writeFileSync(at("stay"), "");
+      const { child, ended } = launch();
+      while (!log("server.log").includes("up\n") && child.exitCode === null) await Bun.sleep(20);
+      const pidFile = join(root, "running.pid");
+      const [launcher, server] = readFileSync(pidFile, "utf8").split("\n");
+      expect(launcher).toBe(String(child.pid));
+      expect(Number(server)).toBeGreaterThan(0);
+      expect((await run()).stderr).toContain(`already running (process ${child.pid})`);
 
-  it("finishes a first run that couldn't create the database", async () => {
-    writeFileSync(at("fail-create"), "");
-    expect((await run()).stderr).toContain("psql failed");
-    expect(log("server.log")).toBe("");
-    rmSync(at("fail-create"));
-    expect((await run()).stderr).toContain("yarvis-server stopped (code 1)");
-  });
+      child.kill("SIGHUP");
+      expect((await ended).code).toBe(129);
+      expect(log("server.log")).toEndWith("up\nstopped\n");
+      expect(existsSync(pidFile)).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "gives up when another run takes the instance while it starts",
+    async () => {
+      writeFileSync(at("steal"), "");
+      expect((await run()).stderr).toContain("another run took this instance");
+      expect(log("server.log").match(/^ran /gm)).toHaveLength(1);
+      expect(readFileSync(join(root, "running.pid"), "utf8")).toBe("1\n");
+    },
+    TIMEOUT_MS,
+  );
 });

@@ -342,8 +342,8 @@ function readIfPresent(file: string): string {
 /**
  * Takes the instance for this process. Two servers on one database and data
  * folder would do the same work twice, and the port search would otherwise hand
- * the second run a free pair. The file also lists the server's pid, which
- * outlives a launcher that was killed outright.
+ * the second run a free pair. The file also lists the server's and Vite's pids,
+ * which outlive a launcher that was killed outright.
  */
 export function claimInstance(
   file: string,
@@ -354,7 +354,7 @@ export function claimInstance(
   const holder = readIfPresent(file).split("\n").filter(Boolean).map(Number).find(alive);
   if (holder) {
     throw new Error(
-      `this instance is already running (process ${holder}). If that process isn't it, delete ${file}`,
+      `this instance is already running (process ${holder}). Stop that process, or delete ${file} if it isn't this instance`,
     );
   }
   rmSync(file, { force: true });
@@ -426,8 +426,8 @@ function ensureDatabase({ name, url, adminUrl }: InstanceDatabase, id: string): 
     psql(adminUrl, `CREATE DATABASE "${name}"`, `COMMENT ON DATABASE "${name}" IS '${mark}'`);
   } else if (found !== `found ${mark}`) {
     throw new Error(
-      `the database ${name} already exists, but this instance didn't create it. ` +
-        "Pick another instance name, or drop the database if it's left over from a removed instance.",
+      `the database ${name} already exists without this instance's mark. Pick another instance name, ` +
+        "or drop the database if it's left over from a removed instance or an interrupted first start.",
     );
   }
   psql(url, "CREATE EXTENSION IF NOT EXISTS vector");
@@ -517,6 +517,10 @@ async function runUntilStopped(options: {
 
   let stopping = false;
   const children: ChildProcess[] = [];
+  const recordPids = () => {
+    const pids = [process.pid, ...children.flatMap(({ pid }) => pid ?? [])];
+    writeFileSync(paths.pidFile, `${pids.join("\n")}\n`);
+  };
   const start = (name: string, command: string, args: string[], childEnv: NodeJS.ProcessEnv) => {
     const child = spawn(command, args, {
       cwd: ROOT,
@@ -536,17 +540,20 @@ async function runUntilStopped(options: {
 
   try {
     const server = start("yarvis-server", binary, ["--config", paths.config], env);
-    if (server.child.pid) writeFileSync(paths.pidFile, `${process.pid}\n${server.child.pid}\n`);
+    recordPids();
 
     const ready = serverReady(port + DEV_SERVER_PORT_OFFSET, server.child);
     const exitCode = await Promise.race([
       stopped,
       server.failure,
+      // A server that couldn't be spawned counts as gone before its `error`
+      // event fires, so wait for the reason instead of starting Vite.
       ready.then((up) => (up ? undefined : server.failure)),
     ]);
     if (exitCode !== undefined) return exitCode;
 
     const vite = start("vite", VITE_BIN, [], viteEnv(process.env, home, port));
+    recordPids();
     console.log(`\n${options.summary}\n`);
     return await Promise.race([stopped, server.failure, vite.failure]);
   } finally {
