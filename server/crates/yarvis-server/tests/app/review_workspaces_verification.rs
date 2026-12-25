@@ -101,11 +101,15 @@ fn report() -> Value {
                     "evidence": "the new line",
                     "path": "src/a.ts",
                     "line": 2,
+                    "quote": "export const b = 3;",
                 },
                 // A source the run wasn't given reads as the description.
                 { "claim": "Is approved", "source": "SEC-1", "status": "missing", "evidence": "nothing" },
             ],
             "gaps": [],
+            "unclaimed": [
+                { "behaviour": "a is now 2", "path": "src/a.ts", "line": 1, "quote": "export const a = 2;" },
+            ],
         },
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
@@ -133,7 +137,7 @@ fn report() -> Value {
     })
 }
 
-fn detail() -> PrDetail {
+pub(crate) fn detail() -> PrDetail {
     serde_json::from_value(json!({
         "number": 1, "title": "Feature work", "body": "Changes a and renames old.",
         "state": "open", "draft": false, "author": "octocat", "baseRef": "main",
@@ -146,12 +150,14 @@ fn detail() -> PrDetail {
 }
 
 /// The provider, tickets, settings and harnesses a test's runs see.
-struct FakeVerification {
+pub(crate) struct FakeVerification {
+    /// The PR as its provider describes it now.
+    pub(crate) detail: Mutex<PrDetail>,
     program: String,
     sandbox_exec: String,
     budget: Mutex<f64>,
     /// What the PR's registered repo says about verifying it.
-    repo: Mutex<RepoVerificationSettings>,
+    pub(crate) repo: Mutex<RepoVerificationSettings>,
     /// The tickets each run that read them was given by name.
     named_tickets: Mutex<Vec<Vec<String>>>,
     tickets_fail: AtomicBool,
@@ -166,7 +172,7 @@ struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
-        Ok(detail())
+        Ok(self.detail.lock().unwrap().clone())
     }
 
     async fn load_tickets(
@@ -269,7 +275,7 @@ fn enabled() -> RepoVerificationSettings {
 }
 
 /// Stands in for the test sandbox the repo check's commands run in.
-struct FakeSandbox {
+pub(crate) struct FakeSandbox {
     /// Every command's argv, in the order they started.
     ran: Mutex<Vec<Vec<String>>>,
     /// Every command's exit code and output.
@@ -313,17 +319,17 @@ impl FakeSandbox {
         })
     }
 
-    fn ran(&self) -> Vec<Vec<String>> {
+    pub(crate) fn ran(&self) -> Vec<Vec<String>> {
         self.ran.lock().unwrap().clone()
     }
 }
 
 /// [`Env`] with verification runs on a fake `claude`.
-struct Verify {
-    env: Env,
+pub(crate) struct Verify {
+    pub(crate) env: Env,
     fake: tempfile::TempDir,
-    deps: Arc<FakeVerification>,
-    sandbox: Arc<FakeSandbox>,
+    pub(crate) deps: Arc<FakeVerification>,
+    pub(crate) sandbox: Arc<FakeSandbox>,
 }
 
 impl Verify {
@@ -353,10 +359,11 @@ impl Verify {
 printf '%s' "$input" > "{d}/stdin.$$" && mv "{d}/stdin.$$" "{d}/stdin.txt"
 printf '%s\n' "$@" > "{d}/args.$$" && mv "{d}/args.$$" "{d}/args.txt"
 printf '%s' "$YARVIS_TEST_HARNESS_KEY" > "{d}/env.$$" && mv "{d}/env.$$" "{d}/env.txt"
-ctx=""; prev=""
-for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; prev="$a"; done
+ctx=""; name=""; prev=""
+for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; [ "$prev" = "--agent" ] && name="${{a#yarvis-review:}}"; prev="$a"; done
+{{ pwd; printf '%s\n' "$@"; printf '%s\n' "$input"; }} > "{d}/given.$$" && mv "{d}/given.$$" "{d}/given-$name.txt"
 while [ -d "{d}" ] && [ ! -f "{d}/release" ]; do sleep 0.02; done
-printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
+[ -f "{d}/read-nothing" ] || printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
 # Asked to put its citations right: keep the prompt, and give the test's answer when it has one.
 case "$input" in *"You have already answered this task"*)
   printf '%s' "$input" > "{d}/again.$$" && mv "{d}/again.$$" "{d}/again.txt"
@@ -379,6 +386,7 @@ fi
         let program = fake_program(fake.path(), "claude", &body);
         let sandbox_exec = fake_program(fake.path(), "sandbox", "shift 2\nexec \"$@\"");
         let deps = Arc::new(FakeVerification {
+            detail: Mutex::new(detail()),
             program,
             sandbox_exec,
             budget: Mutex::new(0.5),
@@ -437,19 +445,19 @@ fi
             .unwrap_or_default()
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         std::fs::write(self.fake.path().join("release"), "").unwrap();
     }
 
-    fn fake_file(&self, name: &str) -> PathBuf {
+    pub(crate) fn fake_file(&self, name: &str) -> PathBuf {
         self.fake.path().join(name)
     }
 
-    fn read_fake(&self, name: &str) -> String {
+    pub(crate) fn read_fake(&self, name: &str) -> String {
         std::fs::read_to_string(self.fake_file(name)).unwrap()
     }
 
-    async fn ready(&self) -> (String, String, PathBuf) {
+    pub(crate) async fn ready(&self) -> (String, String, PathBuf) {
         self.env.ready_workspace(github_json(1)).await
     }
 
@@ -464,7 +472,7 @@ fi
             .await
     }
 
-    async fn checklist(&self, ws: &str, pr: &str) -> Value {
+    pub(crate) async fn checklist(&self, ws: &str, pr: &str) -> Value {
         let (status, list) = self
             .env
             .call("GET", &format!("/{ws}/prs/{pr}/verification"), None)
@@ -485,7 +493,7 @@ fi
             .await;
     }
 
-    async fn wait_for_fake(&self, name: &str) {
+    pub(crate) async fn wait_for_fake(&self, name: &str) {
         let path = self.fake_file(name);
         self.env
             .until(&format!("the fake's {name}"), || {
@@ -505,7 +513,7 @@ fi
     }
 
     /// The context folder the fake's run was given, read while the fake still holds it open.
-    async fn held_context(&self) -> (PathBuf, String, String) {
+    pub(crate) async fn held_context(&self) -> (PathBuf, String, String) {
         let args = self.args().await;
         self.wait_for_fake("stdin.txt").await;
         (
@@ -515,14 +523,14 @@ fi
         )
     }
 
-    async fn runs(&self) -> Vec<(Uuid, String, String, Value)> {
+    pub(crate) async fn runs(&self) -> Vec<(Uuid, String, String, Value)> {
         sqlx::query_as("SELECT id, status, target_key, meta FROM agent_runs ORDER BY started_at")
             .fetch_all(self.env.api.db())
             .await
             .unwrap()
     }
 
-    async fn head_sha(&self, pr: &str) -> String {
+    pub(crate) async fn head_sha(&self, pr: &str) -> String {
         self.env.pr_row(pr).await["headSha"]
             .as_str()
             .unwrap()
@@ -627,7 +635,7 @@ fn sections_of(started: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
+pub(crate) fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
     std::fs::read_dir(v.env.api.state.review_workspaces.context_root())
         .unwrap()
         .filter_map(|e| e.ok())
@@ -655,7 +663,7 @@ fn report_with_second_opinion() -> Value {
 
 impl Verify {
     /// With the second opinion on and set to run with `harness`.
-    async fn with_second_opinion(harness: Option<&str>) -> Self {
+    pub(crate) async fn with_second_opinion(harness: Option<&str>) -> Self {
         let v = Self::new().await;
         write_agent_answers(v.fake.path(), &report_with_second_opinion()).unwrap();
         *v.deps.second_opinion.lock().unwrap() = SecondOpinionConfig {
@@ -666,7 +674,7 @@ impl Verify {
     }
 
     /// Holds the next run open again, forgetting what the last one was given.
-    fn hold(&self) {
+    pub(crate) fn hold(&self) {
         for name in ["release", "stdin.txt", "args.txt", "env.txt"] {
             let _ = std::fs::remove_file(self.fake_file(name));
         }
@@ -681,7 +689,7 @@ impl Verify {
     }
 
     /// Runs `sections` to their results.
-    async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
+    pub(crate) async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
         let (status, started) = self.verify_sections(ws, pr, sections).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{started}");
         self.release();
@@ -1633,10 +1641,12 @@ async fn gives_a_claims_run_the_prs_tickets_and_records_what_its_claims_were_che
         .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(*v.deps.named_tickets.lock().unwrap(), [["ABC-12"]]);
-    let args = v.args().await;
-    let context =
-        std::fs::read_to_string(PathBuf::from(arg_after(&args, "--add-dir")).join("pr.md"))
-            .unwrap();
+    v.wait_for_fake("given-claims-lister.txt").await;
+    let given = v.read_fake("given-claims-lister.txt");
+    let folder = given
+        .lines()
+        .find_map(|l| l.strip_prefix("REVIEW_CONTEXT="));
+    let context = std::fs::read_to_string(PathBuf::from(folder.unwrap()).join("pr.md")).unwrap();
     assert!(context.contains("## ABC-12: Rename old"), "{context}");
     assert!(context.contains("Rename old to new everywhere."));
     assert!(context.contains("Couldn't read ABC-99: not found"));
@@ -1701,6 +1711,77 @@ async fn reads_no_tickets_for_sections_that_dont_check_against_them() {
             .unwrap();
     assert!(v.deps.named_tickets.lock().unwrap().is_empty());
     assert!(!context.contains("Linked tickets"));
+    v.finish().await;
+}
+
+// The claim ledger
+
+#[tokio::test]
+async fn a_claims_run_lists_claims_and_code_apart_then_matches_them() {
+    let v = Verify::new().await;
+    let (ws, pr, worktree) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["claims"]).await;
+    v.wait_for_fake("given-claims-lister.txt").await;
+    v.wait_for_fake("given-behaviour-reader.txt").await;
+    // Both have to finish before there is anything to match.
+    assert!(!v.fake_file("given-claims-verifier.txt").exists());
+    let main = context_dirs(&v);
+    assert_eq!(main.len(), 2);
+
+    let lister = v.read_fake("given-claims-lister.txt");
+    let reader = v.read_fake("given-behaviour-reader.txt");
+    let worktree = worktree.to_string_lossy();
+    for given in [&lister, &reader] {
+        assert!(given.contains("\n--restricted\n"), "{given}");
+        assert!(!given.contains(&*worktree), "{given}");
+    }
+    let args: Vec<String> = reader.lines().map(str::to_string).collect();
+    let blind = PathBuf::from(arg_after(&args, "--add-dir"));
+    assert_eq!(args.iter().filter(|a| *a == "--add-dir").count(), 1);
+    assert!(blind.join("patches/src/a.ts.diff").exists());
+    assert!(!blind.join("pr.md").exists());
+    assert!(!reader.contains("Changes a and renames old."));
+
+    std::fs::write(v.fake_file("read-nothing"), "").unwrap();
+    v.release();
+    v.wait_for_result(&ws, &pr, "claims").await;
+    // A blind reader that skipped a patch is asked again, still blind.
+    let again = v.read_fake("1-unread-1.txt");
+    assert!(again.contains(&*blind.to_string_lossy()), "{again}");
+    let matcher = v.read_fake("given-claims-verifier.txt");
+    assert!(matcher.starts_with(&*std::fs::canonicalize(&*worktree).unwrap().to_string_lossy()));
+    assert!(!matcher.contains("\n--restricted\n"));
+    let list = v.checklist(&ws, &pr).await;
+    let claims = &list["report"]["claims"];
+    assert_eq!(claims["items"][0]["support"], "argued");
+    assert_eq!(claims["items"][1]["status"], "missing");
+    assert_eq!(
+        claims["unclaimed"],
+        json!([{ "behaviour": "a is now 2", "path": "src/a.ts", "line": 1 }])
+    );
+    assert_eq!(
+        claims["blindNotes"],
+        json!(["The blind reader didn't finish reading src/a.ts."])
+    );
+    v.env
+        .until("the folders to go", || async {
+            context_dirs(&v).is_empty()
+        })
+        .await;
+    v.finish().await;
+}
+
+/// It copies the checkout first, which on a large repo takes a while.
+#[tokio::test]
+async fn the_claim_ledger_starts_after_the_sections_that_neednt_wait_for_it() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["claims", "tests", "security"])
+        .await;
+    let runs = v.runs().await;
+    let sections: Vec<&Value> = runs.iter().map(|r| &r.3["sections"]).collect();
+    assert_eq!(sections.len(), 3);
+    assert_eq!(sections[2], &json!(["claims"]));
     v.finish().await;
 }
 

@@ -23,13 +23,14 @@ use crate::error::{ApiError, ApiResult};
 use crate::features::parse_uuid;
 
 /// The parts of a report a reviewer can give feedback on.
-pub const FEEDBACK_KINDS: [&str; 14] = [
+pub const FEEDBACK_KINDS: [&str; 15] = [
     "summary",
     "mustRead",
     "mustReadFlag",
     "theme",
     "claim",
     "gap",
+    "unclaimed",
     "change",
     "concern",
     "finding",

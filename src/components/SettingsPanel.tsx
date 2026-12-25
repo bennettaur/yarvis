@@ -55,6 +55,8 @@ export default function SettingsPanel({
   const [active, select] = useSettingsTab(requestedTab, onRequestConsumed);
   // The Models list shows custom providers' models, so it reloads when one changes.
   const [providerRevision, setProviderRevision] = useState(0);
+  // The repo forms hold a copy of each repo, so they reload when an import changes one.
+  const [reposRevision, setReposRevision] = useState(0);
   const [specialistsCreated, setSpecialistsCreated] = useState(0);
 
   return (
@@ -98,9 +100,9 @@ export default function SettingsPanel({
       )}
       {active === "repos" && (
         <div className="space-y-5">
-          <ReposSection />
+          <ReposSection key={reposRevision} />
           <AgentSection />
-          <FactoryLinesSection />
+          <FactoryLinesSection onReposChanged={() => setReposRevision((n) => n + 1)} />
           <FactoryContainersSection />
           <TerminalSection />
           <DiskSection />

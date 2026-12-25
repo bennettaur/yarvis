@@ -1,6 +1,3 @@
-//! Merge reviews of a PR's verification report.
+//! How a verification report scores a change's impact.
 
-pub mod agent_review;
 pub mod impact;
-pub mod sshsig;
-pub mod tools;

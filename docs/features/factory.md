@@ -159,6 +159,29 @@ is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
 
+### Moving your setup to another machine
+
+Under **Move this setup** in Settings → Repositories → Factory lines:
+
+- **Export factory config** makes one file with your saved lines, the
+  factory-wide warning, the time limit, and the playbooks and protected paths
+  of the repos you tick. Click **Make the file**, then **Copy**. Read it before you copy it: playbooks are in it word
+  for word. It warns when something in the file looks like a key or a token.
+  Nothing you saved as a secret is added. Harnesses are in it by name only.
+- **Import factory config** takes that file. **See what it changes** lists every
+  setting that differs and shows each new playbook in full, and nothing is saved
+  until you click **Import**. Anything that lets a line do more than it does
+  here without you has a box of its own to tick first: merging its own PRs, a
+  gate or a checker turned off, another repo or harness, less isolation, another
+  local model URL, or a wider feeder. A new line is compared with what
+  **Add line** starts with.
+
+An import only adds and replaces. Lines and playbooks the file doesn't name
+stay as they are, and it never removes a protected path. A file holding
+invisible characters is refused. Repos are matched by owner and name, so add
+them under Repositories first: a line with none of its repos here is left out.
+A harness that isn't set up here is replaced with the built-in one.
+
 ## Feeding a line from GitHub issues
 
 A line can keep its own queue topped up. Turn on **Keep this line queued from
@@ -1530,6 +1553,27 @@ such as the planner's steps and the gates, stays outside them. Criteria are
 listed by ticket and numbered through from the first to the last, and requests
 and bell items use the same numbers. A ticket built again moves to the end of the
 list, so the numbers can change then.
+
+### On Android
+
+The Android app has the page under **More → Factory**, with these differences:
+
+- The requests waiting on you come first, all at once: there is no **Work
+  through what's on me**. Shaping is at the bottom.
+- The board lists each line's runs under their stage, and leaves out the
+  stages with no runs. It doesn't flag slow runs or show **Where time goes**.
+- A run's page has no **Report a problem**.
+- A shaping run's session opens full screen with **Open session**, rather than
+  beside the requirements.
+- The answer buttons, **Cancel** on a run's page and **Accept and build** go
+  grey for a moment whenever something that may have moved them changes, so a
+  tap can't land on the wrong one.
+- An answer isn't sent if the request changed or was answered elsewhere after
+  it was shown. Approving a PR also stops if the commit on the card is no
+  longer the one the factory ships.
+- A repo that needs [a signed approval](#building-as-the-github-app) sends you
+  to the browser to approve.
+- Lines are edited in Settings on the web or in the Mac app.
 
 ## Pausing a run and leaving it a note
 

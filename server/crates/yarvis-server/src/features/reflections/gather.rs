@@ -491,7 +491,7 @@ async fn load_root_causes(
 }
 
 /// The report's findings, claim gaps and risk concerns as flat flags.
-fn flags_of(report: Option<&Report>) -> Vec<Flag> {
+pub fn flags_of(report: Option<&Report>) -> Vec<Flag> {
     let Some(report) = report else {
         return Vec::new();
     };
@@ -531,7 +531,7 @@ fn flags_of(report: Option<&Report>) -> Vec<Flag> {
 
 /// Whether two spots are the same file with lines within the window; with no
 /// line on either side the file alone decides.
-fn same_spot(a: (Option<&str>, Option<i64>), b: (Option<&str>, Option<i64>)) -> bool {
+pub fn same_spot(a: (Option<&str>, Option<i64>), b: (Option<&str>, Option<i64>)) -> bool {
     match (a.0, b.0) {
         (Some(x), Some(y)) if !x.is_empty() && x == y => {}
         _ => return false,

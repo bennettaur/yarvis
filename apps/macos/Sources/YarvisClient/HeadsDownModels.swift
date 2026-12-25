@@ -133,6 +133,11 @@ public struct HeadsDownQuestion: Codable, Sendable, Identifiable, Equatable {
     /// For an approval, the tool's registry id, such as `mcp:<server>:<tool>`.
     public var action: String?
     public var toolArgs: JSONValue?
+    /// The decision model's verdict on an approval's call. Nil when it wasn't asked.
+    public var decisionReview: DecisionReview?
+    /// The tool's content hash when the approval was raised, sent back to allow
+    /// only that definition. Nil when it isn't known.
+    public var toolHash: String?
     /// `open`, `answered` or `dismissed`.
     public var status: String
     public var choice: String?
@@ -572,6 +577,7 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
     /// `owner/name`.
     public var repo: String
     public var number: Int
+    public var url: String
     /// The stage it is at, one of `shipStages`.
     public var stage: String
     /// How each finished stage went, by stage.
@@ -588,6 +594,9 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
 
 public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
+    /// `work`, or `watch` for a condition the user asked to hear about. Nil from
+    /// a server from before watches.
+    public var kind: String?
     public var title: String
     public var summary: String?
     /// `active`, `waiting-on-user`, `waiting-on-others`, `done` or `dropped`.
@@ -822,6 +831,7 @@ public struct MergeReview: Decodable, Sendable, Equatable {
     /// any. An instruction that only mentions merging is held like one that
     /// merges, so the sheet shows it.
     public var instruction: String?
+    public var decisionReview: DecisionReview?
 }
 
 /// Review prep's stream of PRs for the user to review (`/api/review-prep/stream`).

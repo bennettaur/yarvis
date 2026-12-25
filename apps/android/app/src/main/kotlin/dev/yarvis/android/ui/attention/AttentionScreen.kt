@@ -45,8 +45,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yarvis.android.api.AgentQuestion
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
 import dev.yarvis.android.api.QuestionAnswer
@@ -235,8 +233,6 @@ private fun ItemSheet(open: OpenItem, busy: Boolean, viewModel: AttentionViewMod
                         )
                     }
                 }
-                is ItemDetail.HeadsDown -> detail.question?.let { HeadsDownForm(it, busy, viewModel) }
-                    ?: Text("This question was already answered.")
                 ItemDetail.Info -> TextButton(onClick = { viewModel.markRead(open.item) }) { Text("Mark read") }
             }
             OutlinedButton(enabled = !busy, onClick = { viewModel.dismiss(open.item) }) { Text("Dismiss from the list") }
@@ -375,31 +371,5 @@ private fun QuestionForm(
             ) { Text("Send answer") }
             OutlinedButton(enabled = !busy, onClick = onDecline) { Text("Decline") }
         }
-    }
-}
-
-@Composable
-private fun HeadsDownForm(question: HeadsDownQuestion, busy: Boolean, viewModel: AttentionViewModel) {
-    var text by remember(question.id) { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        question.situation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        Text(question.question, style = MaterialTheme.typography.bodyLarge)
-        question.action?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
-        if (question.options.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                question.options.forEach { option ->
-                    Button(enabled = !busy, onClick = { viewModel.answerHeadsDown(question, HeadsDownAnswer(choice = option)) }) {
-                        Text(option.replaceFirstChar { it.uppercase() })
-                    }
-                }
-            }
-        }
-        if (question.kind == "question") {
-            OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth())
-            Button(enabled = text.isNotBlank() && !busy, onClick = { viewModel.answerHeadsDown(question, HeadsDownAnswer(answer = text.trim())) }) {
-                Text("Send answer")
-            }
-        }
-        TextButton(enabled = !busy, onClick = { viewModel.dismissHeadsDown(question) }) { Text("Dismiss the question") }
     }
 }

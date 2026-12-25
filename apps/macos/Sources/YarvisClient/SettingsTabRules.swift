@@ -49,8 +49,6 @@ public enum CredentialsRules {
                    help: "OAuth client secret paired with the Google client id, set below under Settings."),
         SecretMeta(key: "parallel_api_key", label: "Parallel API key", placeholder: "Parallel API key",
                    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
-        SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
-                   help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
     ]
 
     public static let integrationSettings: [IntegrationSettingMeta] = [
@@ -496,6 +494,22 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        /// Only a repo that builds as the yarvis GitHub App can require signatures.
+        public var buildsAsApp = false
+        public var requireSignedApproval = false
+        /// The server's value the user's choice started from. Another device
+        /// can change it while the form is open, so only a difference from
+        /// this counts as the user's edit. Nil when a change was sent and the
+        /// server may or may not have made it, so the next save sends it again.
+        private var openedRequireSignedApproval: Bool? = false
+
+        var signingEdited: Bool { requireSignedApproval != openedRequireSignedApproval }
+
+        /// Records what the server now has, or nil when that isn't known.
+        public mutating func signingStored(_ required: Bool?) {
+            openedRequireSignedApproval = required
+        }
+
         /// One path per line.
         public var protectedPaths = ""
         public var envTemplate = ""
@@ -518,11 +532,31 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            buildsAsApp = r.githubIdentity == "app"
+            requireSignedApproval = r.requireSignedApproval ?? false
+            openedRequireSignedApproval = requireSignedApproval
             protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
             envTemplate = r.envTemplate ?? ""
             envPath = r.envPath ?? ""
             envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
         }
+    }
+
+    /// A change to a repo's signed-approval requirement, which has a route of its own.
+    public struct SigningChange: Sendable, Equatable {
+        public var required: Bool
+        /// Sent before the rest of the repo rather than after it.
+        public var beforeRepoUpdate: Bool
+    }
+
+    /// What Save does to the requirement, or nil when the user left it alone.
+    /// It changes last, so a failed save keeps it, except that the server
+    /// refuses a clone URL for another repo while signatures are required, so
+    /// turning it off along with any new URL goes first.
+    public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
+        guard d.buildsAsApp, d.signingEdited else { return nil }
+        return SigningChange(required: d.requireSignedApproval,
+                             beforeRepoUpdate: !d.requireSignedApproval && cloneUrl != saved?.cloneUrl)
     }
 
     /// What Save sends, or the web's refusal.

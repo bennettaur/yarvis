@@ -30,6 +30,7 @@ import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../../test/reviewCommentsApi";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
+import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
 import { evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
 import type { TabContext, TabSpec } from "./types";
 import VerificationTab, { findingPoster, resultVerdict } from "./VerificationTab";
@@ -111,6 +112,7 @@ let unmount = () => {};
 afterEach(() => {
   unmount();
   resetReviewApi();
+  resetSidecarApi();
 });
 
 const check = { status: "pass" as const, findings: [] };
@@ -431,6 +433,34 @@ describe("VerificationTab", () => {
     // The one left is the current check's finding, not the older head's.
     expect(posts).toHaveLength(1);
     expect(posts[0]?.closest("li")?.textContent).toContain("Misses the delete path");
+  });
+
+  it("asks a follow-up at the head the report read, and shows why it was refused", async () => {
+    let asked: Record<string, unknown> | null = null;
+    stubSidecarApi({
+      sidecarFetch: async (_path: string, init?: RequestInit) => {
+        asked = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ error: "New commits were pushed" }), { status: 409 });
+      },
+    });
+    const report: VerificationReport = {
+      ...goodReport,
+      quality: {
+        status: "issues",
+        findings: [
+          { title: "Long name", detail: "d", severity: "medium", path: "src/a.ts", line: 4 },
+        ],
+      },
+    };
+    const host = await mount(checklist({ items: answered(report), report }));
+    button(host, "Ask a follow-up")?.click();
+    const box = () => host.querySelector<HTMLInputElement>('[aria-label="Follow-up question"]');
+    await waitFor(() => box() !== null, "the question box");
+    typeInto(box() as HTMLInputElement, "Is this real?");
+    await waitFor(() => button(host, "Ask")?.disabled === false, "ask enabled");
+    button(host, "Ask")?.click();
+    await waitFor(() => textOf(host.innerHTML).includes("New commits were pushed"), "the refusal");
+    expect(asked).toMatchObject({ path: "src/a.ts", startLine: 4, headSha: HEAD });
   });
 
   it("shows the verdicts saved on the run the report shows, and saves new ones against it", async () => {
@@ -817,6 +847,19 @@ describe("findingPoster", () => {
     expect(posted).toEqual([{ comment: { path: "src/cache.ts", line: 12, body: quoted }, seen }]);
   });
 
+  it("refuses while the PR is still being cloned", async () => {
+    let posts = 0;
+    stubPrApi({
+      postPrComment: async () => {
+        posts++;
+        return { ok: true };
+      },
+    });
+    const poster = findingPoster(pr.ref, { headSha: null }, null);
+    await expect(poster.toPr(finding, "Tests")).rejects.toThrow("still being fetched");
+    expect(posts).toBe(0);
+  });
+
   it("passes on where GitHub put the comment", async () => {
     stubPrApi({ postPrComment: async () => ({ ok: true, placement: "file" }) });
     expect(await findingPoster(pr.ref, seen, null).toPr(finding, "Tests")).toBe("file");
@@ -1023,6 +1066,43 @@ describe("resultVerdict", () => {
         },
         { text: "1 of 1 verified", tone: "warn" },
       ],
+      ...(
+        [
+          [["tested", "tested"], [], { text: "2 tested", tone: "good" }],
+          // Nothing was run or tested, so it isn't a clean result.
+          [["tested", "argued"], [], { text: "1 tested, 1 argued", tone: "muted" }],
+          [
+            ["tested"],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "1 tested, 1 not covered by a claim", tone: "muted" },
+          ],
+          [
+            [],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "No claims, 1 not covered by a claim", tone: "muted" },
+          ],
+        ] as const
+      ).map(
+        ([supports, unclaimed, chip]) =>
+          [
+            "claims",
+            {
+              ...base,
+              claims: {
+                items: supports.map((support) => ({
+                  claim: "a",
+                  source: "title",
+                  status: "verified" as const,
+                  support,
+                  evidence: "",
+                })),
+                gaps: [],
+                unclaimed: [...unclaimed],
+              },
+            },
+            chip,
+          ] as [ReportSection, VerificationReport, typeof chip],
+      ),
       [
         "claims",
         { ...base, claims: { items: [], gaps: [] } },

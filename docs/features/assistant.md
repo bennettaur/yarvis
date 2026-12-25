@@ -229,6 +229,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
   want something done when it runs, ask once you've read what it found.
+  Resending its message doesn't make it yours: Yarvis's own tools stay limited to
+  reading, and any MCP tool asks first.
 - A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what
@@ -316,6 +318,10 @@ chat, or **Open beside chat** in Memory → Artifacts, opens it beside the
 current chat on the Chat tab. An untrusted artifact's links open where they say rather
 than inside Yarvis.
 
+In the Android app, the artifact opens over the chat's messages, and you can keep
+typing below it. ✕ or Back closes it. Tap a tool call that wrote or read an
+artifact and **Open artifact** opens it too.
+
 Ask for a diagram ("sketch how the checkout services talk to each other") and
 the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,
 arrows, lines and frames, with Excalidraw's own styling. It writes Excalidraw
@@ -327,7 +333,8 @@ such as boxes that overlap, labels that don't fit or arrows that cross a box,
 so it can tidy its own drawing. The view follows the drawing until you pan or
 zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
 image, but only the assistant edits them. Text is drawn in Helvetica, since
-the app can't load Excalidraw's hand-drawn font.
+the app can't load Excalidraw's hand-drawn font. The Android app draws diagrams
+itself, with clean lines and flat fills, and can't save one as an image.
 
 Changing a diagram never asks for approval, spoken turns included, so you can
 talk it into shape while you watch. Yarvis doesn't keep the earlier
@@ -344,7 +351,8 @@ pass or specialist adds marks the diagram as written by an agent. In Memory → 
 Open **Memory → Artifacts** to find them later. Each one shows where it came
 from (a chat, heads-down mode, or a specialist or job) and whether it's
 untrusted. Delete one with its ✕, or tick several (or all) and delete them
-together; deleting can't be undone. Only the assistant edits them. Each one is
+together; deleting can't be undone. In the Android app they are under **More →
+Artifacts**, where a diagram opens like any other and deleting one asks first. Only the assistant edits them. Each one is
 capped at 100,000 characters.
 
 The pane hears about changes from the app instance it's running in. If you run
@@ -837,7 +845,7 @@ A delegated run has limits:
 - It can't delegate further.
 - A tool that writes where other people can see it (filing a JIRA ticket, say),
   or sends something out (searching the web, opening a page), is available only
-  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  if the definition grants it by name. `project-manager` and
   `deep-researcher` have such a grant. Settings marks them "acts unattended".
 - It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
@@ -953,8 +961,7 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
-  `deep-researcher`)
+- A specialist that acts unattended (`project-manager`, `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.
@@ -1020,6 +1027,8 @@ only make a tool ask more often.
 
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
+[Auto mode](mcp.md#trying-auto-mode-first) has the same three settings, and shows
+its answer on the approval prompt instead.
 
 - **Keep unimportant notifications quiet.** `attention-triage` judges a new item
   in the [attention bar](workspaces.md#the-attention-bell). One that can wait

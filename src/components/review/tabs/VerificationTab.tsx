@@ -19,11 +19,12 @@ import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
 import {
+  claimCounts,
   type ItemTarget,
   mutationTarget,
   reviewPage,
 } from "../../../lib/reviewWorkspaces/reviewPage";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -79,6 +80,7 @@ export function findingPoster(
 ): FindingPoster {
   return {
     toPr: async (f, section) => {
+      requireCommit(seen);
       const { placement } = await postPrComment(
         prRef,
         { path: f.path, line: f.line, body: findingCommentBody(f, section) },
@@ -166,14 +168,20 @@ export function resultVerdict(
     case "claims": {
       const { claims } = report;
       if (!claims) return null;
-      const { items, gaps } = claims;
+      const { items, gaps, unclaimed } = claims;
       const verified = items.filter((c) => c.status === "verified").length;
       const anyUnmet = items.some((c) => c.status === "missing" || c.status === "contradicted");
       const needsAttention = items.some((c) => c.status === "partial") || gaps.length > 0;
-      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : "good";
-      if (items.length > 0) return { text: `${verified} of ${items.length} verified`, tone };
-      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps"), tone };
-      return { text: "No claims", tone: "muted" };
+      // Only a test behind every claim, and nothing else going on, is a clean result.
+      const clean = !unclaimed?.length && items.every((c) => !c.support || c.support === "tested");
+      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : clean ? "good" : "muted";
+      const uncovered = unclaimed?.length ? `, ${unclaimed.length} not covered by a claim` : "";
+      if (items.length > 0) {
+        const counts = unclaimed ? claimCounts(items) : `${verified} of ${items.length} verified`;
+        return { text: counts + uncovered, tone };
+      }
+      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps") + uncovered, tone };
+      return { text: `No claims${uncovered}`, tone: "muted" };
     }
     case "flow":
       if (!report.flow) return null;
@@ -602,13 +610,19 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       poster,
       feedback: controller,
       ask: async (target, question) => {
-        const insight = await askAboutLines(ctx.prRef, { ...target, selection: "", question });
+        const insight = await askAboutLines(ctx.prRef, {
+          ...target,
+          selection: "",
+          question,
+          // Only a current result's items can be asked about, so their lines are at this head.
+          headSha: ctx.pr.headSha ?? undefined,
+        });
         // So the diff tabs show it beside the code.
         invalidate(reviewInsightsKey(ctx.prRef));
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, ctx.prRef]);
+  }, [poster, items, feedback, saveFeedback, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(

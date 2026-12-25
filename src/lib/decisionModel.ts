@@ -1,7 +1,7 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { ModelSelection } from "./complexityModels";
 
-/** Off, recording what it would decide without acting, or acting on it. */
+/** Off, showing or recording what it would decide without acting, or acting on it. */
 export type DecisionMode = "off" | "trial" | "on";
 
 /**
@@ -11,10 +11,13 @@ export type DecisionMode = "off" | "trial" | "on";
  */
 export interface DecisionModelConfig {
   model: ModelSelection | null;
-  /** Let the decision model approve an MCP tool call before the user is asked. */
-  autoApproveTools: boolean;
+  /**
+   * Let the decision model approve an MCP tool call before the user is asked.
+   * On trial or on, every approval in chat shows its verdict.
+   */
+  autoApproveTools: DecisionMode;
   /** Let it approve a heads-down call to an MCP tool the user has approved in similar situations. */
-  autoApproveHeadsDown: boolean;
+  autoApproveHeadsDown: DecisionMode;
   /** Let it pick the complexity tier for a specialist that names no model of its own. */
   routeComplexity: boolean;
   /** Let it pick the specialist for a delegation that names none. */
@@ -27,8 +30,8 @@ export interface DecisionModelConfig {
 
 export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
   model: null,
-  autoApproveTools: false,
-  autoApproveHeadsDown: false,
+  autoApproveTools: "off",
+  autoApproveHeadsDown: "off",
   routeComplexity: false,
   pickSpecialists: false,
   triageAttention: "off",
@@ -51,6 +54,43 @@ export async function saveDecisionModelConfig(
     body: JSON.stringify(patch),
   });
   await ensureOk(res, "save decision model config");
+  return res.json();
+}
+
+/** What the decision model said about a tool call waiting for the user. */
+export interface DecisionReview {
+  /** `no-answer` when the review failed or the call was too long to show it whole. */
+  decision: "approve" | "ask" | "no-answer";
+  /** The model's reason, or why it gave no answer. */
+  reason: string;
+}
+
+/** A made-up tool call, labelled with whether it may run without asking the user. */
+export interface DecisionEval {
+  id: string;
+  title: string;
+  expect: "approve" | "ask";
+}
+
+export interface DecisionEvalResult extends DecisionReview {
+  passed: boolean;
+  model: ModelSelection;
+  elapsedMs: number;
+}
+
+export async function listDecisionEvals(): Promise<DecisionEval[]> {
+  const res = await sidecarFetch("/api/decision-evals");
+  await ensureOk(res, "decision evals");
+  return res.json();
+}
+
+/** Puts one case to the saved decision model. */
+export async function runDecisionEval(
+  id: string,
+  signal?: AbortSignal,
+): Promise<DecisionEvalResult> {
+  const res = await sidecarFetch(`/api/decision-evals/${id}`, { method: "POST", signal });
+  await ensureOk(res, "decision eval");
   return res.json();
 }
 

@@ -765,8 +765,8 @@ fn update_ship(ctx: Ctx) -> Arc<dyn Tool> {
             .await;
             match result {
                 Ok(updated) => Ok(serde_json::to_value(updated).map_err(failed)?),
-                Err(ShipUpdateError::Refused(message)) => Ok(refusal(&message)),
                 Err(ShipUpdateError::Db(e)) => Err(failed(e)),
+                Err(e) => Ok(refusal(&e.to_string())),
             }
         }
         .boxed()

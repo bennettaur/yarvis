@@ -63,7 +63,12 @@ async fn turns_a_call_that_needs_the_user_into_an_approval_question_and_doesnt_r
 async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
-    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let deps = FakeDeps::new(false);
+    let opts = PassHookOptions {
+        review: Some(review_context(api.db(), deps.clone())),
+        ..PassHookOptions::default()
+    };
+    let hooks = Hooks::new(&api, &run, opts);
     let raise = async |hash: &str| {
         (hooks.hooks.on_request)(ApprovalRequest {
             tool_call_id: hash.into(),
@@ -73,6 +78,7 @@ async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
             description: None,
             content_hash: Some(hash.into()),
             messages: Arc::default(),
+            decision_review: None,
         })
         .await;
         let open: Vec<(Uuid, Option<String>)> =
@@ -88,6 +94,8 @@ async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
     assert_eq!(raise("h1").await, first);
     let second = raise("h2").await;
     assert_ne!(second, first);
+    // Reviewed for the new question, and not again while the first one waited.
+    assert_eq!(deps.calls().len(), 2);
     let pending = "SELECT count(*) FROM attention_items WHERE status = 'pending'";
     assert_eq!(count(api.db(), pending).await, 1);
 

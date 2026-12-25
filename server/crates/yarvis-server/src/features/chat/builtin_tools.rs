@@ -38,7 +38,6 @@ pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
                 review_prep::tools::tools(deps),
             ],
         ),
-        verify::tools::tools(deps),
         reflections::tools::tools(deps),
         google::tools::tools(deps),
         alarms::tools::tools(deps),

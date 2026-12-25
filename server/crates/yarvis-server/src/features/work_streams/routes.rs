@@ -22,7 +22,9 @@ use super::service::{
     ListStreamsOptions, UpdateOptions, UpdateStreamInput, WorkStream, WorkStreamWithLinks,
     get_stream, list_streams, update_stream,
 };
-use super::ship::{ShipUpdateError, clear_safe_to_ship, mark_safe_to_ship, pr_state_check};
+use super::ship::{
+    ShipUpdateError, clear_safe_to_ship, mark_safe_to_ship, pr_state_check, safe_to_ship_head,
+};
 use super::types::{WorkStreamLinkRef, WorkStreamStatus};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -56,7 +58,9 @@ pub fn router_with(decider: Option<Decider>) -> Router<AppState> {
         .route("/{id}", get(get_route).patch(patch_route))
         .route(
             "/{id}/safe-to-ship",
-            post(mark_safe_route).delete(clear_safe_route),
+            get(safe_head_route)
+                .post(mark_safe_route)
+                .delete(clear_safe_route),
         )
 }
 
@@ -191,19 +195,47 @@ async fn patch_route(
 fn ship_error(e: ShipUpdateError) -> ApiError {
     match e {
         ShipUpdateError::Refused(message) => ApiError::bad_request(message),
+        ShipUpdateError::HeadMoved => ApiError::conflict(e.to_string()),
         ShipUpdateError::Db(e) => e.into(),
     }
 }
 
-/// The user marking a ship stream's PR safe to ship at its current head
-/// commit. Only the user does this, from the Heads down page.
+/// A PR's head commit: what the GET answers, and what the page sends back to
+/// mark it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrHead {
+    head_sha: String,
+}
+
+/// The PR's head commit now, for the page to show before it's marked.
+async fn safe_head_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<PrHead>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let check_pr = pr_state_check(state.clone());
+    safe_to_ship_head(state.db.pool()?, id, &check_pr)
+        .await
+        .map_err(ship_error)?
+        .map(|head_sha| Json(PrHead { head_sha }))
+        .ok_or_else(ApiError::not_found)
+}
+
+/// The user marking a ship stream's PR safe to ship at the commit they were
+/// shown. Only the user does this, from the Heads down page.
 async fn mark_safe_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    body: Bytes,
 ) -> ApiResult<Json<WorkStream>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let PrHead { head_sha } = json_body(&body)?;
+    if head_sha.is_empty() {
+        return Err(ApiError::bad_request("headSha is required"));
+    }
     let check_pr = pr_state_check(state.clone());
-    mark_safe_to_ship(state.db.pool()?, id, &check_pr, Timestamp::now())
+    mark_safe_to_ship(state.db.pool()?, id, &head_sha, &check_pr, Timestamp::now())
         .await
         .map_err(ship_error)?
         .map(Json)

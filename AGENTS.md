@@ -120,6 +120,11 @@ bun run test:affected             # the tests your change can reach, in every
                                   #   TEST_DATABASE_URL and cargo-nextest
 bun run test                      # every frontend test (src/, happy-dom) +
                                   #   the dev-script tests (scripts/)
+bun run review:replay candidates   # run the PR checks again on past PRs, to
+                                    #   compare a change to them; see
+                                    #   docs/features/review-workspaces.md.
+                                    #   `run` costs money: only the user
+                                    #   starts one, at its prompt
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -165,14 +170,11 @@ sets that default itself, so a job that needs to write back to GitHub has to
 say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
 trailing comment. `nightly.yml`
-and `codeql.yml` follow neither convention yet. `verify.yml` is the one
-workflow that merges: it runs on PR comments, as the default branch's copy,
-checks out no PR code, and acts through the yarvis GitHub App to set the
-verification status, approve and turn on auto-merge. Keep it that way, since
-it holds write access on a public repo; see `docs/development.md` ("Verifying a
-PR for merge"). `signed-approval.yml` checks approvals signed with a hardware
-key. It also runs the default branch's copy and no PR code, and it may only set
-a commit status; see "Signed approvals" there. A pre-commit
+and `codeql.yml` follow neither convention yet. No workflow merges a PR.
+`signed-approval.yml` checks approvals signed with a hardware key. It runs on
+PR comments, as the default branch's copy, checks out no PR code, and may only
+set a commit status. Keep it that way, since it holds a credential on a public
+repo; see "Signed approvals" in `docs/development.md`. A pre-commit
 hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
 checks on staged files — `cargo clippy` blocks the commit if it fails since it
 has no safe autofix.
@@ -219,9 +221,7 @@ report there and leaves the fixes to the author.
      fail every open PR at once, not only yours. Tell the user which advisory
      and package, and ask before bumping it. The bump belongs in a PR of its
      own unless the feature already touches that dependency.
-4. Once every check is green on your own PR, mark it ready with
-   `gh pr ready <N>`, then run `/verify-pr <N>`. Ready comes first because
-   the CI gate never auto-merges a draft on a report alone. The skill's
+4. Once every check is green on your own PR, run `/verify-pr <N>`. The skill's
    step 10 fixes what it found and rechecks, up to two rounds. Those fixes
    are new commits, so CI runs again, and `/verify-pr` only stops on a
    check that has already failed, not one still running. Watch the checks on
@@ -238,7 +238,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
+smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts, heads-down mode and the factory); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -247,7 +247,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 
 - Package manager is **Bun** everywhere outside `server/` and the native apps.
   Bun is pinned to an exact version in `mise.toml` and in the `bun-version`
-  of each workflow in `.github/workflows/` (`verify*.yml` keep their own
+  of each workflow in `.github/workflows/` (`signed-approval.yml` keeps its own
   pin). Bump them together, in their own PR, after running the suite on the
   new version.
 - `video/` is a standalone Remotion package for the showcase video, with its
@@ -410,7 +410,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   audio endpoints, so `GeminiSpeech` drives both halves through
   `generateContent` and wraps the headerless PCM it gets back in a WAV header.
 - Spoken chat is a capability of the chat surfaces, not a surface of its own:
-  `src/lib/useVoice.ts` wraps speech around a thread the caller already owns,
+  `src/lib/useVoice.ts` (`ui/voice/VoiceSession.kt` on Android) wraps speech around a thread the caller already owns,
   taking that surface's `send` and watching the reply text it is already
   accumulating. A spoken turn therefore uses whatever provider/model that chat
   is set to. Which speech backends to use lives in `~/.yarvis/settings.json`
@@ -945,7 +945,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hash). Never give an agent tool, the MCP endpoint, or the routes that add and
   edit servers a way to do either. Trust is void once the server's address or
   command changes. A tool rated `high`, suggested or confirmed, always asks in
-  heads-down mode, and auto mode there never reviews one; the exception is the
+  heads-down mode, and auto mode there never approves one; the exception is the
   merge of a PR the user marked safe to ship.
   A spoken turn ignores standing consent and ratings alike and asks for every MCP
   tool. A resync that finds a tool's description, schema or annotations changed
@@ -966,10 +966,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model
-  reviews an MCP call against the chat, and anything short of a clear approval —
+  reviews the call against the chat, and anything short of a clear approval —
   a refusal, an error, a timeout — raises the prompt as before. It follows
-  standing consent's limits (off on a spoken turn) and never reviews a built-in,
-  since the built-ins that ask are the ones whose answer must come from the user.
+  standing consent's limits (it approves nothing on a spoken turn) and never
+  approves a built-in, since the built-ins that ask are the ones whose answer must
+  come from the user. The review runs for every call that asks, on trial as well as
+  on, and the prompt shows its verdict (`decision_review`); whether an approval
+  counts is `ToolCallReviewer::may_approve`, never the verdict alone. A surface
+  that shows approvals shows the verdict too. A change to the review's prompt or
+  cut-off is checked with the evals (`chat/tool_review_evals.json`), run from
+  Settings against the saved decision model; a new way to fool it gets a case.
   Every call that goes through approval also carries a required `callReason`
   (`mcp/call_reason.rs`), added to the tool's schema and stripped before the tool
   runs. The approval bar shows it and the reviewer weighs it, both as the
@@ -977,7 +983,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   user asking.
 
   Heads-down mode has its own version (`heads_down/auto_approve.rs`), switched on
-  separately, because nobody is watching a pass: it reviews an MCP call only
+  separately, because nobody is watching a pass: it approves an MCP call only
   when the user's own answers to approvals of that tool already say yes (this
   exact call, or their last few answers all approvals), judges it against the
   user's words for the run rather than the pass's app-written prompt, and
@@ -1163,7 +1169,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   agreed. Its stored row has the user role so the thread reads in order, but it
   reaches the model fenced as the assistant's own note
   (`scheduled_tasks/message.rs`), on its own turn and every later one, since a
-  typed turn runs the destructive tools without asking. And a chain is bounded
+  typed turn runs the destructive tools without asking. It never counts as
+  something the user typed, and a retry or resend keeps its marker
+  (`not_users_own` in `chat/agent.rs`). And a chain is bounded
   by an attempt counter that comes from the row, never from the model. Unlike
   the memory jobs, a row is marked fired *before* its turn runs: a server that
   dies mid-turn loses one run rather than replaying it into the chat on every
@@ -1468,12 +1476,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     itself. A tool that writes where other people can see it sits between those
     two cases: available, but only to a definition that also names it under
     `unattended:`, which Settings flags on the row as "acts unattended".
-    Three shipped definitions have a grant, each because the action is the job:
-    `project-manager` files tickets, `deep-researcher` searches and reads the
-    web (next bullet), and `merge-reviewer` posts a signed
-    approval a repo's CI can merge on. The last is narrowed again at the
-    tool: `post_merge_review` re-reads the PR and its report itself, and posts
-    only for a current report whose verdict asked for an agent.
+    Two shipped definitions have a grant, each because the action is the job:
+    `project-manager` files tickets, and `deep-researcher` searches and reads
+    the web (next bullet).
   - A specialist granted `web_search` is a research run (`does_research` in
     `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
     since nobody approves its calls: caps on searches, pages and browser

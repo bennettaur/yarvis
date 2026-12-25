@@ -16,22 +16,25 @@ struct HeadsDownView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HeadsDownRunHeader(model: model)
-                if model.error != nil || model.refreshing {
-                    HStack(spacing: 8) {
-                        if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-                        if model.refreshing { ProgressView().controlSize(.small) }
+                    // Out of the flow, so a refresh doesn't move the cards under the pointer.
+                    .overlay(alignment: .bottomTrailing) {
+                        if model.refreshing { ProgressView().controlSize(.small).padding(8).allowsHitTesting(false) }
                     }
-                }
+                if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
+                if let error = model.allowError { Text(error.message).font(.caption).foregroundStyle(.red) }
                 if let questions = model.questions, !questions.isEmpty {
                     HeadsDownSection("Needs you (\(questions.count))") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(questions) { q in
-                                HeadsDownQuestionCard(model: model, question: q) { model.questionAnswered() }
+                        // Every card's buttons wait a moment when anything they show or sit under
+                        // changes, so none can take a click meant for what was there before.
+                        ArmedWhileUnchanged(shown: model.questionCardsShown) { armed in
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(questions) { q in
+                                    HeadsDownQuestionCard(model: model, question: q, armed: armed) {
+                                        model.questionAnswered(allowError: $0)
+                                    }
+                                }
                             }
                         }
-                        // Every card goes inert for a moment when one comes or goes, so a
-                        // card that moved under the pointer can't take a click meant for another.
-                        .armedAfterAppearing(id: questions.map(\.id).joined(separator: ","))
                     }
                 }
                 Picker("Heads down", selection: $model.tab) {
@@ -236,6 +239,7 @@ struct HeadsDownRunHeader: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .headsDownCard()
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail("run", error) }
     }
 
     private func running(_ state: HeadsDownState, _ run: HeadsDownRun) -> some View {

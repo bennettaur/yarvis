@@ -1,4 +1,5 @@
 import { ensureOk, sidecarFetch, streamSSE } from "./api";
+import type { DecisionReview } from "./decisionModel";
 import type { ReasoningEffort } from "./effort";
 
 /**
@@ -149,6 +150,8 @@ export interface ChatEvent {
   toolId?: string;
   /** `tool_approval_request`: the MCP tool's content hash when the call was made. */
   contentHash?: string;
+  /** `tool_approval_request`: the decision model's verdict, when it was asked. */
+  decisionReview?: DecisionReview;
   /** `tool_approval_request` and `tool_call`: the tool, its server, its arguments. */
   name?: string;
   server?: string;
@@ -172,6 +175,7 @@ export interface PendingApproval {
   args: unknown;
   /** Why the assistant says it is making the call: its own account, not the user's request. */
   reason: string | null;
+  decisionReview?: DecisionReview;
 }
 
 /**

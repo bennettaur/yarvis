@@ -407,3 +407,40 @@ export const setSecretBackend = (
   vault: string | null,
   item: string | null,
 ) => withFreshCode(() => core<BackendSwitch>("set_secret_backend", { backend, vault, item }));
+
+/** The harnesses a line may name: the built-in one and those the assistant may start. */
+export function lineHarnessChoices(settings: Settings): { id: string; name: string }[] {
+  const builtin = {
+    id: BUILTIN_HARNESS_ID,
+    name: settings.agentName ?? settings.defaultAgentName,
+  };
+  const stored = (settings.agentHarnesses ?? [])
+    .filter((h) => h.assistantMayUse || h.id === settings.defaultAgentHarness)
+    .map((h) => ({ id: h.id, name: h.name || h.id }));
+  return [builtin, ...stored];
+}
+
+/** A line as **Add line** starts it, with an id none of `taken` has. */
+export function newFactoryLine(taken: FactoryLine[]): FactoryLine {
+  let n = taken.length + 1;
+  while (taken.some((l) => l.id === `line-${n}`)) n += 1;
+  return {
+    id: `line-${n}`,
+    name: "",
+    priority: "normal",
+    repos: [],
+    harness: BUILTIN_HARNESS_ID,
+    merge: "ask",
+    inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
+    fixRounds: 2,
+    feeder: null,
+    confirmFed: true,
+    builderIsolation: "host",
+    containerCredential: "apiKey",
+  };
+}

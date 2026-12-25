@@ -9,7 +9,7 @@ import {
   reviewSummary,
 } from "../../../lib/reviewWorkspaces/decision";
 import type { ReviewPage } from "../../../lib/reviewWorkspaces/reviewPage";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import type { EvidenceItem, VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import GrowingTextarea from "./GrowingTextarea";
 
@@ -222,6 +222,7 @@ export default function DecisionPanel({
     setBusy(true);
     setError(null);
     try {
+      requireCommit(seen);
       await applyReviewAction(prRef, "approve", body.trim() || undefined, seen);
       refreshPr();
       setDoneMessage("Approved.");
@@ -241,6 +242,7 @@ export default function DecisionPanel({
     setError(null);
     const nowPosted = new Set(posted);
     try {
+      requireCommit(seen);
       for (const d of chosen) {
         if (!d.path || !d.line || nowPosted.has(d.id)) continue;
         await postPrComment(prRef, { path: d.path, line: d.line, body: d.body }, seen);

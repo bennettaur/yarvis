@@ -756,6 +756,7 @@ describe("ChatPanel", () => {
         name: "search_pages",
         server: "Notion",
         args: { query: "roadmap" },
+        decisionReview: { decision: "approve", reason: "only searches" },
       },
       { type: "hang" },
     ];
@@ -767,6 +768,9 @@ describe("ChatPanel", () => {
     await say(mounted.host, "pull the notion doc");
     await settle(500);
     expect(mounted.host.textContent).toContain("search_pages");
+    expect(mounted.host.textContent).toContain(
+      "The decision model would approve this: only searches",
+    );
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How /verify-pr decides whether a PR can merge</title>
+<title>How /verify-pr judges a pull request</title>
 <!--
   A self-contained explainer page. Open it in a browser; it loads nothing from the network.
-  The reference docs it summarizes: .claude/skills/verify-pr/SKILL.md, docs/verification.md
+  The reference docs it summarizes: .claude/skills/verify-pr/SKILL.md
   and docs/development.md ("Verifying a PR for merge").
   Its companion page covers the in-app report: verification-report-explainer.html.
 -->
@@ -127,11 +127,10 @@
   <a href="#principles">The principles</a>
   <a href="#verify-pr">The steps</a>
   <a href="#scores">Risk tier and impact band</a>
-  <a href="#verdicts">Verdicts and merge paths</a>
-  <a href="#trust">Why reports are signed</a>
+  <a href="#verdicts">Verdicts</a>
   <a href="#context">How we build context</a>
   <a href="#recheck">Rechecking after fixes</a>
-  <a href="#after-merge">After merge: reverts and calibration</a>
+  <a href="#after-merge">Calibration</a>
   <a href="#files">Where things live</a>
 </nav>
 
@@ -139,8 +138,8 @@
 
 <header style="margin-bottom: 56px">
   <div class="kicker">Yarvis · PR verification</div>
-  <h1>How <code>/verify-pr</code> decides whether a PR can merge</h1>
-  <p class="lede">Most PRs should be able to merge without anyone reading them. When a person does need to read one, they should know which part to read first and what to check there. <code>/verify-pr</code> is the Claude Code skill that decides which of those a PR needs. It posts that decision on the PR as a signed report, which a CI workflow (the gate) reads to decide whether the PR can merge automatically.</p>
+  <h1>How <code>/verify-pr</code> judges a pull request</h1>
+  <p class="lede">When you decide whether to merge a PR, you should know which part to read first and what to check there. <code>/verify-pr</code> is the Claude Code skill that works that out and posts it on the PR as a short report. It never approves or merges. That is your call.</p>
   <p class="muted">The review workspace's in-app Verification report is a different tool, for the person reading a PR. It has <a href="verification-report-explainer.html">its own explainer</a>.</p>
 </header>
 <!-- ───────────────────────────────────────────── -->
@@ -150,7 +149,7 @@
   <ol>
     <li><b>Measure</b> what can be measured: coverage, whether the new tests fail without the change, whether tests catch small breaking edits, how far each change reaches.</li>
     <li><b>Judge</b> what needs judgment: does the PR do what it says, is it safe, is it simpler than it could be. Agents do this, and their findings are checked before they count.</li>
-    <li><b>Route</b> the PR: merge it on its own, have a person glance at screenshots, have the merge reviewer agent read it, or hand it to a person. CI makes the final call from a signed report and its own checks.</li>
+    <li><b>Say what is left</b>: nothing, a glance at screenshots, one specific thing to check, or a full read by a person.</li>
   </ol>
   <div class="callout">
     <p>The report replaces a first read of the PR, so <b>it has to take less time to read than the diff</b>. A report that lists everything is as slow as reading the code. A report that says "looks fine" is useless. The target is: say plainly what a person must look at, if anything, and give every problem a fix concrete enough that an agent can make it without asking.</p>
@@ -168,13 +167,13 @@
     </div>
     <div class="card">
       <h3>The model can only make things stricter</h3>
-      <p>The gate recomputes a risk floor from the changed paths. <code>report.ts</code> raises the verdict to what the risk and checks require. Impact claims are checked against coverage and reach.</p>
-      <p class="why">Why: an agent that misjudges, or reads injected text, can at worst send a PR to a person. It can't lower the tier below the floor the gate computes from the changed paths.</p>
+      <p><code>tier.ts</code> computes a risk floor from the changed paths. <code>report.ts</code> raises the verdict to what the risk and checks require. Impact claims are checked against coverage and reach.</p>
+      <p class="why">Why: an agent that misjudges, or reads injected text, can't lower the tier below the floor the script computes from the changed paths.</p>
     </div>
     <div class="card">
       <h3>Everything from the PR is data</h3>
       <p>Title, description, diff, comments, test names, linked issues and the review agents' own reports are all treated as data. The PR text handed to reviewers (title, description, issue text, uncovered lines, test names) is wrapped in tags carrying a random per-run token, so text inside can't fake the closing tag. Agents are told the code and comments they read are untrusted too. An instruction found in any of it becomes a security finding.</p>
-      <p class="why">Why: the PR's author controls all of that text, and the verifier decides whether their code merges.</p>
+      <p class="why">Why: the PR's author controls all of that text, and you decide on the report whether their code merges.</p>
     </div>
     <div class="card">
       <h3>Evidence over claims</h3>
@@ -184,7 +183,7 @@
     <div class="card">
       <h3>When unsure, go stricter</h3>
       <p>A sensitive file the skill didn't rate counts as high. A changed file left out of the impact list counts as an unlisted logic change. A judgment the skill can't make gets a <code>human</code> verdict.</p>
-      <p class="why">Why: a person looking costs a minute. A bad auto-merge costs a revert and trust in the system.</p>
+      <p class="why">Why: a person looking costs a minute. A bad merge costs a revert and trust in the report.</p>
     </div>
     <div class="card">
       <h3>Every finding carries its fix</h3>
@@ -192,13 +191,8 @@
       <p class="why">Why: the skill fixes its own findings on your PR before posting. A vague finding can't be fixed without asking, so it stalls the fix-and-recheck loop (step 10).</p>
     </div>
     <div class="card">
-      <h3>Signed, pinned and short-lived</h3>
-      <p>A report is signed with your SSH key and names the repo, PR, commit and time. It counts for six hours, on that commit only.</p>
-      <p class="why">Why: anything holding your GitHub token can post a comment. Only something with access to your signing key can sign one.</p>
-    </div>
-    <div class="card">
       <h3>Thresholds get checked against reality</h3>
-      <p>Verdict, tier and band are signed into the report data. <code>verify:calibrate</code> compares verdicts, approval paths and risk tiers with later reverts and regressions. The band is signed in so calibration can check it too.</p>
+      <p>Verdict, tier and band are kept in the report's data. <code>verify:calibrate</code> compares verdicts and risk tiers with later reverts and regressions.</p>
       <p class="why">Why: the tier floor, the band table and the volume steps are first guesses. Calibration is how they stop being guesses.</p>
     </div>
   </div>
@@ -206,7 +200,7 @@
 <!-- ───────────────────────────────────────────── -->
 <section id="verify-pr">
   <h2>The steps</h2>
-  <p>The skill's job is judgment. The scripts do the measuring and posting, and CI does the deciding.</p>
+  <p>The skill's job is judgment. The scripts do the measuring and posting.</p>
 
   <div class="pipeline">
     <div class="stage model"><b>Can it merge?</b><span>conflicts, failing checks</span></div>
@@ -219,21 +213,18 @@
     <div class="arrow">→</div>
     <div class="stage model"><b>Confirm &amp; judge</b><span>findings, dimensions, risk, impact</span></div>
     <div class="arrow">→</div>
-    <div class="stage script"><b>Sign &amp; post</b><span>report.ts</span></div>
-    <div class="arrow">→</div>
-    <div class="stage ci"><b>Gate</b><span>verify.yml</span></div>
+    <div class="stage script"><b>Post</b><span>report.ts</span></div>
   </div>
   <div class="legend">
     <span><i style="background: var(--green)"></i>script measures</span>
     <span><i style="background: var(--accent)"></i>model judges</span>
-    <span><i style="background: var(--amber)"></i>CI decides</span>
   </div>
 
   <ol class="steps">
     <li>
       <h3>Check the PR can merge</h3>
-      <p>Conflicts or a branch behind its base: on your own PR it offers to merge the default branch in, otherwise it stops. A failing CI check stops it too. Checks still running are fine, since auto-merge waits for them.</p>
-      <p class="why">Why: a report on a PR CI already rejects is wasted work, and the gate would ignore it.</p>
+      <p>Conflicts or a branch behind its base: on your own PR it offers to merge the default branch in, otherwise it stops. A failing CI check stops it too. Checks still running are fine.</p>
+      <p class="why">Why: a report on a PR CI already rejects is wasted work.</p>
     </li>
     <li>
       <h3>Pin down the goal</h3>
@@ -252,7 +243,7 @@
       </ul>
       <p class="why">Why: coverage alone says a line ran, not that anything checked it. The baseline says whether a test checks the change. Mutation says whether it checks the specific lines.</p>
       <p>For an outside contributor's PR, it uses the base branch's copy of the scripts and <code>--static</code>, which only reads the diff and runs none of the PR's code.</p>
-      <p class="why">Why: an untrusted PR's tests would run with your credentials and could post <code>/approve</code> as you.</p>
+      <p class="why">Why: an untrusted PR's tests would run with your credentials.</p>
     </li>
     <li>
       <h3>Run the review agents</h3>
@@ -277,17 +268,17 @@
     <li>
       <h3>Prove UI changes</h3>
       <p>When the PR changes what the app renders, the skill uses the <code>demo-flow</code> harness to capture the changed screens, with a before shot from the base branch when the change is easier to see that way, and looks at every image for spinners, error banners and clipped text. If the harness can't reach the change, <code>ui</code> is a concern.</p>
-      <p class="why">Why: tests rarely show a layout is right. A screenshot lets a small UI change merge on <code>auto</code>, and lets a big one go to <code>visual</code> (see <a href="#verdicts">Verdicts</a>), where you only look at pictures.</p>
+      <p class="why">Why: tests rarely show a layout is right. With a screenshot, you only look at pictures.</p>
     </li>
     <li>
       <h3>Pick a verdict and preview</h3>
-      <p>The skill writes <code>review.json</code>, previews the rendered report with <code>--dry-run</code>, and reads it as the PR's reader would. On someone else's PR it posts now. On your own PR, if there is anything to fix, it fixes first (step 10) and posts after. Posting signs the data block with your SSH key, replaces the previous report, and refuses if the head moved since <code>collect</code> ran.</p>
+      <p>The skill writes <code>review.json</code>, previews the rendered report with <code>--dry-run</code>, and reads it as the PR's reader would. On someone else's PR it posts now. On your own PR, if there is anything to fix, it fixes first (step 10) and posts after. Posting replaces the previous report, and refuses if the head moved since <code>collect</code> ran.</p>
       <p class="why">Why: the preview catches a report that's too long or unclear before anyone else sees it. Refusing on a moved head means the report always describes the code that will merge.</p>
     </li>
     <li>
       <h3>Fix, then recheck, then post (your own PR only)</h3>
       <p>On a PR you authored, the skill fixes every finding, every flagged check, every new test that passes without the change, and every surviving mutant on a line that matters (a comparison, a branch, a returned value), before posting anything. It runs the checks, pushes, and rechecks. Two rounds at most. It asks first when a fix needs a design decision, weakens a safeguard, touches a high-risk path, CI or <code>.claude/</code>, adds or bumps a dependency, or edits <code>package.json</code> scripts. Findings about injected instructions always go to you. It keeps fixing the rest meanwhile.</p>
-      <p class="why">Why: posting first would let the gate merge the unfixed commit. Fixing first means the report you get is for the fixed code. It never comments <code>/approve</code> or merges; that stays your call.</p>
+      <p class="why">Why: fixing first means the report you get is for the fixed code.</p>
     </li>
   </ol>
 </section>
@@ -299,10 +290,10 @@
   <div class="grid g2">
     <div class="card">
       <h3>Risk tier: does a safeguard need checking?</h3>
-      <p><b>high</b>: reads or moves a secret; launches or types into a shell, process or agent session; changes what an agent may do without asking; touches auth, signing, CI or the verifier; deletes or migrates data; sends data to a new host; a risky package.</p>
+      <p><b>high</b>: reads or moves a secret; launches or types into a shell, process or agent session; changes what an agent may do without asking; touches auth, CI or the verifier; deletes or migrates data; sends data to a new host; a risky package.</p>
       <p><b>standard</b>: a bug would lose data, break a flow the user relies on, or misbehave under load.</p>
       <p><b>low</b>: a bug would be visible and harmless: layout, copy, docs, tests, a refactor the tests pin down.</p>
-      <p class="why">The skill rates the tier from what the change does, not where it is: a settings screen change that writes a secret is high. CI separately computes a minimum from the paths (below), and the higher of the two wins.</p>
+      <p class="why">The skill rates the tier from what the change does, not where it is: a settings screen change that writes a secret is high. <code>tier.ts</code> computes a minimum from the paths (below), and the higher of the two wins.</p>
     </div>
     <div class="card">
       <h3>Impact band: how likely to break, how far?</h3>
@@ -312,13 +303,13 @@
   </div>
 
   <h3>The tier floor</h3>
-  <p>CI doesn't take the report's tier on trust. <code>scripts/verify/tier.ts</code> computes its own floor from the changed paths, their size and risky added lines.</p>
+  <p><code>scripts/verify/tier.ts</code> computes a floor from the changed paths, their size and risky added lines, so the tier isn't only the model's word.</p>
   <ul>
-    <li><b>Always high</b>, including: the verifier and its workflows, agent instructions and hooks (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.claude/</code>), secrets, shell access, app permissions, server request handling, tool approval, the MCP server, settings, and what the Chrome extension may do. Also install hooks, <code>verify:</code> scripts, and any <code>.github/</code> change whose added lines name a secret, a write permission or a privileged trigger.</li>
+    <li><b>Always high</b>, including: the verifier, the signed approval check, agent instructions and hooks (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.claude/</code>), secrets, shell access, app permissions, server request handling, tool approval, the MCP server, settings, and what the Chrome extension may do. Also install hooks, <code>verify:</code> scripts, and any <code>.github/</code> change whose added lines name a secret, a write permission or a privileged trigger.</li>
     <li><b>Left for the skill to rate</b>: other workflows, git hooks, build and test config, the schema, and migrations that do more than add. A file the skill doesn't rate counts as high.</li>
     <li><b>Standard</b>: registry-only dependency changes, additive migrations, and more than 300 changed lines of code.</li>
   </ul>
-  <p>The report can raise the floor, never lower it.</p>
+  <p>The skill's own rating can raise the floor, never lower it.</p>
 
   <h3>The band table</h3>
   <p><b>Kinds</b>: <code>passive</code> changes no behaviour (comments, formatting, docs, tests only). <code>reorganization</code> moves or splits code with the same behaviour. <code>addition</code> is new code no existing input reaches without something this PR adds. <code>removal</code> deletes code. <code>interface</code> changes a signature, exported type, schema, payload or setting key. <code>logic</code> means an input that already exists now gets a different result.</p>
@@ -354,52 +345,34 @@
 </section>
 <!-- ───────────────────────────────────────────── -->
 <section id="verdicts">
-  <h2>Verdicts and merge paths</h2>
-  <p>Verdicts go from loosest to strictest. The verdict can't be looser than the risk tier or the impact band allows, and the gate checks again.</p>
+  <h2>Verdicts</h2>
+  <p>Verdicts go from loosest to strictest. The verdict can't be looser than the risk tier or the impact band allows.</p>
   <table>
-    <thead><tr><th>Verdict</th><th>When</th><th>What happens</th></tr></thead>
+    <thead><tr><th>Verdict</th><th>When</th><th>What is left for you</th></tr></thead>
     <tbody>
       <tr>
         <td><span class="pill p-auto">auto</span></td>
         <td>Low or standard risk, no blocker or major finding, no flagged check, enough of the changed lines covered. Minor findings and small UI changes the screenshots show working are fine.</td>
-        <td>The gate approves as soon as the signed report lands. Auto-merge waits for the rest of CI.</td>
+        <td>Nothing beyond your normal approval.</td>
       </tr>
       <tr>
         <td><span class="pill p-visual">visual</span></td>
         <td>The same, but the UI change is one a person should see: a new screen or flow, a layout or design change.</td>
-        <td>You look at the screenshots in the report and comment <code>/approve</code>.</td>
+        <td>Look at the screenshots in the report.</td>
       </tr>
       <tr>
         <td><span class="pill p-agent">agent</span></td>
         <td>A major finding, any dimension rated <code>concern</code>, an unchecked dependency change, UI with no screenshots, tests that miss many mutants, or impact band 4.</td>
-        <td>Ask Yarvis to have the merge reviewer check it. Its signed approve lets the gate approve. The gate still refuses blockers and high risk, as a backstop.</td>
+        <td>Fix or check the specific thing the report names.</td>
       </tr>
       <tr>
         <td><span class="pill p-human">human</span></td>
         <td>High risk, impact band 5, a blocker, a failed check, tests that fail on the PR, or a judgment the skill can't make.</td>
-        <td>You read it and comment <code>/approve</code>. The risk reasons name the safeguards to check.</td>
+        <td>Read the change. The risk reasons name the safeguards to check.</td>
       </tr>
     </tbody>
   </table>
-  <p>The gate only approves on a report or an agent review when <code>VERIFY_MODE</code> is <code>enforce</code>, the PR's author is a trusted user, and the PR isn't a draft. In the default <code>shadow</code> mode it only sets the <code>Verification report</code> commit status and never approves. <code>/approve</code> works in both.</p>
-  <p class="muted">The <code>visual</code> and <code>agent</code> paths exist so that "not safe to merge alone" doesn't always mean "a person reads the whole diff". Most PRs that aren't <code>auto</code> need one specific thing checked, and the report says what.</p>
-</section>
-<!-- ───────────────────────────────────────────── -->
-<section id="trust">
-  <h2>Why reports are signed</h2>
-  <p>Claude Code, Yarvis and anything else with your GitHub token post as you. That includes a stolen token or a PR's test running under your <code>gh</code> login. If the gate trusted any report comment from your account, any of those could post an <code>auto</code> report and get a PR merged.</p>
-  <div class="grid g2">
-    <div class="card">
-      <h3>Your SSH signing key</h3>
-      <p>Your git SSH signing key, usually held in 1Password. Used by <code>/verify-pr</code>. Signs as <code>verify-pr</code> in namespace <code>yarvis-verify</code>. Can sign any verdict.</p>
-    </div>
-    <div class="card">
-      <h3>The merge reviewer's key</h3>
-      <p>Lives in Yarvis's Settings → Credentials. Signs as <code>yarvis-merge-reviewer</code> in namespace <code>yarvis-agent-review</code>. Can only sign a yes or no on an <code>agent</code> report you already signed, at the same commit.</p>
-    </div>
-  </div>
-  <p>The reviewer has its own key because nobody is there to unlock 1Password when it runs, and because it shouldn't be able to do what your key does. Each signature names the repo, PR, commit and time, so it can't be moved to another PR, a newer push, or reused after six hours. The gate always runs <code>main</code>'s copy of itself, and its own files are always high risk.</p>
-  <p class="muted">A signature shows the report was signed on your machine. It doesn't show the run was honest: while 1Password is unlocked, an agent tricked by injected text could get the key to sign a report it wrote itself. That is why the gate keeps its own tier floor and refuses high risk and blockers whatever the report says. The full threat table is in <code>docs/verification.md</code>.</p>
+  <p class="muted">The <code>visual</code> and <code>agent</code> verdicts exist so that "needs a look" doesn't always mean "read the whole diff".</p>
 </section>
 <!-- ───────────────────────────────────────────── -->
 <section id="context">
@@ -422,7 +395,7 @@
     </div>
     <div class="card">
       <h3>A clear line between data and instructions</h3>
-      <p>PR text goes in tagged blocks the agent is told are untrusted. That makes it much harder for hostile text to pass as instructions. It doesn't make it impossible, which is why the gate's own checks don't depend on it.</p>
+      <p>PR text goes in tagged blocks the agent is told are untrusted. That makes it much harder for hostile text to pass as instructions. It doesn't make it impossible, which is why the risk floor doesn't depend on it.</p>
     </div>
   </div>
 
@@ -449,7 +422,7 @@
 <!-- ───────────────────────────────────────────── -->
 <section id="recheck">
   <h2>Rechecking after fixes</h2>
-  <p><code>/verify-pr &lt;N&gt; --recheck</code> re-verifies what the last report flagged, plus the commits pushed since, instead of the whole PR. It still posts a complete report for the new head, since the gate reads only the latest one.</p>
+  <p><code>/verify-pr &lt;N&gt; --recheck</code> re-verifies what the last report flagged, plus the commits pushed since, instead of the whole PR. It still posts a complete report for the new head, since it replaces the last one.</p>
   <ul>
     <li><b>Facts are always re-collected.</b> Coverage, baseline and mutation are measured, not judged, so a recheck re-runs them rather than carrying them forward.</li>
     <li><b>Review covers the fix diff.</b> The security reviewer always runs on it, plus the agents for each dimension the last report flagged.</li>
@@ -461,17 +434,8 @@
 </section>
 <!-- ───────────────────────────────────────────── -->
 <section id="after-merge">
-  <h2>After merge: reverts and calibration</h2>
-  <div class="grid g2">
-    <div class="card">
-      <h3>Auto-revert</h3>
-      <p><code>verify-revert.yml</code> runs when CI fails on <code>main</code>. If the gate auto-approved the PR behind that commit (or approved it on the merge reviewer's word), CI passed on the commit before it, and no revert exists yet, it re-runs the failed jobs once. If they fail again, it opens a revert PR and comments on the original. PRs a person approved are left alone.</p>
-    </div>
-    <div class="card">
-      <h3>Calibration</h3>
-      <p><code>bun run verify:calibrate --days 60</code> lists each verdict and approval path against how many merges were later reverted or caused a regression. Add <code>Regression-from: #N</code> to a fix PR's description so a fix-forward counts too.</p>
-    </div>
-  </div>
+  <h2>Calibration</h2>
+  <p><code>bun run verify:calibrate --days 60</code> lists each verdict against how many merges were later reverted or caused a regression. Add <code>Regression-from: #N</code> to a fix PR's description so a fix-forward counts too.</p>
   <p>The thresholds in the tier floor, the band table and the volume steps are first guesses. Calibration shows which verdicts are too loose or too strict.</p>
 </section>
 <!-- ───────────────────────────────────────────── -->
@@ -483,12 +447,9 @@
       <tr><td>The skill's steps and rules</td><td><code>.claude/skills/verify-pr/SKILL.md</code></td></tr>
       <tr><td>Fact collection: coverage, baseline, mutation, reach</td><td><code>scripts/verify/collect.ts</code>, <code>baseline.ts</code>, <code>mutation.ts</code>, <code>reach.ts</code>, <code>diffCoverage.ts</code></td></tr>
       <tr><td>Path-based risk floor</td><td><code>scripts/verify/tier.ts</code></td></tr>
-      <tr><td>Report rendering, verdict floors, signing</td><td><code>scripts/verify/report.ts</code>, <code>signing.ts</code></td></tr>
-      <tr><td>Impact band table</td><td><code>server/crates/yarvis-server/src/features/verify/impact.rs</code></td></tr>
-      <tr><td>The CI gate</td><td><code>scripts/verify/gate.ts</code>, <code>.github/workflows/verify.yml</code></td></tr>
-      <tr><td>Merge reviewer</td><td><code>scripts/verify/agentReview.ts</code>, <code>server/crates/yarvis-server/src/features/verify/agent_review.rs</code>, <code>server/crates/yarvis-server/src/features/verify/tools.rs</code>, <code>server/crates/yarvis-server/src/features/agents/definitions/merge-reviewer.md</code></td></tr>
-      <tr><td>Auto-revert and calibration</td><td><code>.github/workflows/verify-revert.yml</code>, <code>scripts/verify/revert.ts</code>, <code>calibrate.ts</code></td></tr>
-      <tr><td>How the pieces fit, threat model</td><td><code>docs/verification.md</code></td></tr>
+      <tr><td>Report rendering and verdict floors</td><td><code>scripts/verify/report.ts</code></td></tr>
+      <tr><td>Impact band table</td><td><code>scripts/verify/shared/impact.ts</code></td></tr>
+      <tr><td>Calibration</td><td><code>scripts/verify/calibrate.ts</code></td></tr>
       <tr><td>Settings and exact rules</td><td><code>docs/development.md</code>, "Verifying a PR for merge"</td></tr>
     </tbody>
   </table>

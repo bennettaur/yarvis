@@ -50,6 +50,11 @@ final class HeadsDownModel {
     /// Why the main lists last failed to load.
     private(set) var error: String?
     private(set) var settingsError: String?
+    /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
+    private(set) var allowError: ToolAllowError?
+    /// What the header and the cards show beyond the lists, such as an error or
+    /// an open comment box, by what it is on. A change moves the cards below.
+    private(set) var cardDetails: [String: String] = [:]
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
@@ -98,6 +103,19 @@ final class HeadsDownModel {
                    uniquingKeysWith: { a, _ in a })
     }
 
+    var questionCardsShown: QuestionCardsShown {
+        QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError?.message,
+                           cardDetails: cardDetails, workspaceNames: workspaceNames)
+    }
+
+    var streamCardsShown: StreamCardsShown {
+        StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: streams ?? [])
+    }
+
+    func noteCardDetail(_ id: String, _ detail: String?) {
+        if cardDetails[id] != detail { cardDetails[id] = detail }
+    }
+
     // MARK: Loading
 
     /// Reads every list the page shows. Calls that land while a read runs
@@ -121,6 +139,7 @@ final class HeadsDownModel {
                 var load = await HeadsDownLoad.read(client)
                 if generation != shipGeneration { load.streams = nil }
                 apply(load, reconcilingLive: reconcile)
+                if allowError != nil, let tools = try? await client.headsDownAllowedTools() { showAllowedTools(tools) }
                 await conversationRead?.value
             } while reloadAgain
             refreshing = false
@@ -150,6 +169,11 @@ final class HeadsDownModel {
         if let fresh, self[keyPath: key] != fresh { self[keyPath: key] = fresh }
     }
 
+    private func showAllowedTools(_ tools: [HeadsDownAllowedTool]) {
+        update(\.allowedTools, tools)
+        if allowError?.isSettled(by: tools) == true { allowError = nil }
+    }
+
     /// Read when its tab opens, and with the lists while it stays open.
     func loadConversation() async {
         conversationGeneration += 1
@@ -172,7 +196,7 @@ final class HeadsDownModel {
             async let config = client.headsDownConfig()
             async let tools = client.headsDownAllowedTools()
             update(\.config, try await config)
-            update(\.allowedTools, try await tools)
+            showAllowedTools(try await tools)
             if providers == nil { providers = try await client.chatProviders().filter { !$0.models.isEmpty } }
             settingsError = nil
         } catch {
@@ -232,6 +256,10 @@ final class HeadsDownModel {
         reload()
     }
 
+    func safeToShipHead(_ id: String) async throws -> String {
+        try await client.safeToShipHead(id: id)
+    }
+
     /// Marks or unmarks a stream's PR safe to ship, and shows the answer at
     /// once: until the lists are read again, the card would offer the button
     /// just pressed.
@@ -247,7 +275,8 @@ final class HeadsDownModel {
 
     /// A question on the page was answered. Its card may have allowed a tool,
     /// so the Settings tab, when showing, reads its list again too.
-    func questionAnswered() {
+    func questionAnswered(allowError: ToolAllowError?) {
+        self.allowError = allowError
         reload()
         if tab == .settings { Task { await loadSettings() } }
     }
@@ -323,8 +352,8 @@ final class HeadsDownModel {
     }
 
     /// The front question was answered or dismissed: show the next, or close.
-    func dialogAnswered() {
-        questionFlow?.answered()
+    func dialogAnswered(allowError: ToolAllowError?) {
+        questionFlow?.answered(allowError: allowError)
         if following { reload() }
         loadDialog()
     }

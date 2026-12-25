@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import {
+  getSafeToShipHead,
   type ListedWorkStream,
   markSafeToShip,
+  prCommitUrl,
   SHIP_STAGE_LABEL,
   SHIP_STAGES,
   unmarkSafeToShip,
@@ -13,7 +15,9 @@ import {
 } from "../../lib/headsDown";
 import { requestOpenWorkspace } from "../../lib/nav";
 import { openExternal } from "../../lib/url";
+import { AUTO_OPEN_ARMING_MS, useArmed } from "../../lib/useArmed";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
+import ConfirmDialog from "../review/ConfirmDialog";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 import StreamComments from "./StreamComments";
 
@@ -123,6 +127,43 @@ export function everyLabel(minutes: number): string {
   return `${minutes}m`;
 }
 
+/** Asks before marking the PR safe to ship, naming the commit the mark is for. */
+function SafeToShipDialog({
+  ship,
+  headSha,
+  onConfirm,
+  onClose,
+}: {
+  ship: WorkStreamShip;
+  headSha: string;
+  onConfirm: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const armed = useArmed(headSha, AUTO_OPEN_ARMING_MS);
+  const commitUrl = prCommitUrl(ship.url, headSha);
+  return (
+    <ConfirmDialog
+      title={`Mark ${ship.repo}#${ship.number} safe to ship at ${headSha.slice(0, 7)}?`}
+      confirmLabel="Mark safe to ship"
+      busyLabel="Marking…"
+      armed={armed}
+      onConfirm={onConfirm}
+      onClose={onClose}
+    >
+      <p>Lets heads-down mode merge and deploy this commit without asking.</p>
+      {commitUrl && (
+        <button
+          type="button"
+          onClick={() => openExternal(commitUrl)}
+          className="mt-2 text-indigo-300 hover:text-indigo-200"
+        >
+          View commit {headSha.slice(0, 7)}
+        </button>
+      )}
+    </ConfirmDialog>
+  );
+}
+
 /** What clicking a link does, when it goes anywhere. */
 function linkAction(link: WorkStreamLink): (() => void) | null {
   const ref = link.ref;
@@ -131,29 +172,61 @@ function linkAction(link: WorkStreamLink): (() => void) | null {
   return url ? () => openExternal(url) : null;
 }
 
-function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged: () => void }) {
+function StreamCard({
+  stream,
+  armed,
+  headToMark,
+  onHeadToMark,
+  onChanged,
+  onDetail,
+}: {
+  stream: ListedWorkStream;
+  armed: boolean;
+  /** The PR's head the user is being asked to mark safe to ship. */
+  headToMark: string | null;
+  onHeadToMark: (id: string, headSha: string | null) => void;
+  onChanged: () => void;
+  onDetail: (id: string, detail: string | null) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
 
   const paused = stream.pausedAt !== null;
+  const disabled = busy || !armed;
 
-  const runWrite = async (write: () => Promise<unknown>) => {
+  const snoozed = stream.wakeAt !== null && new Date(stream.wakeAt) > new Date();
+  // The "Not before" line goes away as time passes, without the stream changing.
+  const detail = error || snoozed ? JSON.stringify([error, snoozed]) : null;
+  useLayoutEffect(() => onDetail(stream.id, detail), [onDetail, stream.id, detail]);
+
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await write();
-      onChanged();
+      await action();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+  const runWrite = (write: () => Promise<unknown>) =>
+    run(async () => {
+      await write();
+      onChanged();
+    });
+  /** Reads the PR's head and asks about it. Marks nothing yet. */
+  const askToMark = () =>
+    run(async () => {
+      const { headSha } = await getSafeToShipHead(stream.id);
+      onHeadToMark(stream.id, headSha);
+    });
   const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
   const shipping =
     stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
   const safeToShip = stream.ship?.safeToShip;
+  const prName = stream.ship && `${stream.ship.repo}#${stream.ship.number}`;
 
   return (
     <li className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
@@ -180,7 +253,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
         <div className="flex shrink-0 gap-2 text-xs">
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ paused: !paused })}
             aria-label={`${paused ? "Resume" : "Pause"} ${stream.title}`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -189,7 +262,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ status: "done" })}
             aria-label={`Mark ${stream.title} done`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -198,7 +271,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={disabled}
             onClick={() => void applyPatch({ status: "dropped" })}
             aria-label={`Drop ${stream.title}`}
             className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -220,6 +293,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
       {stream.ship && <ShipStages ship={stream.ship} />}
       {shipping && (
         <div className="mt-1 flex items-center gap-2 text-xs">
+          <span className="text-zinc-500">{prName}</span>
           {safeToShip ? (
             <>
               <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
@@ -227,9 +301,9 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
               </span>
               <button
                 type="button"
-                disabled={busy}
+                disabled={disabled}
                 onClick={() => void runWrite(() => unmarkSafeToShip(stream.id))}
-                aria-label={`Unmark ${stream.title} safe to ship`}
+                aria-label={`Unmark ${stream.title} safe to ship, ${prName}`}
                 className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
               >
                 Unmark
@@ -238,8 +312,9 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           ) : (
             <button
               type="button"
-              disabled={busy}
-              onClick={() => void runWrite(() => markSafeToShip(stream.id))}
+              disabled={disabled}
+              onClick={() => void askToMark()}
+              aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
               title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
@@ -247,6 +322,18 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
             </button>
           )}
         </div>
+      )}
+      {stream.ship && headToMark && (
+        <SafeToShipDialog
+          ship={stream.ship}
+          headSha={headToMark}
+          onConfirm={async () => {
+            await runWrite(() => markSafeToShip(stream.id, headToMark));
+            // Closed on a refusal too: the card says why, and the next press reads the head afresh.
+            onHeadToMark(stream.id, null);
+          }}
+          onClose={() => onHeadToMark(stream.id, null)}
+        />
       )}
       {stream.waitingOn && (
         <p className="mt-1 text-xs text-amber-200/80">
@@ -258,7 +345,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           Next: <WorkspaceMentionText text={stream.nextAction} names={workspaceNames} />
         </p>
       )}
-      {stream.wakeAt && new Date(stream.wakeAt) > new Date() && (
+      {snoozed && stream.wakeAt && (
         <p className="mt-1 text-xs text-zinc-500">
           Not before {new Date(stream.wakeAt).toLocaleString()}
         </p>
@@ -282,7 +369,7 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
           })}
         </ul>
       )}
-      <StreamComments stream={stream} onChanged={onChanged} />
+      <StreamComments stream={stream} armed={armed} onChanged={onChanged} onDetail={onDetail} />
     </li>
   );
 }
@@ -291,13 +378,30 @@ function StreamCard({ stream, onChanged }: { stream: ListedWorkStream; onChanged
 export default function StreamList({
   streams,
   loading,
+  armed,
   onChanged,
+  onDetail,
 }: {
   streams: ListedWorkStream[];
   /** Nothing to show yet, so the empty state would be wrong. */
   loading: boolean;
+  /** False while a click may have been aimed at something else; the cards' buttons wait for it. */
+  armed: boolean;
   onChanged: () => void;
+  /**
+   * Told what a card shows beyond its stream (an error, the "Not before" line,
+   * an open comment box), or null for nothing. A change moves the cards below.
+   */
+  onDetail: (id: string, detail: string | null) => void;
 }) {
+  /** One for the whole list, so a confirm step can't arm while hidden behind another card's. */
+  const [asking, setAsking] = useState<{ id: string; headSha: string } | null>(null);
+  const onHeadToMark = (id: string, headSha: string | null) =>
+    setAsking((current) => {
+      if (headSha !== null) return { id, headSha };
+      return current?.id === id ? null : current;
+    });
+
   if (streams.length === 0) {
     if (loading) return <p className="text-sm text-zinc-500">Loading…</p>;
     return (
@@ -309,7 +413,15 @@ export default function StreamList({
   return (
     <ul className="space-y-2">
       {streams.map((stream) => (
-        <StreamCard key={stream.id} stream={stream} onChanged={onChanged} />
+        <StreamCard
+          key={stream.id}
+          stream={stream}
+          armed={armed}
+          headToMark={asking?.id === stream.id ? asking.headSha : null}
+          onHeadToMark={onHeadToMark}
+          onChanged={onChanged}
+          onDetail={onDetail}
+        />
       ))}
     </ul>
   );

@@ -309,14 +309,23 @@ export const MAX_NAMED_TICKETS = 5;
 
 export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | "unverifiable";
 
+/** How well a claim is backed. No run proves one yet, so there is no level above `tested`. */
+export type ClaimSupport = "tested" | "argued" | "unverified";
+
 export interface VerificationClaim {
   claim: string;
   /** "title", "description", or a ticket's key. */
   source: string;
   status: ClaimStatus;
+  /** Absent on a report from before the claim ledger. */
+  support?: ClaimSupport;
   evidence: string;
   path?: string;
   line?: number;
+  /** The test that checks it, on a `tested` claim. */
+  test?: { path: string; line?: number };
+  /** What the code does that this claim accounts for. */
+  behaviours?: SeenBehaviour[];
   /**
    * For an unmet claim, the list holding a finding about the same problem
    * (see `findingListLabel`). That finding is the one drafted as a comment.
@@ -324,11 +333,29 @@ export interface VerificationClaim {
   coveredBy?: string;
 }
 
-/** The PR's claims checked against the code, and what they were checked against. */
+/** Something the code does, from an agent that hasn't seen what the PR says. */
+export interface SeenBehaviour {
+  behaviour: string;
+  path: string;
+  line?: number;
+  /** A reviewer wouldn't need to be told. */
+  minor?: boolean;
+}
+
+/** The claim ledger: the PR's claims matched against what the code does. */
 export interface VerificationClaims {
   items: VerificationClaim[];
   /** Unfinished work no claim covers. */
   gaps: VerificationFinding[];
+  /**
+   * What no claim accounts for: a place to look deeper, not a problem. Absent on
+   * a report from before the claim ledger.
+   */
+  unclaimed?: SeenBehaviour[];
+  /** Claims past the limit or passed over, any of which could cover something in `unclaimed`. */
+  claimsNotMatched?: number;
+  /** What the ledger missed, left out or saw too much of. */
+  blindNotes?: string[];
   /** The tickets the claims run read; absent on a run that read none. */
   tickets?: { key: string; title: string; url: string }[];
   /** Tickets named but not read, and why. */
@@ -497,12 +524,22 @@ export type ReportSection = (typeof REPORT_SECTIONS)[number];
 export const SECTION_LABEL: Record<ReportSection, string> = {
   summary: "Summary and must-read files",
   changeMap: "Change map",
-  claims: "Claims",
+  claims: "Claim ledger",
   risk: "Risk",
   ...CHECK_LABEL,
   approach: "Simpler approach",
   flow: "Flow diagram",
 };
+
+/** What a claim, or a report's claims, came from: the claim ledger, or the Claims check it replaced. */
+export function claimsLabel(from: { support?: unknown; unclaimed?: unknown }): string {
+  return from.support || from.unclaimed ? SECTION_LABEL.claims : "Claims";
+}
+
+/** What `unclaimed` can say it is. With claims left unmatched, one of them may cover it. */
+export function unclaimedLabel(claims: VerificationClaims | undefined): string {
+  return claims?.claimsNotMatched ? "No listed claim covers this" : "Not in the description";
+}
 
 /** The checks that follow instructions written for the repo; mirrors the server's `ReportSection::is_repo_section`. */
 export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookVerify"];

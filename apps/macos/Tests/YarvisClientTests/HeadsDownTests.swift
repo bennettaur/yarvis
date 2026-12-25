@@ -80,10 +80,11 @@ private var utc: Calendar {
     @Test func aQuestionWithNullArgsHasNone() throws {
         let q = try JSONDecoder().decode(HeadsDownQuestion.self, from: json(#"""
         {"id":"q","kind":"approval","streamId":null,"question":"Run it?","situation":null,"options":[],
-         "action":"mcp:gh:merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,
+         "action":"mcp:gh:merge","toolArgs":null,"toolHash":"v1","status":"open","choice":null,"answer":null,"answeredBy":null,
          "createdAt":"x","answeredAt":null}
         """#))
         #expect(q.toolArgs == nil)
+        #expect(q.toolHash == "v1")
         #expect(q.mcpTool == "mcp:gh:merge")
         #expect(HeadsDownQuestion(id: "b", kind: "approval", question: "", action: "github_merge", createdAt: "").mcpTool == nil)
         #expect(HeadsDownQuestion(id: "c", question: "", action: "mcp:x:y", createdAt: "").mcpTool == nil)
@@ -610,28 +611,83 @@ private var utc: Calendar {
         #expect(toolPath.hasSuffix("/heads-down/allowed-tools/mcp:gh:merge"))
     }
 
+    /// `allowed` is the tools the consent route says it updated.
+    private func answering(_ statuses: [String: Int], allowed: String = #"["mcp:gh:merge"]"#) -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { request, _ in
+            let status = statuses.first { request.url?.path.contains($0.key) == true }?.value ?? 200
+            return (status, json(status == 200 ? #"{"updated":\#(allowed),"changed":[],"missing":[]}"# : #"{"error":"nope"}"#))
+        }
+        return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+    }
+
+    @Test func alwaysAllowApprovesTheCallFirst() async throws {
+        let (c, id) = answering([:])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q") == nil)
+        let reqs = recorded(id)
+        #expect(reqs.map(\.method) == ["POST", "PUT"])
+        #expect(reqs[1].path == "/api/sidecar/api/mcp/tools/consent")
+        #expect(reqs[1].body == .object([
+            "tools": .array([.object(["id": .string("mcp:gh:merge"), "contentHash": .string("v1")])]),
+            "headsDown": .bool(true),
+        ]))
+    }
+
+    @Test func aToolThatChangedSinceIsNotAllowedAndSaysSo() async throws {
+        let (c, _) = answering([:], allowed: "[]")
+        let error = try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
+        #expect(error?.message == "The call was approved, but mcp:gh:merge still asks each time: "
+            + "it or its suggested risk changed after this prompt was shown, or the server removed it.")
+    }
+
+    @Test func aRefusedApprovalAllowsNothing() async throws {
+        let (c, id) = answering(["/answer": 409])
+        await #expect(throws: YarvisError.self) { try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q") }
+        #expect(recorded(id).map(\.method) == ["POST"])
+    }
+
+    @Test func aToolThatCouldntBeAllowedSaysItStillAsks() async throws {
+        let (c, _) = answering(["/tools/consent": 500])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
+            == ToolAllowError(tool: "mcp:gh:merge",
+                              message: "The call was approved, but mcp:gh:merge still asks each time: nope"))
+    }
+
+    @Test func theWarningIsSettledOnceThatToolIsAllowed() {
+        let warning = ToolAllowError(tool: "mcp:gh:merge", message: "still asks")
+        #expect(!warning.isSettled(by: [HeadsDownAllowedTool(id: "mcp:gh:read", name: "read")]))
+        #expect(warning.isSettled(by: [HeadsDownAllowedTool(id: "mcp:gh:merge", name: "merge")]))
+    }
+
     @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
         let (session, id) = StubProtocol.session { req, _ in
             let mark = req.httpMethod == "POST" ? #","safeToShip":{"headSha":"abc1234def","at":"x"}"# : ""
             return (200, json(#"""
             {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
+              "url":"https://github.com/acme/api/pull/12",
               "stage":"ci","stages":{},"log":[]\#(mark)}}
             """#))
         }
         let c = YarvisClient(baseURL: base, token: "tok", session: session)
-        #expect(try await c.markSafeToShip(id: "s").safeToShip?.headSha == "abc1234def")
+        #expect(try await c.markSafeToShip(id: "s", headSha: "abc1234def").safeToShip?.headSha == "abc1234def")
         #expect(try await c.unmarkSafeToShip(id: "s").safeToShip == nil)
         let reqs = recorded(id)
         #expect(reqs.map(\.method) == ["POST", "DELETE"])
         #expect(reqs.map(\.path) == Array(repeating: "/api/sidecar/api/work-streams/s/safe-to-ship", count: 2))
-        // The server picks the commit, so none is sent.
-        #expect(reqs.allSatisfy { $0.body == nil })
+        #expect(reqs.map(\.body) == [.object(["headSha": .string("abc1234def")]), nil])
+    }
+
+    @Test func theHeadToMarkIsReadFirst() async throws {
+        let (c, id) = client(200, #"{"headSha":"abc1234def"}"#)
+        #expect(try await c.safeToShipHead(id: "s") == "abc1234def")
+        let reqs = recorded(id)
+        #expect(reqs.map(\.method) == ["GET"])
+        #expect(reqs.map(\.path) == ["/api/sidecar/api/work-streams/s/safe-to-ship"])
     }
 
     @Test func aRefusedSafeToShipMarkSaysWhy() async throws {
-        let (c, _) = client(409, #"{"error":"this work stream has finished"}"#)
-        let error = await #expect(throws: YarvisError.self) { try await c.markSafeToShip(id: "s") }
-        #expect(error?.localizedDescription.contains("this work stream has finished") == true)
+        let (c, _) = client(409, #"{"error":"The PR has a newer commit"}"#)
+        let error = await #expect(throws: YarvisError.self) { try await c.markSafeToShip(id: "s", headSha: "abc1234def") }
+        #expect(error?.localizedDescription.contains("The PR has a newer commit") == true)
     }
 
     @Test func aPassTranscriptIsItsMessages() async throws {
@@ -695,6 +751,26 @@ private var utc: Calendar {
         #expect(s.prName == "acme/api#12")
         #expect(markSafeToShipHelp(s)
             == "Lets heads-down mode merge and deploy acme/api#12's current commit without asking")
+    }
+
+    @Test func markingAsksAboutTheCommitItIsFor() throws {
+        let s = try #require(try stream(ship: ship(stage: "ci")).ship)
+        let ask = SafeToShipConfirmation(ship: s, headSha: "abc1234def")
+        #expect(ask.title == "Mark acme/api#12 safe to ship at abc1234?")
+        #expect(ask.message == "Lets heads-down mode merge and deploy this commit without asking.")
+        #expect(ask.commitLabel == "View commit abc1234")
+        #expect(ask.commitUrl?.absoluteString == "https://github.com/acme/api/pull/12/commits/abc1234def")
+        for notAHash in ["../../evil", ""] {
+            #expect(SafeToShipConfirmation(ship: s, headSha: notAHash).commitUrl == nil)
+        }
+        var azure = s
+        azure.url = "https://dev.azure.com/acme/My%20Shop/_git/web/pullrequest/3"
+        #expect(SafeToShipConfirmation(ship: azure, headSha: "abc1234def").commitUrl?.absoluteString
+            == "https://dev.azure.com/acme/My%20Shop/_git/web/commit/abc1234def")
+        var namedLikeAzure = s
+        namedLikeAzure.url = "https://github.com/acme/pullrequest/pull/3"
+        #expect(SafeToShipConfirmation(ship: namedLikeAzure, headSha: "abc1234def").commitUrl?.absoluteString
+            == "https://github.com/acme/pullrequest/pull/3/commits/abc1234def")
     }
 
     @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {
@@ -781,6 +857,16 @@ private var utc: Calendar {
         #expect(closes3)
     }
 
+    @Test func aToolThatStillAsksKeepsTheDialogOpenUntilTheNextAnswer() {
+        var flow = HeadsDownQuestionFlow(firstId: nil)
+        _ = flow.apply(.loaded([q("a", "1")]))
+        flow.answered(allowError: ToolAllowError(tool: "mcp:gh:merge", message: "still asks"))
+        let closes = flow.apply(.loaded([]))
+        #expect(!closes && flow.allowError?.message == "still asks")
+        flow.answered()
+        #expect(flow.allowError == nil)
+    }
+
     @Test func aFailedReloadDropsTheAnsweredQuestionAndClearsReloading() {
         var flow = HeadsDownQuestionFlow(firstId: nil)
         _ = flow.apply(.loaded([q("a", "1"), q("b", "2")]))
@@ -800,6 +886,83 @@ private var utc: Calendar {
         let closes6 = empty.apply(.failed("x"))
         #expect(!closes6)
         #expect(empty.questions == nil)
+    }
+}
+
+@Suite struct HeldCallTests {
+    private func question(action: String?, args: String) throws -> HeadsDownQuestion {
+        let action = action.map { "\"\($0)\"" } ?? "null"
+        return try JSONDecoder().decode(HeadsDownQuestion.self, from: json("""
+        {"id":"q9","kind":"approval","question":"Merge?","options":[],"action":\(action),"toolArgs":\(args),
+         "status":"open","createdAt":"1"}
+        """))
+    }
+
+    @Test func itNamesTheToolAndItsArguments() throws {
+        let open = [try question(action: "mcp:github:merge", args: #"{"pull_number":12}"#)]
+        let call = HeldCall(questionId: "q9", in: open)
+        #expect(call == .call(tool: "mcp:github:merge", args: .object(["pull_number": .number(12)])))
+        #expect(call.canApprove)
+    }
+
+    @Test func aCallWithNoArgumentsCanStillBeApproved() throws {
+        let call = HeldCall(questionId: "q9", in: [try question(action: "mcp:ci:merge", args: "null")])
+        #expect(call == .call(tool: "mcp:ci:merge", args: nil))
+        #expect(call.canApprove)
+    }
+
+    @Test func aCallItCantShowCantBeApproved() throws {
+        let unnamed = HeldCall(questionId: "q9", in: [try question(action: nil, args: "null")])
+        #expect(unnamed == .unavailable("It doesn't say which tool it would call."))
+        #expect(!unnamed.canApprove)
+        #expect(HeldCall(questionId: "gone", in: []) == .unavailable("Heads-down mode isn't waiting on you any more."))
+    }
+}
+
+@Suite struct HeadsDownCardsShownTests {
+    private let question = HeadsDownQuestion(id: "q", question: "Merge it?", createdAt: "1")
+    private let run = HeadsDownRun(id: "r", focus: "Ship billing", startedAt: "1")
+
+    private func shown(_ question: HeadsDownQuestion? = nil, run: HeadsDownRun? = nil, passesToday: Int = 0,
+                       loadError: String? = nil, allowError: String? = nil, cardDetails: [String: String] = [:],
+                       names: [String: String] = [:]) -> QuestionCardsShown {
+        QuestionCardsShown(questions: [question ?? self.question],
+                           state: HeadsDownState(run: run ?? self.run, passesToday: passesToday),
+                           loadError: loadError, allowError: allowError, cardDetails: cardDetails, workspaceNames: names)
+    }
+
+    @Test func anythingACardSaysOrSitsUnderCounts() {
+        var reworded = question
+        reworded.question = "Merge the other?"
+        var paused = run
+        paused.pausedAt = "2"
+        let changes = [shown(reworded), shown(run: paused), shown(loadError: "offline"), shown(allowError: "still asks"),
+                       shown(cardDetails: ["q": "refused"]), shown(names: ["w": "Home"])]
+        #expect(changes.allSatisfy { $0 != shown() })
+        #expect(shown(passesToday: 3) == shown())
+    }
+
+    @Test func theStreamsCountTooButNotWhenTheyWereLastTouched() throws {
+        func stream(_ title: String, updatedAt: String) throws -> WorkStream {
+            try JSONDecoder().decode(WorkStream.self, from: json("""
+            {"id":"s","title":"\(title)","status":"active","priority":"high","updatedAt":"\(updatedAt)","links":[]}
+            """))
+        }
+        func streams(_ stream: WorkStream, cards: QuestionCardsShown? = nil) -> StreamCardsShown {
+            StreamCardsShown(cards: cards ?? shown(), approvals: [], streams: [stream])
+        }
+        let before = streams(try stream("Ship billing", updatedAt: "1"))
+        #expect(streams(try stream("Ship billing", updatedAt: "2")) == before)
+        #expect(streams(try stream("Ship search", updatedAt: "1")) != before)
+        #expect(streams(try stream("Ship billing", updatedAt: "1"), cards: shown(loadError: "offline")) != before)
+    }
+
+    @Test func onlyAWatchIsMarkedAsOne() throws {
+        for (kind, expected) in [(#""kind":"watch","#, true), (#""kind":"work","#, false), ("", false)] {
+            let stream = try JSONDecoder().decode(WorkStream.self, from: json(
+                "{\(kind)\"id\":\"s\",\"title\":\"t\",\"status\":\"active\",\"priority\":\"high\",\"updatedAt\":\"x\",\"links\":[]}"))
+            #expect(isWatch(stream) == expected)
+        }
     }
 }
 

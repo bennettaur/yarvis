@@ -12,6 +12,7 @@ import {
   CHECK_LABEL,
   type ChecklistItem,
   changedUpstack,
+  claimsLabel,
   commandsWithoutResult,
   DEFAULT_SECTIONS,
   type EvidenceItem,
@@ -270,13 +271,15 @@ export function draftComments(
       const severity: Severity = c.status === "partial" ? "medium" : "high";
       add({
         section: "claims",
-        source: `Claims: ${c.status}`,
+        source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
         detail: c.evidence,
         severity,
         path: c.path,
         line: c.line,
-        pickedByDefault: severity === "high",
+        // The line given for a contradiction may not be there, so the reviewer decides.
+        pickedByDefault:
+          severity === "high" && !(c.status === "contradicted" && c.support === "unverified"),
       });
     }
     for (const t of report.changeMap?.themes ?? []) {

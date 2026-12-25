@@ -7,9 +7,12 @@ import {
   attentionChanges,
   CLAIM_LABEL,
   changeTarget,
+  claimBadge,
+  claimCounts,
   claimTarget,
   type ItemTarget,
   impactTarget,
+  isUnmetClaim,
   LEVEL_FOR_BAND,
   mutationTarget,
   type NotCovered,
@@ -17,6 +20,7 @@ import {
   type ReviewPage,
   riskLevelTarget,
   themeTarget,
+  unclaimedTarget,
   VERDICT_LABEL,
   type Verdict,
   type VerdictReason,
@@ -31,6 +35,7 @@ import {
   type ChangeTheme,
   type ClaimStatus,
   changedUpstack,
+  claimsLabel,
   coverageKnown,
   type EvidenceItem,
   type FindingOpinion,
@@ -42,6 +47,7 @@ import {
   type RepoCommand,
   type RepoInstructions,
   type SecondOpinionCheck,
+  type SeenBehaviour,
   type Severity,
   sameModelWarning,
   secondOpinionSummary,
@@ -626,15 +632,48 @@ function ClaimItem({
         <span
           className={`rounded border px-1 py-0.5 text-[10px] uppercase ${CLAIM_CLASS[c.status]}`}
         >
-          {CLAIM_LABEL[c.status]}
+          {claimBadge(c)}
         </span>
         <span className="text-zinc-200">{c.claim}</span>
         <span className="text-[11px] text-zinc-500">{c.source}</span>
         <Location path={c.path} line={c.line} onOpen={onOpen} />
+        <Location path={c.test?.path} line={c.test?.line} onOpen={onOpen} />
         {covering && <span className="text-[11px] text-zinc-500">see {covering}</span>}
       </div>
       <p className="text-xs text-zinc-400">{c.evidence}</p>
+      {c.behaviours?.map((b) => (
+        <p
+          key={`${b.behaviour}:${b.path}:${b.line}`}
+          className="flex flex-wrap items-center gap-x-2 text-xs text-zinc-500"
+        >
+          <span>Covers: {b.behaviour}</span>
+          <Location path={b.path} line={b.line} onOpen={onOpen} />
+        </p>
+      ))}
       <ItemActions target={claimTarget(c)} current={current} actions={actions} />
+    </li>
+  );
+}
+
+/** Something the code does that no claim covers. */
+function UnclaimedItem({
+  item,
+  label,
+  ctx: { onOpen, viewed, actions },
+  current,
+}: {
+  item: SeenBehaviour;
+  label: string;
+  ctx: ItemContext;
+  current: boolean;
+}) {
+  return (
+    <li className={`space-y-0.5 ${viewedClass(isViewed(viewed, item.path))}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-zinc-200">{item.behaviour}</span>
+        <Location path={item.path} line={item.line} onOpen={onOpen} />
+      </div>
+      <ItemActions target={unclaimedTarget(item, label)} current={current} actions={actions} />
     </li>
   );
 }
@@ -1390,14 +1429,11 @@ function Fold({
   );
 }
 
+/** The claims counted, with the unmet ones last, as "raised above". */
 function claimsDetail(claims: readonly VerificationClaim[]): string {
-  const of = (status: ClaimStatus) => claims.filter((c) => c.status === status).length;
-  const verified = of("verified");
-  const unclear = of("unverifiable");
-  const raised = claims.length - verified - unclear;
+  const raised = claims.filter((c) => isUnmetClaim(c.status)).length;
   return [
-    verified > 0 && `${verified} verified`,
-    unclear > 0 && `${unclear} can't tell`,
+    claimCounts(claims.filter((c) => !isUnmetClaim(c.status))),
     raised > 0 && `${raised} raised above`,
   ]
     .filter(Boolean)
@@ -1576,6 +1612,19 @@ export default function VerificationReportView({
       ))}
     </ul>
   );
+  const unclaimed = (items: SeenBehaviour[]) => (
+    <ul className="space-y-1.5">
+      {items.map((u) => (
+        <UnclaimedItem
+          key={`${u.behaviour}:${u.path}:${u.line}`}
+          item={u}
+          label={page.unclaimedLabel}
+          ctx={ctx}
+          current={page.currentSections.has("claims")}
+        />
+      ))}
+    </ul>
+  );
   const problems = page.needsAnswer;
   const flaggedReads = page.moreReads.filter((m) => m.entry.flags?.length).length;
   const tripwires = report?.malice?.tripwires ?? [];
@@ -1672,7 +1721,18 @@ export default function VerificationReportView({
         <Fold title="Refuted or rejected" count={page.settled.length}>
           {list(page.settled)}
         </Fold>
-        <Fold title="Claims" count={page.claims.length} detail={claimsDetail(page.claims)}>
+        <Fold
+          title={claimsLabel(report?.claims ?? {})}
+          count={page.claims.length}
+          detail={claimsDetail(page.claims)}
+        >
+          {report?.claims?.unclaimed && (
+            <p className="text-xs text-zinc-500">
+              Replaces Claims. Tested: a test checks it. Argued: only the code shows it. Unverified:
+              the code can't show it, or the line given for it isn't there. No tests were run for
+              this.
+            </p>
+          )}
           <ul className="space-y-1.5">
             {page.claims.map((c) => (
               <ClaimItem
@@ -1685,6 +1745,18 @@ export default function VerificationReportView({
               />
             ))}
           </ul>
+        </Fold>
+        <Fold title={page.unclaimedLabel} count={page.unclaimed.length}>
+          <p className="text-xs text-zinc-500">
+            {report?.claims?.claimsNotMatched
+              ? "The code does this. Some of the PR's claims weren't checked, and one of those may cover it."
+              : "The code does this and the PR doesn't say so."}{" "}
+            Worth a closer look, but it doesn't count towards the verdict.
+          </p>
+          {unclaimed(page.unclaimed.filter((u) => !u.minor))}
+          <Fold title="Minor" count={page.unclaimed.filter((u) => u.minor).length}>
+            {unclaimed(page.unclaimed.filter((u) => u.minor))}
+          </Fold>
         </Fold>
         <Fold title="Tripwires to confirm" count={tripwires.length + tripwiresOmitted}>
           <TripwireList tripwires={tripwires} omitted={tripwiresOmitted} onOpen={onOpen} />
