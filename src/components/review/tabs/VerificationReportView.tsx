@@ -1196,6 +1196,14 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
       ))}
       <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-500">
         <span>{item.foundBy.join(", ")}</span>
+        {item.noLine && (
+          <span
+            className="text-amber-300"
+            title="Yarvis couldn't find the code this quotes, so check it before acting on it."
+          >
+            No line given
+          </span>
+        )}
         {!item.current && <span className="text-amber-300">older head</span>}
         {item.tests && (
           <span title="From the risk check's score of this change.">{item.tests}</span>

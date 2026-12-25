@@ -34,15 +34,15 @@ source and test code.
 Not in scope: comment density preferences, grammar nits, comments the PR didn't
 touch and didn't invalidate, and documentation files (only code comments).
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line`. `detail` at most 40 words: what
-  is wrong and, briefly, the better wording or what the comment should say.
-- `title` at most 12 words.
+- `fix` gives the better wording, or what the comment should say.
 - Severity: `high` a comment that would lead a reader to break something;
   `medium` wrong, stale or misleading; `low` verbose, rot-prone or a missing
   why. Drop anything smaller.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 5 findings, most severe first.
 - If the comments are accurate and brief (or there are none and none are
   needed), return `{"status":"pass","findings":[]}`. An invented finding costs
   the reviewer time.
@@ -53,7 +53,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "low", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ]
 }
 ```

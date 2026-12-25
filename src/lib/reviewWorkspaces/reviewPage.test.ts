@@ -412,6 +412,22 @@ describe("the list", () => {
     ]);
   });
 
+  it("marks a finding whose quoted code wasn't found, and puts it last among equals", () => {
+    const { needsAnswer } = reviewPage({
+      report: {
+        bugs: check(finding("No place", { noLine: true, fix: "Close it" }), finding("Placed")),
+      } as VerificationReport,
+      evidence: [evidence()],
+      items: items(),
+      headSha: HEAD,
+    });
+    expect(needsAnswer.map((n) => [n.title, n.noLine])).toEqual([
+      ["Placed", undefined],
+      ["No place", true],
+    ]);
+    expect(needsAnswer[1]?.target?.item.detail).toBe("d\nSuggested fix: Close it");
+  });
+
   it("keeps two identical findings apart", () => {
     const shown = page({ bugs: check(finding("x"), finding("x")) });
     expect(new Set(shown.needsAnswer.map((n) => n.id)).size).toBe(2);

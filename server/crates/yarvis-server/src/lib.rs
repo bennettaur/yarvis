@@ -3,6 +3,7 @@
 pub mod agent_policy;
 pub mod approvals;
 pub mod auth;
+pub mod compression;
 pub mod config;
 pub mod core_api;
 pub mod custom_providers;
@@ -286,11 +287,15 @@ pub fn app(state: AppState) -> Router {
             features::mcp::oauth::CALLBACK_PATH,
             get(features::mcp::routes::callback_route),
         )
-        .nest("/api/sidecar/api", features::router(&state))
+        // Outside `native_guard`, which tells a stream by its unknown length.
+        .nest(
+            "/api/sidecar/api",
+            features::router(&state).layer(compression::layer()),
+        )
         // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
         .merge(features::startup::router(&state))
         .route("/api/core/{command}", post(core_api::command))
-        .merge(web::fallback(state.config.server.web_dir.as_deref()))
+        .merge(web::fallback(state.config.server.web_dir.as_deref()).layer(compression::layer()))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             http_guard::guard,

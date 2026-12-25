@@ -46,8 +46,14 @@ export interface VerificationFinding {
   title: string;
   detail: string;
   severity: Severity;
+  /** What would put it right. Absent on older reports, which say it in `detail`. */
+  fix?: string;
   path?: string;
   line?: number;
+  /** The text of the line it cites, as the server found it there. */
+  quote?: string;
+  /** Set when the server found no line for what it quotes, so it has none. */
+  noLine?: true;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
@@ -117,6 +123,10 @@ export interface VerificationConcern {
   fix?: string;
   path?: string;
   line?: number;
+  /** The text of the line it cites, as the server found it there. */
+  quote?: string;
+  /** Set when the server found no line for what it quotes, so it has none. */
+  noLine?: true;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */

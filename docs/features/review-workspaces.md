@@ -557,9 +557,20 @@ contradicted one), the claim is shown on that finding instead, stays in the
 **Claims** row marked **see** with the finding's section, and isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
-Each must-read place comes with a question to answer while reading it. **Show
+The report names at most four must-read files, each with one question to
+answer while reading it. (A report made before this limit can name eight.) **Show
 the diff** opens the part of the diff the question is about, without leaving
 the report.
+
+Each finding, piece of unfinished work and risk concern says what goes wrong
+and when, gives the fix in a sentence, and cites the changed line it is about.
+Its agent also quotes that line, and Yarvis looks the quote up in the PR's
+code. If the text isn't there, the agent is asked once to correct it, unless
+it has already used its one retry or the run is short of time. A finding
+that still cites no real line is kept, but marked **No line given**, listed
+after the others of its severity and not drafted as a line comment. It still counts toward the
+suggested decision, since a wrong line doesn't make the problem unreal. A
+binary file has no text to quote, so a finding about one is marked too.
 
 **Looks off**, under a must-read place, lists anything in it that already looks
 wrong or unclear, such as a branch that looks inverted or a value that seems to
@@ -636,7 +647,9 @@ would drop out of its context. So the diffs are split into reading groups of
 about 512 KB (one huge diff is split by lines), and the risk check and each
 finding check run as one agent process per group. Yarvis merges their
 answers itself: a check keeps its five most severe findings across groups,
-and risk takes the highest level any group gave. An agent whose answer
+counting those with no line last, and risk takes the highest level any group
+gave. High findings, and any from the malicious intent and security checks,
+are kept past the five. An agent whose answer
 doesn't fit the report's shape, or whose process fails, is asked once more.
 If it fails again while other groups answered, the check says that group
 didn't complete, so you know to review that area by hand. Otherwise, as for

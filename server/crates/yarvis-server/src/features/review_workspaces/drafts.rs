@@ -306,6 +306,8 @@ struct Cited<'a> {
     line: Option<i64>,
     title: &'a str,
     detail: Option<&'a str>,
+    /// What would fix it, for a finding or gap that keeps it apart from `detail`.
+    fix: Option<&'a str>,
     severity: Option<&'a str>,
     /// The other sections that reported the same problem.
     also_in: Vec<&'static str>,
@@ -319,6 +321,7 @@ impl<'a> Cited<'a> {
             line: item["line"].as_i64(),
             title: item["title"].as_str().unwrap_or_default(),
             detail: item["detail"].as_str(),
+            fix: item["fix"].as_str().filter(|f| !f.is_empty()),
             severity: item["severity"].as_str(),
             also_in: items(item, "alsoIn")
                 .iter()
@@ -359,13 +362,21 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
         } else {
             format!("{label} (also {})", item.also_in.join(", "))
         };
+        let detail = match (item.detail, item.fix) {
+            (detail, None) => detail.map(str::to_string),
+            (detail, Some(fix)) => Some(
+                format!("{}\n\nSuggested fix: {fix}", detail.unwrap_or_default())
+                    .trim_start()
+                    .to_string(),
+            ),
+        };
         drafts.push(DraftInput {
             source_key: format!("{kind}:{path}:{}", title_key(item.title)),
             label: shown,
             path: path.to_string(),
             line,
             title: item.title.to_string(),
-            body: draft_comment_body(item.title, item.detail, item.severity, label),
+            body: draft_comment_body(item.title, detail.as_deref(), item.severity, label),
         });
     };
     let report = Value::Object(report.clone());
@@ -378,6 +389,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     line: flag["line"].as_i64(),
                     title: flag["note"].as_str().unwrap_or_default(),
                     detail: None,
+                    fix: None,
                     severity: None,
                     also_in: Vec::new(),
                 },
@@ -387,7 +399,13 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     }
     let risk_label = checklist_entry(ReportSection::Risk).label;
     for concern in items(&report["risk"], "concerns") {
-        add("risk", Cited::finding(concern), risk_label);
+        // Older reports have a concern's fix and drafts made without it, which
+        // putting it in the comment would reopen. No older finding has one.
+        let concern = Cited {
+            fix: None,
+            ..Cited::finding(concern)
+        };
+        add("risk", concern, risk_label);
     }
     for claim in items(&report["claims"], "items") {
         let status = claim["status"].as_str().unwrap_or_default();
@@ -400,6 +418,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     line: claim["line"].as_i64(),
                     title: claim["claim"].as_str().unwrap_or_default(),
                     detail: claim["evidence"].as_str(),
+                    fix: None,
                     severity: None,
                     also_in: Vec::new(),
                 },

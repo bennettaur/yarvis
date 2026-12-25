@@ -242,7 +242,9 @@ struct ReviewReportView: View {
                     Text(c.title).font(.callout.weight(.medium))
                     location(c.path, c.line)
                     alsoIn(c.alsoIn)
+                    if c.noLine == true { Text("No line given").font(.caption).foregroundStyle(.secondary) }
                     if !c.detail.isEmpty { Text(c.detail).font(.caption) }
+                    if let fix = c.fix, !fix.isEmpty { Text("Suggested fix: \(fix)").font(.caption) }
                     if let opinion = c.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
                     ReviewPostButtons(ctx: ctx, section: "risk", source: "Risk", title: c.title, detail: c.detail,
                                       severity: nil, path: c.path, line: c.line)
@@ -400,9 +402,11 @@ private struct ReviewCheckFindings: View {
                             }
                         }
                     }
+                    if f.noLine == true { Text("No line given").font(.caption).foregroundStyle(.secondary) }
                     if !f.detail.isEmpty { Text(f.detail).font(.caption) }
+                    if let fix = f.fix, !fix.isEmpty { Text("Suggested fix: \(fix)").font(.caption) }
                     if let opinion = f.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
-                    ReviewPostButtons(ctx: ctx, section: section, source: label, title: f.title, detail: f.detail,
+                    ReviewPostButtons(ctx: ctx, section: section, source: label, title: f.title, detail: f.commentDetail,
                                       severity: f.severity, path: f.path, line: f.line)
                 }
                 .textSelection(.enabled)

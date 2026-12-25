@@ -38,6 +38,8 @@ pub fn default_line(state: &AppState, repo_id: Uuid) -> Result<FactoryLine, Stri
         max_question_rounds: DEFAULT_MAX_QUESTION_ROUNDS,
         on_vague: OnVague::Ask,
         gate_a: GateMode::Ask,
+        breakdown: Default::default(),
+        gate_b: Some(GateMode::Ask),
         criteria_review: CriteriaReviewMode::On,
         criteria_review_rounds: DEFAULT_CRITERIA_REVIEW_ROUNDS,
         fix_rounds: DEFAULT_FIX_ROUNDS,

@@ -604,6 +604,23 @@ describe("drafting a request for changes", () => {
     );
   });
 
+  it("gives a finding's and a gap's fix after what goes wrong", () => {
+    const fixed = { title: "Leak", detail: "d", severity: "high", fix: "Close it." } as const;
+    const drafts = draftComments(
+      {
+        ...clean,
+        claims: { items: [], gaps: [fixed] },
+        tests: { status: "issues", findings: [fixed] },
+      },
+      [],
+      all,
+    );
+    expect(drafts.map((d) => d.body.split("\n").slice(2))).toEqual([
+      ["> d", "> Suggested fix: Close it."],
+      ["> d", "> Suggested fix: Close it."],
+    ]);
+  });
+
   it("names each comment by what it's about, so the name holds when the report changes", () => {
     const before = draftComments(report, [], all);
     const after = draftComments({ ...report, claims: { ...report.claims!, items: [] } }, [], all);

@@ -454,13 +454,17 @@ async fn check_reusable(state: &AppState, worktree: &Worktree) -> Result<(), Str
     Ok(())
 }
 
+/// Opens every harness prompt. The transcript digest skips sessions that start
+/// with it, so changing it makes older ones look like the user's.
+pub(crate) const HANDOFF_LEAD: &str = "A Claude Code session handed you this task through Yarvis, so the work stays out of its context.";
+
 /// The task as the harness reads it: where to work, how to hand back, then
 /// the task and its context, fenced.
 fn harness_prompt(task: &OffloadTask, worktree: &Worktree) -> String {
     let path = worktree.path.display();
     let branch = &worktree.branch;
     let mut parts = vec![
-        "A Claude Code session handed you this task through Yarvis, so the work stays out of its context.".to_string(),
+        HANDOFF_LEAD.to_string(),
         format!(
             "Work only in the git worktree at {path}, on branch {branch}. The session works in another checkout of this repo, so leave other worktrees and branches alone."
         ),

@@ -1,25 +1,35 @@
 //! A run's steps. A step is one job in a run: a planner or builder session's
-//! turn at refining or building, bound to that session's terminal, or one
-//! review by the criteria checker or the PR reviewer, which have no session.
+//! turn at refining, splitting or building, bound to that session's terminal,
+//! or one review by the criteria checker or the PR reviewer, which have no session.
 //! Requests, what a run waits on the user for, are in `requests.rs`.
 //!
-//! A building run's `stage` says where it is: its own up to gate A, then the
-//! status of each of its tickets (`store::FactoryTicket`), which are built,
-//! reviewed and shipped apart, one per repo. Gate A is the user's approval
-//! of the criteria before anything is built; it is "A" because the factory's
-//! design adds gates B and C later in a run.
+//! A building run's `stage` says where it is: its own while it is planned,
+//! then the status of each of its tickets (`store::FactoryTicket`), which are
+//! built, reviewed and shipped apart. There is one per repo, or as many as
+//! breakdown made. Gate A is the user's approval of the criteria, and gate B
+//! of the tickets the work was split into.
 //!
 //! | Stage           | Next                | When                                        |
 //! |-----------------|---------------------|---------------------------------------------|
 //! | refine          | criteria_review     | refine done, the line's checker on          |
-//! | refine          | gate_a/build_queued | refine done, the checker off                |
+//! | refine          | as criteria_review  | refine done, the checker off                |
+//! |                 | on a pass           |                                             |
 //! | refine          | (run fails or waits)| the ticket too vague (`onVague`)            |
 //! | criteria_review | refine              | the checker revised, rounds left            |
 //! | criteria_review | gate_a              | the checker wants a person, ran out of      |
 //! |                 |                     | rounds, or passed on an `ask` line          |
-//! | criteria_review | build_queued        | the checker passed on an `auto` line        |
-//! | gate_a          | build_queued        | the user approved                           |
+//! | criteria_review | breakdown           | passed on an `auto` line, and the work is   |
+//! |                 |                     | too big for one PR or the line always splits|
+//! | criteria_review | build_queued        | passed on an `auto` line, any other work    |
+//! | gate_a          | breakdown or        | the user approved                           |
+//! |                 | build_queued        |                                             |
 //! | gate_a          | refine              | the user sent the criteria back             |
+//! | breakdown       | breakdown_review    | the split done, the line's checker on       |
+//! | breakdown       | gate_b/build_queued | the split done, the checker off             |
+//! | breakdown_review| breakdown           | the checker revised, rounds left            |
+//! | breakdown_review| gate_b/build_queued | as criteria_review, for the tickets         |
+//! | gate_b          | build_queued        | the user approved                           |
+//! | gate_b          | breakdown           | the user sent the tickets back              |
 //! | build_queued    | build               | the tick created the build workspace        |
 //! | build           | pr_review           | the builder reported done with its PR, or   |
 //! |                 |                     | the engine settled it after a quiet turn    |
@@ -30,12 +40,12 @@
 //! | pr_review       | (waits)             | the reviewer wants a person, or still wants |
 //! |                 |                     | a fix after the line's `fixRounds`          |
 //!
-//! A run can wait on a request with no live step: at gate A, on the
+//! A run can wait on a request with no live step: at gate A or B, on the
 //! escalation for a vague ticket, on the ones after the criteria checker or
 //! the PR reviewer failed twice, on an unresolved PR review, and while
 //! shipping (`ship.rs`). Those requests are filed with `insert_run_request`.
 //!
-//! Past gate A the changes below are a ticket's. The run is `building` while
+//! Once planned, the changes below are a ticket's. The run is `building` while
 //! any ticket is still built or reviewed, then `pr_open` while any ships, and
 //! ends once all have, as the one that went worst (failed, closed, handed off,
 //! merged). Failing in a planning stage ends the run with every ticket.
@@ -80,6 +90,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_llm::schema::InputValidator;
 
+use super::breakdown::BreakdownData;
 use super::shaping::plan::MAX_REPOS;
 use crate::features::workspaces::poller::MAX_PR_NUMBER;
 
@@ -93,7 +104,7 @@ pub const MAX_CRITERION_CHARS: usize = 500;
 /// Longest note refine may leave beside its criteria.
 pub const MAX_REFINE_NOTES_CHARS: usize = 2000;
 /// Longest `owner/name` a report may carry.
-const MAX_REPO_NAME_CHARS: usize = 200;
+pub(super) const MAX_REPO_NAME_CHARS: usize = 200;
 
 /// What a step does. Each kind has its own schema for the `data` a session
 /// reports.
@@ -104,6 +115,10 @@ pub enum StepKind {
     /// A read-only Claude Code run judges the criteria. It has no session,
     /// so it never reports through the factory tools.
     CriteriaReview,
+    /// The planner splits the run's work into tickets.
+    Breakdown,
+    /// A read-only Claude Code run judges the split, as it does the criteria.
+    BreakdownReview,
     /// The builder opens the PR, or fixes what the PR reviewer found.
     Build,
     /// A read-only Claude Code run reviews the PR against the criteria. Like
@@ -116,6 +131,8 @@ impl StepKind {
         match raw {
             "refine" => Some(Self::Refine),
             "criteria_review" => Some(Self::CriteriaReview),
+            "breakdown" => Some(Self::Breakdown),
+            "breakdown_review" => Some(Self::BreakdownReview),
             "build" => Some(Self::Build),
             "pr_review" => Some(Self::PrReview),
             _ => None,
@@ -126,6 +143,8 @@ impl StepKind {
         match self {
             Self::Refine => "refine",
             Self::CriteriaReview => "criteria_review",
+            Self::Breakdown => "breakdown",
+            Self::BreakdownReview => "breakdown_review",
             Self::Build => "build",
             Self::PrReview => "pr_review",
         }
@@ -133,14 +152,23 @@ impl StepKind {
 
     /// Whether an agent session does the step and reports it.
     pub fn has_session(self) -> bool {
-        !matches!(self, Self::CriteriaReview | Self::PrReview)
+        !matches!(
+            self,
+            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview
+        )
+    }
+
+    /// Whether the run's planner does the step, in its planning workspace.
+    pub fn is_planning(self) -> bool {
+        matches!(self, Self::Refine | Self::Breakdown)
     }
 
     /// Checks the `data` a session reported for a step of this kind.
     pub fn check_data(self, data: &Value) -> Result<(), String> {
         match self {
             Self::Refine => RefineData::parse(data).map(|_| ()),
-            Self::CriteriaReview | Self::PrReview => {
+            Self::Breakdown => BreakdownData::parse(data).map(|_| ()),
+            Self::CriteriaReview | Self::BreakdownReview | Self::PrReview => {
                 Err("a review has no session to report this way".into())
             }
             Self::Build => BUILD_DATA.validate(data),
@@ -158,7 +186,7 @@ pub enum RefineVerdict {
     Gaps,
     /// Too vague to build. The line's `onVague` decides what happens.
     Vague,
-    /// Too big for one PR. Recorded on the run, which still builds.
+    /// Too big for one PR, so the planner breaks it down after gate A.
     TooBig,
 }
 
@@ -198,8 +226,8 @@ pub struct RefineData {
     pub notes: Option<String>,
 }
 
-/// One repo's part of a refine report.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One repo's criteria, as a planner reported them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoCriteria {
     /// `owner/name`, as the planner's brief lists it.
@@ -208,7 +236,7 @@ pub struct RepoCriteria {
 }
 
 /// Trims each criterion and refuses one that isn't a line of text.
-fn clean_criteria(criteria: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn clean_criteria(criteria: &[String]) -> Result<Vec<String>, String> {
     let criteria: Vec<String> = criteria.iter().map(|c| c.trim().to_string()).collect();
     if criteria.iter().any(|c| c.is_empty()) {
         return Err("a criterion can't be empty".into());

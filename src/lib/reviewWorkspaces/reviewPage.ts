@@ -15,6 +15,7 @@ import {
   FOLLOW_UP_CHECKS,
   HIGH_IMPACT_BAND,
   type Suggestion,
+  withFix,
 } from "./decision";
 import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
 import type { MutationRun } from "./mutation";
@@ -123,6 +124,8 @@ export interface PageItem {
   details: { label?: string; text: string }[];
   path?: string;
   line?: number;
+  /** The server didn't find the code it quotes, so it names no line. */
+  noLine?: true;
   /** The checks that reported it, by name. */
   foundBy: string[];
   /** False when its check last answered at an older commit, whose lines may have moved. */
@@ -325,6 +328,7 @@ function problem(
     ],
     path: f.path,
     line: f.line,
+    noLine: f.noLine,
     foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
     current,
     opinion: f.secondOpinion,
@@ -598,7 +602,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
         section: key,
         sectionLabel: CHECK_LABEL[key],
         kind: "finding",
-        item: { ...f, rating: f.severity },
+        item: { ...f, detail: withFix(f), rating: f.severity },
         canPost: true,
         ratings: SEVERITY_RATINGS,
       };
@@ -611,7 +615,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       section: "claims",
       sectionLabel: "Unfinished work",
       kind: "gap",
-      item: { ...g, rating: g.severity },
+      item: { ...g, detail: withFix(g), rating: g.severity },
       canPost: true,
       ratings: SEVERITY_RATINGS,
     };
@@ -629,7 +633,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       kind: "concern",
       item: {
         title: c.title,
-        detail: [c.detail, c.fix ? `Suggested fix: ${c.fix}` : ""].filter(Boolean).join("\n"),
+        detail: withFix(c),
         rating: c.severity,
         path: c.path,
         line: c.line,
@@ -737,8 +741,10 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   const rank = (n: PageItem) =>
     n.claims.some((c) => c.status !== "partial") ? RANK.high : RANK[n.severity];
   const safetyFirst = (n: PageItem) => (n.target && SAFETY_CHECKS.has(n.target.section) ? 0 : 1);
-  needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b));
-  const byRank = (a: PageItem, b: PageItem) => RANK[a.severity] - RANK[b.severity];
+  const lineFirst = (a: PageItem, b: PageItem) => Number(!!a.noLine) - Number(!!b.noLine);
+  needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b) || lineFirst(a, b));
+  const byRank = (a: PageItem, b: PageItem) =>
+    RANK[a.severity] - RANK[b.severity] || lineFirst(a, b);
 
   const raisedAbove = (m: VerificationMustRead) => {
     const { lines, flags } = m;
@@ -781,7 +787,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     reads: toRead.slice(0, MAX_READS).map((m) => m.entry),
     moreReads: [...toRead.slice(MAX_READS), ...mustRead.filter((m) => m.raisedAbove)],
     notCovered: notCoveredBy(input, assessment, failedSections),
-    low: folds.low,
+    low: folds.low.sort(byRank),
     followUps: folds.followUps.sort(byRank),
     settled: folds.settled.sort(byRank),
     claims: foldedClaims,

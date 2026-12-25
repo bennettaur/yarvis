@@ -54,15 +54,14 @@ paths, and code the changed lines call or are called from. Report only what
 you can show in the code. Don't repeat a finding you were given, even in
 other words; that belongs in its verdict.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
 - One entry in `verdicts` for every `id` in `findings.md`, copied exactly.
   With no findings to judge, `verdicts` is `[]`.
 - `reason` at most 40 words: the fact that settles it, not a restatement.
-- `findings` holds only what was missed, at most 5, most severe first. Each
-  cites the `path` and head `line` of a changed line. `title` at most 12
-  words, naming what goes wrong. `detail` at most 40 words: what triggers it,
-  what happens, and the fix.
+- `findings` holds only what was missed, at most 5, most severe first.
 - Severity: `high` when it happens on a normal path, loses or corrupts data,
   or opens a security hole; `medium` when it needs an unusual but reachable
   input or timing; `low` for a trap for a future change.
@@ -75,7 +74,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
   ],
   "verdicts": [
     { "id": "F1", "verdict": "agree", "reason": "…" },

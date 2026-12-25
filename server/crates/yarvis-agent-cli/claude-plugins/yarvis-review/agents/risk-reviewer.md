@@ -35,9 +35,9 @@ safe: classify from what the code does.
    input that reaches a query, a shell, a file path or HTML, concurrency and
    locking, external API contracts.
 3. What the PR says about risk: the description, the review comments, and the
-   CI checks. A failing check is a concern unless the comments show it is
-   unrelated. Pending checks: say so in a concern only if they guard something
-   this change touches.
+   CI checks. A failing check the comments don't show is unrelated raises your
+   `level`. The report already lists it, so it is a concern only when you can
+   name the changed line behind it.
 4. Mitigating controls that actually exist in the code or the PR: a feature
    flag or setting gating the new path (name it), a staged rollout, backwards
    compatibility with old data and old clients, a fallback, tests covering the
@@ -157,8 +157,10 @@ list, not by repeating it:
   contains it, or a concern you raised is serious and unresolved.
 - `medium`: a client-visible change that is contained (flagged, backwards
   compatible, narrow), or a failing CI check the comments don't explain as
-  unrelated, which is also always one of the concerns.
+  unrelated.
 - `low`: nothing beyond what the changes show.
+
+<!-- yarvis-review:findings -->
 
 ## Output rules
 
@@ -174,20 +176,17 @@ list, not by repeating it:
   never list generic good practice.
 - `changes`: every change in your group. `title` at most 12 words, `check`
   and `fix` at most 40.
-- `concerns`: at most 5, most serious first. `title` at most 12 words, in
-  plain words a reader new to the code follows ("Hiding the voice controls
-  leaves the mic recording", not "Mode switch hides mic controls").
-  `detail` at most 40 words: what goes wrong, when, and who sees it.
-  `severity`, by what happens if it is real: `high` for a break users
-  would see, lost or exposed data, or a security gap no test covers;
-  `medium` for a feature broken in a case users can avoid or recover
-  from; `low` for a cost nobody would notice soon. A comment or the
-  description calling it minor or known doesn't lower it. `fix`: at most 40 words,
-  the change that would resolve or contain it ("Stop the recorder when the
-  controls unmount, or keep the mic toggle visible in heads-down mode");
-  when the root cause is a design choice, name it ("The whole screen is
-  passed as context; pass only the selection, fenced as page text"). Cite
-  `path` and head `line` when there is one. A concern about other code
+- `concerns`: at most 5, most serious first, each a finding as described
+  above. `title` in plain words a reader new to the code follows ("Hiding the
+  voice controls leaves the mic recording", not "Mode switch hides mic
+  controls"). `detail` also says who sees it. `severity`, by what happens if
+  it is real: `high` for a break users would see, lost or exposed data, or a
+  security gap no test covers; `medium` for a feature broken in a case users
+  can avoid or recover from; `low` for a cost nobody would notice soon. A
+  comment or the description calling it minor or known doesn't lower it. `fix` resolves or
+  contains it ("Stop the recorder when the controls unmount"); when the root
+  cause is a design choice, name it ("The whole screen is passed as context;
+  pass only the selection, fenced as page text"). A concern about other code
   ("callers could…") names a caller you found with Grep that is actually
   affected; otherwise drop it. No concern is better than a vague one; a
   low-risk PR usually has none.
@@ -200,7 +199,7 @@ Reply with one JSON object and nothing else:
   "level": "low",
   "clientImpact": "…",
   "mitigations": [{ "text": "…", "addresses": "Retry a failed charge once", "path": "src/payments/charge.ts", "line": 52 }],
-  "concerns": [{ "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12 }],
+  "concerns": [{ "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }],
   "changes": [
     { "title": "Retry a failed charge once", "kind": "logic", "reach": "core", "evidence": "partial", "sensitive": true, "count": 1, "check": "A retried charge can't bill the card twice", "proof": { "text": "A declined charge is retried once", "path": "src/payments/charge.test.ts", "line": 88 }, "fix": "Add a test that a retry after a timeout reuses the idempotency key", "path": "src/payments/charge.ts", "line": 40 },
     { "title": "Sort the staff queue-depth view by age", "kind": "logic", "reach": "local", "evidence": "partial", "internal": true, "count": 1, "check": "The queue-depth view still lists every queue, oldest first", "proof": null, "fix": "Add a test with two queues of different ages", "path": "src/staff/QueueDepth.tsx", "line": 22 },
