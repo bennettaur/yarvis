@@ -32,10 +32,12 @@ let loadedConfig: VoiceConfig | null = null;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** What `send` answers; `false` is a surface refusing the turn. */
@@ -569,7 +571,7 @@ describe("useVoice", () => {
     expect(spoken).toEqual([REPLY.trim()]);
   });
 
-  for (const leave of ["Stop", "hiding the chat"] as const) {
+  for (const leave of ["Stop", "hiding the chat", "changing chats"] as const) {
     it(`never opens the microphone after ${leave} during the permission prompt`, async () => {
       storedConfig = { ...configured };
       active = await mountVoice();
@@ -583,7 +585,9 @@ describe("useVoice", () => {
       await waitFor(() => active?.voice.opening === true, "the prompt");
 
       if (leave === "Stop") active.voice.cancel();
-      else await active.rerender({ streaming: "", busy: false, visible: false });
+      else if (leave === "hiding the chat")
+        await active.rerender({ streaming: "", busy: false, visible: false });
+      else await active.rerender({ streaming: "", busy: false, conversation: 1 });
       await waitFor(() => active?.voice.opening === false, "the start to be cancelled");
       permission.resolve({ getTracks: () => [{ stop: () => released++ }] });
       await waitFor(() => released === 1, "the late stream to be stopped");
@@ -653,6 +657,41 @@ describe("useVoice", () => {
     deliverUtterance = null;
     await speakUtterance(active);
     await waitFor(() => active?.sent.length === 1, "the new chat's message to be sent");
+  });
+
+  it("leaves the new chat's status alone when the old chat's transcription ends", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    const [old, next] = [deferred<string>(), deferred<string>()];
+    transcribeGates.push(old.promise, next.promise);
+    await speakUtterance(active);
+    await waitFor(() => active?.voice.phase === "transcribing", "the old chat's transcription");
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    await waitFor(() => active?.voice.phase === "idle", "the old chat's status to clear");
+
+    deliverUtterance = null;
+    await speakUtterance(active);
+    await waitFor(() => transcribeCalls === 2, "the new chat's transcription");
+    old.reject(new Error("speech server down"));
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    expect(active.voice.phase).toBe("transcribing");
+    expect(active.voice.error).toBeNull();
+
+    next.resolve("for the new chat");
+    await waitFor(() => active?.sent.length === 1, "the new chat's message to be sent");
+  });
+
+  it("doesn't send a transcript that arrives after the surface closed", async () => {
+    storedConfig = { ...configured };
+    active = await mountVoice();
+    const late = deferred<string>();
+    transcribeGates.push(late.promise);
+    await speakUtterance(active);
+    await waitFor(() => transcribeCalls === 1, "transcription to start");
+    active.unmount();
+    late.resolve("too late");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(active.sent).toEqual([]);
   });
 
   it("waits for the surface's own queued message before sending a held one", async () => {

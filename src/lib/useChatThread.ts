@@ -114,10 +114,15 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     latestConversation.current++;
     setConversation(latestConversation.current);
   }, []);
-  // The thread the user moved to is still being created or read. Until then, a
-  // message would go to the old thread, or be wiped when the new thread's
-  // messages load.
+  // The thread the user moved to is still being created (`creatingChat`) or read
+  // (`loadingId`). Until then, a spoken message would go to the old thread, or be
+  // wiped when the new thread's messages load.
   const [switching, setSwitching] = useState(false);
+  // The `conversation` whose first message is waiting for its session to be
+  // created. Kept by number, so a thread the user has left holds up nothing. The
+  // ref is for a second message sent before a render.
+  const [opening, setOpening] = useState<number | null>(null);
+  const openingRef = useRef<number | null>(null);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
   // stream, which the server reads as the client going away and uses to cancel
@@ -186,8 +191,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     setHeld(false);
   }, []);
 
-  // Bumped on each load and each new chat, so a slow answer for a thread the
-  // user has already left can't replace the one they are now in.
+  // Bumped on each load and each new chat, and when the open chat is deleted, so
+  // a slow answer for a thread the user has already left can't replace the one
+  // they are now in.
   const loadSeq = useRef(0);
   /** The thread whose messages haven't loaded yet, kept while a new chat interrupts that. */
   const loadingId = useRef<string | null>(null);
@@ -204,6 +210,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       creatingChat.current = false;
       loadingId.current = id;
       setSwitching(true);
+      // Left on screen, the old thread's messages could be retried or rewound
+      // into this one.
+      if (id !== currentSession.current) setMessages([]);
       setSessionId(id);
       const seq = ++loadSeq.current;
       try {
@@ -231,14 +240,15 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         }
         if (currentSession.current !== id) return;
         abandonTurn();
+        loadingId.current = null;
+        setSessionId(null);
+        setMessages([]);
+        // The new chat being created still opens, and gets what was said to it.
+        if (creatingChat.current) return;
         leaveConversation();
         // Drops a load of its messages still on the way.
         loadSeq.current++;
-        loadingId.current = null;
-        creatingChat.current = false;
         setSwitching(false);
-        setSessionId(null);
-        setMessages([]);
       }),
     [abandonTurn, leaveConversation, sessionStorageKey],
   );
@@ -324,13 +334,13 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         setSwitching(false);
         // Still in the old chat, so what was meant for the new one is dropped.
         leaveConversation();
-        // That chat was still loading, so the screen shows the one before it.
+        // That chat was still loading, so its messages aren't on screen.
         if (loadingId.current) void loadSession(loadingId.current);
       }
       throw e;
     }
     onSessionCreated?.(session);
-    // The user picked another chat meanwhile.
+    // The user picked another chat, or pressed New chat again, meanwhile.
     if (seq !== loadSeq.current) return session;
     creatingChat.current = false;
     loadingId.current = null;
@@ -392,15 +402,27 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       if (!trimmed || !provider || !model || busy) return false;
       // Speech is sent from outside a render, so it can arrive after the user
       // has switched threads but while this callback still names the old one.
-      const meantForOldThread = () =>
-        sendOptions.source === "voice" && conversation !== latestConversation.current;
-      if (meantForOldThread()) return false;
+      if (sendOptions.source === "voice" && conversation !== latestConversation.current) {
+        return false;
+      }
 
       let activeId = sessionId;
       if (!activeId) {
-        const session = await createSession();
+        // One at a time, or two first messages would each open a chat.
+        const sentTo = latestConversation.current;
+        if (openingRef.current === sentTo) return false;
+        openingRef.current = sentTo;
+        setOpening(sentTo);
+        let session: ChatSession;
+        try {
+          session = await createSession();
+        } finally {
+          if (openingRef.current === sentTo) openingRef.current = null;
+          setOpening((prev) => (prev === sentTo ? null : prev));
+        }
         onSessionCreated?.(session);
-        if (meantForOldThread()) return false;
+        // The user has moved to another chat, which this one would replace.
+        if (sentTo !== latestConversation.current) return false;
         activeId = session.id;
         setSessionId(activeId);
       }
@@ -669,9 +691,9 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     queueHeld,
     /**
      * A spoken message must wait even with no turn running: typed ones go
-     * first, held or not, and a thread being switched to isn't ready for it.
+     * first, held or not, and a thread being opened isn't ready for it.
      */
-    holdSpoken: queued.length > 0 || switching,
+    holdSpoken: queued.length > 0 || switching || opening === conversation,
     conversation,
     enqueue,
     removeQueued,

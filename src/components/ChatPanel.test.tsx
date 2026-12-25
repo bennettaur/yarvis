@@ -214,7 +214,8 @@ let announced: string[] = [];
 const announce = (session: { id: string }) => void announced.push(session.id);
 
 /** What `useVoice` last acted on. */
-let spokenThread: { sessionId: string | null; holding: boolean } | null = null;
+let spokenThread: { sessionId: string | null; holding: boolean; conversation: number } | null =
+  null;
 
 /** A thread with voice around it, as the chat surfaces have. */
 function SpokenThreadHarness() {
@@ -223,7 +224,11 @@ function SpokenThreadHarness() {
   voice = useVoice({ ...chat, visible: true, io: spokenIO });
   // Declared after `useVoice`, so its effects have seen the same render.
   useEffect(() => {
-    spokenThread = { sessionId: chat.sessionId, holding: chat.holdSpoken };
+    spokenThread = {
+      sessionId: chat.sessionId,
+      holding: chat.holdSpoken,
+      conversation: chat.conversation,
+    };
   });
   return null;
 }
@@ -1034,8 +1039,7 @@ describe("useChatThread", () => {
     const creating = deferred<void>();
     sessionGate = creating.promise;
     finishSpokenTurn();
-    await waitFor(() => transcribing === 1, "transcription to start");
-    await settle();
+    await waitFor(() => sessionRequests === 1, "the chat to be asked for");
     sessionGate = null;
     await openChat("chat-b");
 
@@ -1057,12 +1061,13 @@ describe("useChatThread", () => {
       refuse = () => reject(new Error("server unreachable"));
     });
     const before = sessionRequests;
+    const left = spokenThread?.conversation;
     const opened = thread?.newChat().then(
       () => "opened",
       () => "failed",
     );
     await waitFor(
-      () => sessionRequests > before && spokenThread?.holding === true,
+      () => sessionRequests > before && spokenThread?.conversation !== left,
       "the new chat to be asked for",
     );
     sessionGate = null;
@@ -1199,6 +1204,133 @@ describe("useChatThread", () => {
     sessionGate = null;
     finishSpokenTurn();
     await waitFor(() => sent.length === 1, "the next message to be sent");
+    expect(requests()).toEqual([["chat-a", "spoken follow-up"]]);
+  });
+
+  it("keeps speech for a new chat held when the load it interrupted finishes", async () => {
+    await listen();
+    const loading = deferred<void>();
+    sessionGate = loading.promise;
+    const loaded = thread?.loadSession("chat-b");
+    await waitFor(() => spokenThread?.sessionId === "chat-b", "chat b to start loading");
+    const { opened, create } = await startNewChat();
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the new chat's message to be held");
+
+    loading.resolve();
+    await loaded;
+    await settle();
+    expect(sent).toEqual([]);
+    create();
+    await opened;
+    await waitFor(() => sent.length === 1, "the held message to go out");
+    expect(requests()).toEqual([["new-session-1", "spoken follow-up"]]);
+  });
+
+  it("sends what is said after the open chat is deleted to a new chat", async () => {
+    await listen();
+    await openChat("chat-a");
+    await deleteSession("chat-a");
+    await waitFor(() => spokenThread?.sessionId === null, "the chat to be left");
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1, "the message to be sent");
+    expect(requests()).toEqual([["new-session-1", "spoken follow-up"]]);
+  });
+
+  it("opens a new chat, with what was said to it, when the old one is deleted meanwhile", async () => {
+    await listen();
+    await openChat("chat-a");
+    const { opened, create } = await startNewChat();
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the new chat's message to be held");
+    await deleteSession("chat-a");
+    await waitFor(() => spokenThread?.sessionId === null, "the old chat to be left");
+
+    create();
+    await opened;
+    await waitFor(() => sent.length === 1, "the held message to go out");
+    expect(requests()).toEqual([["new-session-1", "spoken follow-up"]]);
+  });
+
+  it("keeps speech still being transcribed when the open chat is read again", async () => {
+    await listen();
+    await openChat("chat-a");
+    await openChat("chat-a");
+    const late = deferred<string>();
+    transcripts = [late.promise];
+    finishSpokenTurn();
+    await waitFor(() => transcribing === 1, "transcription to start");
+    await openChat("chat-a");
+    late.resolve("for chat a");
+    await waitFor(() => sent.length === 1, "the message to be sent");
+    expect(requests()).toEqual([["chat-a", "for chat a"]]);
+  });
+
+  it("never retries the old chat's message in a chat that failed to load", async () => {
+    await listen();
+    await openChat("chat-a");
+    scripted = [{ type: "done" }];
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1 && thread?.busy === false, "the first turn to finish");
+
+    sessionGate = Promise.reject(new Error("server unreachable"));
+    await thread?.loadSession("chat-b");
+    await waitFor(() => thread?.error !== null && thread?.sessionId === "chat-b", "the error");
+    thread?.retry();
+    await settle();
+    expect(requests()).toEqual([["chat-a", "spoken follow-up"]]);
+  });
+
+  it("gives back a typed first message when the user leaves before its chat is created", async () => {
+    await listen();
+    const creating = deferred<void>();
+    sessionGate = creating.promise;
+    const typed = thread?.send("typed first");
+    await waitFor(() => sessionRequests === 1, "the chat to be asked for");
+    sessionGate = null;
+    await openChat("chat-b");
+
+    creating.resolve();
+    expect(await typed).toBe(false);
+    finishSpokenTurn();
+    await waitFor(() => sent.length === 1, "the spoken message to be sent");
+    expect(requests()).toEqual([["chat-b", "spoken follow-up"]]);
+  });
+
+  it("opens one chat for a typed and a spoken first message", async () => {
+    await listen();
+    scripted = [{ type: "done" }];
+    const creating = deferred<void>();
+    sessionGate = creating.promise;
+    void thread?.send("typed first");
+    await waitFor(() => spokenThread?.holding === true, "voice to wait for the chat");
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the spoken message to be held");
+    // Another typed one is refused, so the composer keeps its text.
+    expect(await thread?.send("typed second")).toBe(false);
+
+    creating.resolve();
+    await waitFor(() => sent.length === 2, "both messages to go out");
+    expect(requests()).toEqual([
+      ["new-session-1", "typed first"],
+      ["new-session-1", "spoken follow-up"],
+    ]);
+  });
+
+  it("queues a spoken yes behind a waiting approval instead of answering it", async () => {
+    scripted = [
+      { type: "tool_approval_request", id: "t1", name: "delete_task", args: {} },
+      { type: "gate" },
+      { type: "done" },
+    ];
+    await listen();
+    void thread?.send("delete it");
+    await waitFor(() => thread?.approvals.length === 1, "the approval");
+    transcripts = ["yes"];
+    finishSpokenTurn();
+    await waitFor(() => voice?.queued === 1, "the spoken message to be held");
+    expect(thread?.approvals.map((a) => a.id)).toEqual(["t1"]);
+    expect(sent).toHaveLength(1);
   });
 
   it("drops a spoken turn that started before the user changed chats", async () => {

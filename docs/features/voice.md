@@ -37,7 +37,7 @@ The controls beside the microphone:
   [Continuous mode](#continuous-mode). It is **off by default** on purpose:
   with it on, anything said in the room can become a message.
 - **Stop** closes the microphone, silences speech, and drops the recording and
-  any queued message. The reply itself carries on as text. To cancel it, press
+  any queued spoken message. The reply itself carries on as text. To cancel it, press
   the **Stop** in the message box. Pressed while the browser is still asking to
   use the microphone, it keeps the microphone from opening.
 

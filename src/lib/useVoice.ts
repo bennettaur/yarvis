@@ -187,7 +187,10 @@ export function useVoice({
    * the user mid-turn. A ref, since a reply can start before a render shows it.
    */
   const userTalkingRef = useRef(false);
-  /** The user's current turn started in a conversation the surface has left. */
+  /**
+   * Continuous mode's current turn started in a conversation the surface has
+   * left. Its microphone stays open across the switch, so the turn still arrives.
+   */
   const staleTurnRef = useRef(false);
   /** The reply text queued for speech so far, for spotting echo. */
   const spokenTextRef = useRef("");
@@ -324,7 +327,8 @@ export function useVoice({
 
   /**
    * Transcribes one turn's WAV audio. Answers null when there was nothing to
-   * send. A turn the user cancelled in the meantime isn't transcribed at all.
+   * send. A turn dropped in the meantime isn't transcribed at all, and one
+   * dropped while it runs leaves the status and error to the turns after it.
    */
   const transcribeTurn = useCallback(async (wav: Blob, generation: number) => {
     const current = configRef.current;
@@ -344,11 +348,15 @@ export function useVoice({
       });
       return text.trim() || null;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (generation === turnGenerationRef.current) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
       return null;
     } finally {
       // A reply may have started speaking meanwhile; that label stays.
-      setPhase((p) => (p === "transcribing" ? "idle" : p));
+      if (generation === turnGenerationRef.current) {
+        setPhase((p) => (p === "transcribing" ? "idle" : p));
+      }
     }
   }, []);
 
@@ -418,7 +426,10 @@ export function useVoice({
         })
         // A turn that fails must not break the chain, or every later turn is
         // silently skipped.
-        .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+        .catch((e) => {
+          if (generation !== turnGenerationRef.current) return;
+          setError(e instanceof Error ? e.message : String(e));
+        });
     },
     [transcribeTurn, sendTurn, holdTurn, holdRefusedTurn],
   );
@@ -526,6 +537,7 @@ export function useVoice({
     // From the ref, not this render's state: a turn held since the render
     // must go out too, not be cleared unsent.
     const turns = heldTurnsRef.current;
+    // Empty when the effect above has just dropped them.
     if (turns.length === 0) return;
     heldTurnsRef.current = [];
     setHeldTurns([]);
@@ -594,6 +606,9 @@ export function useVoice({
 
   // Speech that outlives the surface would keep playing with nothing to stop it.
   useEffect(() => endSpeech, [endSpeech]);
+
+  // A turn still being transcribed when the surface closes has no chat to go to.
+  useEffect(() => () => void turnGenerationRef.current++, []);
 
   return {
     config,

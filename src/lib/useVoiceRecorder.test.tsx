@@ -367,6 +367,18 @@ describe("useVoiceRecorder", () => {
     });
   }
 
+  it("releases the microphone and says so when a recording fails partway", async () => {
+    active = await mountRecorder();
+    await active.recorder.start();
+    currentRecorder?.onerror?.();
+    await settle();
+    expect(openStreams).toBe(0);
+    expect(active.recorder.error).toBe("recording failed");
+    expect(active.ended).toBe(1);
+    expect(active.utterances).toHaveLength(0);
+    expect(await active.recorder.start()).toBe(true);
+  });
+
   it("drops a recording discarded before the browser finished ending it", async () => {
     active = await mountRecorder();
     await active.recorder.start();
