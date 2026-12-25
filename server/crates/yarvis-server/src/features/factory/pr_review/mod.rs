@@ -51,7 +51,7 @@ pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, Revie
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
 use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
-use super::forge::{forge_head, forge_name};
+use super::forge::{forge_head, forge_name, is_azure};
 use super::notes::send_step_message;
 use super::protocol::{pr_fix_message, user_fix_message};
 use super::publish_scan::{HeldSecrets, scan, scan_diff};
@@ -71,6 +71,7 @@ use super::review_run::{
 };
 use super::ship::hand_off;
 use super::steps::{StepKind, StepStatus, start_step};
+use super::store::end_merged_in_review_in;
 use super::store::{
     FactoryRun, Stage, back_to_build, clear_request_bells, fail_ticket_in, get_ticket_run,
     lock_and_get_ticket_run, pass_pr_review_in, record_ticket_event,
@@ -497,6 +498,21 @@ async fn claim_attempt(
     claimed.map_err(|e| e.to_string())
 }
 
+/// Ends the ticket as merged, with its PR never reviewed.
+async fn end_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
+    let db = pool(state).map_err(|e| e.to_string())?;
+    let end = async || -> sqlx::Result<Vec<Uuid>> {
+        let mut tx = db.begin().await?;
+        lock_and_get_ticket_run(&mut tx, ticket_id).await?;
+        let cancelled = end_merged_in_review_in(&mut tx, ticket_id).await?;
+        tx.commit().await?;
+        Ok(cancelled.unwrap_or_default())
+    };
+    let cancelled = end().await.map_err(|e| e.to_string())?;
+    clear_request_bells(db, &cancelled).await;
+    Ok(())
+}
+
 /// Starts the reviewer's Claude Code run for attempt `review_id`, and
 /// settles it when the run ends.
 async fn launch(
@@ -534,6 +550,12 @@ async fn launch(
         .tempdir()
         .map_err(|e| format!("couldn't make the review's context folder: {e}"))?;
     let head = forge_head(state, &run, pr_number).await?;
+    // Azure DevOps can delete the branch with the merge, and has no other ref
+    // to read the PR's commit from.
+    if head.merged && is_azure(&remote_url) {
+        fail_attempt_row(state, Review::Pr, review_id, "merged before its review").await?;
+        return end_merged(state, ticket_id).await;
+    }
     let repo = snapshot::snapshot_repo(state, run.ticket.repo_id);
     let checkout = snapshot::Checkout {
         repo: &repo,

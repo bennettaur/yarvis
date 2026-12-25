@@ -2121,6 +2121,30 @@ pub async fn end_shipping_in(
     Ok(Some(cancelled))
 }
 
+/// Ends a ticket whose PR was merged before its review could read it. Under
+/// the caller's run lock. Returns the cancelled requests, or `None` when the
+/// ticket isn't in review.
+pub async fn end_merged_in_review_in(
+    conn: &mut PgConnection,
+    ticket_id: Uuid,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    let reviewing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM factory_tickets WHERE id = $1 AND status = 'pr_review')",
+    )
+    .bind(ticket_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !reviewing {
+        return Ok(None);
+    }
+    let merged = ShipEnd::Merged.as_str();
+    let run_id = end_ticket(&mut *conn, ticket_id, merged, None).await?;
+    end_ticket_step(&mut *conn, ticket_id, StepStatus::Done, None).await?;
+    let cancelled = cancel_ticket_requests(&mut *conn, ticket_id).await?;
+    insert_event(conn, run_id, Some(ticket_id), merged, None).await?;
+    Ok(Some(cancelled))
+}
+
 /// Why a ticket can't be built again now.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RetryRefusal {

@@ -58,6 +58,7 @@ use crate::features::work_streams::types::{
     PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
 };
 use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
 /// Tools a pass never runs, so asking the user about them would be noise.
@@ -955,20 +956,32 @@ impl PrId {
     }
 }
 
-/// The owner every Azure DevOps repo is stored under.
+/// The owner an Azure DevOps PR's id has here.
 const AZURE_OWNER: &str = "_git";
 
-/// An Azure DevOps PR's web link or REST path, by its repo's name and number.
-/// Repos of the same name in two projects aren't told apart, which only makes
-/// heads-down ask about the other one too.
-static AZURE_PR: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)/(?:_git|repositories)/([^/?#\s]+)/pullrequests?/(\d+)\b"));
+/// An Azure DevOps PR, by its number alone: numbers are unique across an
+/// organization, and calls name the repo by a GUID as often as by name.
+fn azure_pr(number: i64) -> PrId {
+    PrId::new(AZURE_OWNER, "", number)
+}
+
+/// The end of an Azure DevOps PR's web link or REST path.
+static AZURE_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bpullrequests?/(\d+)\b"));
 
 fn azure_prs_in(text: &str) -> impl Iterator<Item = PrId> {
-    AZURE_PR.captures_iter(text).filter_map(|m| {
-        let repo = m[1].replace("%20", " ");
-        Some(PrId::new(AZURE_OWNER, &repo, m[2].parse().ok()?))
-    })
+    AZURE_PR
+        .captures_iter(text)
+        .filter_map(|m| Some(azure_pr(m[1].parse().ok()?)))
+}
+
+/// Whether an argument's key says its value is an Azure DevOps PR's number:
+/// `pullRequestId`, `pull_request_id` and the like.
+fn is_pr_id_key(key: &str) -> bool {
+    let key: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    matches!(
+        key.to_lowercase().as_str(),
+        "pullrequestid" | "prid" | "pullrequestnumber" | "prnumber"
+    )
 }
 
 /// The PR a GitHub or Azure DevOps link points at.
@@ -994,9 +1007,16 @@ struct FactoryPr {
 /// merges it, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    type TicketRow = (
+        String,
+        String,
+        String,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+    );
     let tickets: Vec<TicketRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+        "SELECT repos.owner, repos.repo, repos.clone_url, factory_tickets.pr_number, factory_tickets.pr_url,
                 factory_tickets.pr_node_id
          FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
          WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
@@ -1012,8 +1032,13 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
     // Each with the key a stream links it by.
     let mut protected: BTreeMap<PrId, String> = BTreeMap::new();
-    for (owner, repo, number, url, node_id) in tickets {
+    for (owner, repo, clone_url, number, url, node_id) in tickets {
+        let azure = matches!(
+            parse_repo_remote(&clone_url),
+            Some(RepoRemote::Azure { .. })
+        );
         let id = match number {
+            Some(n) if azure => azure_pr(i64::from(n)),
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
             None => match url.as_deref().and_then(pr_of) {
                 Some(id) => id,
@@ -1027,7 +1052,7 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
             node_ids.insert(id.clone(), node_id);
         }
         let key = match url {
-            Some(url) if id.owner == AZURE_OWNER => ref_key_of(&WorkStreamLinkRef::Pr {
+            Some(url) if azure => ref_key_of(&WorkStreamLinkRef::Pr {
                 provider: PrProvider::Azure,
                 url,
             }),
@@ -1147,7 +1172,16 @@ impl ArgFacts {
                 self.strings.push(text);
             }
             Value::Array(items) => items.iter().for_each(|v| self.add(v)),
-            Value::Object(map) => map.values().for_each(|v| self.add(v)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let mut given = Self::default();
+                    if is_pr_id_key(key) {
+                        given.add(value);
+                    }
+                    self.refs.extend(given.numbers.into_iter().map(azure_pr));
+                    self.add(value);
+                }
+            }
             _ => {}
         }
     }
@@ -1167,14 +1201,15 @@ impl ArgFacts {
         {
             return true;
         }
-        self.numbers.contains(&pr.id.number)
+        pr.id.owner != AZURE_OWNER
+            && self.numbers.contains(&pr.id.number)
             && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
     }
 
     fn names_repo(&self, id: &PrId) -> bool {
         let has_value = |want: &str| self.lowered.iter().any(|s| s == want);
         let path = format!("{}/{}", id.owner, id.repo);
-        ((id.owner == AZURE_OWNER || has_value(&id.owner)) && has_value(&id.repo))
+        (has_value(&id.owner) && has_value(&id.repo))
             || self.lowered.iter().any(|s| names_repo_path(s, &path))
     }
 }

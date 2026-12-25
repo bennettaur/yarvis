@@ -1010,7 +1010,7 @@ mod factory_prs {
         let repo = billing_repo(api.db()).await;
         factory_run(api.db(), repo, "pr_open", None).await;
         let url = "https://dev.azure.com/acme/Shop/_git/billing/pullrequest/12";
-        sqlx::query("UPDATE repos SET owner = '_git', clone_url = 'https://dev.azure.com/acme/Shop/_git/billing'")
+        sqlx::query("UPDATE repos SET owner = 'Shop', clone_url = 'git@ssh.dev.azure.com:v3/acme/Shop/billing'")
             .execute(api.db())
             .await
             .unwrap();
@@ -1019,8 +1019,8 @@ mod factory_prs {
             .execute(api.db())
             .await
             .unwrap();
-        let by_id =
-            |id: i64| json!({ "project": "Shop", "repositoryId": "billing", "pullRequestId": id });
+        // Azure's tools take a repo's GUID as well as its name.
+        let by_id = |id: i64| json!({ "repositoryId": Uuid::new_v4(), "pullRequestId": id });
         let by_url = json!({ "url": format!("{url}?_a=files") });
         assert_eq!(decide(&api, &run, tool, by_id(12)).await, Ask);
         assert_eq!(decide(&api, &run, tool, by_url).await, Ask);

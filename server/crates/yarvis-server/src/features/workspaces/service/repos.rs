@@ -162,7 +162,7 @@ pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
 /// The registered repo a clone URL names, if any. On github.com an SSH and an
 /// HTTPS URL for one repo are the same repo, so owner/repo decides,
 /// case-insensitively. An Azure DevOps repo is known by its organization,
-/// project and name, since every one is stored with the owner `_git`.
+/// project and name, since what it is stored under depends on the URL.
 /// Elsewhere only the exact (trimmed) URL counts.
 pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<Option<Repo>> {
     let url = clone_url.trim();
@@ -216,6 +216,18 @@ pub async fn update_repo(
         && repo_requires_signed_approval(db, id).await?
     {
         return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
+    }
+    if patch.github_identity == Some(GithubIdentity::App) {
+        let url = match &patch.clone_url {
+            Some(url) => Some(url.clone()),
+            None => get_repo(db, id).await?.map(|r| r.clone_url),
+        };
+        if url.is_some_and(|url| matches!(parse_repo_remote(&url), Some(RepoRemote::Azure { .. })))
+        {
+            return Err(WorkspaceError::invalid(
+                "only a repo on GitHub can build as the GitHub App",
+            ));
+        }
     }
     let mut query = sqlx::QueryBuilder::new("UPDATE repos SET updated_at = now()");
     if let Some(name) = patch.name {

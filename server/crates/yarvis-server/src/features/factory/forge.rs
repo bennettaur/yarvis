@@ -64,7 +64,11 @@ pub(super) fn pr_url(run: &FactoryRun, number: i32) -> String {
             }
             PrRef::Azure {
                 org, project, repo, ..
-            } => format!("https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{number}"),
+            } => {
+                // A project's name often holds a space.
+                let (project, repo) = (project.replace(' ', "%20"), repo.replace(' ', "%20"));
+                format!("https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{number}")
+            }
         })
 }
 
@@ -135,9 +139,9 @@ pub(super) async fn forge_head(
 /// counts as public.
 pub(super) async fn repo_privacy(state: &AppState, repo: &Repo) -> Result<Option<bool>, String> {
     let read = match parse_repo_remote(&repo.clone_url) {
-        Some(RepoRemote::Azure { org, project, .. }) => match azure_for(state, &org).await {
+        Some(RepoRemote::Azure { org, project, repo }) => match azure_for(state, &org).await {
             Ok(azure) => azure
-                .project_is_private(&project)
+                .repo_is_private(&project, &repo)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e),

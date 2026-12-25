@@ -883,4 +883,19 @@ async fn two_azure_repos_that_would_share_a_clone_folder_are_refused() {
         "{body}"
     );
     assert_eq!(shaping.counts().await, (0, 0));
+
+    let web = "https://dev.azure.com/acme/Shop/_git/web";
+    let (status, body) = shaping.accept_now(json!([repo_plan(web)])).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    sqlx::query("UPDATE factory_runs SET status = 'cancelled'")
+        .execute(shaping.api.db())
+        .await
+        .unwrap();
+    // A later plan, with the first repo registered but not cloned.
+    let other = json!([repo_plan("https://dev.azure.com/acme/Other/_git/web")]);
+    let (status, body) = shaping.accept_now(other).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let ssh = json!([repo_plan("git@ssh.dev.azure.com:v3/acme/Other/web")]);
+    let (status, body) = shaping.accept_now(ssh).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }

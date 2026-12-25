@@ -1148,6 +1148,7 @@ async fn does_not_report_a_rewrite_when_a_full_page_lacks_the_sha() {
 }
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const PUSHED: &str = "1123456789abcdef0123456789abcdef01234567";
 const BASE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
 fn raw_pr(status: &str) -> Value {
@@ -1174,12 +1175,23 @@ async fn reads_where_a_prs_branches_point() {
         ("completed", "closed", true),
         ("abandoned", "closed", false),
     ] {
-        let fake = routes(vec![containing(
-            "/My%20Shop/_apis/git/repositories/web/pullRequests/41",
-            raw_pr(status),
-        )]);
+        let fake = routes(vec![
+            containing(
+                "/My%20Shop/_apis/git/repositories/web/pullRequests/41",
+                raw_pr(status),
+            ),
+            containing(
+                "/repositories/web/refs?filter=heads%2Frefunds",
+                json!({ "value": [
+                    { "name": "refs/heads/refunds-2", "objectId": BASE_SHA },
+                    { "name": "refs/heads/refunds", "objectId": PUSHED },
+                ] }),
+            ),
+        ]);
         let head = client(fake).pr_head(&pr_41()).await.unwrap();
-        assert_eq!(head.head_sha, SHA);
+        // The PR's own commit trails a push while it is open.
+        let expected = if state == "open" { PUSHED } else { SHA };
+        assert_eq!(head.head_sha, expected);
         assert_eq!(head.head_ref, "refs/heads/refunds");
         assert_eq!(head.base_sha, BASE_SHA);
         assert_eq!(head.base_ref, "main");
@@ -1195,7 +1207,8 @@ async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
     let mut unready = raw_pr("active");
     unready["lastMergeSourceCommit"] = Value::Null;
     for (pr, why) in [(fork, "fork"), (unready, "head commit")] {
-        let err = client(routes(vec![any(pr)]))
+        let no_branch = containing("/refs?filter=", json!({ "value": [] }));
+        let err = client(routes(vec![no_branch, any(pr)]))
             .pr_head(&pr_41())
             .await
             .unwrap_err();
@@ -1204,7 +1217,7 @@ async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
 }
 
 #[tokio::test]
-async fn reads_whether_a_project_is_private() {
+async fn reads_whether_a_repo_is_private() {
     for (visibility, private) in [
         (json!("private"), Some(true)),
         (json!("organization"), Some(true)),
@@ -1212,10 +1225,13 @@ async fn reads_whether_a_project_is_private() {
         (Value::Null, None),
     ] {
         let fake = routes(vec![containing(
-            "/acme/_apis/projects/My%20Shop",
-            json!({ "name": "My Shop", "visibility": visibility }),
+            "/My%20Shop/_apis/git/repositories/web",
+            json!({ "name": "web", "project": { "name": "My Shop", "visibility": visibility } }),
         )]);
-        let read = client(fake).project_is_private("My Shop").await.unwrap();
+        let read = client(fake)
+            .repo_is_private("My Shop", "web")
+            .await
+            .unwrap();
         assert_eq!(read, private);
     }
 }

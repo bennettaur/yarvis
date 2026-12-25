@@ -301,6 +301,10 @@ async fn line_choices(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Vec<Li
     Ok(choices)
 }
 
+/// Azure DevOps repos of the same name in two projects are stored under the
+/// same owner by their HTTPS URLs, and under their projects by their SSH ones.
+const SHARED_FOLDER_FIX: &str = "give this one's SSH clone URL instead";
+
 /// A repo of the accepted plan, checked before anything is registered.
 struct CheckedRepo {
     clone_url: String,
@@ -359,7 +363,7 @@ pub async fn accept_plan(
         // Azure repos of the same name in two projects share one.
         if let Some(other) = checked.iter().find(|c| c.folder == repo.folder) {
             return Err(ApiError::bad_request(format!(
-                "{} and {} would share one clone folder; build them in separate plans",
+                "{} and {} would share one clone folder; {SHARED_FOLDER_FIX}",
                 other.name, repo.name
             )));
         }
@@ -503,6 +507,19 @@ async fn check_repo(
         )));
     }
     if existing.is_none() {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM repos WHERE owner = $1 AND repo = $2)",
+        )
+        .bind(&owner)
+        .bind(&repo_name)
+        .fetch_one(db)
+        .await?;
+        if taken {
+            return Err(ApiError::conflict(format!(
+                "{name} would share one clone folder with a repo Yarvis already has; \
+                 {SHARED_FOLDER_FIX}"
+            )));
+        }
         // A folder already there would be taken for this repo's clone.
         if folder_exists(&folder).await {
             return Err(ApiError::conflict(format!(

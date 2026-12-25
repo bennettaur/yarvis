@@ -2780,7 +2780,12 @@ impl Transport for AzureSide {
             .to_string();
         let found =
             path == "https://dev.azure.com/acme/Shop/_apis/git/repositories/widget/pullRequests/41";
-        let body = json!({
+        let branch = path.ends_with("/repositories/widget/refs");
+        let found = found || branch;
+        let refs = json!({ "value": [
+            { "name": "refs/heads/factory/7", "objectId": self.0.head() },
+        ] });
+        let pr = json!({
             "pullRequestId": 41,
             "status": if *self.0.merged.lock().unwrap() { "completed" } else { "active" },
             "isDraft": true,
@@ -2789,6 +2794,7 @@ impl Transport for AzureSide {
             "lastMergeSourceCommit": { "commitId": self.0.head() },
             "lastMergeTargetCommit": { "commitId": BASE },
         });
+        let body = if branch { refs } else { pr };
         Box::pin(async move {
             Ok(Response {
                 status: if found { 200 } else { 404 },
@@ -2851,12 +2857,16 @@ async fn a_pr_in_azure_devops_is_reviewed_shipped_and_seen_merged() {
     .unwrap();
     assert_eq!(ship["repo"], "acme/Shop/widget");
     assert_eq!((provider.as_str(), url.as_str()), ("azure", AZURE_PR));
-    let target: Value =
-        sqlx::query_scalar("SELECT nav_target FROM attention_items WHERE title = $1")
-            .bind("Factory PR ready: _git/widget#41")
-            .fetch_one(review.db())
-            .await
-            .unwrap();
+    // The bell rings just after the ticket gets its stream.
+    let target: Value = review
+        .until("the ready bell", async || {
+            sqlx::query_scalar("SELECT nav_target FROM attention_items WHERE title = $1")
+                .bind("Factory PR ready: _git/widget#41")
+                .fetch_optional(review.db())
+                .await
+                .unwrap()
+        })
+        .await;
     assert_eq!(
         (&target["org"], &target["project"], &target["prId"]),
         (&json!("acme"), &json!("Shop"), &json!(41)),
@@ -2879,4 +2889,16 @@ async fn an_azure_repo_in_another_organization_isnt_read_with_this_ones_token() 
     review.tick().await;
     assert_eq!(review.run().await.status, "building");
     assert!(review.forge.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_azure_pr_merged_before_its_review_ends_its_run_as_merged() {
+    let mut review = Review::start(2, vec![]).await;
+    review.moves_to_azure().await;
+    review.forge.set_merged();
+    review
+        .tick_until("the run to end", |r| r.status == "merged")
+        .await;
+    assert!(review.forge.calls.lock().unwrap().is_empty());
+    assert!(review.open_request().await.is_none());
 }

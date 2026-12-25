@@ -43,9 +43,15 @@ pub struct AzureUser {
 pub struct AzureProject {
     pub id: Option<String>,
     pub name: Option<String>,
-    /// `private`, `public` or `organization`. Only the project itself has it,
-    /// not the one inside a repository.
+    /// `private`, `public` or `organization`.
     pub visibility: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AzureGitRef {
+    pub name: String,
+    pub object_id: String,
 }
 
 #[derive(Debug, Deserialize)]
