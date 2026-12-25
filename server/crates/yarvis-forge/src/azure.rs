@@ -25,8 +25,8 @@ pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
     AllPrFiles, CheckItem, ChecksSummary, CommitsSince, DiffSide, NewComment, PrDetail, PrFile,
-    PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
-    ViewerReview,
+    PrHead, PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
+    ViewerReview, is_commit_sha,
 };
 
 const API_VERSION: &str = "7.1";
@@ -666,8 +666,11 @@ impl AzureDevOpsClient {
         let project = project_of(pr).and_then(|p| p.name.as_deref()).unwrap_or("");
         let repo = repository.and_then(|r| r.name.as_deref()).unwrap_or("");
         format!(
-            "{}/{project}/_git/{repo}/pullrequest/{}",
-            self.org_url, pr.pull_request_id
+            "{}/{}/_git/{}/pullrequest/{}",
+            self.org_url,
+            encode_component(project),
+            encode_component(repo),
+            pr.pull_request_id
         )
     }
 
@@ -703,6 +706,88 @@ impl AzureDevOpsClient {
 
     async fn pr_raw(&self, r: &AzureRef) -> Result<AzurePullRequest, ClientError> {
         self.get(&self.pr_base(r)).await
+    }
+
+    /// Where the PR's branches point, never from the cache. An open PR's head is
+    /// read from its branch: the one on the PR is from Azure's last test merge,
+    /// which trails a push.
+    pub async fn pr_head(&self, r: &AzureRef) -> Result<PrHead, ClientError> {
+        let pr = self.pr_raw(r).await?;
+        if pr.fork_source.is_some() {
+            return Err(ClientError::Response(
+                "the pull request comes from a fork".into(),
+            ));
+        }
+        let commit = |commit: &Option<AzureCommitRef>, which: &str| {
+            commit_id(commit)
+                .filter(|sha| is_commit_sha(sha))
+                .ok_or_else(|| ClientError::Response(format!("Azure gave no {which} commit yet")))
+        };
+        let status = pr.status.as_deref();
+        let ended = matches!(status, Some("completed" | "abandoned"));
+        let head_ref = pr.source_ref_name.clone().unwrap_or_default();
+        let pushed = if ended {
+            None
+        } else {
+            self.branch_tip(r, &head_ref).await?
+        };
+        Ok(PrHead {
+            head_sha: match pushed {
+                Some(sha) => sha,
+                None => commit(&pr.last_merge_source_commit, "head")?,
+            },
+            head_ref,
+            base_sha: commit(&pr.last_merge_target_commit, "base")?,
+            node_id: String::new(),
+            base_ref: branch_name(pr.target_ref_name.as_deref()),
+            state: if ended { "closed" } else { "open" }.into(),
+            merged: status == Some("completed"),
+            title: pr.title.unwrap_or_default(),
+            body: pr.description.unwrap_or_default(),
+        })
+    }
+
+    /// The commit the full ref `name` (`refs/heads/x`) points at, or `None`
+    /// when there is no such branch.
+    async fn branch_tip(&self, r: &AzureRef, name: &str) -> Result<Option<String>, ClientError> {
+        let Some(short) = name.strip_prefix("refs/") else {
+            return Ok(None);
+        };
+        // The filter matches a prefix, so `heads/fix` also returns `heads/fix-2`.
+        let url = format!(
+            "{}/refs?filter={}",
+            self.repo_base(r),
+            encode_component(short)
+        );
+        let refs: AzureList<AzureGitRef> = self.get(&url).await?;
+        Ok(refs
+            .into_vec()
+            .into_iter()
+            .find(|found| found.name == name)
+            .map(|found| found.object_id)
+            .filter(|sha| is_commit_sha(sha)))
+    }
+
+    /// Whether only the organization's people can see the repo, or `None` when
+    /// Azure doesn't say. Read from the repo, which the token's Code scope
+    /// covers; the project itself needs a scope of its own.
+    pub async fn repo_is_private(
+        &self,
+        project: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let at = AzureRef {
+            project: project.into(),
+            repo: repo.into(),
+            pr_id: 0,
+        };
+        let repo: AzureRepository = self.get(&self.repo_base(&at)).await?;
+        let visibility = repo.project.and_then(|p| p.visibility);
+        Ok(match visibility.as_deref() {
+            Some("private" | "organization") => Some(true),
+            Some("public") => Some(false),
+            _ => None,
+        })
     }
 
     /// The PR's base and head commit ids, cached briefly.

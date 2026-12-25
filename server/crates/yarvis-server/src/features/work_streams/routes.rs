@@ -22,7 +22,7 @@ use super::service::{
     ListStreamsOptions, UpdateOptions, UpdateStreamInput, WorkStream, WorkStreamWithLinks,
     get_stream, list_streams, update_stream,
 };
-use super::ship::{ShipUpdateError, clear_safe_to_ship, github_pr_state_check, mark_safe_to_ship};
+use super::ship::{ShipUpdateError, clear_safe_to_ship, mark_safe_to_ship, pr_state_check};
 use super::types::{WorkStreamLinkRef, WorkStreamStatus};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -202,7 +202,7 @@ async fn mark_safe_route(
     Path(id): Path<String>,
 ) -> ApiResult<Json<WorkStream>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
-    let check_pr = github_pr_state_check(state.clone());
+    let check_pr = pr_state_check(state.clone());
     mark_safe_to_ship(state.db.pool()?, id, &check_pr, Timestamp::now())
         .await
         .map_err(ship_error)?

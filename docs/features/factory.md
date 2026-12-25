@@ -94,8 +94,8 @@ The shaping page shows how each repo's part is doing, with a link to the run.
 The session stays open, so you can carry on shaping. A plan has one run at a
 time: accept it again once that run has ended.
 
-The factory can only build in GitHub repos so far, and a clone URL can't hold a
-password. A device needs the admin permission to accept a plan, as it does to
+A repo can be on GitHub or [Azure DevOps](#repos-in-azure-devops), and a clone
+URL can't hold a password. A device needs the admin permission to accept a plan, as it does to
 change repo settings. A setup script isn't part of
 the plan, because it runs outside the sandbox: add it to the repo in Settings.
 A build that starts before you do runs without one.
@@ -1686,6 +1686,22 @@ warning threshold are `factoryLines` and `factoryInFlightWarning`; see
 
 Only the Yarvis instance that runs background workers starts builds. See
 `docs/configuration.md` for `YARVIS_BACKGROUND_WORKERS`.
+
+## Repos in Azure DevOps
+
+The factory also builds in Azure DevOps repos. Set up Azure DevOps in Settings
+for the organization the repo is in, and make sure your git login and the
+builder's tools (the `az` CLI or an MCP server) can push and open pull requests
+there. Planning, the PR review, shipping and the final check then work as on
+GitHub. What differs:
+
+- you queue a description or an accepted plan, since there are no GitHub issues
+  to queue or feed from;
+- **File tickets in** can be **Azure Boards**, not **GitHub issues**;
+- you merge every PR yourself, also on a line that merges its own;
+- the build always uses your own login: the yarvis GitHub App and the isolation
+  that needs it are GitHub only;
+- a PR from a fork is refused.
 
 ## What it doesn't do yet
 

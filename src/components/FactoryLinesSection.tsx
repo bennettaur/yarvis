@@ -434,7 +434,7 @@ function LineEditor({
         {line.merge === "auto" ? (
           <p className="col-span-full text-xs text-zinc-500">
             Yarvis marks the PR ready and merges it as you. A PR its review sent to you, or one in a
-            repo that builds as the GitHub App, still waits for you.
+            repo that builds as the GitHub App or is in Azure DevOps, still waits for you.
           </p>
         ) : null}
         <div className="flex items-end justify-end">

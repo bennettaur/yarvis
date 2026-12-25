@@ -13,7 +13,9 @@ use yarvis_server::features::factory::config::{
     FactoryConfig, get_factory_config, save_factory_config,
 };
 use yarvis_server::features::factory::engine::tick;
-use yarvis_server::features::factory::queue::{QueueDescription, QueueError, queue_description};
+use yarvis_server::features::factory::queue::{
+    QueueDescription, QueueError, QueueTicket, queue_description, queue_ticket,
+};
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
@@ -1431,4 +1433,30 @@ async fn the_assistant_queues_a_description() {
             "{refused}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_issue_cant_be_queued_on_an_azure_devops_repo() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    sqlx::query("UPDATE repos SET owner = '_git', clone_url = 'https://dev.azure.com/acme/Shop/_git/widget'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let line = one_line(&api, repo).await;
+    let refused = queue_ticket(
+        &api.state,
+        QueueTicket {
+            line_id: &line.id,
+            repo_id: repo,
+            number: 7,
+            priority: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&refused, QueueError::Refused(why) if why.contains("describe the work")),
+        "{refused:?}"
+    );
 }
