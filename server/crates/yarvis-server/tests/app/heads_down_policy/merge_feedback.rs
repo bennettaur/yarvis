@@ -698,6 +698,21 @@ mod merging_with_open_feedback {
     }
 
     #[tokio::test]
+    async fn shows_the_decision_models_verdict_on_a_held_merge_it_can_never_approve() {
+        let api = Api::new().await;
+        let run = run(api.db(), Some("Ship the billing PR")).await;
+        let opts = PassHookOptions {
+            review: Some(review_context(api.db(), FakeDeps::new(true))),
+            ..holding(cant_check(), None)
+        };
+        let hooks = Hooks::new(&api, &run, opts);
+        hooks.request("m1", MERGE_TOOL, merge_args()).await;
+        assert!(!approved(&api, "m1").await);
+        let payload = review_payload(api.db()).await.unwrap();
+        assert_eq!(payload["decisionReview"]["decision"], "approve");
+    }
+
+    #[tokio::test]
     async fn holds_a_merge_told_to_the_session_too_even_on_a_workspace_it_may_steer() {
         let api = Api::new().await;
         let workspace_id = pushed_workspace(api.db()).await;

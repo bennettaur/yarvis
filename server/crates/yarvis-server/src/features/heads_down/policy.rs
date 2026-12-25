@@ -37,8 +37,8 @@ use super::merge_feedback::{
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    may_run_passes, open_approval_exists, record_auto_approval, retire_outdated_approvals,
-    spend_approval,
+    keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
+    retire_outdated_approvals, spend_approval,
 };
 use crate::AppState;
 use crate::features::agent_tools::risk::{
@@ -1705,14 +1705,16 @@ impl PassHooks {
         let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
         // A merge outside working hours, a revert, a deploy, a high-risk tool and
         // anything acting on a factory PR are never the decision model's to allow.
-        let may_auto_approve = self.opts.review.is_some()
-            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+        let may_auto_approve = (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
             && listed_as_called(db, tool, content_hash)
                 .await?
                 .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
         let review = self.review(request, may_auto_approve).await?;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         let auto_approved = match review.outcome {
             Some(ToolReviewOutcome { reason, .. }) if review.approved => {
                 record_auto_approval(
@@ -1740,6 +1742,14 @@ impl PassHooks {
         Ok(ApprovalRequested::default())
     }
 
+    /// Whether the pass ended while a call was being reviewed. Queued then, the
+    /// question would outlive the run, or keep a verdict the stop cut short.
+    async fn stopped(&self) -> sqlx::Result<bool> {
+        let cancelled = |review: &PassReviewContext| review.cancel.is_cancelled();
+        Ok(self.opts.review.as_ref().is_some_and(cancelled)
+            || !may_run_passes(&self.db, self.run.id).await?)
+    }
+
     /// The decision model's review of a call about to be queued for the user.
     /// A failed one is a no with nothing to show, never a reason to drop the
     /// question. A call already waiting keeps the verdict it was queued with.
@@ -1751,7 +1761,14 @@ impl PassHooks {
         let Some(review) = &self.opts.review else {
             return Ok(PassReview::default());
         };
-        if open_approval_exists(&self.db, &request.id, &request.args).await? {
+        if keeps_open_approval(
+            &self.db,
+            &request.id,
+            &request.args,
+            request.content_hash.as_deref(),
+        )
+        .await?
+        {
             return Ok(PassReview::default());
         }
         let call = AutoApproveCall {
@@ -1855,6 +1872,9 @@ impl PassHooks {
             instruction: displayed_session_text(tool, args),
         };
         let outcome = self.review(request, false).await?.outcome;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         ask_user(
             db,
             &approval_input(question, situation, request, outcome),

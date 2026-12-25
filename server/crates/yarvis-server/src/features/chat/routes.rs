@@ -524,6 +524,7 @@ mod tests {
 
     use super::*;
     use crate::features::chat::types::ToolActivityStatus;
+    use crate::features::mcp::chat_tools::ToolReviewOutcome;
 
     fn request(id: &str, reason: Option<&str>) -> ApprovalRequest {
         ApprovalRequest {
@@ -553,6 +554,21 @@ mod tests {
                 "contentHash": "h1",
                 "reason": "asked",
             })
+        );
+    }
+
+    #[test]
+    fn carries_the_decision_models_verdict() {
+        let mut asked = request("delete_task", None);
+        assert!(
+            approval_frame(&asked, &HashMap::new())
+                .get("decisionReview")
+                .is_none()
+        );
+        asked.decision_review = Some(ToolReviewOutcome::failed());
+        assert_eq!(
+            approval_frame(&asked, &HashMap::new())["decisionReview"],
+            json!({ "decision": "no-answer", "reason": "the review failed" })
         );
     }
 

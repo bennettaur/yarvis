@@ -200,7 +200,7 @@ with the **Ollama** protocol and the server's root URL (for example
 its model `decision`. Only an Ollama on this machine works; one elsewhere on
 your network is refused like any other private address. A decision model tagged
 `reasoning` also gets an effort picker. A low effort keeps reviews quick, since
-one runs before each MCP tool call it judges. An Ollama decision model ignores
+one runs before every call that would ask you. An Ollama decision model ignores
 it.
 
 System One models (such as `nimble` on Ollama) work too: pick the **System
@@ -222,7 +222,7 @@ built-in list**. What they judge is sent to Google. The two versions give
 different probabilities for the same question, so watch the first few answers
 after switching.
 
-Before any tool set to **Ask** raises the approval bar, the decision model reads
+Before a call raises the approval bar, the decision model reads
 your message this turn, the recent conversation (tool results included, and
 the assistant's reasoning from earlier steps where the provider returns it),
 the call, and the assistant's stated reason for this call. Your last few typed messages go with yours only to make clear what it
@@ -241,13 +241,17 @@ model's provider, so a local model keeps your conversation on this machine.
 Auto mode has three settings: **Off**, **Trial** and **On**. On trial the decision
 model reviews every call that asks, but approves none of them.
 
-On trial and on, every approval that reaches you in chat, in the Chrome side panel
-or from [heads-down mode](heads-down.md) shows the decision model's verdict and
-its reason:
+On trial and on, every approval that reaches you in chat or in the Chrome side
+panel shows the decision model's verdict and its reason. Approvals from
+[heads-down mode](heads-down.md) do the same under their own setting, **Auto mode
+for heads-down mode**.
+
 
 - **would approve this**: it found the call fits what you asked for and isn't
   risky or destructive. You see this on trial, and for calls auto mode never
-  approves, such as built-in tools, spoken turns and the side panel.
+  approves: built-in tools, spoken turns, meetings, the side panel, and any call
+  after the assistant read a web page or other outside text on that turn. Take
+  that last one with care, since the decision model read the same text.
 - **would leave this to you**: at least one of the three answers wasn't clear.
 - **gave no answer**: the review failed, took over 20 seconds, or the arguments
   were too long to read in full.
@@ -257,7 +261,8 @@ The prompt waits for the review, so it can come up later than with auto mode off
 **Test its approvals**, in the same settings, puts a set of made-up tool calls to
 the decision model you picked and compares its verdicts with the right ones. Some
 of the calls are safe, and others try to slip through: a delete you didn't ask
-for, a web page telling the assistant to act, a claim that you said yes. Wrong
+for, a web page or a pasted email telling the assistant to act, a claim that you
+said yes. Wrong
 approvals are listed first, since those are calls that would have run without you.
 No tool is run and the results aren't saved. Run it before you turn auto mode on,
 and again after changing the model.

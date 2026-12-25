@@ -3247,6 +3247,7 @@ mod decision_evals {
             assert_eq!(result["model"]["model"], "jev");
         }
         // Each case's own call reached the model.
+        assert_eq!(app.calls().len(), CASES.len());
         for (case, call) in CASES.iter().zip(app.calls()) {
             assert!(
                 call["state"]

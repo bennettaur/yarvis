@@ -551,7 +551,7 @@ pub fn model_output(result: &CallToolResult) -> Value {
 
 /// A server's text under a fresh nonce, after the warning that names it.
 /// A protocol error's message is the server's text too, so it goes the same way.
-fn fenced_text(text: &str) -> String {
+pub(crate) fn fenced_text(text: &str) -> String {
     let nonce = new_nonce();
     format!(
         "{}\n{}",

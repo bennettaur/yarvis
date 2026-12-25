@@ -59,10 +59,10 @@ private struct DecisionModelCard: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             modeSetting("Auto mode for tool approvals",
-                        "Before a chat asks you to approve a tool call, the decision model checks whether it matches what you asked for and is neither risky nor destructive. When it is on and sure, an MCP tool call runs without asking. Otherwise you are asked, and the prompt shows its verdict. Built-in tools and spoken turns always ask. On trial, everything asks. Each review sends your message, recent conversation and tool results to the decision model, so pick one you trust with them; a local model keeps them on this machine.",
+                        "Before a chat asks you to approve a tool call, the decision model checks whether it matches what you asked for and is neither risky nor destructive. When it is on and sure, an MCP tool call runs without asking. Otherwise you are asked, and the prompt shows its verdict. Built-in tools and spoken turns always ask. On trial, everything asks. Each review sends your message, recent conversation and tool results to the decision model, including spoken turns, meetings and pages from the Chrome side panel. Pick one you trust with them; a local model keeps them on this machine.",
                         model.decision.autoApproveTools) { .autoApproveTools($0) }
             modeSetting("Auto mode for heads-down mode",
-                        "When it is on and heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead without asking if you approved this exact call before, or your last three answers for that tool on the Heads down page were approvals, and the decision model says the call fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls approved this way are listed on the Heads down page and never count as your approval next time. On trial, everything asks. Either way, each approval shows the model's verdict.",
+                        "When it is on and heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead without asking if you approved this exact call before, or your last three answers for that tool on the Heads down page were approvals, and the decision model says the call fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls approved this way are listed on the Heads down page and never count as your approval next time. On trial, everything asks. Either way, each approval shows the model's verdict, so every call that asks is sent to it.",
                         model.decision.autoApproveHeadsDown) { .autoApproveHeadsDown($0) }
             feature("Pick a model tier for specialists",
                     "When a specialist names no model or complexity tier of its own, the decision model reads the task it was given and picks the low, medium or max tier. Otherwise it runs on the default chat model, and so does a specialist that acts unattended. The task text is sent to the decision model.",
@@ -76,7 +76,7 @@ private struct DecisionModelCard: View {
             modeSetting("Save facts and replace outdated memories",
                         "After each message you type in chat, the decision model checks whether it holds a fact worth keeping. If it does, and the assistant didn't change its memory on that turn, your chat model writes the fact down and it is saved. When the assistant remembers a fact in chat, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
                         model.decision.decideMemory) { .decideMemory($0) }
-            Text("Trial shows what the decision model would have done, without doing it: on the prompt for an approval, and under past decisions for the last two.")
+            Text("Trial shows what the decision model would have done, without doing it: on the prompt for an approval, and under past decisions for notifications and memories.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(model.recordsOpen ? "Hide past decisions" : "Show past decisions") { model.recordsOpen.toggle() }
                 .buttonStyle(.link)

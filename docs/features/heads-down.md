@@ -945,7 +945,8 @@ archiving a workspace, and high-risk MCP tools always ask you.
 Set to **Trial**, nothing is approved this way. On trial and on, every approval
 under **Needs you** shows what the decision model made of the call and why,
 built-in actions and held merges included. An approval it gave to a call that
-still asks you is only for you to read.
+still asks you is only for you to read. Each of those calls, with your focus and
+messages and what the pass has read, is sent to the decision model's provider.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
 recorded as a decision or a denial, so a later pass may ask again. The next

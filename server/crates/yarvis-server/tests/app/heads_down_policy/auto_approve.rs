@@ -673,6 +673,27 @@ mod in_a_pass {
     }
 
     #[tokio::test]
+    async fn neither_approves_nor_queues_a_call_when_the_pass_is_stopped_during_the_review() {
+        let api = Api::new().await;
+        let run = run(api.db(), Some("Ship the billing PR")).await;
+        rate_write(api.db(), TOOL).await;
+        user_approves_others(api.db()).await;
+        for approves in [true, false] {
+            let deps = FakeDeps {
+                stops_the_pass: true,
+                ..FakeDeps::new(approves)
+            };
+            let hooks = Hooks::new(&api, &run, with_review(&api, deps));
+            let id = format!("stopped-{approves}");
+            hooks.request(&id, TOOL, args()).await;
+            assert!(!approved(&api, &id).await);
+        }
+        let open = "SELECT count(*) FROM heads_down_questions WHERE status = 'open'";
+        assert_eq!(count(api.db(), open).await, 0);
+        assert!(list_auto_approvals(api.db(), 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn keeps_the_verdict_with_a_question_and_reviews_a_waiting_call_once() {
         let api = Api::new().await;
         let run = run(api.db(), Some("Ship the billing PR")).await;

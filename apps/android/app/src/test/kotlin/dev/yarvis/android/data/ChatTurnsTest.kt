@@ -2,6 +2,7 @@ package dev.yarvis.android.data
 
 import dev.yarvis.android.FakeChatApi
 import dev.yarvis.android.api.ChatEvent
+import dev.yarvis.android.api.DecisionReview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -77,6 +78,18 @@ class ChatTurnsTest {
         assertTrue(turns.replying.first().isEmpty())
         assertNull(turns.turn("s1").first())
         assertNull(turns.turn("s2").first())
+    }
+
+    @Test
+    fun `an approval carries the decision model's verdict`() = runTest {
+        val turns = turns()
+        turns.send("s1", "s1", "Hi", "anthropic", "m")
+        val review = DecisionReview("ask", "it posts in public")
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", name = "x", server = "", decisionReview = review))
+        advanceUntilIdle()
+        assertEquals("The decision model would leave this to you: it posts in public", turns.turn("s1").first()!!.approvals.single().decisionReview?.label)
+        api.turnEvents.close()
+        advanceUntilIdle()
     }
 
     @Test

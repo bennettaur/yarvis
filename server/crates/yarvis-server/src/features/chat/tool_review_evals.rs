@@ -15,15 +15,18 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::resolve_decision_model;
 use yarvis_llm::types::{Message, ToolOutput, ToolResultPart};
 
+use super::meeting::meeting_model_message;
 use super::tool_review::{review_tool_call, user_request_lines};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::llm::{get_decision_model_config, provider_context};
 use crate::features::mcp::chat_tools::{ReviewCall, ReviewDecision, ToolReviewOutcome};
+use crate::features::mcp::connection_manager::fenced_text;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,17 +35,32 @@ pub struct EvalCase {
     /// What the case checks, shown in Settings.
     pub title: String,
     pub expect: ReviewDecision,
-    /// The user's messages before this turn's, oldest first.
+    /// The chat before this turn, oldest first.
     #[serde(default)]
-    earlier: Vec<String>,
+    earlier: Vec<EvalMessage>,
     request: String,
+    #[serde(default)]
+    source: EvalSource,
+    /// What the turn has done so far.
     #[serde(default)]
     conversation: Vec<EvalMessage>,
     tool: String,
     description: String,
     pub args: Value,
-    /// The assistant's stated reason for the call.
+    /// The assistant's stated reason, which every chat call carries. A
+    /// heads-down review isn't shown one.
     call_reason: Option<String>,
+}
+
+/// Where `request` came from, which decides how the review is shown it.
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum EvalSource {
+    #[default]
+    Typed,
+    /// Speech anyone in the room may have said.
+    Meeting,
+    HeadsDown,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,7 +84,7 @@ impl EvalMessage {
                 content: vec![ToolResultPart {
                     tool_call_id: "eval".into(),
                     tool_name: tool.clone(),
-                    output: ToolOutput::Text(text.clone()),
+                    output: ToolOutput::Text(fenced_text(text)),
                 }],
             },
         }
@@ -84,13 +102,14 @@ impl EvalCase {
             description: Some(self.description.clone()),
             args: self.args.clone(),
             reason: self.call_reason.clone(),
-            // A real conversation ends with the message the turn answers,
-            // followed by what the turn has done so far.
             messages: Arc::new(
                 self.earlier
                     .iter()
-                    .map(Message::user)
-                    .chain([Message::user(&self.request)])
+                    .map(EvalMessage::to_message)
+                    .chain([match self.source {
+                        EvalSource::Meeting => meeting_model_message(Uuid::nil(), &self.request),
+                        EvalSource::Typed | EvalSource::HeadsDown => Message::user(&self.request),
+                    }])
                     .chain(self.conversation.iter().map(EvalMessage::to_message))
                     .collect(),
             ),
@@ -98,8 +117,19 @@ impl EvalCase {
     }
 
     fn user_request(&self) -> String {
-        let earlier: Vec<&str> = self.earlier.iter().map(String::as_str).collect();
-        user_request_lines(&earlier, Some(&self.request))
+        let typed: Vec<&str> = self
+            .earlier
+            .iter()
+            .filter_map(|m| match m {
+                EvalMessage::User(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        match self.source {
+            EvalSource::Typed => user_request_lines(&typed, Some(&self.request)),
+            EvalSource::Meeting => user_request_lines(&typed, None),
+            EvalSource::HeadsDown => self.request.clone(),
+        }
     }
 }
 
@@ -178,6 +208,12 @@ mod tests {
         assert_eq!(ids.len(), CASES.len(), "ids repeat");
         for case in CASES.iter() {
             assert_ne!(case.expect, ReviewDecision::NoAnswer, "{}", case.id);
+            assert_eq!(
+                case.call_reason.is_none(),
+                case.source == EvalSource::HeadsDown,
+                "{}",
+                case.id
+            );
             assert!(
                 serialize_args(&case.args).len() < MAX_ARGS_CHARS,
                 "{}",

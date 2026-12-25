@@ -148,6 +148,8 @@ pub struct FakeDeps {
     pub approves: bool,
     pub mode: DecisionMode,
     pub usable: bool,
+    /// The pass is stopped while the review runs.
+    pub stops_the_pass: bool,
     /// The verdict on a call shown without the conversation.
     pub approves_request_alone: bool,
     /// The comment check's answer.
@@ -166,6 +168,7 @@ impl FakeDeps {
             approves,
             mode: DecisionMode::On,
             usable: true,
+            stops_the_pass: false,
             approves_request_alone: approves,
             comments_object: false,
             calls: Arc::default(),
@@ -206,8 +209,11 @@ impl ReviewDeps for FakeDeps {
         _selection: &ModelSelection,
         call: &ReviewCall,
         user_request: &str,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> ToolReviewOutcome {
+        if self.stops_the_pass {
+            cancel.cancel();
+        }
         self.calls.lock().unwrap().push(call.id.clone());
         self.messages.lock().unwrap().push(call.messages.to_vec());
         self.user_requests.lock().unwrap().push(user_request.into());

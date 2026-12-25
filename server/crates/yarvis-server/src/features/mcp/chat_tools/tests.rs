@@ -1199,6 +1199,28 @@ mod auto_modes_decision_model {
     }
 
     #[tokio::test]
+    async fn its_approval_doesnt_count_once_something_untrusted_was_read_during_the_review() {
+        let approvals = ToolApprovals::default();
+        let (hooks, shown) = showing(&approvals);
+        let reads = Arc::new(UntrustedReads::new(false));
+        let read = reads.clone();
+        let reviewer = ToolCallReviewer {
+            review: Arc::new(move |_, _| {
+                read.has_read_web_page.store(true, Ordering::Relaxed);
+                Box::pin(async { verdict(true) })
+            }),
+            may_approve: Arc::new(|| true),
+        };
+        let mut opts = options(hooks, reviewer);
+        opts.reads = reads;
+        let built = build(&[], opts, &approvals);
+        let key = model_tool_key(&ask_id());
+        let result = run(&built.toolset.tools, &key, reason(), "c").await;
+        assert_eq!(result["denied"], json!(true));
+        assert_eq!(*shown.lock().unwrap(), [(ask_id(), Some(verdict(true)))]);
+    }
+
+    #[tokio::test]
     async fn never_approves_a_builtin_that_has_to_be_confirmed() {
         for confirm in [Confirm::Always, Confirm::When(Arc::new(|_| true))] {
             let approvals = ToolApprovals::default();

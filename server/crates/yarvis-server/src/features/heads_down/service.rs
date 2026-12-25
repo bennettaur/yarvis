@@ -998,6 +998,26 @@ pub async fn open_approval_exists(db: &PgPool, action: &str, args: &Value) -> sq
     .await
 }
 
+/// Whether raising this call again keeps the question already waiting, as
+/// [`ask_user`] decides it: a changed tool gets a new one.
+pub async fn keeps_open_approval(
+    db: &PgPool,
+    action: &str,
+    args: &Value,
+    tool_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1 AND args_hash = $2
+           AND ($3::text IS NULL OR tool_hash = $3))",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .bind(tool_hash)
+    .fetch_one(db)
+    .await
+}
+
 /// Approvals answered since `since` and not yet spent: every pass is
 /// reminded of them, not only the one right after the answer.
 pub async fn unspent_approvals(

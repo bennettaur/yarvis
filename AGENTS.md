@@ -957,7 +957,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model
-  reviews an MCP call against the chat, and anything short of a clear approval —
+  reviews the call against the chat, and anything short of a clear approval —
   a refusal, an error, a timeout — raises the prompt as before. It follows
   standing consent's limits (it approves nothing on a spoken turn) and never
   approves a built-in, since the built-ins that ask are the ones whose answer must

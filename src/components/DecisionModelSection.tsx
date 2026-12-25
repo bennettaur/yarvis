@@ -191,8 +191,9 @@ export default function DecisionModelSection() {
           matches what you asked for and is neither risky nor destructive. When it is on and sure,
           an MCP tool call runs without asking. Otherwise you are asked, and the prompt shows its
           verdict. Built-in tools and spoken turns always ask. On trial, everything asks. Each
-          review sends your message, recent conversation and tool results to the decision model, so
-          pick one you trust with them; a local model keeps them on this machine.
+          review sends your message, recent conversation and tool results to the decision model,
+          including spoken turns, meetings and pages from the Chrome side panel. Pick one you trust
+          with them; a local model keeps them on this machine.
         </ModeSetting>
 
         <ModeSetting
@@ -206,7 +207,8 @@ export default function DecisionModelSection() {
           for that tool on the Heads down page were approvals, and the decision model says the call
           fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls
           approved this way are listed on the Heads down page and never count as your approval next
-          time. On trial, everything asks. Either way, each approval shows the model's verdict.
+          time. On trial, everything asks. Either way, each approval shows the model's verdict, so
+          every call that asks is sent to it.
         </ModeSetting>
 
         <label className="flex items-start gap-2 text-sm text-zinc-300">
@@ -277,7 +279,7 @@ export default function DecisionModelSection() {
 
         <p className="text-xs text-zinc-600">
           Trial shows what the decision model would have done, without doing it: on the prompt for
-          an approval, and under past decisions for the last two.
+          an approval, and under past decisions for notifications and memories.
         </p>
 
         <button

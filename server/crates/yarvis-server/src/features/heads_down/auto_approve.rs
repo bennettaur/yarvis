@@ -180,10 +180,7 @@ impl ReviewDeps for LlmReviewDeps {
     ) -> ToolReviewOutcome {
         match provider_context(&self.0.secrets, &self.0.settings).await {
             Ok(ctx) => review_tool_call(&ctx, selection, call, user_request, cancel).await,
-            Err(_) => ToolReviewOutcome {
-                decision: ReviewDecision::NoAnswer,
-                reason: "the review failed".into(),
-            },
+            Err(_) => ToolReviewOutcome::failed(),
         }
     }
 

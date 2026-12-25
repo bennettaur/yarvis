@@ -524,9 +524,9 @@ impl TurnPolicy {
         !self.started_remotely && !self.scheduled_task
     }
 
-    /// Auto mode judges a call against what the user typed. A pass's message
-    /// is the app's, and an unreviewed turn asks every time.
-    fn may_auto_approve(self) -> bool {
+    /// The message is the user's own, typed and read back. Only then may auto
+    /// mode approve a call, or a fact in it be saved unasked.
+    fn typed_by_user(self) -> bool {
         !self.unreviewed && !self.unattended
     }
 
@@ -785,7 +785,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                     ctx,
                     &config,
                     recent_user_request(&history, typed_now),
-                    policy.may_auto_approve(),
+                    policy.typed_by_user(),
                 ),
                 Err(error) => {
                     tracing::warn!("[chat] decision model settings unreadable: {error}");
@@ -1050,7 +1050,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     .await;
     // Typed turns only: speech can be misheard, and other turns carry words
     // that aren't the user's.
-    if policy.may_auto_approve() {
+    if policy.typed_by_user() {
         tokio::spawn(consider_turn(FinishedTurn {
             state,
             model,
@@ -1239,7 +1239,7 @@ mod tests {
         ] {
             let policy = TurnPolicy::for_source(Some(source));
             assert!(policy.unreviewed, "{source:?}");
-            assert!(!policy.may_auto_approve(), "{source:?}");
+            assert!(!policy.typed_by_user(), "{source:?}");
             assert_eq!(
                 policy.standing_consent(),
                 StandingConsent::Ignore,
@@ -1248,7 +1248,7 @@ mod tests {
         }
         let typed = TurnPolicy::for_source(None);
         assert!(!typed.unreviewed);
-        assert!(typed.may_auto_approve());
+        assert!(typed.typed_by_user());
         assert_eq!(
             typed.standing_consent(),
             StandingConsent::UntilUntrustedRead
@@ -1260,7 +1260,7 @@ mod tests {
         let pass = TurnPolicy::for_source(Some(MessageSource::HeadsDown));
         assert!(pass.unattended && pass.started_remotely);
         assert!(!pass.at_the_app());
-        assert!(!pass.may_auto_approve());
+        assert!(!pass.typed_by_user());
         assert_eq!(pass.standing_consent(), StandingConsent::Ignore);
         let telegram = TurnPolicy::for_source(Some(MessageSource::Telegram));
         assert!(telegram.started_remotely && !telegram.unattended);

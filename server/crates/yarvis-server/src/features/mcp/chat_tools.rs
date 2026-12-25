@@ -119,6 +119,14 @@ impl ToolReviewOutcome {
     pub fn approves(&self) -> bool {
         self.decision == ReviewDecision::Approve
     }
+
+    /// The review couldn't be made.
+    pub fn failed() -> Self {
+        Self {
+            decision: ReviewDecision::NoAnswer,
+            reason: "the review failed".into(),
+        }
+    }
 }
 
 type ReviewFn = Arc<
