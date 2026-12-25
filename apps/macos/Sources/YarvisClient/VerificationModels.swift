@@ -282,6 +282,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var claims: VerificationClaims?
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
+    public var security: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
@@ -298,6 +299,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public func check(_ key: String) -> VerificationCheck? {
         switch key {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "security": return security
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
@@ -331,6 +333,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var costUsd: Double?
     public var startedAt: String
     public var finishedAt: String?
+    /// Why its answer covers only part of the change, on a result where it does.
+    public var incomplete: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {
@@ -365,7 +369,7 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality", "secondOpinion"]
+    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
     /// What runs when none are picked: everything but the diagram, and the
     /// second opinion, which judges the others once they have finished.
@@ -645,6 +649,7 @@ public enum MutationProgressEvent: Sendable, Equatable {
 /// What each check is called, in the report, on the diff and in drafted comments.
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
+    "security": "Security",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",

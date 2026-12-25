@@ -206,8 +206,8 @@ query($owner:String!,$repo:String!,$number:Int!){
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number:$number){
       number title body state isDraft additions deletions mergeable mergeStateStatus
-      autoMergeRequest{ enabledAt }
-      viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+      autoMergeRequest{ enabledAt } isMergeQueueEnabled
+      viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanMergeAsAdmin
       author{login}
       baseRefName headRefName headRefOid isCrossRepository
       reviewRequests(first:50){
@@ -270,6 +270,43 @@ query($q:String!,$limit:Int!){
       head: commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } }
       signatures: commits(last:100){ nodes{ commit{ signature{ isValid } } } }
     } }
+  }
+}";
+
+/// What a merge past the branch rules would skip: the state of the PR and its
+/// required checks, and the rules on its base from both places GitHub keeps
+/// them, classic branch protection and rulesets.
+pub(crate) const MERGE_BYPASS_QUERY: &str = "
+query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    pullRequest(number:$number){
+      state isDraft mergeable mergeStateStatus isMergeQueueEnabled viewerCanMergeAsAdmin
+      headRefOid baseRefName reviewDecision
+      reviewThreads(first:100){ totalCount nodes{ isResolved } }
+      signatures: commits(last:100){ totalCount nodes{ commit{ signature{ isValid } } } }
+      commits(last:1){
+        nodes{ commit{ statusCheckRollup{ contexts(first:100){ pageInfo{ hasNextPage } nodes{
+          __typename
+          ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) }
+          ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
+        }}}}}
+      }
+      baseRef{
+        branchProtectionRule{
+          requiresCommitSignatures requiresCodeOwnerReviews requiresConversationResolution
+          requiresLinearHistory requiresDeployments requireLastPushApproval lockBranch restrictsPushes
+          requiresStatusChecks requiresStrictStatusChecks requiredStatusCheckContexts
+        }
+        rules(first:100){ pageInfo{ hasNextPage } nodes{ type parameters{
+          ... on PullRequestParameters {
+            requireCodeOwnerReview requiredReviewThreadResolution requireLastPushApproval
+            allowedMergeMethods requiredReviewers{ __typename }
+          }
+          ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy requiredStatusChecks{ context } }
+        } } }
+      }
+    }
   }
 }";
 
@@ -501,7 +538,7 @@ pub(crate) fn build_merge_state_query(count: usize) -> String {
     let fields = (0..count)
         .map(|i| {
             format!(
-                "m{i}: repository(owner:$o{i},name:$r{i}){{ pullRequest(number:$n{i}){{ mergeStateStatus headRefOid }} }}"
+                "m{i}: repository(owner:$o{i},name:$r{i}){{ pullRequest(number:$n{i}){{ mergeStateStatus headRefOid isMergeQueueEnabled }} }}"
             )
         })
         .collect::<Vec<_>>()
@@ -584,6 +621,38 @@ mod tests {
         let page = format!("reviewThreads(first:{REVIEW_THREAD_PAGE_SIZE}");
         assert!(PR_DETAIL_QUERY.contains(&page));
         assert!(REVIEW_THREADS_PAGE_QUERY.contains(&page));
+    }
+
+    // The parser reads a field nobody asked for as "no such rule".
+    #[test]
+    fn asks_for_what_judging_a_bypass_reads() {
+        assert!(PR_DETAIL_QUERY.contains("viewerCanMergeAsAdmin"));
+        assert!(PR_DETAIL_QUERY.contains("isMergeQueueEnabled"));
+        for field in [
+            "viewerCanMergeAsAdmin",
+            "isMergeQueueEnabled",
+            "mergeStateStatus",
+            "reviewDecision",
+            "requiresCommitSignatures",
+            "requiresCodeOwnerReviews",
+            "requiresConversationResolution",
+            "requiresLinearHistory",
+            "requiresDeployments",
+            "requireLastPushApproval",
+            "lockBranch",
+            "restrictsPushes",
+            "requiresStatusChecks",
+            "requiresStrictStatusChecks",
+            "requiredStatusCheckContexts",
+            "requireCodeOwnerReview ",
+            "requiredReviewThreadResolution",
+            "allowedMergeMethods",
+            "requiredReviewers",
+            "strictRequiredStatusChecksPolicy",
+            "requiredStatusChecks{",
+        ] {
+            assert!(MERGE_BYPASS_QUERY.contains(field), "{field}");
+        }
     }
 
     #[test]

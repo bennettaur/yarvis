@@ -286,6 +286,9 @@ fn delegate(
                         }
                         if run.read_browser {
                             deps.web.mark_signed_in_page_read();
+                            deps.untrusted_reads
+                                .has_read_browser_page
+                                .store(true, Ordering::Relaxed);
                         }
                         run_result(run)
                     }

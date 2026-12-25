@@ -49,6 +49,37 @@ fn resolves_a_path_inside_the_worktree() {
 }
 
 #[test]
+fn a_new_file_goes_only_in_a_real_folder_of_the_worktree() {
+    let f = fixture();
+    for (path, full) in [(".env", ".env"), ("src/.env", "src/.env")] {
+        assert_eq!(
+            resolve_new_in_worktree(&f.worktree, path).unwrap(),
+            f.worktree.join(full)
+        );
+    }
+    symlink(&f.outside, f.worktree.join("linked")).unwrap();
+    for bad in [
+        "",
+        "src/",
+        "..",
+        "../x",
+        "src/../x",
+        "/x",
+        "/etc/x",
+        ".GIT",
+        ".git/config",
+        "linked/.env",
+        "missing/.env",
+    ] {
+        assert_eq!(
+            status_of(resolve_new_in_worktree(&f.worktree, bad)),
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn refuses_an_absolute_path() {
     let f = fixture();
     assert_eq!(

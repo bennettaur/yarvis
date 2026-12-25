@@ -26,6 +26,8 @@ import {
   ghEnableAutoMerge,
   ghFileContent,
   ghMarkReady,
+  ghMergeBypass,
+  ghMergePastRules,
   ghMergePr,
   ghPostComment,
   ghPrDetail,
@@ -39,6 +41,7 @@ import {
 } from "./github";
 import { FULL_SHA } from "./ref";
 import type {
+  MergeBypassOffer,
   MergeMethod,
   NewComment,
   PostedCommentResult,
@@ -190,6 +193,22 @@ export function mergePr(
 ): Promise<{ ok: boolean }> {
   requireGithub(ref);
   return ghMergePr(ref, method, headSha);
+}
+
+/** What merging the PR past its branch rules would skip. Refused when GitHub doesn't offer it. */
+export async function getMergeBypass(ref: PrRef): Promise<MergeBypassOffer> {
+  requireGithub(ref);
+  return ghMergeBypass(ref);
+}
+
+/** Merges past the branch rules. `confirmed` is the offer the user was shown and agreed to. */
+export async function mergePastRules(
+  ref: PrRef,
+  method: MergeMethod,
+  confirmed: MergeBypassOffer,
+): Promise<{ ok: boolean }> {
+  requireGithub(ref);
+  return ghMergePastRules(ref, method, confirmed);
 }
 
 export function enableAutoMerge(

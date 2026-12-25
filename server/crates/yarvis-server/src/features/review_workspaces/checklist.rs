@@ -17,7 +17,9 @@ use super::service::{
     PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
     safe_message,
 };
-use super::verification::report::{Report, ReportAudit, cross_check};
+use super::verification::report::{
+    CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, cross_check,
+};
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
     FirstPass, JudgedRun, RanOn, attach_opinions, is_judged,
@@ -108,6 +110,11 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Malicious intent",
             "Backdoors, data sent somewhere new, hidden text, tampered tests, and changes to CI, build or install scripts, judged without the PR's description.",
         ),
+        S::Security => (
+            T::Risk,
+            "Security",
+            "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",
@@ -172,6 +179,11 @@ pub struct ChecklistRun {
     pub cost_usd: Option<f64>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// Why its answer covers only part of the change, when it does. Absent on
+    /// a run from before a check's own unread files were counted, unless a
+    /// reading group failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -324,6 +336,7 @@ pub async fn verification_checklist(
             cost_usd: row.cost_usd,
             started_at: row.started_at,
             finished_at: row.finished_at,
+            incomplete: None,
         }
     };
 
@@ -344,7 +357,10 @@ pub async fn verification_checklist(
         }
         let result = results.get(&section).map(|(row, report)| {
             answers.push(SectionAnswer::of(section, row, report));
-            to_run(row)
+            ChecklistRun {
+                incomplete: incomplete(report, section),
+                ..to_run(row)
+            }
         });
         items.push(ChecklistItem {
             section,
@@ -560,6 +576,26 @@ async fn newest_answers<'a>(
     }
 }
 
+/// What a check's stored answer leaves out: files it was given and didn't
+/// read, or a reading group whose process failed.
+fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
+    let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
+    let unread = list(report.get(UNREAD_KEY)).len();
+    let answer = report.get(section.as_str());
+    let failed = ["findings", "concerns"]
+        .iter()
+        .flat_map(|key| list(answer.and_then(|a| a.get(key))))
+        .any(|f| f.get("title").and_then(Value::as_str) == Some(CHECK_FAILED_TITLE));
+    let unread = match unread {
+        0 => None,
+        1 => Some("1 changed file not read".to_string()),
+        n => Some(format!("{n} changed files not read")),
+    };
+    let failed = failed.then(|| "part of it failed".to_string());
+    let reasons: Vec<String> = unread.into_iter().chain(failed).collect();
+    (!reasons.is_empty()).then(|| reasons.join(", and "))
+}
+
 /// A stored report's answer for one section, as the report's fields.
 fn section_of(stored: &Report, section: ReportSection) -> Report {
     let mut part = Report::new();
@@ -748,6 +784,32 @@ mod tests {
     use serde_json::json;
 
     use crate::features::review_workspaces::coverage::LaneGap;
+
+    #[test]
+    fn says_what_a_checks_answer_leaves_out() {
+        let of = |unread: Value, findings: Value| {
+            let report = json!({ "unread": unread, "tests": { "findings": findings } });
+            let Value::Object(report) = report else {
+                unreachable!()
+            };
+            incomplete(&report, ReportSection::Tests)
+        };
+        let failed = json!([{ "title": CHECK_FAILED_TITLE, "severity": "low" }]);
+        assert_eq!(of(json!([]), json!([{ "title": "No test" }])), None);
+        assert_eq!(of(Value::Null, json!([])), None);
+        assert_eq!(
+            of(json!(["a.ts"]), json!([])).as_deref(),
+            Some("1 changed file not read")
+        );
+        assert_eq!(
+            of(json!([]), failed.clone()).as_deref(),
+            Some("part of it failed")
+        );
+        assert_eq!(
+            of(json!(["a.ts", "b.ts"]), failed).as_deref(),
+            Some("2 changed files not read, and part of it failed")
+        );
+    }
 
     fn coverage(edit: impl FnOnce(&mut Coverage)) -> Coverage {
         let mut c = Coverage {

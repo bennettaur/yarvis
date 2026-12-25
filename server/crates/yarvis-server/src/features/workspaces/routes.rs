@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::env_file::{fill_env_file, remove_env_file};
+use super::env_template::{self, EnvTemplate, check_env_path, check_ttl};
 use super::harnesses::{harness_user_launchable, is_valid_harness_id};
 use super::playbooks::{PlaybookInput, normalize_playbooks};
 use super::service::{
@@ -35,12 +37,13 @@ use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 mod views;
 
 /// The verification report's sections, in report order.
-const REPORT_SECTIONS: [&str; 17] = [
+const REPORT_SECTIONS: [&str; 18] = [
     "summary",
     "changeMap",
     "claims",
     "risk",
     "malice",
+    "security",
     "bugs",
     "tests",
     "performance",
@@ -138,6 +141,7 @@ pub fn repos_router() -> Router<AppState> {
             "/{id}",
             get(get_repo).patch(update_repo).delete(delete_repo),
         )
+        .route("/env-template/check", post(check_env_template))
         .route("/{id}/branches", get(list_repo_branches))
         .route("/{id}/signed-approval", put(set_signed_approval))
 }
@@ -164,6 +168,51 @@ struct CreateRepoBody {
     tracker: Option<RepoTracker>,
     playbooks: Option<PlaybookInput>,
     verification_checks: Option<Vec<String>>,
+    /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
+    #[serde(default)]
+    env_template: Patch<String>,
+    /// Where the filled file goes; null is `.env`.
+    #[serde(default)]
+    env_path: Patch<String>,
+    /// Null keeps a filled file until archive.
+    #[serde(default)]
+    env_ttl_minutes: Patch<i32>,
+}
+
+/// Checks a repo's env settings before they can be stored.
+fn validated_env_settings(
+    template: Patch<String>,
+    path: Patch<String>,
+    ttl_minutes: Patch<i32>,
+) -> ApiResult<service::EnvSettings> {
+    if let Patch::Value(text) = &template {
+        EnvTemplate::parse(text).map_err(ApiError::bad_request)?;
+    }
+    if let Patch::Value(path) = &path {
+        check_env_path(path).map_err(ApiError::bad_request)?;
+    }
+    if let Patch::Value(minutes) = &ttl_minutes {
+        check_ttl(*minutes).map_err(ApiError::bad_request)?;
+    }
+    Ok(service::EnvSettings {
+        template: template.into_option(),
+        path: path.into_option(),
+        ttl_minutes: ttl_minutes.into_option(),
+    })
+}
+
+#[derive(Deserialize)]
+struct CheckEnvTemplateBody {
+    template: String,
+}
+
+/// Warnings to show beside a template while it is edited. Nothing is stored,
+/// and a warning never stops a save.
+async fn check_env_template(body: Bytes) -> ApiResult<Json<Value>> {
+    let body: CheckEnvTemplateBody = json_body(&body)?;
+    Ok(Json(
+        json!({ "warnings": env_template::warnings(&body.template) }),
+    ))
 }
 
 fn validated_tracker(tracker: Option<RepoTracker>) -> ApiResult<Option<RepoTracker>> {
@@ -198,6 +247,7 @@ async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Re
             .verification_checks
             .map(verification_checks)
             .transpose()?,
+        env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
         .await
@@ -259,6 +309,15 @@ struct UpdateRepoBody {
     min_builder_isolation: Patch<BuilderIsolation>,
     /// Whether the repo builds and tests on Linux.
     container_builds: Option<bool>,
+    /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
+    #[serde(default)]
+    env_template: Patch<String>,
+    /// Where the filled file goes; null is `.env`.
+    #[serde(default)]
+    env_path: Patch<String>,
+    /// Null keeps a filled file until archive.
+    #[serde(default)]
+    env_ttl_minutes: Patch<i32>,
 }
 
 async fn update_repo(
@@ -287,6 +346,7 @@ async fn update_repo(
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,
+        env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
@@ -362,6 +422,7 @@ pub fn router() -> Router<AppState> {
         .route("/for-pr", get(workspace_for_pr))
         .merge(super::disk::router())
         .route("/agent-activity", get(agent_activity))
+        .route("/live-sessions", get(live_sessions))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
@@ -369,6 +430,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/repos/{wr_id}/pull", post(repo_pull))
         .route("/{id}/repos/{wr_id}/merge-base", post(repo_merge_base))
         .route("/{id}/repos/{wr_id}/push", post(repo_push))
+        .route("/{id}/repos/{wr_id}/env", post(fill_env).delete(remove_env))
         .route("/{id}/tasks", post(link_task))
         .route("/{id}/tasks/{task_id}", delete(unlink_task))
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
@@ -398,6 +460,23 @@ async fn list_workspaces(
 async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
     Ok(Json(json!(activity)))
+}
+
+/// Every live Claude Code session in the active workspaces, or in the one
+/// `workspaceId` names, with what each is doing.
+async fn live_sessions(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Vec<super::live_sessions::LiveSession>>> {
+    let workspace_id = query
+        .get("workspaceId")
+        .map(|raw| {
+            parse_uuid(raw).ok_or_else(|| ApiError::bad_request("workspaceId must be a uuid"))
+        })
+        .transpose()?;
+    let sessions =
+        super::live_sessions::list_live_sessions(&state, db(&state)?, workspace_id).await?;
+    Ok(Json(sessions))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link
@@ -675,6 +754,29 @@ async fn repo_push(
     Ok(Json(json!(result)))
 }
 
+/// Fills the repo's env template from 1Password into its worktree. Answers
+/// with where the file is and when it goes, never what is in it.
+async fn fill_env(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    // Spawned, so a client that hangs up can't stop it between the row and the file.
+    let filled = tokio::spawn(async move { fill_env_file(&state, id, wr_id).await })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(json!(filled)))
+}
+
+async fn remove_env(
+    State(state): State<AppState>,
+    Path((id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
+    remove_env_file(&state, id, wr_id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LinkTaskBody {
@@ -863,6 +965,17 @@ async fn archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repo_can_pick_every_check_but_the_second_opinion() {
+        use crate::features::review_workspaces::verification::{REPORT_SECTIONS, ReportSection};
+        let every: Vec<String> = REPORT_SECTIONS
+            .into_iter()
+            .filter(|s| *s != ReportSection::SecondOpinion)
+            .map(|s| s.as_str().to_string())
+            .collect();
+        assert_eq!(verification_checks(every.clone()).unwrap(), every);
+    }
 
     #[test]
     fn verification_checks_keep_report_order_and_drop_repeats() {

@@ -77,6 +77,9 @@ import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 private const val UNTITLED = "Untitled chat"
 
@@ -399,7 +402,8 @@ private fun ToolActivityList(calls: List<ToolActivity>) {
 
 @Composable
 private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
-    var expanded by rememberSaveable(approval.id) { mutableStateOf(false) }
+    // Approving a new specialist approves its whole file, so none of it starts hidden.
+    var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
@@ -408,6 +412,13 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 style = MaterialTheme.typography.titleSmall,
             )
             approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
+            if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
+                Text(
+                    "This chat has read text other people wrote. Check that this is something you want.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             // The arguments are always shown: they are what the call will do, and the reason is only the model's claim.
             approval.args?.toString()?.let { args ->
                 val long = args.length > ARGS_PREVIEW_CHARS

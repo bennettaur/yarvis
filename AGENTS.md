@@ -526,6 +526,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   deliberate: what keeps it from the session's work is the worktree, added
   through `add_extra_worktree` (so only a proven terminal can queue one, and
   never an app or locked builder's) on a branch no other live task holds. The
+  one thing it is refused is merging a PR past branch rules
+  (`REFUSED_COMMANDS`, added to the user's config as Claude Code deny rules
+  and OpenCode policies). That is a guard on what a task does by itself, not
+  a boundary, since it has the user's GitHub login. The
   harness's process is recorded on the task's row, and a later task on the
   branch, an archive and the sweep after a crash all see it ended before they
   touch the worktree. The queue is one table for the whole
@@ -1376,6 +1380,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     checked-out repo. A definition is a system prompt plus a tool list, so a repo
     that could contribute one could hand the agent instructions and the means to
     act on them.
+  - The chat can create one with `create_specialist` (`features/improvements/`),
+    which always asks, since the approval is the only check on a prompt every
+    later run follows. `write_specialist_file` (`agents/create.rs`) refuses a
+    name in the catalogue or on disk, writes with `O_EXCL | O_NOFOLLOW`, checks
+    the file reads back as given, and takes no key but name, description and
+    tools, so it can't grant `unattended` or extend anything. A tool the
+    turn couldn't pass on, or one that needs a grant, refuses the call. So
+    does a chat that read other people's text when the model doesn't declare
+    it: `has_read_outside_content` counts any tool outside `OWN_FAMILIES`, on
+    earlier turns too. A pass gets only `suggest_improvement`, which
+    saves a row for the user to accept in Settings; the accept route takes the
+    file the page showed and saves only that. A specialist gets neither.
   - Splitting the document is ours; parsing the frontmatter is the
     `serde_yaml_ng` crate's. A hand-rolled subset went in first and quietly turned every
     description containing a comma into a list — an agent file is user-facing

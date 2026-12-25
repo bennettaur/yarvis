@@ -199,9 +199,10 @@ Native:
   rename, repos, linked PRs (link, unlink, detect, with their review state),
   Start session with a harness picker, Link work… (an open task, a GitHub
   issue from a repo with issues on, a JIRA key or URL, or a new ticket drafted
-  from the workspace), and Archive. The
-  header wraps in a narrow window, and its chevron folds away the repos, PRs
-  and linked work. A page, Changes or All files list that fails to load has
+  from the workspace), and Archive. The header sums up each running session in
+  a line that opens into its work, model, context use and subagents. The header
+  wraps in a narrow window, and the chevron beside the name folds away the
+  repos, PRs and linked work. A page, Changes or All files list that fails to load has
   Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
@@ -210,7 +211,8 @@ Native:
   checks (every check, the failing ones on top with Fix with Claude), and
   the Stack (layers, View for a layer in another worktree, and Merge
   stack up to the current layer). A ready repo with a run script has a
-  Run button that opens its run terminal as a tab; files open as a diff in
+  Run button that opens its run terminal as a tab, and one with an env
+  template has Fill, Refill and Remove secrets; files open as a diff in
   the review's code view (syntax colours, wrapping, folding with Whole file,
   a Split layout and Cmd-F find; click a line's +, then shift-click another,
   to comment on a range; a markdown file has Diff and Preview) or in an
@@ -270,7 +272,7 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, close with an optional comment, start or open the PR's workspace,
+  changes, merge, merge past branch rules and auto-merge, close with an optional comment, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
   and one or two tab groups you can drag tabs between. A changed file's
   context menu has Copy path, Mark viewed and Open on GitHub (or Azure
@@ -304,7 +306,8 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export. Merge and Enable auto-merge ask first, naming the
-    commit they're pinned to, and while the provider is still working
+    commit they're pinned to (merging past branch rules also names each
+    rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
     each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
@@ -370,8 +373,9 @@ Native:
   (with a confirm). Opening another job or New job with unsaved edits
   asks before dropping them. Not on the web: the search, the menu and
   the unsaved-edits check.
-- **Sessions.** Claude Code's sessions on the server's machine, by
-  project, with each one's transcript, and its saved plans. Read-only.
+- **Sessions.** Live lists the sessions running in the workspaces and what
+  each is doing; clicking one opens its terminal. The rest is Claude
+  Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
   A search box filters a project's sessions by title, prompt, branch or
   directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,
@@ -456,8 +460,8 @@ Native:
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
-  - Repositories: repos (scripts, issues, tracker, playbooks,
-    verification checks), the workspace agent with its harnesses and
+  - Repositories: repos (scripts, env template, issues, tracker,
+    playbooks, verification checks), the workspace agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, the
     terminal session limit, and disk space (free space per volume, the
     warning and pause thresholds, the shared Cargo build folder, and
@@ -476,8 +480,9 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, complexity tiers, delegation
-    specialists and background jobs (with the session digest's consent).
+  - Assistant: the turn budget, complexity tiers, Yarvis's suggestions
+    (accept or dismiss), delegation specialists and background jobs (with
+    the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
     token).

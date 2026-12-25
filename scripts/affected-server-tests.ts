@@ -47,6 +47,7 @@ export const ALWAYS_RUN: Record<string, string> = {
   mcp_approvals: "tool approvals",
   heads_down_policy: "what heads-down may approve on its own",
   signed_approvals: "approvals signed with a security key",
+  merge_bypass: "only the user's own route merges past branch rules",
   agent_runs: "the lockdown and sandbox on headless agent runs",
   core: "secret writes and the check on which harness may start",
   factory_isolation: "locked and container builds",

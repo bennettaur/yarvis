@@ -18,6 +18,7 @@ final class ReposTabModel {
     var draft: ReposRules.Draft?
     private(set) var reposError: String?
     var deleting: Repo?
+    private(set) var envWarnings: [EnvTemplateWarning] = []
 
     // MARK: Core settings
 
@@ -86,6 +87,16 @@ final class ReposTabModel {
     }
 
     // MARK: Repos
+
+    /// Checks the draft's template once typing pauses; the view restarts it on
+    /// each edit. A failed check shows nothing, since saving doesn't depend on it.
+    func checkEnvTemplate() async {
+        envWarnings = []
+        guard let template = draft?.envTemplate, !template.isEmpty else { return }
+        guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+        let found = (try? await client.checkEnvTemplate(template)) ?? []
+        if !Task.isCancelled { envWarnings = found }
+    }
 
     func refreshRepos() async {
         do {

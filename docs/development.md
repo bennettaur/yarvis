@@ -718,6 +718,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       agents/        specialists and bounded delegated runs; decision
                      specialists (decide.rs), their playground route and
                      the record of what they decided
+      improvements/  what Yarvis suggests would help it, and the tool that
+                     creates a specialist
       agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
                      UI, and the models.dev catalog OpenCode runs read
       claude_tasks/  tasks the assistant hands to a headless Claude Code run in
@@ -758,8 +760,9 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       attention/     attention stream: hook ingest, SSE, clearing, held
                      permission prompts
       questions/     questions agents ask over MCP, and their answers
-      activity/      live agent activity for the Agent Field page: the hub, the
-                     Claude Code hook ingest and the SSE stream
+      activity/      live agent activity: the Claude Code hook ingest, the
+                     Agent Field page's hub and SSE stream, and what each
+                     session is doing
       channel/       the channel to a workspace's agent session, and its relay
                      (`yarvis-server channel-relay`)
       browser/       the browser tools, the side panel's chat and tab
