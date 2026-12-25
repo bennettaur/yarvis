@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -66,9 +67,6 @@ interface AttentionApi {
     suspend fun questionsFor(item: AttentionItem): List<AgentQuestion>
     suspend fun answerQuestion(id: String, answers: List<QuestionAnswer>)
     suspend fun declineQuestion(id: String)
-    suspend fun headsDownQuestion(id: String): HeadsDownQuestion?
-    suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer)
-    suspend fun dismissHeadsDown(id: String)
     suspend fun approvals(): List<ServerApproval>
     suspend fun answerApproval(id: String, approve: Boolean, allowForSecs: Int? = null)
 }
@@ -88,7 +86,7 @@ class YarvisClient(
     /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
     voiceHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, VoiceApi, FactoryApi, ShapingApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
     private val speech = Rest(baseUrl, voiceHttp, token)
 
@@ -233,19 +231,6 @@ class YarvisClient(
         withFreshAuth { rest.postEmpty("$SIDECAR/questions/${encode(id)}/decline") }
     }
 
-    override suspend fun headsDownQuestion(id: String): HeadsDownQuestion? =
-        rest.get("$SIDECAR/heads-down/questions", ListSerializer(HeadsDownQuestion.serializer())).firstOrNull { it.id == id }
-
-    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) {
-        withFreshAuth {
-            rest.post("$SIDECAR/heads-down/questions/${encode(id)}/answer", answer, HeadsDownAnswer.serializer(), Unit.serializer())
-        }
-    }
-
-    override suspend fun dismissHeadsDown(id: String) {
-        withFreshAuth { rest.postEmpty("$SIDECAR/heads-down/questions/${encode(id)}/dismiss") }
-    }
-
     override suspend fun approvals(): List<ServerApproval> =
         rest.get("api/approvals", ListSerializer(ServerApproval.serializer()))
 
@@ -351,6 +336,152 @@ class YarvisClient(
         TaskOwner.User -> "user"
         TaskOwner.Yarvis -> "yarvis"
     }
+
+    // ---- heads down ----
+
+    override suspend fun headsDownStatus(): HeadsDownStatus = rest.get(HEADS_DOWN, HeadsDownStatus.serializer())
+
+    override suspend fun startHeadsDown(focus: String, stopAt: String?) {
+        val body = buildJsonObject {
+            put("focus", focus)
+            if (stopAt != null) put("stopAt", stopAt)
+        }
+        rest.post("$HEADS_DOWN/start", body, JsonObject.serializer(), Unit.serializer())
+    }
+
+    override suspend fun controlHeadsDown(control: HeadsDownControl) {
+        rest.postEmpty("$HEADS_DOWN/${control.path}")
+    }
+
+    override suspend fun setHeadsDownStopAt(stopAt: String?) {
+        val body = buildJsonObject { put("stopAt", stopAt) }
+        rest.put("$HEADS_DOWN/stop-at", body, JsonObject.serializer(), Unit.serializer())
+    }
+
+    override fun headsDownStream(): Flow<HeadsDownStreamEvent> {
+        val call = streamHttp.newCall(rest.request("$HEADS_DOWN/stream").header("Accept", "text/event-stream").build())
+        return sseFlow(call).mapNotNull {
+            runCatching { YarvisJson.decodeFromString(HeadsDownStreamEvent.serializer(), it) }.getOrNull()
+        }
+    }
+
+    override suspend fun headsDownQuestions(): List<HeadsDownQuestion> =
+        rest.get("$HEADS_DOWN/questions", ListSerializer(HeadsDownQuestion.serializer()))
+
+    override suspend fun headsDownAutoApprovals(): List<HeadsDownQuestion> =
+        rest.get("$HEADS_DOWN/auto-approvals", ListSerializer(HeadsDownQuestion.serializer()))
+
+    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) {
+        withFreshAuth {
+            rest.post("$HEADS_DOWN/questions/${encode(id)}/answer", answer, HeadsDownAnswer.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun dismissHeadsDown(id: String) {
+        withFreshAuth { rest.postEmpty("$HEADS_DOWN/questions/${encode(id)}/dismiss") }
+    }
+
+    override suspend fun workStreams(): List<WorkStream> =
+        rest.get("$SIDECAR/work-streams", ListSerializer(WorkStream.serializer()))
+
+    override suspend fun setWorkStreamStatus(id: String, status: String) {
+        rest.patch("$SIDECAR/work-streams/${encode(id)}", buildJsonObject { put("status", status) }, JsonObject.serializer())
+    }
+
+    override suspend fun setWorkStreamPaused(id: String, paused: Boolean) {
+        rest.patch("$SIDECAR/work-streams/${encode(id)}", buildJsonObject { put("paused", paused) }, JsonObject.serializer())
+    }
+
+    override suspend fun safeToShipHead(id: String): String = rest.get(safeToShipPath(id), SafeToShip.serializer()).headSha
+
+    override suspend fun markSafeToShip(id: String, headSha: String) {
+        withFreshAuth { rest.post(safeToShipPath(id), SafeToShip(headSha), SafeToShip.serializer(), Unit.serializer()) }
+    }
+
+    override suspend fun unmarkSafeToShip(id: String) {
+        withFreshAuth { rest.delete(safeToShipPath(id)) }
+    }
+
+    private fun safeToShipPath(id: String) = "$SIDECAR/work-streams/${encode(id)}/safe-to-ship"
+
+    override suspend fun headsDownPasses(): List<HeadsDownPass> =
+        rest.get("$HEADS_DOWN/passes", ListSerializer(HeadsDownPass.serializer()))
+
+    override suspend fun headsDownPassMessages(passId: String): List<PassMessage> =
+        rest.get("$HEADS_DOWN/passes/${encode(passId)}", PassDetail.serializer()).messages
+
+    override suspend fun headsDownConversation(): HeadsDownConversation =
+        rest.get("$HEADS_DOWN/conversation", HeadsDownConversation.serializer())
+
+    override suspend fun headsDownMessages(): List<HeadsDownMessage> =
+        rest.get("$HEADS_DOWN/messages", ListSerializer(HeadsDownMessage.serializer()))
+
+    override suspend fun sendHeadsDownMessage(body: String, streamId: String?) {
+        val message = buildJsonObject {
+            put("body", body)
+            if (streamId != null) put("streamId", streamId)
+        }
+        rest.post("$HEADS_DOWN/messages", message, JsonObject.serializer(), Unit.serializer())
+    }
+
+    override suspend fun deleteHeadsDownMessage(id: String) {
+        rest.delete("$HEADS_DOWN/messages/${encode(id)}")
+    }
+
+    override suspend fun headsDownRoutines(): HeadsDownRoutines =
+        rest.get("$HEADS_DOWN/routines", HeadsDownRoutines.serializer())
+
+    override suspend fun reloadHeadsDownRoutines(): HeadsDownRoutines =
+        rest.post("$HEADS_DOWN/routines/reload", JsonObject(emptyMap()), JsonObject.serializer(), HeadsDownRoutines.serializer())
+
+    override suspend fun createHeadsDownRoutine(routine: NewHeadsDownRoutine): HeadsDownRoutines =
+        rest.post("$HEADS_DOWN/routines", routine, NewHeadsDownRoutine.serializer(), HeadsDownRoutines.serializer())
+
+    override suspend fun setHeadsDownRoutineEnabled(name: String, enabled: Boolean): HeadsDownRoutines = rest.put(
+        "$HEADS_DOWN/routines/${encode(name)}/enabled",
+        buildJsonObject { put("enabled", enabled) },
+        JsonObject.serializer(),
+        HeadsDownRoutines.serializer(),
+    )
+
+    override suspend fun deleteHeadsDownRoutine(name: String): HeadsDownRoutines =
+        rest.delete("$HEADS_DOWN/routines/${encode(name)}", HeadsDownRoutines.serializer())
+
+    override suspend fun reviewStream(): ReviewStream = rest.get("$SIDECAR/review-prep/stream", ReviewStream.serializer())
+
+    override suspend fun headsDownConfig(): HeadsDownConfig = rest.get("$HEADS_DOWN/config", HeadsDownConfig.serializer())
+
+    override suspend fun saveHeadsDownConfig(config: HeadsDownConfig, sendAlwaysOn: Boolean): HeadsDownConfig {
+        val fields = ExplicitNullJson.encodeToJsonElement(HeadsDownConfig.serializer(), config).jsonObject
+        val body = if (sendAlwaysOn) fields else JsonObject(fields - "alwaysOn")
+        return rest.put("$HEADS_DOWN/config", body, JsonObject.serializer(), HeadsDownConfig.serializer())
+    }
+
+    override suspend fun headsDownAllowedTools(): List<AllowedTool> =
+        rest.get("$HEADS_DOWN/allowed-tools", ListSerializer(AllowedTool.serializer()))
+
+    override suspend fun stopAllowingHeadsDownTool(id: String) {
+        val body = buildJsonObject { put("allowed", false) }
+        withFreshAuth {
+            rest.put("$HEADS_DOWN/allowed-tools/${encode(id)}", body, JsonObject.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun mcpTool(id: String): RatedTool? = try {
+        rest.get("$SIDECAR/mcp/tools/${encode(id)}", RatedTool.serializer())
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
+
+    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean = withFreshAuth {
+        val body = ToolConsent(listOf(tool), headsDown = true)
+        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolConsentOutcome.serializer()).updated.isNotEmpty()
+    }
+
+    override suspend fun keepAwakeConfig(): KeepAwakeConfig = rest.get("$SIDECAR/keep-awake/config", KeepAwakeConfig.serializer())
+
+    override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig =
+        rest.put("$SIDECAR/keep-awake/config", config, KeepAwakeConfig.serializer(), KeepAwakeConfig.serializer())
 
     // ---- artifacts ----
 
@@ -519,10 +650,17 @@ class YarvisClient(
 
     private companion object {
         const val SIDECAR = "api/sidecar/api"
+        const val HEADS_DOWN = "$SIDECAR/heads-down"
         const val FACTORY = "$SIDECAR/factory"
         const val SHAPING = "$FACTORY/shaping"
         const val MAX_CODE_ATTEMPTS = 3
         val WAV = "audio/wav".toMediaType()
+
+        /** The heads-down settings route reads a missing field as "keep what's stored", so clearing one needs an explicit null. */
+        val ExplicitNullJson = Json {
+            encodeDefaults = true
+            explicitNulls = true
+        }
 
         /**
          * Percent-encodes one path segment or query value. A `.` or `..` id is
@@ -561,9 +699,6 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
             withContext(Dispatchers.IO) { it.body.bytes() }
         }
 
-    suspend fun <B, T> put(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
-        send(request(path).put(json(body, bodySerializer)).build(), responseSerializer)
-
     suspend fun postEmpty(path: String) {
         send(request(path).post(ByteArray(0).toRequestBody(null)).build(), Unit.serializer())
     }
@@ -574,9 +709,13 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
     suspend fun <B, T> patch(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
         send(request(path).patch(json(body, bodySerializer)).build(), responseSerializer)
 
-    suspend fun delete(path: String) {
-        send(request(path).delete().build(), Unit.serializer())
-    }
+    suspend fun <B, T> put(path: String, body: B, bodySerializer: SerializationStrategy<B>, responseSerializer: DeserializationStrategy<T>): T =
+        send(request(path).put(json(body, bodySerializer)).build(), responseSerializer)
+
+    suspend fun delete(path: String) = delete(path, Unit.serializer())
+
+    suspend fun <T> delete(path: String, responseSerializer: DeserializationStrategy<T>): T =
+        send(request(path).delete().build(), responseSerializer)
 
     private suspend fun <T> send(request: Request, responseSerializer: DeserializationStrategy<T>): T {
         val response = http.newCall(request).await()

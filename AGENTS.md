@@ -120,6 +120,11 @@ bun run test:affected             # the tests your change can reach, in every
                                   #   TEST_DATABASE_URL and cargo-nextest
 bun run test                      # every frontend test (src/, happy-dom) +
                                   #   the dev-script tests (scripts/)
+bun run review:replay candidates   # run the PR checks again on past PRs, to
+                                    #   compare a change to them; see
+                                    #   docs/features/review-workspaces.md.
+                                    #   `run` costs money: only the user
+                                    #   starts one, at its prompt
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -238,7 +243,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts and the factory); a change to
+smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts, heads-down mode and the factory); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.

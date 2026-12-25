@@ -10,7 +10,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 use yarvis_git::{GitError, git, split_nul_fields};
 
-use super::reads::{changed_files, ready_from, require_ready_pr};
+use super::reads::{ReadyPr, changed_files, ready_from, require_ready_pr};
 use super::{ReviewDeps, ReviewResult, ReviewWorkspacePr};
 use crate::AppState;
 use crate::features::review_workspaces::cache::strings_size;
@@ -143,6 +143,15 @@ pub async fn review_diff_facts(
     max_patch_bytes: usize,
 ) -> ReviewResult<DiffFacts> {
     let ready = require_ready_pr(state, workspace_id, pr_id, deps).await?;
+    diff_facts_of(state, &ready, max_patch_bytes).await
+}
+
+/// [`review_diff_facts`] for a PR already read.
+pub async fn diff_facts_of(
+    state: &AppState,
+    ready: &ReadyPr,
+    max_patch_bytes: usize,
+) -> ReviewResult<DiffFacts> {
     let files = changed_files(
         state,
         &ready.runners,

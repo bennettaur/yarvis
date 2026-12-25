@@ -63,14 +63,19 @@ fun artifactOf(call: ToolActivity): String? {
     return if (ARTIFACT_ID.matches(id)) id.lowercase() else null
 }
 
-/** Follows links in [content] by [linkAction]. Without [onOpenArtifact], artifact links do nothing. */
+/**
+ * Follows links in [content] by [linkAction]. Without [onOpenArtifact], artifact
+ * links do nothing. [openInApp] may take a link first, returning true when it did.
+ */
 @Composable
-fun ModelLinks(onOpenArtifact: ((String) -> Unit)?, content: @Composable () -> Unit) {
+fun ModelLinks(onOpenArtifact: ((String) -> Unit)?, openInApp: (String) -> Boolean = { false }, content: @Composable () -> Unit) {
     val system = LocalUriHandler.current
     val open by rememberUpdatedState(onOpenArtifact)
+    val takeLink by rememberUpdatedState(openInApp)
     val handler = remember(system) {
         object : UriHandler {
             override fun openUri(uri: String) {
+                if (takeLink(uri)) return
                 when (val action = linkAction(uri, appLinks = open != null)) {
                     is LinkAction.Browse -> system.openUri(action.url)
                     is LinkAction.OpenArtifact -> open?.invoke(action.id)

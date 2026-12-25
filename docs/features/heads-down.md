@@ -918,6 +918,12 @@ rather than taking you to the Heads down page. The window then shows the next
 open question or approval, until none are left. **Open Heads down** goes to the
 page instead.
 
+In the Android app nothing opens on its own. Questions, approvals, held merges
+and merge alerts are cards at the top of its **Heads down** tab, and opening one
+from the bell goes there. An approval there can allow a tool in heads-down mode,
+but not in chat, and doesn't show the tool's risk or whether you trust its
+server.
+
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
   situation, it goes with what you said. If your embeddings provider is down,

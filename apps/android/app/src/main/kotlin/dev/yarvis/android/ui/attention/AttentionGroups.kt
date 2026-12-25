@@ -3,6 +3,7 @@ package dev.yarvis.android.ui.attention
 import dev.yarvis.android.api.AttentionItem
 import dev.yarvis.android.api.AttentionNavTarget
 import dev.yarvis.android.api.PtyIds
+import dev.yarvis.android.ui.headsdown.mergeAnnouncementOf
 
 // The bell's grouping and opening rules, as the web has them
 // (`src/lib/attentionGroups.ts`, `openAttentionItem` in `src/App.tsx`).
@@ -161,14 +162,18 @@ sealed interface AttentionDestination {
 
     /** The Factory page, on that run. */
     data class FactoryRun(val runId: String) : AttentionDestination
+
+    /** The Heads down tab, which lists what heads-down mode waits on and the merges it made. */
+    data object HeadsDown : AttentionDestination
 }
 
 /**
  * Where [item] leads, or null when it is answered in the sheet or points
- * somewhere only the web opens (a PR, an issue, a task, heads-down).
+ * somewhere only the web opens (a PR, an issue, a task).
  */
 fun attentionDestination(item: AttentionItem): AttentionDestination? {
     if (item.hasAnswerDialog) return null
+    if (staysUntilAnswered(item)) return AttentionDestination.HeadsDown
     // A hook's item is titled with its workspace's name; anything else's title says what happened.
     val name = if (item.source == "claude-hook") item.title else "Workspace"
     return when (val target = item.target) {
@@ -179,9 +184,17 @@ fun attentionDestination(item: AttentionItem): AttentionDestination? {
         is AttentionNavTarget.Chat -> target.sessionId?.let(AttentionDestination::ChatThread)
         is AttentionNavTarget.Artifact -> AttentionDestination.Artifact(target.id)
         is AttentionNavTarget.Factory -> AttentionDestination.FactoryRun(target.runId)
+        AttentionNavTarget.HeadsDown -> AttentionDestination.HeadsDown
         is AttentionNavTarget.Other, null -> null
     }
 }
+
+/**
+ * Whether opening [item] leaves it pending. The Heads down tab shows a held
+ * merge's feedback and a merge alert from the item itself, so it stays until
+ * the user has dealt with it there.
+ */
+fun staysUntilAnswered(item: AttentionItem): Boolean = item.headsDownQuestionId != null || mergeAnnouncementOf(item) != null
 
 /** A workspace's session opens over its workspace; any other opens on the Terminal page. */
 private fun terminalDestination(target: AttentionNavTarget.Terminal, name: String): AttentionDestination? {
