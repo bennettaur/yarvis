@@ -73,11 +73,14 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     /// How many times the PR reviewer may send the PR back before the user decides.
     public var fixRounds = 2
     public var feeder: FactoryLineFeeder?
-    /// The server treats a missing value as true.
+    /// Whether a fed ticket waits for the user to start it. The server treats a
+    /// missing value as true.
     public var confirmFed: Bool?
-    /// The server treats a missing value as `host`.
+    /// Where its builders run: `host`, `locked` or `container`. The server
+    /// treats a missing value as `host`.
     public var builderIsolation: String?
-    /// The server treats a missing value as `apiKey`.
+    /// What a container builder's model calls are paid with: `apiKey`,
+    /// `oauthToken` or `local`. The server treats a missing value as `apiKey`.
     public var containerCredential: String?
     /// The model server a `local` credential sends to, on loopback.
     public var localModelUrl: String?

@@ -409,6 +409,14 @@ deltas itself. Saved layouts are `GET`, `POST`,
 `GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
 without a database, so a failed list leaves the dropdown empty.
 
+**Factory.** `FactoryAPI.swift` covers the runs, requests, config and feed
+skips under `/api/factory`. The lines and the in-flight warning come with the
+core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
+the app doesn't know reads as `unknown`, so a newer server doesn't fail the
+whole list. The board's and a run page's rules are in `FactoryBoard.swift` and
+`FactoryRunLogic.swift`, after the web's `board.ts`, `FactoryRequests.tsx` and
+`FactoryRunPage.tsx`. No page shows them yet.
+
 ## What in the API gets in the way
 
 - **A provider rejecting its token is a 502, not a 401.** The server

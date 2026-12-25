@@ -30,16 +30,16 @@ public enum FactoryStage: String, OpenEnum {
     case refine
     case criteriaReview = "criteria_review"
     case gateA = "gate_a"
-    /// The planner splits the work into tickets, the checker reviews them, and
-    /// gate B is where the user approves them.
+    // The planner splits the work into tickets, the checker reviews them, and
+    // gate B is where the user approves them.
     case breakdown
     case breakdownReview = "breakdown_review"
     case gateB = "gate_b"
     case buildQueued = "build_queued"
     case build
     case prReview = "pr_review"
-    /// Every ticket has merged: a checker reads the result, then the user signs
-    /// the run off at gate C.
+    // Every ticket has merged: a checker reads the result, then the user signs
+    // the run off at gate C.
     case integration
     case gateC = "gate_c"
     case unknown
@@ -199,7 +199,8 @@ public struct FactoryTicket: Codable, Sendable, Equatable, Identifiable {
     public var repoName: String
     /// Its number in the run's breakdown; nil when the run wasn't split.
     public var number: Int?
-    /// The planner's name for it, and what it said the ticket covers.
+    /// The planner's name for it and what it said the ticket covers, or the
+    /// app's title on a fix for the final check. `titleLine` says which.
     public var title: String?
     public var scope: String?
     /// Numbers of the run's tickets that have to merge before it is built.

@@ -318,16 +318,21 @@ public struct FactoryQueueForm: Sendable, Equatable {
         public var label: String { self == .issue ? "GitHub issue" : "Description" }
     }
 
-    /// The server's limits.
+    /// The server's limits, which count Unicode scalars. A Swift `Character`
+    /// can hold several.
     public static let maxTitle = 256
     public static let maxDescription = 65_536
+
+    private static func clip(_ text: String, to limit: Int) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
+    }
 
     public var lineId = ""
     public var repoId = ""
     public var kind = Kind.issue
     public var number = "" { didSet { number = number.filter { $0.isASCII && $0.isNumber } } }
-    public var title = "" { didSet { title = String(title.prefix(Self.maxTitle)) } }
-    public var description = "" { didSet { description = String(description.prefix(Self.maxDescription)) } }
+    public var title = "" { didSet { title = Self.clip(title, to: Self.maxTitle) } }
+    public var description = "" { didSet { description = Self.clip(description, to: Self.maxDescription) } }
 
     public init() {}
 
@@ -364,7 +369,9 @@ public struct FactoryQueueForm: Sendable, Equatable {
     }
 }
 
-/// The time limit typed into the header, or nil when there's nothing valid to save.
+/// The build time limit typed into the header, in minutes, or nil when there's
+/// nothing valid to save. The server sets the 5 minute minimum. The 24 hour
+/// maximum is the web form's.
 public func factoryTimeLimit(_ text: String, saved: Int) -> Int? {
     guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), (5...24 * 60).contains(minutes),
           minutes != saved else { return nil }

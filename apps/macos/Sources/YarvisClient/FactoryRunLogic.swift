@@ -183,6 +183,17 @@ extension FactoryRun {
     }
 }
 
+extension FactoryTicket {
+    /// `FIX_TITLE` in the server's `factory/store.rs`, which the app writes itself.
+    private static let fixTitle = "Fix what the final check found"
+
+    /// The title, labelled when it is the planner's words.
+    public var titleLine: String? {
+        guard let title, !title.isEmpty else { return nil }
+        return title == Self.fixTitle ? title : "The planner calls it: \(title)"
+    }
+}
+
 // MARK: Reviews
 
 extension CriteriaReview {
@@ -406,7 +417,7 @@ func factoryDuration(_ seconds: Int) -> String {
 }
 
 extension FactoryRunMetrics {
-    /// The metrics block's rows. "Not recorded" stands for a missing number:
+    /// The metrics block's rows. "not recorded" stands for a missing number:
     /// no transcript was found, or it doesn't apply to this run.
     public func rows(locale: Locale = .current) -> [(label: String, value: String)] {
         let none = "not recorded"
