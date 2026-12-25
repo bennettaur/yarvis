@@ -568,8 +568,8 @@ Its agent also quotes that line, and Yarvis looks the quote up in the PR's
 code. If the text isn't there, the agent is asked once to correct it, unless
 it has already used its one retry or the run is short of time. A finding
 that still cites no real line is kept, but marked **No line given**, listed
-after the others of its severity and not drafted as a line comment. It still counts toward the
-suggested decision, since a wrong line doesn't make the problem unreal. A
+after the others of its severity and not drafted as a line comment. It still
+counts toward the verdict, since a wrong line doesn't make the problem unreal. A
 binary file has no text to quote, so a finding about one is marked too.
 
 **Looks off**, under a must-read place, lists anything in it that already looks

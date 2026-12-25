@@ -1119,6 +1119,34 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("marks only the finding whose quoted code wasn't found", async () => {
+    const finding = { detail: "d", severity: "high" as const, path: "src/cache.ts" };
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              { ...finding, title: "Placed", line: 3 },
+              { ...finding, title: "Unplaced", noLine: true },
+            ],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const marked = [...host.querySelectorAll("li")].filter((li) =>
+        li.textContent?.includes("No line given"),
+      );
+      expect(marked).toHaveLength(1);
+      expect(marked[0]?.textContent).toContain("Unplaced");
+    } finally {
+      unmount();
+    }
+  });
+
   it("shows no flag list for a must-read with nothing flagged", async () => {
     const html = await renderToHtml(
       reportView({

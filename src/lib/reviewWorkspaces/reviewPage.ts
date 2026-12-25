@@ -427,6 +427,24 @@ function evidenceGaps(evidence: readonly EvidenceItem[]): string[] {
   return gaps;
 }
 
+/** Why a check's own answer is incomplete, naming the commands that gave no result. */
+function incompleteWhy(report: VerificationReport | null, section: ReportSection): string | null {
+  const key = VERIFICATION_CHECKS.find((k) => k === section);
+  if (!key) return null;
+  const unrun = key === "repoVerify" ? commandsWithoutResult(report?.repoVerify?.commands) : [];
+  if (unrun.length === 0) {
+    // With every command run, one failed, and what it found shows under another check.
+    return report?.[key]?.status === "incomplete"
+      ? " Not every command passed; see Checks and scores."
+      : null;
+  }
+  const named = (status: RepoCommand["status"], label: string) => {
+    const commands = unrun.filter((c) => c.status === status).map((c) => c.argv.join(" "));
+    return commands.length > 0 ? ` ${label}: ${commands.join(", ")}.` : "";
+  };
+  return `${named("couldnt-run", "Couldn't run")}${named("not-run", "Not run")} See why under Checks and scores.`;
+}
+
 function notCoveredBy(
   input: ReviewPageInput,
   assessment: Assessment,
@@ -469,14 +487,17 @@ function notCoveredBy(
 
   const coverage = report?.coverage;
   const laneGaps = coverageKnown(coverage) ? [...coverage.laneGaps] : [];
+  // Checks whose unrun commands are named with their other gap, so neither repeats.
+  const saidWith = new Set<ReportSection>();
   for (const i of items) {
     const reason =
       i.result?.incomplete ?? (failedSections.has(i.section) ? "part of it failed" : null);
     if (!reason) continue;
     const at = laneGaps.findIndex((g) => g.check === i.label);
     const [gap] = at < 0 ? [] : laneGaps.splice(at, 1);
+    saidWith.add(i.section);
     add(
-      `${i.label} is incomplete: ${reason}.`,
+      `${i.label} is incomplete: ${reason}.${incompleteWhy(report, i.section) ?? ""}`,
       gap?.paths.map((path) => ({ path })),
     );
   }
@@ -516,18 +537,8 @@ function notCoveredBy(
     }
   }
   for (const key of VERIFICATION_CHECKS) {
-    const unrun = key === "repoVerify" ? commandsWithoutResult(report?.repoVerify?.commands) : [];
-    if (report?.[key]?.status !== "incomplete" && unrun.length === 0) continue;
-    const named = (status: RepoCommand["status"], label: string) => {
-      const commands = unrun.filter((c) => c.status === status).map((c) => c.argv.join(" "));
-      return commands.length > 0 ? ` ${label}: ${commands.join(", ")}.` : "";
-    };
-    // With every command run, one failed, and what it found shows under another check.
-    const why =
-      unrun.length > 0
-        ? `${named("couldnt-run", "Couldn't run")}${named("not-run", "Not run")} See why under Checks and scores.`
-        : " Not every command passed; see Checks and scores.";
-    add(`${CHECK_LABEL[key]} is incomplete.${why}`);
+    const why = saidWith.has(key) ? null : incompleteWhy(report, key);
+    if (why) add(`${CHECK_LABEL[key]} is incomplete.${why}`);
   }
   if (mutation?.isCurrentHead && mutation.status === "failed") {
     add("Mutation testing: the last pass failed.");

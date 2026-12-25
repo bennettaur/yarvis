@@ -426,6 +426,12 @@ describe("the list", () => {
       ["No place", true],
     ]);
     expect(needsAnswer[1]?.target?.item.detail).toBe("d\nSuggested fix: Close it");
+
+    const low = { severity: "low" as const };
+    const shown = page({
+      bugs: check(finding("No place", { ...low, noLine: true }), finding("Placed", low)),
+    });
+    expect(shown.low.map((n) => n.title)).toEqual(["Placed", "No place"]);
   });
 
   it("keeps two identical findings apart", () => {
@@ -640,6 +646,22 @@ describe("what isn't covered", () => {
       expect(p.verdict).toBe("unknown");
       expect(p.notCovered.map((g) => g.text)).toEqual([gap]);
     }
+    const both = page(
+      { repoVerify: { status: "incomplete", findings: [], commands } },
+      {
+        items: [
+          {
+            ...items()[0],
+            section: "repoVerify",
+            label: SECTION_LABEL.repoVerify,
+            result: run({ incomplete: "1 file not read" }),
+          } as ChecklistItem,
+        ],
+      },
+    );
+    expect(both.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete: 1 file not read. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.",
+    ]);
     // The failed command's finding is listed under the check that reported it first.
     const failed = page({
       repoVerify: {
