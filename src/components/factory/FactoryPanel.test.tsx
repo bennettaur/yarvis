@@ -1752,7 +1752,7 @@ describe("FactoryRunPage pause and notes", () => {
     await typeInto(details, "Press Save quickly.");
     await waitFor(() => buttonNamed(host, "Queue a fix")?.disabled === false, "the button");
     buttonNamed(host, "Queue a fix")?.click();
-    await waitFor(() => host.textContent?.includes("Queued as a new run") ?? false, "the result");
+    await waitFor(() => host.textContent?.includes("Queued a new run") ?? false, "the result");
     expect(posts).toEqual([
       {
         path: "/api/factory/runs/f1/tickets/t9/problem",
@@ -1760,6 +1760,36 @@ describe("FactoryRunPage pause and notes", () => {
       },
     ]);
     expect(title.value).toBe("");
+    unmount();
+  });
+
+  it("reports a problem with the merged ticket that is picked", async () => {
+    runs = [
+      run({
+        status: "building",
+        tickets: [
+          ticket({ id: "t1", number: 1, status: "build" }),
+          ticket({ id: "t2", number: 2, status: "handed_off" }),
+          ticket({ id: "t3", number: 3, status: "merged" }),
+          ticket({ id: "t4", number: 4, status: "merged" }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    const picker = () =>
+      host.querySelector<HTMLSelectElement>('select[aria-label="Ticket with the problem"]');
+    await waitFor(() => picker() !== null, "the ticket picker");
+    const select = picker() as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["t3", "t4"]);
+    select.value = "t4";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    const title = host.querySelector<HTMLInputElement>('input[aria-label="What\'s wrong"]');
+    if (!title) throw new Error("no title field");
+    await typeInto(title, "Broken");
+    await waitFor(() => buttonNamed(host, "Queue a fix")?.disabled === false, "the button");
+    buttonNamed(host, "Queue a fix")?.click();
+    await waitFor(() => host.textContent?.includes("Queued a new run") ?? false, "the result");
+    expect(posts.map((p) => p.path)).toEqual(["/api/factory/runs/f1/tickets/t4/problem"]);
     unmount();
   });
 

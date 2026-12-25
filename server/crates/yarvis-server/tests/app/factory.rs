@@ -1326,8 +1326,24 @@ async fn a_problem_with_merged_work_is_queued_with_what_the_work_was() {
     );
     let report = json!({ "title": "Saving twice loses text", "details": "Press Save quickly." });
 
-    let (status, reply) = api.call("POST", &path, Some(report.clone())).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "still queued: {reply}");
+    for unmerged in [
+        "waiting",
+        "build",
+        "pr_open",
+        "handed_off",
+        "closed",
+        "failed",
+        "cancelled",
+    ] {
+        sqlx::query("UPDATE factory_tickets SET status = $2 WHERE run_id = $1")
+            .bind(earlier.id)
+            .bind(unmerged)
+            .execute(api.db())
+            .await
+            .unwrap();
+        let (status, reply) = api.call("POST", &path, Some(report.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unmerged}: {reply}");
+    }
 
     sqlx::query(
         "WITH ended AS (UPDATE factory_runs SET status = 'merged', finished_at = now()

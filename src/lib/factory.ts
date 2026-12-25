@@ -534,8 +534,7 @@ export async function tellFactoryRun(id: string, text: string): Promise<{ delive
   return { delivered };
 }
 
-/** Queues a run to fix a problem with what one of a finished run's tickets
- *  delivered. */
+/** Queues a run to fix a problem with the work of a ticket that merged. */
 export async function reportFactoryProblem(
   runId: string,
   ticketId: string,

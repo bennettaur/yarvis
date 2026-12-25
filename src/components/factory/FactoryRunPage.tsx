@@ -780,7 +780,7 @@ function ReportProblem({
   onQueued,
 }: {
   run: FactoryRun;
-  /** The tickets whose work can have a problem; at least one. */
+  /** The run's merged tickets; at least one. */
   tickets: FactoryTicket[];
   onQueued: () => Promise<unknown>;
 }) {
@@ -799,7 +799,7 @@ function ReportProblem({
       await reportFactoryProblem(run.id, ticketId, { title, details });
       setTitle("");
       setDetails("");
-      setResult("Queued as a new run, which knows about this one.");
+      setResult("Queued a new run to fix it, with this work's PR and criteria in its ticket.");
       await onQueued();
     } catch (e) {
       setError(errorText(e));
@@ -813,7 +813,7 @@ function ReportProblem({
   return (
     <section className="space-y-1">
       <h2 className="text-sm font-semibold text-zinc-200">Report a problem</h2>
-      {tickets.length > 1 ? (
+      {hasManyTickets(run) ? (
         <select
           aria-label="Ticket with the problem"
           className={field}
@@ -954,9 +954,7 @@ export default function FactoryRunPage({
   }
   const { run, events, requests } = detail;
   const open = requests.filter((r) => r.status === "open");
-  const delivered = currentTickets(run).filter(
-    (t) => t.status === "merged" || t.status === "handed_off",
-  );
+  const merged = currentTickets(run).filter((t) => t.status === "merged");
   const paused = isPaused(run);
   const many = hasManyTickets(run);
   const reload = () => Promise.all([refresh(), onChanged()]);
@@ -1080,9 +1078,7 @@ export default function FactoryRunPage({
         : null}
 
       {LIVE.includes(run.status) ? <TellRun runId={run.id} onSent={reload} /> : null}
-      {delivered.length > 0 ? (
-        <ReportProblem run={run} tickets={delivered} onQueued={reload} />
-      ) : null}
+      {merged.length > 0 ? <ReportProblem run={run} tickets={merged} onQueued={reload} /> : null}
 
       <Criteria run={run} />
 

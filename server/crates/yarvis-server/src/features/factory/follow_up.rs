@@ -1,6 +1,6 @@
-//! Reporting a problem with work the factory finished. It queues a new run in
-//! the same repo, on the same line, whose ticket carries the user's report and
-//! what the earlier work was. A run still going takes a note instead
+//! Reporting a problem with a ticket's work once its PR merged, even while the
+//! run's other tickets go on. It queues a new run in the same repo, on the same line, whose ticket carries the user's report and
+//! what the earlier work was. Work still in progress takes a note instead
 //! ([`super::notes`]).
 
 use uuid::Uuid;
@@ -24,11 +24,10 @@ pub async fn report_problem(
         .await?
         .filter(|run| run.id == run_id)
         .ok_or_else(|| refused("no such ticket"))?;
-    // Other endings left no code in the repo to have a problem with.
-    if !matches!(earlier.ticket.status.as_str(), "merged" | "handed_off") {
-        return Err(refused(
-            "only merged work, or a PR you took over, can have a problem reported",
-        ));
+    // The new run starts from the base branch, which has the work only once it
+    // merged. A PR the user took over may never have.
+    if earlier.ticket.status != "merged" {
+        return Err(refused("only merged work can have a problem reported"));
     }
     let line_id = earlier
         .line_id
@@ -80,11 +79,6 @@ fn ticket_text(earlier: &FactoryRun, details: &str) -> String {
         .title
         .as_deref()
         .unwrap_or(&earlier.source_title);
-    let state = if earlier.ticket.status == "merged" {
-        "It has merged."
-    } else {
-        "The user took that pull request over, so check whether it has merged."
-    };
     let url = earlier.ticket.pr_url.as_deref().unwrap_or_default();
     let criteria: String = earlier
         .criteria()
@@ -102,7 +96,7 @@ fn ticket_text(earlier: &FactoryRun, details: &str) -> String {
 
 ## The earlier work
 
-This is a problem with \"{title}\", which was built in {pr} {url}. {state}
+This is a problem with \"{title}\", which was built in {pr} {url} and has merged.
 {criteria}",
         pr = pr_name(earlier),
     )
