@@ -1,10 +1,10 @@
 /**
  * What the verification checklist adds up to: a suggested decision on the PR
- * with the reasons for it, the comments a "request changes" review would
- * carry, and where to look when the answer is "review deeper".
+ * with the reasons for it, and the comments a "request changes" review would
+ * carry.
  *
- * The rules are deliberately few and visible: the panel shows every reason, so
- * the reviewer can see why it suggests what it does and disagree.
+ * The rules are deliberately few and visible: the review page keeps everything
+ * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
 import type { MutationRun } from "./mutation";
@@ -17,14 +17,13 @@ import {
   findingCommentBody,
   type Severity,
   VERIFICATION_CHECKS,
-  type VerificationCheckKey,
   type VerificationReport,
   type VerificationUpstack,
 } from "./verification";
 
 export type Suggestion = "approve" | "request_changes" | "review_deeper" | "run_checks";
 
-/** What each suggestion says, on the decision panel and in an exported report. */
+/** What each suggestion says in an exported report. */
 export const SUGGESTION_LABEL: Record<Suggestion, string> = {
   approve: "Looks ready to approve",
   request_changes: "Changes needed",
@@ -42,8 +41,8 @@ export interface Assessment {
   notRun: string[];
 }
 
-/** Impact bands run 1 to 5; 4 and 5 are the ones `verify/impact.ts` calls high. */
-const HIGH_IMPACT_BAND = 4;
+/** Impact bands run 1 to 5; from this one up a change needs attention, as `ATTENTION_BAND` in `scripts/verify/shared/impact.ts`. */
+export const HIGH_IMPACT_BAND = 4;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -53,7 +52,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * of one that hasn't happened isn't waited on. They are still listed, marked
  * on the diff and exported like any finding; their severity ranks value.
  */
-const FOLLOW_UP_CHECKS: ReadonlySet<VerificationCheckKey> = new Set(["improvements"]);
+export const FOLLOW_UP_CHECKS: ReadonlySet<string> = new Set(["improvements"]);
 
 function countFindings(report: VerificationReport, severity: Severity): number {
   const inChecks = VERIFICATION_CHECKS.filter((key) => !FOLLOW_UP_CHECKS.has(key)).flatMap(
@@ -96,9 +95,7 @@ export function assessReview(
   const blockers: string[] = [];
   const concerns: string[] = [];
   const judged = items.filter(
-    (i) =>
-      DEFAULT_SECTIONS.includes(i.section) &&
-      !FOLLOW_UP_CHECKS.has(i.section as VerificationCheckKey),
+    (i) => DEFAULT_SECTIONS.includes(i.section) && !FOLLOW_UP_CHECKS.has(i.section),
   );
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
@@ -344,49 +341,4 @@ export function reviewSummary(picked: readonly DraftComment[]): string {
     parts.push(`${plural(onDiff.length, "more comment is", "more comments are")} on the diff.`);
   }
   return parts.join("\n\n");
-}
-
-/** A place to read when the answer is "review deeper", most important first. */
-interface Place {
-  path: string;
-  line?: number;
-  /** Why to look there. */
-  reason: string;
-}
-
-/**
- * Where a closer look pays: outlier and high-risk themes, then the must-read
- * files, then each high finding's line. A file appears once, under its first
- * reason.
- */
-export function whereToLook(report: VerificationReport | null): Place[] {
-  if (!report) return [];
-  const places: Place[] = [];
-  const seen = new Set<string>();
-  const add = (place: Place) => {
-    if (seen.has(place.path)) return;
-    seen.add(place.path);
-    places.push(place);
-  };
-  const themes = report.changeMap?.themes ?? [];
-  for (const t of themes.filter((t) => t.cohesion === "outlier")) {
-    for (const f of t.files) {
-      add({ path: f.path, line: f.lines?.start, reason: `Outlier: ${t.title}` });
-    }
-  }
-  for (const t of themes.filter((t) => t.risk === "high" && t.cohesion !== "outlier")) {
-    for (const f of t.files) {
-      add({ path: f.path, line: f.lines?.start, reason: `High risk: ${t.title}` });
-    }
-  }
-  for (const m of report.mustRead) add({ path: m.path, line: m.lines?.start, reason: m.reason });
-  for (const key of VERIFICATION_CHECKS) {
-    if (FOLLOW_UP_CHECKS.has(key)) continue;
-    for (const f of report[key]?.findings ?? []) {
-      if (f.severity === "high" && f.path) {
-        add({ path: f.path, line: f.line, reason: `${CHECK_LABEL[key]}: ${f.title}` });
-      }
-    }
-  }
-  return places;
 }

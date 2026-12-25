@@ -4,95 +4,51 @@ import { prDetailKey, prStackKey } from "../../../lib/pr/cache";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import { invalidate } from "../../../lib/resourceCache";
 import {
-  type Assessment,
-  assessReview,
   type DraftComment,
   draftComments,
   reviewSummary,
-  SUGGESTION_LABEL,
-  type Suggestion,
-  whereToLook,
 } from "../../../lib/reviewWorkspaces/decision";
-import type { MutationRun } from "../../../lib/reviewWorkspaces/mutation";
+import type { ReviewPage } from "../../../lib/reviewWorkspaces/reviewPage";
 import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
-import type {
-  ChecklistItem,
-  EvidenceItem,
-  VerificationReport,
-  VerificationUpstack,
-} from "../../../lib/reviewWorkspaces/verification";
+import type { EvidenceItem, VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import GrowingTextarea from "./GrowingTextarea";
-import { Location, type OpenLocation } from "./VerificationReportView";
 
-const SUGGESTION_CLASS: Record<Suggestion, string> = {
-  approve: "border-emerald-800 text-emerald-300",
-  request_changes: "border-red-800 text-red-300",
-  review_deeper: "border-amber-800 text-amber-300",
-  run_checks: "border-zinc-700 text-zinc-400",
-};
-
-type Mode = Exclude<Suggestion, "run_checks">;
+type Mode = "approve" | "request_changes";
 
 const MODE_LABEL: Record<Mode, string> = {
   approve: "Approve",
   request_changes: "Request changes",
-  review_deeper: "Review deeper",
 };
 
 const BUTTON =
   "rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50";
 
-function Reasons({ assessment }: { assessment: Assessment }) {
-  const { blockers, concerns, notRun } = assessment;
-  if (blockers.length + concerns.length + notRun.length === 0) {
-    return (
-      <p className="text-xs text-zinc-400">
-        CI passed, and the claims and checks found nothing that blocks this PR.
-      </p>
-    );
-  }
-  return (
-    <ul className="space-y-0.5 text-xs">
-      {blockers.map((b, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: two blockers can read the same, and the list is rebuilt whole
-        <li key={`b:${i}`} className="text-red-300">
-          {b}
-        </li>
-      ))}
-      {concerns.map((c, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: as above
-        <li key={`c:${i}`} className="text-amber-300">
-          {c}
-        </li>
-      ))}
-      {notRun.length > 0 && (
-        <li className="text-zinc-400">Not run on this commit: {notRun.join(", ")}</li>
-      )}
-    </ul>
-  );
-}
-
 /** What the reviewer sends with an approval; nothing more than a note. */
 function ApproveForm({
-  assessment,
+  page,
   onSubmit,
   busy,
 }: {
-  assessment: Assessment;
+  page: ReviewPage;
   onSubmit: (body: string) => void;
   busy: boolean;
 }) {
   const [body, setBody] = useState("");
-  const raisedCount = assessment.blockers.length + assessment.concerns.length;
-  const notRun = assessment.notRun.length;
+  const problems = page.needsAnswer.length;
+  const { blockers, concerns } = page.assessment;
+  const unsettled = problems === 0 && blockers.length + concerns.length > 0;
+  const notRun = page.assessment.notRun.length;
+  const gaps = page.notCovered.length;
   return (
     <div className="space-y-2">
-      {raisedCount + notRun > 0 && (
+      {(problems > 0 || unsettled || gaps > 0) && (
         <p className="text-xs text-amber-300">
-          {raisedCount > 0 &&
-            `The report raised ${raisedCount === 1 ? "one thing" : `${raisedCount} things`} above. `}
+          {problems > 0 &&
+            `${problems === 1 ? "One thing above needs" : `${problems} things above need`} an answer. `}
+          {unsettled && "CI or a check above hasn't given a clean result. "}
           {notRun > 0 &&
             `${notRun === 1 ? "One check hasn't" : `${notRun} checks haven't`} run on this commit. `}
+          {gaps > 0 && notRun === 0 && "Something above wasn't covered. "}
           Approve only if you've looked for yourself.
         </p>
       )}
@@ -213,49 +169,36 @@ function RequestChangesForm({
 }
 
 /**
- * The checklist's verdict and what to do with it: the suggested decision and
- * every reason for it, then approve, request changes with comments drafted
- * from the report, or a list of where to review deeper. Nothing goes to the
- * PR until the reviewer submits.
+ * Approve, or request changes with comments drafted from the report. It stays
+ * at the bottom of the page, so it is in reach wherever the reviewer is.
+ * Nothing goes to the PR until they submit.
  */
 export default function DecisionPanel({
   prRef,
   seen,
+  page,
   report,
   evidence,
-  items,
-  mutation = null,
-  upstack = null,
   currentSections,
   changedPaths,
-  onOpen,
 }: {
   prRef: PrRef;
   /** The head the review is of, recorded with each comment and the verdict. */
   seen: SeenCommits;
+  /** What the page above shows, for what approving would pass over. */
+  page: ReviewPage;
   report: VerificationReport | null;
   /** CI and scanner results for the PR's head; null when there are none for it. */
   evidence: readonly EvidenceItem[] | null;
-  items: readonly ChecklistItem[];
-  /** The PR's latest mutation-testing pass, if it has had one. */
-  mutation?: MutationRun | null;
-  /** What the PRs stacked on this one change in it, read at its head. */
-  upstack?: VerificationUpstack | null;
   /** Sections whose result is for the PR's head; only these comment on lines. */
   currentSections: ReadonlySet<string>;
   /** The files the PR changes, the only ones a comment can go on; absent until loaded. */
   changedPaths?: ReadonlySet<string>;
-  onOpen: OpenLocation;
 }) {
-  const assessment = useMemo(
-    () => assessReview(report, evidence, items, mutation, upstack),
-    [report, evidence, items, mutation, upstack],
-  );
   const drafts = useMemo(
     () => draftComments(report, evidence, currentSections, changedPaths),
     [report, evidence, currentSections, changedPaths],
   );
-  const places = useMemo(() => whereToLook(report), [report]);
   const [mode, setMode] = useState<Mode | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -266,7 +209,6 @@ export default function DecisionPanel({
     ids: new Set(),
   });
   const posted = postedAt.head === seen.headSha ? postedAt.ids : new Set<string>();
-  const intent = report?.changeMap?.intent ?? report?.summary;
 
   // Refetch so the PR's threads, its vote in a stack, and the "last reviewed"
   // mark show what was just sent.
@@ -321,38 +263,12 @@ export default function DecisionPanel({
   return (
     <section
       data-review-decision
+      aria-label="Decision"
       tabIndex={-1}
-      className="space-y-2 rounded border border-zinc-800 bg-zinc-900/40 p-3 outline-none focus:ring-2 focus:ring-sky-400"
+      className="max-h-[70vh] shrink-0 space-y-2 overflow-y-auto border-t border-zinc-700 bg-zinc-950 py-3 outline-none focus:ring-2 focus:ring-sky-400"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Decision</h3>
-        <span
-          className={`rounded border px-1.5 py-0.5 text-[11px] ${SUGGESTION_CLASS[assessment.suggestion]}`}
-        >
-          {SUGGESTION_LABEL[assessment.suggestion]}
-        </span>
-        <span className="ml-auto flex gap-1.5">
-          {(Object.keys(MODE_LABEL) as Mode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={mode === m}
-              onClick={() => {
-                setDoneMessage(null);
-                setMode(mode === m ? null : m);
-              }}
-              className={`${BUTTON} ${mode === m ? "bg-zinc-800" : ""}`}
-            >
-              {MODE_LABEL[m]}
-            </button>
-          ))}
-        </span>
-      </div>
-      {intent && <p className="text-sm text-zinc-200">{intent}</p>}
-      <Reasons assessment={assessment} />
-
       {mode === "approve" && (
-        <ApproveForm assessment={assessment} onSubmit={(b) => void approve(b)} busy={busy} />
+        <ApproveForm page={page} onSubmit={(b) => void approve(b)} busy={busy} />
       )}
       {mode === "request_changes" && (
         <RequestChangesForm
@@ -362,21 +278,22 @@ export default function DecisionPanel({
           busy={busy}
         />
       )}
-      {mode === "review_deeper" &&
-        (places.length === 0 ? (
-          <p className="text-xs text-zinc-400">
-            Run the change map, summary or checks to see where to look first.
-          </p>
-        ) : (
-          <ul className="space-y-1 text-xs">
-            {places.map((p) => (
-              <li key={p.path} className="flex flex-wrap items-baseline gap-2">
-                <Location path={p.path} line={p.line} onOpen={onOpen} />
-                <span className="text-zinc-400">{p.reason}</span>
-              </li>
-            ))}
-          </ul>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(Object.keys(MODE_LABEL) as Mode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            aria-pressed={mode === m}
+            onClick={() => {
+              setDoneMessage(null);
+              setMode(mode === m ? null : m);
+            }}
+            className={`${BUTTON} ${mode === m ? "bg-zinc-800" : ""}`}
+          >
+            {MODE_LABEL[m]}
+          </button>
         ))}
+      </div>
 
       {error && (
         <p role="alert" className="text-xs text-red-400">

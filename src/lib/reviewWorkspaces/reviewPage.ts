@@ -1,0 +1,784 @@
+/**
+ * What the review page shows and in what order, from the verification report,
+ * the checklist and CI. Every problem lands in one place: "Needs an answer",
+ * or one counted fold. The Mac app is to follow the same rules, so they live
+ * here, apart from the components.
+ *
+ * What may be folded is a safety rule. Malicious-intent and security findings,
+ * and anything that keeps the verdict from being ready, always stay in view;
+ * a rejection or a second opinion that disagrees doesn't change that.
+ */
+
+import {
+  type Assessment,
+  assessReview,
+  FOLLOW_UP_CHECKS,
+  HIGH_IMPACT_BAND,
+  type Suggestion,
+} from "./decision";
+import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
+import type { MutationRun } from "./mutation";
+import {
+  APPROACH_LABEL,
+  CHECK_LABEL,
+  type ChangeTheme,
+  type ChecklistItem,
+  type ClaimStatus,
+  coverageKnown,
+  type EvidenceEntry,
+  type EvidenceItem,
+  type FindingOpinion,
+  findingListLabel,
+  type ReportSection,
+  SECTION_LABEL,
+  type Severity,
+  VERIFICATION_CHECKS,
+  type VerificationApproach,
+  type VerificationChange,
+  type VerificationClaim,
+  type VerificationConcern,
+  type VerificationFinding,
+  type VerificationMustRead,
+  type VerificationReport,
+  type VerificationUpstack,
+} from "./verification";
+
+/** Most must-reads shown before the rest fold away. */
+const MAX_READS = 4;
+
+/** How close two lines must be to be about the same place; the server's `NEARBY_LINES`. */
+const NEARBY_LINES = 3;
+
+/** The server's note on a provider that never has alerts; every other note is a gap. */
+const NO_SCANNING_NOTE = "This provider has no code scanning alerts.";
+
+/** The title the server gives a check whose agent never answered (`CHECK_FAILED_TITLE`). */
+const CHECK_FAILED_TITLE = "Check did not complete";
+
+export type Verdict = "changes_needed" | "ready" | "unknown";
+
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  changes_needed: "Changes needed",
+  ready: "Ready",
+  unknown: "Can't tell yet",
+};
+
+const VERDICT_FOR: Record<Suggestion, Verdict> = {
+  request_changes: "changes_needed",
+  approve: "ready",
+  review_deeper: "unknown",
+  run_checks: "unknown",
+};
+
+export const CLAIM_LABEL: Record<ClaimStatus, string> = {
+  verified: "Verified",
+  partial: "Partial",
+  missing: "Missing",
+  contradicted: "Contradicted",
+  unverifiable: "Can't tell",
+};
+
+/** Claims a reviewer may want to raise with the author: the code doesn't do what was said. */
+export const isUnmetClaim = (status: ClaimStatus) =>
+  status === "partial" || status === "missing" || status === "contradicted";
+
+const isSimplerWay = (rating: VerificationApproach["rating"]) =>
+  rating === "simpler" || rating === "much-simpler";
+
+/** What the reviewer's feedback, posts and follow-up questions on an item are about. */
+export interface ItemTarget {
+  section: ReportSection;
+  /** How the section is named on a posted comment and in a follow-up question. */
+  sectionLabel: string;
+  kind: FeedbackKind;
+  /** Its title, path and line key the saved feedback, so they must not change. */
+  item: FeedbackItem & { severity?: Severity };
+  lines?: { start: number; end: number };
+  canPost: boolean;
+  /** A risk the reviewer accepts, rather than a finding they agree with. */
+  risk?: boolean;
+  ratings?: readonly FeedbackRating[];
+}
+
+/** What an item was made from, for the parts only that kind has. */
+export type ItemSource =
+  | { kind: "finding" }
+  | { kind: "concern"; concern: VerificationConcern }
+  | { kind: "claim" }
+  | { kind: "theme"; theme: ChangeTheme }
+  | { kind: "approach" }
+  | { kind: "evidence"; entry: EvidenceEntry | null }
+  | { kind: "risk"; changes: VerificationChange[] }
+  | { kind: "mutation" };
+
+export interface PageItem {
+  id: string;
+  /** Drives the order and the colour; `badge` is what is shown. */
+  severity: Severity;
+  badge: string;
+  title: string;
+  /** What goes wrong, then the fix. */
+  details: { label?: string; text: string }[];
+  path?: string;
+  line?: number;
+  /** The checks that reported it, by name. */
+  foundBy: string[];
+  /** False when its check last answered at an older commit, whose lines may have moved. */
+  current: boolean;
+  opinion?: FindingOpinion;
+  /** Whether tests cover the place, where the risk check scored a change there. */
+  tests?: string;
+  /** Unmet claims about this same problem. */
+  claims: VerificationClaim[];
+  source: ItemSource;
+  /** Absent for what CI, a scanner or mutation testing said. */
+  target?: ItemTarget;
+}
+
+/** Something the checks didn't look at, or an answer that doesn't hold for this commit. */
+export interface NotCovered {
+  id: string;
+  text: string;
+  /** Files it is about, each with why when known. */
+  files?: { path: string; reason?: string }[];
+}
+
+export interface ReviewPage {
+  verdict: Verdict;
+  assessment: Assessment;
+  ci: { text: string; tone: EvidenceItem["tone"] };
+  /** Which commit the checks ran at. */
+  ranAt: string;
+  intent?: string;
+  /** Whether any check has a result, whatever its commit. */
+  anyResult: boolean;
+  /** Checks with a result for the PR's head, of the ones that can run. */
+  ran: number;
+  total: number;
+  /** The checks whose answer is for the PR's head; only these can post or be asked about. */
+  currentSections: ReadonlySet<ReportSection>;
+  /** Problems to settle before approving, worst first. */
+  needsAnswer: PageItem[];
+  /** Those with something that looks off come first. */
+  reads: VerificationMustRead[];
+  /** Past the first few, then those whose lines a problem above is already about. */
+  moreReads: { entry: VerificationMustRead; raisedAbove: boolean }[];
+  notCovered: NotCovered[];
+  low: PageItem[];
+  followUps: PageItem[];
+  /** Rejected by the reviewer or refuted by the second opinion, where that may fold them. */
+  settled: PageItem[];
+  /** The rest of the claims: verified, can't tell, and unmet ones shown on a problem above. */
+  claims: VerificationClaim[];
+  /** Every theme but the outliers, which are problems above. */
+  themes: ChangeTheme[];
+}
+
+export interface ReviewPageInput {
+  report: VerificationReport | null;
+  /** CI and scanner results for the PR's head; null when there are none for it. */
+  evidence: readonly EvidenceItem[] | null;
+  /** Why `evidence` is null, or what else to say about reading it. */
+  evidenceNote?: string | null;
+  items: readonly ChecklistItem[];
+  /** The checks the repo runs by default. */
+  defaultSections?: readonly ReportSection[];
+  headSha: string | null;
+  mutation?: MutationRun | null;
+  upstack?: VerificationUpstack | null;
+  /** The reviewer's saved verdict on an item. */
+  verdictOn?: (target: ItemTarget) => FeedbackVerdict | null | undefined;
+}
+
+const SEVERITY_RATINGS = ["low", "medium", "high"] as const;
+const RISK_RATINGS = ["none", "low", "medium", "high"] as const;
+const RANK: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : "an unknown commit");
+
+const near = (a: { path?: string; line?: number }, b: { path?: string; line?: number }) =>
+  !!a.path &&
+  a.path === b.path &&
+  !!a.line &&
+  !!b.line &&
+  Math.abs(a.line - b.line) <= NEARBY_LINES;
+
+/** The one of `places` nearest `at`, among those about the same place. */
+function nearest<T extends { path?: string; line?: number }>(
+  places: readonly T[],
+  at: { path?: string; line?: number },
+): T | undefined {
+  const distance = (p: T) => Math.abs((p.line ?? 0) - (at.line ?? 0));
+  return places
+    .filter((p) => near(p, at))
+    .reduce<T | undefined>(
+      (best, p) => (best && distance(best) <= distance(p) ? best : p),
+      undefined,
+    );
+}
+
+/** What a theme's post says: the question for an outlier, else what the proofs leave uncovered. */
+function themePostText(theme: ChangeTheme): string {
+  if (theme.question) return theme.question;
+  if (theme.unmitigated) {
+    return [theme.riskWhy, `Not covered: ${theme.unmitigated}`].filter(Boolean).join("\n");
+  }
+  return theme.riskWhy || theme.description;
+}
+
+export function themeTarget(theme: ChangeTheme): ItemTarget {
+  const first = theme.files[0];
+  return {
+    section: "changeMap",
+    sectionLabel: SECTION_LABEL.changeMap,
+    kind: "theme",
+    item: {
+      title: theme.title,
+      detail: themePostText(theme),
+      rating: theme.risk,
+      path: first?.path,
+      line: first ? (first.lines?.start ?? 1) : undefined,
+    },
+    lines: first?.lines,
+    // Worth posting only when there is something to ask or add.
+    canPost: !!theme.question || !!theme.unmitigated,
+    risk: theme.risk !== "none",
+    ratings: RISK_RATINGS,
+  };
+}
+
+export function claimTarget(c: VerificationClaim): ItemTarget {
+  return {
+    section: "claims",
+    sectionLabel: `Claims: ${CLAIM_LABEL[c.status].toLowerCase()}`,
+    kind: "claim",
+    item: { title: c.claim, detail: c.evidence, rating: c.status, path: c.path, line: c.line },
+    canPost: isUnmetClaim(c.status),
+  };
+}
+
+export function changeTarget(c: VerificationChange): ItemTarget {
+  return {
+    section: "risk",
+    sectionLabel: "Impact",
+    kind: "change",
+    item: {
+      title: c.title,
+      detail: [c.check, c.fix ? `To prove it: ${c.fix}` : ""].filter(Boolean).join("\n"),
+      rating: `${c.band}/5`,
+      path: c.path,
+      line: c.line,
+    },
+    // Worth posting only when it says what to add.
+    canPost: !!c.fix,
+    risk: true,
+  };
+}
+
+export function approachTarget(approach: VerificationApproach): ItemTarget {
+  return {
+    section: "approach",
+    sectionLabel: SECTION_LABEL.approach,
+    kind: "approach",
+    item: {
+      title: APPROACH_LABEL[approach.rating],
+      detail: [approach.reason, approach.alternative].filter(Boolean).join(" "),
+      path: approach.path,
+      line: approach.line,
+    },
+    canPost: isSimplerWay(approach.rating),
+  };
+}
+
+const SAFETY_CHECKS: ReadonlySet<string> = new Set(["malice", "security"]);
+
+/** Whether a malicious-intent or security check reported it, itself or as the same problem. */
+const isSafety = (section: ReportSection, alsoIn?: string[]) =>
+  SAFETY_CHECKS.has(section) || (alsoIn ?? []).some((key) => SAFETY_CHECKS.has(key));
+
+/** The server's own note that part of a check never answered, not a claim about the code. */
+const isFailedCheck = (f: { title: string; severity?: Severity; path?: string }) =>
+  f.title === CHECK_FAILED_TITLE && !f.path && (f.severity ?? "low") === "low";
+
+type UnplacedItem = Omit<PageItem, "id" | "claims">;
+type Fold = "low" | "followUps" | "settled";
+
+/** A finding, gap or concern: the same shape on the page whichever list it was in. */
+function problem(
+  f: (VerificationFinding | VerificationConcern) & { severity?: Severity },
+  target: ItemTarget,
+  foundBy: string,
+  current: boolean,
+  source: ItemSource,
+): UnplacedItem {
+  return {
+    // A concern from before they carried a severity reads as medium, as in `draftComments`.
+    severity: f.severity ?? "medium",
+    badge: f.severity ?? "unrated",
+    title: f.title,
+    details: [
+      ...(f.detail ? [{ text: f.detail }] : []),
+      ...("fix" in f && f.fix ? [{ label: "Suggested fix:", text: f.fix }] : []),
+    ],
+    path: f.path,
+    line: f.line,
+    foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
+    current,
+    opinion: f.secondOpinion,
+    source,
+    target,
+  };
+}
+
+const TESTS_TEXT: Record<VerificationChange["evidence"], string> = {
+  unproven: "No test runs these lines.",
+  partial: "Tests run only part of this.",
+  proven: "A test covers this change.",
+};
+
+/** What CI, a scanner or a bot reported that needs an answer, and what it left out. */
+function evidenceProblems(evidence: readonly EvidenceItem[]): UnplacedItem[] {
+  const drafts: UnplacedItem[] = [];
+  const add = (item: EvidenceItem, entry: EvidenceEntry | null, draft: Partial<UnplacedItem>) =>
+    drafts.push({
+      severity: entry?.severity === "info" ? "low" : (entry?.severity ?? "medium"),
+      badge: entry?.severity ?? "unread",
+      title: entry?.title ?? "",
+      details: entry?.detail ? [{ text: entry.detail }] : [],
+      path: entry?.path ?? undefined,
+      line: entry?.line ?? undefined,
+      foundBy: [entry && !entry.title.startsWith(entry.source) ? entry.source : item.label],
+      current: true,
+      source: { kind: "evidence", entry },
+      ...draft,
+    });
+  for (const item of evidence) {
+    if (item.id === "ci-checks") {
+      const failing = item.entries.filter((e) => e.severity === "high" && !e.path);
+      const annotated = (severity: EvidenceEntry["severity"]) =>
+        item.entries.filter((e) => e.severity === severity && e.path);
+      if (item.tone === "bad") {
+        // A failing check's annotations are left out: they are on the PR's lines.
+        const shown = failing.length > 0 ? failing : annotated("high");
+        for (const e of shown) add(item, e, { badge: "failing" });
+        if (shown.length === 0) {
+          add(item, null, { severity: "high", badge: "failing", title: `CI: ${item.summary}` });
+        }
+      } else if (item.tone === "warn") {
+        const warnings = annotated("medium");
+        add(item, null, {
+          badge: "warnings",
+          title:
+            warnings.length > 0
+              ? `CI left ${plural(warnings.length, "warning", "warnings")}, listed under Checks and scores`
+              : `CI: ${item.summary}`,
+          path: warnings[0]?.path ?? undefined,
+          line: warnings[0]?.line ?? undefined,
+        });
+      }
+      if (item.tone !== "bad") continue;
+    } else if (item.id === "code-scanning" || item.id === "security-bots") {
+      for (const e of item.entries) add(item, e, {});
+    } else continue;
+    if (item.hiddenEntries > 0) {
+      add(item, null, {
+        title: `${item.label}: ${item.hiddenEntries} more not shown here; read them on the PR.`,
+      });
+    }
+  }
+  return drafts;
+}
+
+/** Sections by the reason they share, so ten failed checks read as one line. */
+function grouped(items: readonly ChecklistItem[], reason: (i: ChecklistItem) => string) {
+  const groups = new Map<string, string[]>();
+  for (const i of items) {
+    const key = reason(i);
+    groups.set(key, [...(groups.get(key) ?? []), i.label]);
+  }
+  return [...groups].map(([why, labels]) => ({ why, labels: labels.join(", ") }));
+}
+
+/** What CI and the scanners couldn't say, which a clean tally would hide. */
+function evidenceGaps(evidence: readonly EvidenceItem[]): string[] {
+  const gaps: string[] = [];
+  for (const item of evidence) {
+    if (item.note && item.note !== NO_SCANNING_NOTE) gaps.push(`${item.label}: ${item.note}`);
+    if (item.id !== "ci-checks") continue;
+    const unfinished = item.entries.filter(
+      (e) => !e.path && (e.severity === "low" || e.severity === "info"),
+    );
+    if (unfinished.length > 0) {
+      gaps.push(`CI checks without a result: ${unfinished.map((e) => e.title).join(", ")}.`);
+    } else if (item.tone === "muted" && item.entries.length > 0) {
+      gaps.push("CI left notices, so it isn't counted as clean; see Checks and scores.");
+    }
+    if (item.tone !== "bad" && item.hiddenEntries > 0) {
+      gaps.push(`CI checks: ${item.hiddenEntries} more not shown here; read them on the PR.`);
+    }
+  }
+  return gaps;
+}
+
+function notCoveredBy(
+  input: ReviewPageInput,
+  assessment: Assessment,
+  failedSections: ReadonlySet<ReportSection>,
+) {
+  const { report, evidence, items, mutation, evidenceNote, headSha, defaultSections = [] } = input;
+  const gaps: NotCovered[] = [];
+  const add = (text: string, files?: NotCovered["files"]) =>
+    gaps.push({ id: `${gaps.length}:${text}`, text, ...(files && { files }) });
+
+  const running = items.filter((i) => i.latest?.status === "running");
+  const failed = items.filter(
+    (i) => i.latest?.status === "failed" || i.latest?.status === "cancelled",
+  );
+  const missing = items.filter(
+    (i) =>
+      // The verdict waits on some checks a repo may not have picked.
+      (defaultSections.includes(i.section) || assessment.notRun.includes(i.label)) &&
+      !i.result &&
+      !running.includes(i) &&
+      !failed.includes(i),
+  );
+  if (running.length > 0) add(`Still running: ${running.map((i) => i.label).join(", ")}.`);
+  if (items.length > 0 && items.every((i) => !i.latest && !i.result)) {
+    add("No check has run on this PR yet.");
+  } else if (missing.length > 0) {
+    add(`Never run: ${missing.map((i) => i.label).join(", ")}.`);
+  }
+  for (const { why, labels } of grouped(failed, (i) =>
+    i.latest?.status === "failed"
+      ? `Last run failed${i.latest.error ? ` (${i.latest.error})` : ""}`
+      : "Last run cancelled",
+  )) {
+    add(`${why}: ${labels}.`);
+  }
+  const older = items.filter((i) => i.result && !i.result.current);
+  for (const { why, labels } of grouped(older, (i) => short(i.result?.headSha))) {
+    add(`Checked at ${why}, but the PR is now at ${short(headSha)}: ${labels}.`);
+  }
+
+  const coverage = report?.coverage;
+  const laneGaps = coverageKnown(coverage) ? [...coverage.laneGaps] : [];
+  for (const i of items) {
+    const reason =
+      i.result?.incomplete ?? (failedSections.has(i.section) ? "part of it failed" : null);
+    if (!reason) continue;
+    const at = laneGaps.findIndex((g) => g.check === i.label);
+    const [gap] = at < 0 ? [] : laneGaps.splice(at, 1);
+    add(
+      `${i.label} is incomplete: ${reason}.`,
+      gap?.paths.map((path) => ({ path })),
+    );
+  }
+  if (coverageKnown(coverage)) {
+    if (coverage.notExamined.length > 0) {
+      add(
+        `No check read ${coverage.notExamined.length} of the ${plural(coverage.total, "file", "files")} changed. Review them yourself.`,
+        coverage.notExamined,
+      );
+    }
+    for (const gap of laneGaps) {
+      add(
+        `Not examined by ${gap.check}: ${plural(gap.paths.length, "file", "files")}.`,
+        gap.paths.map((path) => ({ path })),
+      );
+    }
+  } else if (coverage) {
+    add(
+      "Yarvis couldn't count which files the checks read, so this report may not cover every changed file.",
+    );
+  } else if (report) {
+    add("This report doesn't record which files its checks read. Re-run it to find out.");
+  }
+  const map = report?.changeMap;
+  if (map && map.themes.length === 0 && map.unmapped.length > 0) {
+    add("The change map grouped no files, so it says nothing about unrelated changes.");
+  }
+  if (report?.approach?.rating === "unrated") {
+    add(`Simpler approach not rated: ${report.approach.reason}`);
+  }
+  for (const key of ["repoVerify", "playbookVerify"] as const) {
+    const skipped = report?.[key]?.skipped?.length ?? 0;
+    if (skipped > 0) {
+      add(
+        `${CHECK_LABEL[key]}: ${plural(skipped, "step", "steps")} left for you, listed under Checks and scores.`,
+      );
+    }
+  }
+  const notRun = report?.repoVerify?.commands?.filter((c) => c.status === "not-run").length ?? 0;
+  if (notRun > 0) {
+    add(
+      `${CHECK_LABEL.repoVerify}: ${plural(notRun, "command", "commands")} not run, listed under Checks and scores.`,
+    );
+  }
+  if (mutation?.isCurrentHead && mutation.status === "failed") {
+    add("Mutation testing: the last pass failed.");
+  }
+  for (const note of report?.claims?.ticketNotes ?? []) add(note);
+  if (evidenceNote) add(evidenceNote);
+  for (const gap of evidenceGaps(evidence ?? [])) add(gap);
+  return gaps;
+}
+
+function ranAt(items: readonly ChecklistItem[], headSha: string | null): string {
+  const results = items.filter((i) => i.result);
+  if (results.length === 0) return "No check has run";
+  const current = results.filter((i) => i.result?.current).length;
+  if (current === results.length) return `Checks ran at ${short(headSha)}`;
+  const older = `${plural(results.length - current, "check", "checks")} at an older commit`;
+  return current > 0
+    ? `Checks ran at ${short(headSha)}, ${older}`
+    : `Every check ran at an older commit than ${short(headSha)}`;
+}
+
+export function reviewPage(input: ReviewPageInput): ReviewPage {
+  const { report, evidence, items, headSha, mutation = null, upstack = null, verdictOn } = input;
+  const assessment = assessReview(report, evidence, items, mutation, upstack);
+  const currentSections = new Set(items.filter((i) => i.result?.current).map((i) => i.section));
+  const isCurrent = (section: ReportSection) => currentSections.has(section);
+
+  const ids = new Set<string>();
+  const place = (list: PageItem[], draft: UnplacedItem) => {
+    const at = [draft.target?.kind ?? draft.source.kind, draft.foundBy[0], draft.title];
+    const base = [...at, draft.path ?? "", draft.line ?? ""].join(":");
+    let id = base;
+    for (let n = 2; ids.has(id); n++) id = `${base}#${n}`;
+    ids.add(id);
+    list.push({ ...draft, id, claims: [] });
+  };
+  const needs: PageItem[] = [];
+  const folds: Record<Fold, PageItem[]> = { low: [], followUps: [], settled: [] };
+  const failedSections = new Set<ReportSection>();
+
+  /** The fold a finding, gap or concern may go in, or null when it has to stay in view. */
+  const foldFor = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]): Fold | null => {
+    if (isSafety(section, alsoIn)) return null;
+    const rejected = !!draft.target && verdictOn?.(draft.target) === "rejected";
+    const refuted = draft.opinion?.verdict === "disagree";
+    if (FOLLOW_UP_CHECKS.has(section)) return rejected || refuted ? "settled" : "followUps";
+    if (draft.severity === "low") return rejected || refuted ? "settled" : "low";
+    // A risk concern doesn't hold the verdict, so the reviewer's rejection settles it.
+    return draft.source.kind === "concern" && rejected ? "settled" : null;
+  };
+  const route = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]) => {
+    const fold = foldFor(draft, section, alsoIn);
+    place(fold ? folds[fold] : needs, draft);
+  };
+
+  const impact = report?.risk?.impact;
+  const testsAt = (draft: UnplacedItem): UnplacedItem => {
+    const change = nearest(impact?.changes ?? [], draft);
+    if (!change || draft.target?.section === "tests" || draft.current !== isCurrent("risk")) {
+      return draft;
+    }
+    return { ...draft, tests: TESTS_TEXT[change.evidence] };
+  };
+
+  for (const key of VERIFICATION_CHECKS) {
+    for (const f of report?.[key]?.findings ?? []) {
+      if (isFailedCheck(f)) {
+        failedSections.add(key);
+        continue;
+      }
+      const target: ItemTarget = {
+        section: key,
+        sectionLabel: CHECK_LABEL[key],
+        kind: "finding",
+        item: { ...f, rating: f.severity },
+        canPost: true,
+        ratings: SEVERITY_RATINGS,
+      };
+      const draft = problem(f, target, CHECK_LABEL[key], isCurrent(key), { kind: "finding" });
+      route(testsAt(draft), key, f.alsoIn);
+    }
+  }
+  for (const g of report?.claims?.gaps ?? []) {
+    const target: ItemTarget = {
+      section: "claims",
+      sectionLabel: "Unfinished work",
+      kind: "gap",
+      item: { ...g, rating: g.severity },
+      canPost: true,
+      ratings: SEVERITY_RATINGS,
+    };
+    const draft = problem(g, target, "Unfinished work", isCurrent("claims"), { kind: "finding" });
+    route(testsAt(draft), "claims", g.alsoIn);
+  }
+  for (const c of report?.risk?.concerns ?? []) {
+    if (isFailedCheck(c)) {
+      failedSections.add("risk");
+      continue;
+    }
+    const target: ItemTarget = {
+      section: "risk",
+      sectionLabel: "Risk",
+      kind: "concern",
+      item: {
+        title: c.title,
+        detail: [c.detail, c.fix ? `Suggested fix: ${c.fix}` : ""].filter(Boolean).join("\n"),
+        rating: c.severity,
+        path: c.path,
+        line: c.line,
+      },
+      canPost: true,
+      risk: true,
+      ratings: SEVERITY_RATINGS,
+    };
+    const draft = problem(c, target, "Risk", isCurrent("risk"), { kind: "concern", concern: c });
+    route(testsAt(draft), "risk", c.alsoIn);
+  }
+
+  const foldedClaims: VerificationClaim[] = [];
+  for (const claim of report?.claims?.items ?? []) {
+    if (!isUnmetClaim(claim.status)) {
+      foldedClaims.push(claim);
+      continue;
+    }
+    // Listed on the finding about the same problem, when that finding is in view.
+    const label = findingListLabel(claim.coveredBy);
+    const sameProblem = nearest(
+      needs.filter((n) => n.foundBy[0] === label && n.current === isCurrent("claims")),
+      claim,
+    );
+    if (label && sameProblem) {
+      sameProblem.claims.push(claim);
+      foldedClaims.push(claim);
+      continue;
+    }
+    place(needs, {
+      severity: claim.status === "partial" ? "medium" : "high",
+      badge: `claim ${CLAIM_LABEL[claim.status].toLowerCase()}`,
+      title: claim.claim,
+      details: claim.evidence ? [{ text: claim.evidence }] : [],
+      path: claim.path,
+      line: claim.line,
+      foundBy: [`Claims, from ${claim.source}`],
+      current: isCurrent("claims"),
+      source: { kind: "claim" },
+      target: claimTarget(claim),
+    });
+  }
+
+  const themes = report?.changeMap?.themes ?? [];
+  for (const theme of themes.filter((t) => t.cohesion === "outlier")) {
+    const first = theme.files[0];
+    place(needs, {
+      severity: "medium",
+      badge: "ask",
+      title: theme.question || `${theme.title} doesn't seem to belong to this PR`,
+      details: theme.question ? [{ label: "Unrelated change:", text: theme.title }] : [],
+      path: first?.path,
+      line: first?.lines?.start,
+      foundBy: [SECTION_LABEL.changeMap],
+      current: isCurrent("changeMap"),
+      source: { kind: "theme", theme },
+      target: themeTarget(theme),
+    });
+  }
+
+  const { risk, approach } = report ?? {};
+  if (risk && (risk.level === "high" || (impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {
+    place(needs, {
+      severity: "medium",
+      badge: "high risk",
+      title: risk.clientImpact || "A mistake here would spread far",
+      details: [],
+      foundBy: ["Risk"],
+      current: isCurrent("risk"),
+      source: { kind: "risk", changes: attentionChanges(report) },
+    });
+  }
+  if (approach && isSimplerWay(approach.rating)) {
+    place(needs, {
+      severity: "medium",
+      badge: "approach",
+      title: APPROACH_LABEL[approach.rating],
+      details: [
+        ...(approach.alternative ? [{ label: "Simpler way:", text: approach.alternative }] : []),
+        ...(approach.reason ? [{ label: "Why:", text: approach.reason }] : []),
+      ],
+      path: approach.path,
+      line: approach.line,
+      foundBy: [SECTION_LABEL.approach],
+      current: isCurrent("approach"),
+      source: { kind: "approach" },
+      target: approachTarget(approach),
+    });
+  }
+  const mutants = mutation?.isCurrentHead && mutation.status === "succeeded" && mutation.summary;
+  if (mutants && (mutants.verdict === "weak" || mutants.verdict === "mixed")) {
+    place(needs, {
+      severity: "medium",
+      badge: "tests",
+      title: `The tests missed ${plural(mutants.survived, "deliberate bug", "deliberate bugs")} of ${mutants.valid}`,
+      details: [],
+      foundBy: ["Mutation testing"],
+      current: true,
+      source: { kind: "mutation" },
+    });
+  }
+  for (const draft of evidenceProblems(evidence ?? [])) place(needs, draft);
+
+  // A missing or contradicted claim blocks, so it lifts the finding it is listed on.
+  const rank = (n: PageItem) =>
+    n.claims.some((c) => c.status !== "partial") ? RANK.high : RANK[n.severity];
+  const safetyFirst = (n: PageItem) => (n.target && SAFETY_CHECKS.has(n.target.section) ? 0 : 1);
+  needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b));
+  const byRank = (a: PageItem, b: PageItem) => RANK[a.severity] - RANK[b.severity];
+
+  const raisedAbove = (m: VerificationMustRead) => {
+    const { lines, flags } = m;
+    // What looks off in it is said nowhere else.
+    if (!lines || flags?.length) return false;
+    return needs.some(
+      (n) =>
+        (n.target?.kind === "finding" ||
+          n.target?.kind === "gap" ||
+          n.target?.kind === "concern" ||
+          n.target?.kind === "claim") &&
+        n.current === isCurrent("summary") &&
+        n.path === m.path &&
+        !!n.line &&
+        n.line >= lines.start &&
+        n.line <= lines.end,
+    );
+  };
+  const mustRead = (report?.mustRead ?? []).map((entry) => ({
+    entry,
+    raisedAbove: raisedAbove(entry),
+  }));
+  const flagged = (m: { entry: VerificationMustRead }) => (m.entry.flags?.length ? 0 : 1);
+  const toRead = mustRead.filter((m) => !m.raisedAbove).sort((a, b) => flagged(a) - flagged(b));
+
+  const ci = evidence?.find((e) => e.id === "ci-checks");
+  return {
+    verdict: VERDICT_FOR[assessment.suggestion],
+    assessment,
+    ci: ci
+      ? { text: `CI: ${ci.summary}`, tone: ci.tone }
+      : { text: "CI: no results for this commit", tone: "warn" },
+    ranAt: ranAt(items, headSha),
+    intent: report?.changeMap?.intent || report?.summary,
+    anyResult: items.some((i) => i.result),
+    ran: currentSections.size,
+    total: items.length,
+    currentSections,
+    needsAnswer: needs,
+    reads: toRead.slice(0, MAX_READS).map((m) => m.entry),
+    moreReads: [...toRead.slice(MAX_READS), ...mustRead.filter((m) => m.raisedAbove)],
+    notCovered: notCoveredBy(input, assessment, failedSections),
+    low: folds.low,
+    followUps: folds.followUps.sort(byRank),
+    settled: folds.settled.sort(byRank),
+    claims: foldedClaims,
+    themes: themes.filter((t) => t.cohesion !== "outlier"),
+  };
+}
+
+/** The changes scored high enough to need the reviewer's attention. */
+export const attentionChanges = (report: VerificationReport | null): VerificationChange[] =>
+  report?.risk?.impact?.changes.filter((c) => c.band >= HIGH_IMPACT_BAND) ?? [];
