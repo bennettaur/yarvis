@@ -319,7 +319,11 @@ export default function DecisionPanel({
   };
 
   return (
-    <section className="space-y-2 rounded border border-zinc-800 bg-zinc-900/40 p-3">
+    <section
+      data-review-decision
+      tabIndex={-1}
+      className="space-y-2 rounded border border-zinc-800 bg-zinc-900/40 p-3 outline-none focus:ring-2 focus:ring-sky-400"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Decision</h3>
         <span
