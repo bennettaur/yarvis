@@ -31,7 +31,12 @@ struct SignedApproveButton: View {
             case .disabled(let reason):
                 Button("Approve with key") {}.disabled(true).help(reason)
             case .ready(let page, let head):
-                Button("Approve with key") { signing = Signing(page: page, head: head) }
+                Button("Approve with key") {
+                    signing = Signing(page: page, head: head)
+                    // The page may have been read a while ago, and the sheet
+                    // warns when the PR has a newer commit.
+                    pr.loadDetail(force: true)
+                }
                     .disabled(bar.busy)
                     .help("Sign an approval of this commit with your security key, and set it to squash-merge if "
                         + "the base branch's rules allow")
