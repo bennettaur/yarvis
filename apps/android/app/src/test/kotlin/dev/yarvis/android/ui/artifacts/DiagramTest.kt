@@ -45,6 +45,7 @@ class DiagramTest {
         assertEquals(defaults, shape("").style)
         assertEquals(shape(""), shape(""","strokeColor":"red","opacity":900,"strokeWidth":"9","angle":99,"backgroundColor":"transparent","link":"https://evil.example""""))
         assertEquals(20f, shape(""","label":{"text":"x","fontSize":9999}""").label?.fontSize)
+        for (width in listOf(-8, 0, 17)) assertEquals(2f, shape(""","strokeWidth":$width""").style.strokeWidth)
     }
 
     @Test
@@ -180,6 +181,23 @@ class DiagramTest {
     }
 
     @Test
+    fun `a shape counts the size it grew to for its label`() {
+        val label = """"label":{"text":"${"x".repeat(100)}","fontSize":200}"""
+
+        assertEquals(
+            listOf(StrokePattern.Solid),
+            patterns("""{"id":"a","type":"rectangle","x":0,"y":0,"width":1,"height":1,"strokeStyle":"dotted",$label}"""),
+        )
+    }
+
+    @Test
+    fun `gaps widen with the stroke`() {
+        fun lengths(pattern: String) = dashLengths(shape(""","strokeWidth":4,"strokeStyle":"$pattern"""").style)
+
+        assertEquals(listOf(null, 8f to 12f, 1.5f to 10f), listOf("solid", "dashed", "dotted").map(::lengths))
+    }
+
+    @Test
     fun `a curve counts the length it swings out to`() {
         val points = "[-85000,0],[0,0],[1,0],[-85000,0]"
 
@@ -192,8 +210,10 @@ class DiagramTest {
         assertEquals(listOf(0f, 100f, 32f, 25f), listOf(cornerRadius(400f, null), cornerRadius(400f, 2), cornerRadius(400f, 3), cornerRadius(100f, 3)))
 
         val box = DiagramBox(0f, 0f, 100f, 200f)
-        val (right, _, _, top) = diamondCorners(box, 3)
+        val (right, bottom, left, top) = diamondCorners(box, 3)
         assertEquals(DiamondCorner(Point(87.5f, 75f), Point(100f, 100f), Point(87.5f, 125f)), right)
+        assertEquals(DiamondCorner(Point(62.5f, 175f), Point(50f, 200f), Point(37.5f, 175f)), bottom)
+        assertEquals(DiamondCorner(Point(12.5f, 125f), Point(0f, 100f), Point(12.5f, 75f)), left)
         assertEquals(DiamondCorner(Point(37.5f, 25f), Point(50f, 0f), Point(62.5f, 25f)), top)
         val tips = listOf(Point(100f, 100f), Point(50f, 200f), Point(0f, 100f), Point(50f, 0f))
         assertEquals(tips.map { DiamondCorner(it, it, it) }, diamondCorners(box, null))
@@ -201,8 +221,8 @@ class DiagramTest {
 
     @Test
     fun `a curve runs straight through evenly spaced points on a line`() {
-        val points = List(4) { Point(it * 30f, 0f) }
-        assertEquals(Point(40f, 0f) to Point(50f, 0f), curveControls(points, 1))
+        val points = List(4) { Point(it * 30f, it * 60f) }
+        assertEquals(Point(40f, 80f) to Point(50f, 100f), curveControls(points, 1))
     }
 
     @Test
@@ -300,6 +320,12 @@ class DiagramTest {
         assertEquals(8.55f, left.y, 0.01f)
         assertEquals(-8.55f, right.y, 0.01f)
         assertEquals(false, outline(ArrowheadKind.Arrow).filled)
+
+        val (downLeft, _, downRight) = (arrowhead(ArrowheadKind.Arrow, Point(0f, 100f), Point(0f, 0f), 2f) as Arrowhead.Outline).points
+        assertEquals(-8.55f, downLeft.x, 0.01f)
+        assertEquals(76.51f, downLeft.y, 0.01f)
+        assertEquals(8.55f, downRight.x, 0.01f)
+        assertEquals(76.51f, downRight.y, 0.01f)
 
         val triangle = outline(ArrowheadKind.Triangle)
         assertTrue(triangle.filled)

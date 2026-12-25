@@ -29,6 +29,7 @@ class ArtifactsViewModelTest {
         vm.refresh()
         assertTrue(state.loading)
         api.list = listOf(summary("new"))
+        assertTrue(state.refreshing)
         vm.refresh()
         gate.complete(Unit)
 
@@ -162,6 +163,11 @@ class ArtifactsViewModelTest {
         assertEquals("Couldn't delete the artifacts: offline", state.actionError)
         assertEquals(listOf("a", "b"), state.selected)
         assertEquals(listOf("a", "b", "c"), shown)
+
+        api.deleteFailure = null
+        vm.askToDeleteSelected()
+        vm.confirmDelete()
+        assertNull(state.actionError)
     }
 
     @Test
