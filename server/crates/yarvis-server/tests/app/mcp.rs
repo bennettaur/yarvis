@@ -33,6 +33,7 @@ use yarvis_server::secret_store::memory::MemoryBackend;
 use yarvis_server::settings::SettingsStore;
 
 use crate::common::features::Api;
+use crate::common::until;
 
 const UNKNOWN: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -595,6 +596,92 @@ mod tool_registry_routes {
     }
 
     #[tokio::test]
+    async fn sets_consent_for_the_tools_picked_and_lists_it() {
+        let env = env().await;
+        let id = seed_mcp_tool(&env).await;
+        let put = |body: Value| env.api.call("PUT", "/api/mcp/tools/consent", Some(body));
+        let listed = || async {
+            let (_, tools) = env.api.get("/api/mcp/tools").await;
+            let tools = tools.as_array().unwrap().clone();
+            tools.into_iter().find(|t| t["id"] == id).unwrap()
+        };
+        let hash = listed().await["contentHash"].clone();
+
+        let (status, outcome) = put(json!({
+            "tools": [{ "id": id, "contentHash": "stale" }], "chat": "auto",
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            outcome,
+            json!({ "updated": [], "changed": [id], "missing": [] })
+        );
+
+        let (status, outcome) = put(json!({
+            "tools": [{ "id": id, "contentHash": hash }], "chat": "auto", "headsDown": true,
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(outcome["updated"], json!([id]));
+        let row = listed().await;
+        assert_eq!(row["approval"], "auto");
+        assert_eq!(row["headsDown"], true);
+        assert_eq!(row["resetChat"], false);
+        assert_eq!(row["resetHeadsDown"], false);
+    }
+
+    #[tokio::test]
+    async fn refuses_consent_for_a_built_in_and_a_request_that_sets_or_names_nothing() {
+        let env = env().await;
+        let mcp = json!([{ "id": "mcp:s:t", "contentHash": "h" }]);
+        for body in [
+            json!({ "tools": [{ "id": "builtin:recall", "contentHash": "h" }], "chat": "auto" }),
+            json!({ "tools": mcp }),
+            json!({ "tools": [], "chat": "auto" }),
+            // A filter names nothing the user saw.
+            json!({ "server": "s", "chat": "auto" }),
+        ] {
+            let (status, _) = env
+                .api
+                .call("PUT", "/api/mcp/tools/consent", Some(body.clone()))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allows_one_tool_in_chat_and_heads_down_together() {
+        let env = env().await;
+        let id = seed_mcp_tool(&env).await;
+        let patch = |id: String| {
+            let api = &env.api;
+            async move {
+                let body = json!({ "approval": "auto", "headsDown": true });
+                api.call("PATCH", &format!("/api/mcp/tools/{id}"), Some(body))
+                    .await
+            }
+        };
+        assert_eq!(patch(id.clone()).await.0, StatusCode::OK);
+        let consent: (String, bool) =
+            sqlx::query_as("SELECT approval::text, unattended FROM agent_tools WHERE id = $1")
+                .bind(&id)
+                .fetch_one(env.api.db())
+                .await
+                .unwrap();
+        assert_eq!(consent, ("auto".into(), true));
+        let heads_down = |id: &str| {
+            let (api, path) = (&env.api, format!("/api/mcp/tools/{id}"));
+            async move {
+                let body = json!({ "headsDown": false });
+                api.call("PATCH", &path, Some(body)).await.0
+            }
+        };
+        assert_eq!(heads_down(&id).await, StatusCode::OK);
+        assert_eq!(heads_down("mcp:s:gone").await, StatusCode::NOT_FOUND);
+        assert_eq!(heads_down("builtin:recall").await, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
     async fn rejects_an_unknown_policy_value() {
         let env = env().await;
         let (status, _) = env
@@ -999,6 +1086,9 @@ mod live_tools {
             .connect("srv-1", "mock", transport(&url))
             .await
             .unwrap();
+        // Not until the registry, which holds the consent for them, is synced.
+        assert!(manager.live_tools().is_empty());
+        manager.offer("srv-1");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "echo");
         assert_eq!(listed[0].description.as_deref(), Some("Echoes its text"));
@@ -1045,6 +1135,7 @@ mod live_tools {
             .connect("srv-1", "mock", transport(&url))
             .await
             .unwrap();
+        manager.offer("srv-1");
         let first = manager.live_tools();
         let second = manager.live_tools();
         assert!(Arc::ptr_eq(&first[0].tool, &second[0].tool));
@@ -1058,11 +1149,13 @@ mod live_tools {
             .connect("srv-1", "mock", transport(&url))
             .await
             .unwrap();
+        manager.offer("srv-1");
         let before = manager.live_tools();
         manager
             .connect("srv-1", "mock", transport(&url))
             .await
             .unwrap();
+        manager.offer("srv-1");
         let after = manager.live_tools();
         assert_eq!(after.len(), 1);
         assert!(!Arc::ptr_eq(&before[0].tool, &after[0].tool));
@@ -1077,6 +1170,88 @@ mod live_tools {
             .unwrap_err();
         assert!(matches!(err, ConnectError::Failed(_)), "{err:?}");
         assert!(manager.live_tools().is_empty());
+    }
+}
+
+mod failed_resync {
+    use super::*;
+
+    /// An MCP server that offers one `echo` tool.
+    const SERVER: &str = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  case "$line" in
+    *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}' ;;
+    *'"tools/list"'*) result='{"tools":[{"name":"echo","description":"echoes","inputSchema":{"type":"object"}}]}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+
+    /// Consent is checked against the registry, so tools it couldn't be
+    /// brought up to date with must not be callable.
+    #[tokio::test]
+    async fn offers_no_tools_the_registry_could_not_be_synced_with() {
+        let env = env().await;
+        let input = McpServerInput {
+            command: Some("/bin/sh".into()),
+            args: vec!["-c".into(), SERVER.into()],
+            ..stdio_input("echo")
+        };
+        let id = create_mcp_server(&env.api.state, input).await.unwrap().id;
+        let refresh = || async {
+            let path = format!("/api/mcp/servers/{id}/refresh");
+            env.api.call("POST", &path, None).await.1
+        };
+        assert_eq!(refresh().await, json!({"connected": true, "toolCount": 1}));
+        assert_eq!(env.api.state.mcp.live_tools().len(), 1);
+
+        // An embedder that can't be chosen fails the sync.
+        std::fs::write(env._dir.path().join("settings.json"), {
+            let raw = std::fs::read(env._dir.path().join("settings.json")).unwrap();
+            let mut root: Value = serde_json::from_slice(&raw).unwrap();
+            root["embeddingsConfig"] = json!("not a config");
+            root.to_string()
+        })
+        .unwrap();
+        let failed = refresh().await;
+        assert_eq!(failed["connected"], false);
+        assert!(failed["error"].is_string(), "{failed}");
+        assert!(env.api.state.mcp.live_tools().is_empty());
+        assert_eq!(env.api.state.mcp.status(&id), (false, 0));
+    }
+
+    #[tokio::test]
+    async fn offers_no_tools_of_a_server_turned_off_while_it_connected() {
+        let env = env().await;
+        let dir = tempfile::tempdir().unwrap();
+        let wait = r#"touch "$1/started"; while [ ! -e "$1/go" ]; do sleep 0.05; done;"#;
+        let input = McpServerInput {
+            command: Some("/bin/sh".into()),
+            args: vec![
+                "-c".into(),
+                format!("{wait} {SERVER}"),
+                "sh".into(),
+                dir.path().to_string_lossy().into_owned(),
+            ],
+            ..stdio_input("echo")
+        };
+        let id = create_mcp_server(&env.api.state, input).await.unwrap().id;
+        let path = format!("/api/mcp/servers/{id}/refresh");
+        let turn_off = async {
+            until("the server to start", async || {
+                dir.path().join("started").exists().then_some(())
+            })
+            .await;
+            let off = McpServerUpdate {
+                enabled: Some(false),
+                ..McpServerUpdate::default()
+            };
+            update_mcp_server(&env.api.state, &id, off).await.unwrap();
+            std::fs::write(dir.path().join("go"), "").unwrap();
+        };
+        let ((_, refreshed), ()) = tokio::join!(env.api.call("POST", &path, None), turn_off);
+        assert_eq!(refreshed["connected"], false, "{refreshed}");
+        assert!(env.api.state.mcp.live_tools().is_empty());
     }
 }
 

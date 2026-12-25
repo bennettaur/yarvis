@@ -889,7 +889,10 @@ page instead.
   Denying it means it won't ask about that call again while this run lasts.
   Before you deny, you can write what it should do instead in the box under
   the call; the next pass reads that as your directions. For an MCP tool you
-  can also press **Always allow this tool in heads-down mode**.
+  can also press **Always allow this tool in heads-down mode**, or **Always
+  allow in heads-down mode and chat**. To change several tools at once, use the
+  [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls: one
+  that is already waiting here still needs your answer.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP
@@ -1078,8 +1081,9 @@ On the page's **Settings** tab:
   and merge at any time.
 - **Always on**, night shift, and the daily pass limit, described above.
 - The MCP tools it may use without asking. You add one from its approval
-  card and can remove it here. A tool whose description or schema changes has
-  to be allowed again, like auto-approval in the Tool manager.
+  card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
+  here or there. A tool whose description or schema changes has to be allowed
+  again.
 
 The guidance, pace, routines per pass, ship monitoring, working hours,
 always-on, night shift and pass limit are stored in

@@ -2255,6 +2255,7 @@ mod auto_approval {
         };
         let manager = &api.state.mcp;
         manager.connect(&server, "mock", transport).await.unwrap();
+        manager.offer(&server);
         let id = format!("mcp:{server}:echo");
         let descriptor = ToolDescriptor {
             id: id.clone(),

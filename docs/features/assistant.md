@@ -550,7 +550,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   before you approve.
 - **Creating a specialist** asks every time, since every later run of it
   follows the prompt you approve. Read all of it first.
-- **MCP tools** ask unless you set them to auto-approve in the Tool manager.
+- **MCP tools** ask unless you allowed them in chat, in the Tool manager or on
+  the approval bar.
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
@@ -561,8 +562,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   browser. It also asks when the task holds a link you didn't type and the
   specialist would open it on its own, as `deep-researcher` does.
 - **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
-  irreversible, the same list as spoken turns below, and auto-approved MCP
-  tools ask again too. The page may have been written to steer it.
+  irreversible, the same list as spoken turns below, and MCP tools you
+  allowed ask again too. The page may have been written to steer it.
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web
