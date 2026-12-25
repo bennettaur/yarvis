@@ -31,6 +31,7 @@ private struct HeadsDownStreamCard: View {
     @Environment(\.workspaceNames) private var names
     @State private var busy = false
     @State private var error: String?
+    @State private var confirmingMark: SafeToShipConfirmation?
 
     private var paused: Bool { stream.pausedAt != nil }
 
@@ -83,6 +84,26 @@ private struct HeadsDownStreamCard: View {
         }
         .headsDownCard()
         .onChange(of: error, initial: true) { _, error in model.noteCardError(stream.id, error) }
+        .sheet(item: $confirmingMark) { ask in
+            ArmedWhileUnchanged(shown: ask, delay: popupArmingDelay) { armed in
+                ReviewConfirmSheet(title: ask.title, message: ask.message, action: "Mark safe to ship",
+                                   busyLabel: "Marking…", link: ask.commitUrl.map { (ask.commitLabel, $0) },
+                                   armed: armed) { await markSafeToShip(ask) }
+            }
+        }
+    }
+
+    /// Closes the sheet on a refusal too: the card says why, and the next press reads the head afresh.
+    private func markSafeToShip(_ ask: SafeToShipConfirmation) async {
+        let id = stream.id
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await model.changeShip(id) { try await $0.markSafeToShip(id: id, headSha: ask.headSha) }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
@@ -95,7 +116,9 @@ private struct HeadsDownStreamCard: View {
                 Button("Unmark") { run { try await model.changeShip(id) { try await $0.unmarkSafeToShip(id: id) } } }
                     .accessibilityLabel("Unmark \(stream.title) safe to ship, \(ship.prName)")
             case .mark:
-                Button("Mark safe to ship") { run { try await model.changeShip(id) { try await $0.markSafeToShip(id: id) } } }
+                Button("Mark safe to ship") {
+                    run { confirmingMark = SafeToShipConfirmation(ship: ship, headSha: try await model.safeToShipHead(id)) }
+                }
                     .accessibilityLabel("Mark \(stream.title) safe to ship, \(ship.prName)")
                     .help(markSafeToShipHelp(ship))
             }

@@ -572,6 +572,7 @@ public struct WorkStreamShip: Decodable, Sendable, Equatable {
     /// `owner/name`.
     public var repo: String
     public var number: Int
+    public var url: String
     /// The stage it is at, one of `shipStages`.
     public var stage: String
     /// How each finished stage went, by stage.

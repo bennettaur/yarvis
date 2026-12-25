@@ -648,23 +648,31 @@ private var utc: Calendar {
             let mark = req.httpMethod == "POST" ? #","safeToShip":{"headSha":"abc1234def","at":"x"}"# : ""
             return (200, json(#"""
             {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
+              "url":"https://github.com/acme/api/pull/12",
               "stage":"ci","stages":{},"log":[]\#(mark)}}
             """#))
         }
         let c = YarvisClient(baseURL: base, token: "tok", session: session)
-        #expect(try await c.markSafeToShip(id: "s").safeToShip?.headSha == "abc1234def")
+        #expect(try await c.markSafeToShip(id: "s", headSha: "abc1234def").safeToShip?.headSha == "abc1234def")
         #expect(try await c.unmarkSafeToShip(id: "s").safeToShip == nil)
         let reqs = recorded(id)
         #expect(reqs.map(\.method) == ["POST", "DELETE"])
         #expect(reqs.map(\.path) == Array(repeating: "/api/sidecar/api/work-streams/s/safe-to-ship", count: 2))
-        // The server picks the commit, so none is sent.
-        #expect(reqs.allSatisfy { $0.body == nil })
+        #expect(reqs.map(\.body) == [.object(["headSha": .string("abc1234def")]), nil])
+    }
+
+    @Test func theHeadToMarkIsReadFirst() async throws {
+        let (c, id) = client(200, #"{"headSha":"abc1234def"}"#)
+        #expect(try await c.safeToShipHead(id: "s") == "abc1234def")
+        let reqs = recorded(id)
+        #expect(reqs.map(\.method) == ["GET"])
+        #expect(reqs.map(\.path) == ["/api/sidecar/api/work-streams/s/safe-to-ship"])
     }
 
     @Test func aRefusedSafeToShipMarkSaysWhy() async throws {
-        let (c, _) = client(409, #"{"error":"this work stream has finished"}"#)
-        let error = await #expect(throws: YarvisError.self) { try await c.markSafeToShip(id: "s") }
-        #expect(error?.localizedDescription.contains("this work stream has finished") == true)
+        let (c, _) = client(409, #"{"error":"The PR has a newer commit"}"#)
+        let error = await #expect(throws: YarvisError.self) { try await c.markSafeToShip(id: "s", headSha: "abc1234def") }
+        #expect(error?.localizedDescription.contains("The PR has a newer commit") == true)
     }
 
     @Test func aPassTranscriptIsItsMessages() async throws {
@@ -728,6 +736,18 @@ private var utc: Calendar {
         #expect(s.prName == "acme/api#12")
         #expect(markSafeToShipHelp(s)
             == "Lets heads-down mode merge and deploy acme/api#12's current commit without asking")
+    }
+
+    @Test func markingAsksAboutTheCommitItIsFor() throws {
+        let s = try #require(try stream(ship: ship(stage: "ci")).ship)
+        let ask = SafeToShipConfirmation(ship: s, headSha: "abc1234def")
+        #expect(ask.title == "Mark acme/api#12 safe to ship at abc1234?")
+        #expect(ask.message == "Lets heads-down mode merge and deploy this commit without asking.")
+        #expect(ask.commitLabel == "View commit abc1234")
+        #expect(ask.commitUrl?.absoluteString == "https://github.com/acme/api/pull/12/commits/abc1234def")
+        for notAHash in ["../../evil", ""] {
+            #expect(SafeToShipConfirmation(ship: s, headSha: notAHash).commitUrl == nil)
+        }
     }
 
     @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {

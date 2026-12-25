@@ -405,6 +405,27 @@ public func markSafeToShipHelp(_ ship: WorkStreamShip) -> String {
     "Lets heads-down mode merge and deploy \(ship.prName)'s current commit without asking"
 }
 
+/// What the user is asked before a PR is marked safe to ship at `headSha`.
+public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
+    public let title: String
+    public let message = "Lets heads-down mode merge and deploy this commit without asking."
+    public let headSha: String
+    public let commitLabel: String
+    /// The commit's page on the PR. Nil when `headSha` isn't a commit's hash.
+    public let commitUrl: URL?
+
+    public var id: String { headSha }
+
+    public init(ship: WorkStreamShip, headSha: String) {
+        let short = headSha.prefix(7)
+        title = "Mark \(ship.prName) safe to ship at \(short)?"
+        self.headSha = headSha
+        commitLabel = "View commit \(short)"
+        let isHash = !headSha.isEmpty && headSha.allSatisfy { $0.isASCII && $0.isHexDigit }
+        commitUrl = isHash ? URL(string: "\(ship.url)/commits/\(headSha)") : nil
+    }
+}
+
 /// Nil when the stream ships no PR, or has finished.
 public func safeToShipControl(_ stream: WorkStream) -> SafeToShipControl? {
     guard let ship = stream.ship, ship.stage != "done", !["done", "dropped"].contains(stream.status) else { return nil }

@@ -230,9 +230,9 @@ Native:
   `maxPassesPerDay` come from the state. The Overview's review stream
   reads `/api/review-prep/stream` with the lists. A ship stream's stages
   and review gate come from `ship` on its work stream. Mark safe to ship
-  and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`.
-  The app sends no commit: the server reads the PR's head from GitHub, and
-  the card shows the commit it saved. The question cards and work streams
+  reads the PR's head with `GET /api/work-streams/:id/safe-to-ship`, asks
+  about that commit, then sends it as `headSha` in a `POST`; a 409 means the
+  PR has a newer one. Unmark is a `DELETE`. The question cards and work streams
   disable their buttons for a moment when anything they show or sit under
   changes (`QuestionCardsShown`, `StreamCardsShown`). A held merge whose
   feedback couldn't be checked reads its tool and arguments from

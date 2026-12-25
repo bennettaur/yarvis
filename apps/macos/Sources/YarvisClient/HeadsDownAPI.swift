@@ -183,21 +183,30 @@ extension YarvisClient {
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
     }
 
-    /// Marks a ship stream's PR safe to ship at the head commit GitHub shows now.
+    /// The head commit GitHub shows for a ship stream's PR now, to show before marking it.
+    public func safeToShipHead(id: String) async throws -> String {
+        struct Head: Decodable { var headSha: String }
+        return try await get(Head.self, Self.safeToShipPath(id)).headSha
+    }
+
+    /// Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit.
     /// Returns the stream's `ship` with the mark on it.
-    public func markSafeToShip(id: String) async throws -> WorkStreamShip {
-        try await changeSafeToShip("POST", id: id)
+    public func markSafeToShip(id: String, headSha: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("POST", id: id, body: .object(["headSha": .string(headSha)]))
     }
 
     public func unmarkSafeToShip(id: String) async throws -> WorkStreamShip {
         try await changeSafeToShip("DELETE", id: id)
     }
 
-    private func changeSafeToShip(_ method: String, id: String) async throws -> WorkStreamShip {
+    private static func safeToShipPath(_ id: String) -> String {
+        sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship")
+    }
+
+    private func changeSafeToShip(_ method: String, id: String, body: JSONValue? = nil) async throws -> WorkStreamShip {
         // The answer is a stream without its links, so it doesn't decode as a `WorkStream`.
         struct Changed: Decodable { var ship: WorkStreamShip }
-        let path = Self.sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship")
-        return try Self.decode(Changed.self, await send(method, path)).ship
+        return try Self.decode(Changed.self, await send(method, Self.safeToShipPath(id), body: body)).ship
     }
 
     /// Review prep's PRs, shown on the Overview.

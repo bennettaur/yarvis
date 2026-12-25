@@ -255,6 +255,10 @@ final class HeadsDownModel {
         reload()
     }
 
+    func safeToShipHead(_ id: String) async throws -> String {
+        try await client.safeToShipHead(id: id)
+    }
+
     /// Marks or unmarks a stream's PR safe to ship, and shows the answer at
     /// once: until the lists are read again, the card would offer the button
     /// just pressed.
