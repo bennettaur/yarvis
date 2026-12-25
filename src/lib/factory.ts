@@ -602,6 +602,25 @@ export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryC
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
 }
 
+export interface TextToScan {
+  /** Named in the answer, such as "the CI playbook of acme/widget". */
+  place: string;
+  text: string;
+}
+
+/** The first thing in `texts` that looks like a credential, and where; null
+ *  for nothing. */
+export async function scanFactoryConfigFile(texts: TextToScan[]): Promise<string | null> {
+  const { found } = await request<{ found: string | null }>(
+    "/api/factory/config-file/scan",
+    "POST",
+    {
+      texts,
+    },
+  );
+  return found;
+}
+
 /** An issue a line's feeder last passed over, and why. */
 export interface FactoryFeedSkip {
   lineId: string;

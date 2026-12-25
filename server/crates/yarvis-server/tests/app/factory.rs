@@ -1775,3 +1775,25 @@ async fn an_issue_cant_be_queued_on_an_azure_devops_repo() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn a_config_file_is_checked_for_a_pasted_credential() {
+    let api = Api::new().await;
+    for (text, found) in [
+        ("Use mise.\nThen run the tests.", json!(null)),
+        (
+            "Log in with\nghp_ABCDEFGHIJKLMNOPQRSTUV",
+            json!("a GitHub token on line 2 of the CI playbook"),
+        ),
+    ] {
+        let (status, body) = api
+            .call(
+                "POST",
+                "/api/factory/config-file/scan",
+                Some(json!({ "texts": [{ "place": "the CI playbook", "text": text }] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["found"], found);
+    }
+}

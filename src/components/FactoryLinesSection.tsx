@@ -5,7 +5,6 @@ import { invalidate } from "../lib/resourceCache";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
-  BUILTIN_HARNESS_ID,
   type BuilderIsolation,
   CONTAINER_CREDENTIAL_LABEL,
   CONTAINER_CREDENTIALS,
@@ -16,15 +15,18 @@ import {
   type FactoryLinePriority,
   type FactoryTracker,
   getSettings,
+  lineHarnessChoices,
   MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_FIX_ROUNDS,
   MAX_KEEP_QUEUED,
   MAX_LINE_IN_FLIGHT,
   MAX_QUESTION_ROUNDS,
+  newFactoryLine,
   type Settings,
   setFactoryInFlightWarning,
   setFactoryLines,
 } from "../lib/settings";
+import FactoryConfigFile from "./FactoryConfigFile";
 
 const PRIORITIES: FactoryLinePriority[] = ["low", "normal", "high", "urgent"];
 
@@ -33,18 +35,6 @@ const inputClass =
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-/** The harnesses a line may name: the built-in one and those the assistant may start. */
-function harnessChoices(settings: Settings): { id: string; name: string }[] {
-  const builtin = {
-    id: BUILTIN_HARNESS_ID,
-    name: settings.agentName ?? settings.defaultAgentName,
-  };
-  const stored = (settings.agentHarnesses ?? [])
-    .filter((h) => h.assistantMayUse || h.id === settings.defaultAgentHarness)
-    .map((h) => ({ id: h.id, name: h.name || h.id }));
-  return [builtin, ...stored];
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -113,30 +103,6 @@ function TrackerFields({
       ) : null}
     </>
   );
-}
-
-function newLine(taken: FactoryLine[]): FactoryLine {
-  let n = taken.length + 1;
-  while (taken.some((l) => l.id === `line-${n}`)) n += 1;
-  return {
-    id: `line-${n}`,
-    name: "",
-    priority: "normal",
-    repos: [],
-    harness: BUILTIN_HARNESS_ID,
-    merge: "ask",
-    inFlight: { limit: 1, mode: "hold" },
-    maxQuestionRounds: 3,
-    onVague: "stop",
-    gateA: "auto",
-    criteriaReview: "on",
-    criteriaReviewRounds: 2,
-    fixRounds: 2,
-    feeder: null,
-    confirmFed: true,
-    builderIsolation: "host",
-    containerCredential: "apiKey",
-  };
 }
 
 function LineEditor({
@@ -680,7 +646,12 @@ function FeederEditor({
  * priority and how many at once. Saved through the core, like the allowed slash
  * commands, because a line decides what runs unattended.
  */
-export default function FactoryLinesSection() {
+export default function FactoryLinesSection({
+  onReposChanged,
+}: {
+  /** An import saved playbooks or protected paths. */
+  onReposChanged?: () => void;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [draft, setDraft] = useState<FactoryLine[]>([]);
@@ -767,7 +738,7 @@ export default function FactoryLinesSection() {
   if (!settings) {
     return error ? <p className="text-sm text-red-400">{error}</p> : null;
   }
-  const harnesses = harnessChoices(settings);
+  const harnesses = lineHarnessChoices(settings);
 
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
@@ -801,7 +772,7 @@ export default function FactoryLinesSection() {
           type="button"
           onClick={() => {
             setNotice(null);
-            setDraft((lines) => [...lines, newLine(lines)]);
+            setDraft((lines) => [...lines, newFactoryLine(lines)]);
           }}
           className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
         >
@@ -847,6 +818,18 @@ export default function FactoryLinesSection() {
         Across every line. The Factory page shows the count in amber past it. Leave it empty for no
         warning.
       </p>
+      <FactoryConfigFile
+        hasUnsavedLines={JSON.stringify(draft) !== JSON.stringify(settings.factoryLines ?? [])}
+        onSaved={(next, reposChanged) => {
+          const was = settings.factoryInFlightWarning?.toString() ?? "";
+          setSettings(next);
+          setDraft(next.factoryLines ?? []);
+          setWarningDraft((typed) =>
+            typed === was ? (next.factoryInFlightWarning?.toString() ?? "") : typed,
+          );
+          if (reposChanged) onReposChanged?.();
+        }}
+      />
     </section>
   );
 }
