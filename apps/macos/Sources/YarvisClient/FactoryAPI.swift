@@ -40,7 +40,7 @@ extension YarvisClient {
         try await send("POST", Self.factoryRunPath(id, "/cancel"), body: .object([:]))
     }
 
-    /// Builds a failed or closed ticket of a run with several repos again.
+    /// Builds a failed or closed ticket of a run with several again.
     public func retryFactoryTicket(runId: String, ticketId: String) async throws {
         try await send("POST", Self.factoryRunPath(runId, "/tickets/\(encodePathSegment(ticketId))/retry"),
                        body: .object([:]))
@@ -66,7 +66,7 @@ extension YarvisClient {
 
     // MARK: Requests
 
-    /// The open requests, from every run.
+    /// The open requests from every run, in the order to answer them.
     public func factoryRequests() async throws -> [FactoryRequest] {
         struct List: Decodable { var requests: [FactoryRequest] }
         return try await get(List.self, Self.factoryPath("/requests")).requests

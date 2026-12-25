@@ -38,6 +38,11 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         (run(.building, .refine), .refine, "Planner writing criteria"),
         (run(.building, .criteriaReview), .criteriaReview, "Checker reviewing criteria"),
         (run(.building, .gateA), .gateA, "Gate A"),
+        (run(.building, .breakdown), .breakdown, "Planner splitting the work"),
+        (run(.building, .breakdownReview), .breakdown, "Checker reviewing tickets"),
+        (run(.building, .gateB), .gateB, "Gate B"),
+        (run(.building, .integration), .integration, "Checker reading the merged code"),
+        (run(.building, .gateC), .gateC, "Gate C"),
         (run(.building, .buildQueued), .building, "Starting the build"),
         (run(.building, .build), .building, "Builder working"),
         (run(.building), .building, "Builder working"),
@@ -62,7 +67,8 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     @Test func anOpenRequestNamesTheUserFirst() {
         let expected: [(FactoryRequestPurpose, String)] = [
             (.question, "Question"), (.blocked, "Blocked"), (.unreported, "No report"), (.gate, "Gate A"),
-            (.vagueRefine, "Vague ticket"), (.reviewFailed, "Criteria check failed"),
+            (.gateB, "Gate B"), (.gateC, "Gate C"),
+            (.vagueRefine, "Vague ticket"), (.reviewFailed, "Plan check failed"),
             (.prReviewUnresolved, "PR review"), (.prReviewFailed, "PR review failed"),
             (.shipStalled, "Ship stream stalled"), (.prClosed, "PR closed"), (.streamDropped, "Ship stream gone"),
             (.prHeadChanged, "PR changed"), (.fedConfirm, "Start fed ticket"), (.approvePr, "Approve the PR"),
@@ -110,6 +116,34 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(ticket("t1", .prOpen) { $0.shipStage = "merge" }.label() == "Shipping (Merge)")
     }
 
+    @Test func aQueuedTicketNamesTheOnesItStillWaitsFor() {
+        let queued = ticket("c", .buildQueued) { $0.number = 3; $0.dependsOn = [1, 2] }
+        let others = [
+            ticket("a", .merged) { $0.number = 1 },
+            ticket("b0", .failed) { $0.number = 2; $0.replaced = true },
+            ticket("b", .build) { $0.number = 2 },
+        ]
+        #expect(queued.label(in: others) == "Waiting for ticket 2 to merge")
+        // The server fails what waits for a ticket that ended without merging.
+        let ended = [ticket("a", .failed) { $0.number = 1 }, ticket("b", .handedOff) { $0.number = 2 }]
+        #expect(queued.label(in: ended) == "Waiting to build")
+        #expect(ticket("a", .buildQueued).label() == "Starting build")
+        #expect(ticket("a", .waiting).label() == "Waiting for the plan")
+
+        var r = run(.building, .buildQueued) { $0.tickets = others + [queued] }
+        #expect(r.waitingOn([]) == "Tickets waiting for others to merge")
+        r.tickets[2].status = .merged
+        #expect(r.waitingOn([]) == "Starting the build")
+    }
+
+    @Test func aStageSaysWhereARunIs() {
+        let stages: [(FactoryStage, String)] = [
+            (.breakdown, "Splitting into tickets"), (.breakdownReview, "Checking tickets"), (.gateB, "Tickets to approve"),
+            (.integration, "Final check"), (.gateC, "Ready to sign off"),
+        ]
+        for (stage, label) in stages { #expect(run(.building, stage).statusLabel == label) }
+    }
+
     @Test func severalReposAreFixingOnlyWhenEveryBuildIs() {
         var r = run(.building, .build) {
             $0.tickets = [ticket("a", repo: "api", .build), ticket("b", repo: "web", .build)]
@@ -145,7 +179,9 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         var warn = FactoryLine(id: "main", name: "Main")
         warn.inFlight = FactoryInFlight(limit: 1, mode: "warn")
         let lines = [warn, FactoryLine(id: "b", name: "B")]
-        let summary = FactoryInFlightSummary(runs: [run(), run(), run(.queued)], lines: lines, warningAt: 1)
+        // A run past its builds waits on a check or the user, so it isn't counted.
+        let runs = [run(), run(), run(.queued), run(.building, .integration), run(.building, .gateC)]
+        let summary = FactoryInFlightSummary(runs: runs, lines: lines, warningAt: 1)
         #expect(summary.text == "2 building (warning past 1)" && summary.isOver)
         #expect(summary.lines.map(\.text) == ["Main: 2/1 (warn)", "B: 0/1"])
         #expect(summary.lines.map(\.isOver) == [true, false])
@@ -156,8 +192,10 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     @Test func aRunIsNamedByItsIssueOrDescription() {
         #expect(run().fullTicketRef == "acme/widget#7")
         #expect(run { $0.sourceKind = "description" }.ticketRef == "widget description 1a2b3c4d")
-        let many = run { $0.tickets = [ticket("a", repo: "api"), ticket("b", repo: "web"),
-                                       ticket("c", repo: "web") { $0.replaced = true }] }
+        var many = run { $0.tickets = [ticket("a", repo: "api"), ticket("b", repo: "web"), ticket("c", repo: "api"),
+                                       ticket("d", repo: "old") { $0.replaced = true }] }
+        #expect(many.ticketRef == "widget#7" && many.fullTicketRef == "acme/widget#7")
+        many.sourceKind = "description"
         #expect(many.ticketRef == "api + web description 1a2b3c4d")
         #expect(many.fullTicketRef == "acme/api + acme/web description 1a2b3c4d")
     }
@@ -203,6 +241,9 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     @Test func someOptionsNeedTheUsersWords() {
         #expect(request(.gate).needsText("Send back"))
         #expect(!request(.gate).needsText("Approve"))
+        #expect(request(.gateB).needsText("Send back"))
+        // The server takes all of gate C's options without a note.
+        #expect(!request(.gateC).needsText("Build a fix"))
         #expect(request(.vagueRefine).needsText("Answer and refine again"))
         #expect(request(.prReviewUnresolved).needsText("Fix again"))
         // A session can name its own buttons, so the label alone means nothing.
@@ -215,6 +256,11 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(request(.blocked) { $0.bodySource = "builder" }.bodyLabel == "The builder says:")
         #expect(request(.blocked).bodyLabel == nil)
         #expect(request(.gate).notesSpeaker == "The criteria checker says:")
+        #expect(request(.gateB) { $0.bodySource = "planner" }.bodyLabel == "The planner wrote:")
+        #expect(request(.gateB).notesSpeaker == "The criteria checker says:")
+        #expect(request(.gateC).notesSpeaker == "The final check says:")
+        #expect(request(.gateB).notePlaceholder == "What the planner should change (needed to send back)")
+        #expect(request(.gateC).notePlaceholder == "Optional note, sent to whoever builds a fix")
         #expect(request(.prReviewFailed).notesSpeaker == "The PR reviewer says:")
         #expect(request(.question).notesSpeaker == nil)
     }
@@ -222,12 +268,12 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     @Test func endingSaysWhatItLeavesAlone() {
         let stop = [FactoryRequestOption(label: "Stop the run", recommended: false)]
         var r = request(.blocked) { $0.ticketId = "t1"; $0.runTickets = 2; $0.options = stop }
-        #expect(r.endsOneRepo)
+        #expect(r.endsOneTicket)
         r.runTickets = 1
-        #expect(!r.endsOneRepo)
+        #expect(!r.endsOneTicket)
         r.runTickets = 2
         r.ticketId = nil
-        #expect(!r.endsOneRepo)
+        #expect(!r.endsOneTicket)
     }
 
     @Test func onlyApprovingABotsPrNeedsASignature() throws {
@@ -251,13 +297,71 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         }
     }
 
+    /// One repo's work split into tickets, the second built again.
+    private var split: FactoryRun {
+        run { r in
+            r.gateAPassedBy = "user"
+            r.gateBPassedBy = "auto_after_checker"
+            r.breakdown = FactoryBreakdown(checks: ["It all works"])
+            r.steps = [FactoryStep(id: "s", kind: .breakdown, status: "done")]
+            r.tickets = [
+                ticket("a", .merged) { $0.number = 1; $0.criteria = ["one", "two"] },
+                ticket("b0", .failed) { $0.number = 2; $0.replaced = true; $0.criteria = ["three"] },
+                ticket("b", .failed) { $0.number = 2; $0.criteria = ["three"] },
+            ]
+        }
+    }
+
+    @Test func aSplitRunNamesItsTicketsByNumber() {
+        #expect(split.criteriaGroups.map(\.name) == ["acme/widget ticket 1", "acme/widget ticket 2"])
+        #expect(split.tickets.map(split.criteriaBefore) == [0, 2, 2])
+        #expect(split.criteriaHeading == "Acceptance criteria, as the planner split them between tickets:")
+        #expect(split.gateBLabel == "Split into tickets. Let through by the line after the checker passed them")
+        #expect(split.checksAfterMerge == ["It all works"])
+        let detail = FactoryRunDetail(
+            run: split, events: [FactoryEvent(id: "1", ticketId: "b", kind: "auto_merged", createdAt: pausedAt)],
+            requests: [], unreadNoteIds: [])
+        #expect(detail.timeline.map(\.text) == ["widget ticket 2: Merged the PR"])
+    }
+
+    @Test func anUnapprovedSplitShowsAndBuildsNothing() {
+        #expect(split.canRetry(split.tickets[2]))
+        var r = split
+        r.gateBPassedBy = nil
+        #expect(!r.canRetry(r.tickets[2]))
+        #expect(r.checksAfterMerge.isEmpty && r.gateBLabel == nil)
+    }
+
+    @Test func eachKindOfReviewIsWordedForWhatItJudged() {
+        func review(_ subject: CriteriaReviewSubject?) -> CriteriaReview {
+            CriteriaReview(id: "c", subject: subject, criteria: ["Saves"], round: 1, verdict: "revise")
+        }
+        let entry = CriterionEvidence(n: 1, ok: false, evidence: "a.swift")
+        let problem = CriteriaProblem(kind: "untestable", criterion: 1, repo: nil, detail: "")
+        #expect(review(nil).title == "Criteria check")
+        #expect(review(nil).line(entry) == "Criterion 1: not met — a.swift")
+        #expect(review(nil).lead(problem) == "The checker says (untestable, criterion 1):")
+        #expect(review(.breakdown).title == "Ticket check")
+        #expect(review(.breakdown).evidenceHeading == "The checker's evidence, ticket by ticket:")
+        #expect(review(.breakdown).line(entry) == "Ticket 1: not right — a.swift")
+        #expect(review(.breakdown).lead(problem) == "The checker says (can't merge by itself, ticket 1):")
+        #expect(review(.breakdown).outcome == "the checker asked for changes")
+        #expect(review(.integration).title == "Final check")
+        #expect(review(.integration).line(entry) == "Item 1: not met (Saves) — a.swift")
+        #expect(review(.integration).outcome == "it found problems in the merged code")
+        let outside = CriterionEvidence(n: 9, ok: true, evidence: "b.swift")
+        #expect(review(.integration).line(outside) == "Item 9: met — b.swift")
+        let placed = CriteriaProblem(kind: "other", criterion: nil, repo: "acme/api", detail: "")
+        #expect(review(.integration).lead(placed) == "The checker says (other, in acme/api):")
+        #expect(review(nil).lead(CriteriaProblem(kind: "beyond_ticket", detail: "")) == "The checker says (beyond the ticket):")
+    }
+
     @Test func criteriaNumberThroughEveryRepo() {
         #expect(several.criteriaGroups.map(\.start) == [1, 3])
-        #expect(several.criteriaGroups.map(\.repo) == ["acme/api", "acme/web"])
+        #expect(several.criteriaGroups.map(\.name) == ["acme/api", "acme/web"])
         #expect(several.criteriaBefore(several.tickets[2]) == 2)
         #expect(PrFinding(kind: "unmet", criterion: 1, location: "a.swift:3", detail: "").lead(offset: 2)
             == "The reviewer says (criterion not met, criterion 3, a.swift:3):")
-        #expect(CriteriaProblem(kind: "beyond_ticket", detail: "").lead == "The checker says (beyond the ticket):")
         #expect(!run().hasCriteriaToShow)
     }
 
@@ -289,6 +393,10 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(build.summaryLine == "the builder says stuck")
         let checked = FactoryStep(id: "s", kind: .prReview, status: "done", outcome: "done", summary: "Passed")
         #expect(checked.reported == nil && checked.summaryLine == "Passed")
+        let split = FactoryStep(id: "s", kind: .breakdown, status: "done", outcome: "done", summary: "Two tickets")
+        #expect(split.title == "Breakdown" && split.summaryLine == "the planner says Two tickets")
+        let final = FactoryStep(id: "s", kind: .integration, status: "done", outcome: "done", summary: "Passed")
+        #expect(final.title == "Final check" && final.summaryLine == "Passed")
     }
 
     @Test func theTimelineMergesEventsAndAnswersInOrder() {
@@ -413,6 +521,56 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(detail.metrics == FactoryRunMetrics(builderIsolation: "locked", reviewerFixRounds: 1, buildSeconds: 420,
                                                     inputTokens: 1200, transcripts: 0, missingToolCommands: 2, bellItems: 3))
         #expect(try sent(id).0 == "GET /api/sidecar/api/factory/runs/f1")
+    }
+
+    /// The fields the server sends only for a run split into tickets.
+    @Test func decodesASplitRun() async throws {
+        let (c, _) = client(#"""
+        {"runs":[{"id":"f1","repoOwner":"acme","repoName":"widget","sourceKind":"github_issue","sourceNumber":7,
+        "sourceTitle":"T","status":"building","stage":"gate_c","tooBig":true,"priority":0,"awaitingConfirm":false,
+        "gateAPassedBy":"user","gateBPassedBy":"auto","openRequestPurpose":"gate_c",
+        "breakdown":{"tickets":[{"repo":"acme/widget","title":"First"}],"checks":["Both work"],"notes":null,"criteria":[]},
+        "steps":[{"id":"s1","kind":"breakdown","status":"done"},{"id":"s2","kind":"breakdown_review","status":"done"},
+        {"id":"s3","kind":"integration","status":"done"}],
+        "criteriaReviews":[{"id":"c1","subject":"integration","round":1,"verdict":"revise","criteria":["Saves"],
+        "problems":[{"kind":"other","criterion":1,"repo":"acme/widget","detail":"Broken"}]}],
+        "prReviews":[],
+        "tickets":[{"id":"t","repoId":"r","repoOwner":"acme","repoName":"widget","number":2,"title":"First","scope":"All",
+        "dependsOn":[1],"expectedPaths":["src"],"trackerUrl":"https://example.com/1","status":"merged","criteria":[],
+        "approved":false,"markedReady":false,"replaced":false}]}]}
+        """#)
+        let run = try #require(try await c.factoryRuns().first)
+        #expect(run.stage == .gateC && run.openRequestPurpose == .gateC && run.checksAfterMerge == ["Both work"])
+        #expect(run.steps.map(\.kind) == [.breakdown, .breakdownReview, .integration])
+        let review = try #require(run.criteriaReviews.first)
+        #expect(review.subject == .integration && review.criteria == ["Saves"] && review.problems?.first?.repo == "acme/widget")
+        let ticket = try #require(run.tickets.first)
+        #expect(ticket.name == "acme/widget ticket 2" && ticket.dependsOn == [1])
+        #expect(ticket.title == "First" && ticket.scope == "All" && ticket.trackerUrl == "https://example.com/1")
+    }
+
+    /// The core settings carry the lines, so one that didn't decode would take
+    /// every settings page down with it.
+    @Test func decodesTheLinesInSettings() throws {
+        let settings = try JSONDecoder().decode(CoreSettings.self, from: json(#"""
+        {"factoryInFlightWarning":3,"factoryLines":[
+        {"id":"main","name":"Main","priority":"normal","repos":["r"],"harness":"claude-code","merge":"auto",
+        "inFlight":{"limit":1,"mode":"hold"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto",
+        "breakdown":"whenTooBig","finalCheck":"on","gateC":"auto","criteriaReview":"on","criteriaReviewRounds":2,
+        "fixRounds":2,"feeder":null,"confirmFed":true,"builderIsolation":"host","containerCredential":"apiKey"},
+        {"id":"b","name":"B","priority":"high","repos":[],"harness":"x","merge":"ask",
+        "inFlight":{"limit":2,"mode":"warn"},"maxQuestionRounds":3,"onVague":"ask","gateA":"ask","breakdown":"always",
+        "gateB":"ask","finalCheck":"skip","gateC":"ask","criteriaReview":"skip","criteriaReviewRounds":2,"fixRounds":0,
+        "feeder":{"kind":"github-issues","repo":"r","authorIds":[1],"keepQueued":1,"labels":[]},
+        "tracker":{"kind":"azureBoards","project":"P","itemType":"Task"},"confirmFed":true,
+        "builderIsolation":"locked","containerCredential":"apiKey"}]}
+        """#))
+        let lines = try #require(settings.factoryLines)
+        #expect(settings.factoryInFlightWarning == 3 && lines.map(\.merge) == ["auto", "ask"])
+        #expect(lines[0].gateB == nil && lines[0].tracker == nil && lines[0].breakdown == "whenTooBig")
+        #expect(lines[1].gateB == "ask" && lines[1].finalCheck == "skip" && lines[1].gateC == "ask")
+        #expect(lines[1].tracker == FactoryTracker(kind: "azureBoards", project: "P", itemType: "Task"))
+        #expect(lines[1].feeder?.authorIds == [1])
     }
 
     @Test func queuesAnIssueOrADescription() async throws {

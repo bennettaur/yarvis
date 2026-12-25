@@ -21,6 +21,19 @@ public struct FactoryInFlight: Codable, Sendable, Equatable {
     public var mode: String
 }
 
+/// Where a line's tickets are also filed; mirrors `Tracker` in the server's
+/// `factory_lines.rs`.
+public struct FactoryTracker: Codable, Sendable, Equatable {
+    /// `github` (issues in each ticket's own repo) or `azureBoards`, which is
+    /// the only one with the fields below.
+    public var kind: String
+    public var project: String?
+    /// The work item type, such as `Task` or `User Story`.
+    public var itemType: String?
+    /// Nil for the project's root area.
+    public var areaPath: String?
+}
+
 /// One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`.
 public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     /// Lower-case letters, digits and dashes. Runs record it.
@@ -32,6 +45,7 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     public var repos: [String] = []
     /// The harness its builder sessions start with.
     public var harness = ReposRules.builtinHarnessId
+    /// `ask`, or `auto` to merge a PR once its review and CI pass.
     public var merge = "ask"
     public var inFlight = FactoryInFlight(limit: 1, mode: "hold")
     /// How many questions refine may ask the user, across the run.
@@ -40,8 +54,21 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     public var onVague = "stop"
     /// `auto` builds once the criteria are written; `ask` waits for approval.
     public var gateA = "auto"
+    /// When the planner splits the work into tickets: `whenTooBig` or `always`.
+    /// The server treats a missing value as `whenTooBig`.
+    public var breakdown: String?
+    /// `auto` or `ask`, for approving the tickets. A missing value follows `gateA`.
+    public var gateB: String?
     /// `on` or `skip`.
     public var criteriaReview = "on"
+    /// `on` or `skip`, for reading the merged code of a run with several
+    /// tickets. The server treats a missing value as `on`.
+    public var finalCheck: String?
+    /// `auto` or `ask`, for signing such a run off. The server treats a missing
+    /// value as `auto`.
+    public var gateC: String?
+    /// Nil files the tickets nowhere else.
+    public var tracker: FactoryTracker?
     public var criteriaReviewRounds = 2
     /// How many times the PR reviewer may send the PR back before the user decides.
     public var fixRounds = 2

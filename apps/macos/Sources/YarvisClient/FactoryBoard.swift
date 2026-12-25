@@ -4,7 +4,8 @@ import Foundation
 
 /// The Factory board's columns, in the order a run moves through them.
 public enum FactoryColumn: String, CaseIterable, Sendable, Identifiable {
-    case queued, refine, criteriaReview, gateA, building, prReview, fixing, shipping, finished
+    case queued, refine, criteriaReview, gateA, breakdown, gateB, building, prReview, fixing, shipping, integration
+    case gateC, finished
 
     public var id: String { rawValue }
 
@@ -14,10 +15,14 @@ public enum FactoryColumn: String, CaseIterable, Sendable, Identifiable {
         case .refine: return "Refine"
         case .criteriaReview: return "Criteria review"
         case .gateA: return "Gate A"
+        case .breakdown: return "Breakdown"
+        case .gateB: return "Gate B"
         case .building: return "Building"
         case .prReview: return "PR review"
         case .fixing: return "Fix rounds"
         case .shipping: return "Shipping"
+        case .integration: return "Final check"
+        case .gateC: return "Gate C"
         case .finished: return "Done or failed"
         }
     }
@@ -61,9 +66,14 @@ extension FactoryStage {
         case .refine: return "Refining"
         case .criteriaReview: return "Checking criteria"
         case .gateA: return "Criteria to approve"
+        case .breakdown: return "Splitting into tickets"
+        case .breakdownReview: return "Checking tickets"
+        case .gateB: return "Tickets to approve"
         case .buildQueued: return "Starting build"
         case .build, .unknown: return "Building"
         case .prReview: return "Reviewing the PR"
+        case .integration: return "Final check"
+        case .gateC: return "Ready to sign off"
         }
     }
 }
@@ -76,8 +86,10 @@ extension FactoryRequestPurpose {
         case .blocked: return "Blocked"
         case .unreported: return "No report"
         case .gate: return "Gate A"
+        case .gateB: return "Gate B"
+        case .gateC: return "Gate C"
         case .vagueRefine: return "Vague ticket"
-        case .reviewFailed: return "Criteria check failed"
+        case .reviewFailed: return "Plan check failed"
         case .prReviewUnresolved: return "PR review"
         case .prReviewFailed: return "PR review failed"
         case .shipStalled: return "Ship stream stalled"
@@ -116,12 +128,16 @@ private func appPrState(_ open: FactoryRequestPurpose?, approved: Bool, markedRe
 }
 
 extension FactoryTicket {
-    /// Where one ticket of a run with several repos is, given its open requests.
-    public func label(open: [FactoryRequest] = []) -> String {
+    /// Where one ticket of a run with several is, given its open requests and
+    /// all the run's tickets.
+    public func label(open: [FactoryRequest] = [], in tickets: [FactoryTicket] = []) -> String {
         if replaced { return "\((status == .closed ? FactoryRunStatus.closed : .failed).label), replaced" }
         switch status {
-        case .waiting: return "Waiting for the criteria"
-        case .buildQueued: return FactoryStage.buildQueued.label
+        case .waiting: return "Waiting for the plan"
+        case .buildQueued:
+            let waits = unmerged(in: tickets)
+            if !waits.isEmpty { return "Waiting for ticket \(waits.map(String.init).joined(separator: ", ")) to merge" }
+            return number == nil ? FactoryStage.buildQueued.label : "Waiting to build"
         case .build: return FactoryStage.build.label
         case .prReview: return FactoryStage.prReview.label
         case .prOpen:
@@ -131,6 +147,15 @@ extension FactoryTicket {
             return shipStage.map { "Shipping (\(shipStageLabel($0)))" } ?? FactoryRunStatus.prOpen.label
         case .merged, .closed, .handedOff, .failed, .cancelled, .unknown: return runStatus.label
         }
+    }
+
+    /// Numbers of the tickets a queued ticket still waits for. One that ended
+    /// any way frees it: the server fails what waits for one that didn't merge,
+    /// unless the user built it again since.
+    func unmerged(in tickets: [FactoryTicket]) -> [Int] {
+        let ended: [FactoryTicketStatus] = [.merged, .closed, .handedOff, .failed, .cancelled]
+        let live = tickets.filter { !$0.replaced && !ended.contains($0.status) }.compactMap(\.number)
+        return (dependsOn ?? []).filter(live.contains)
     }
 
     public var tone: FactoryTone {
@@ -146,7 +171,7 @@ extension FactoryTicket {
 }
 
 extension FactoryRun {
-    /// False for a run in several repos, whose tickets may each wait on
+    /// False for a run with several tickets, which may each wait on
     /// something else.
     private var isAppPr: Bool { !hasManyTickets && status == .prOpen && githubIdentity == "app" }
 
@@ -161,8 +186,8 @@ extension FactoryRun {
         return status.label
     }
 
-    /// The PR reviewer's latest round, once it has sent the PR back. A run in
-    /// several repos has one only when every ticket still building is being fixed.
+    /// The PR reviewer's latest round, once it has sent the PR back. A run with
+    /// several tickets has one only when every ticket still building is being fixed.
     private var fixRound: Int? {
         guard hasManyTickets else { return prReviews.map(\.round).max() }
         let rounds = currentTickets.filter { $0.status == .build }.map { ticket in
@@ -180,7 +205,11 @@ extension FactoryRun {
             case .refine: return .refine
             case .criteriaReview: return .criteriaReview
             case .gateA: return .gateA
+            case .breakdown, .breakdownReview: return .breakdown
+            case .gateB: return .gateB
             case .prReview: return .prReview
+            case .integration: return .integration
+            case .gateC: return .gateC
             // A build after a PR review is the builder fixing what it found.
             case .build: return fixRound == nil ? .building : .fixing
             default: return .building
@@ -206,8 +235,13 @@ extension FactoryRun {
         case .queued: return awaitingConfirm ? "Waiting for you to start" : "Waiting for a slot"
         case .refine: return "Planner writing criteria"
         case .criteriaReview: return "Checker reviewing criteria"
-        case .gateA: return "Gate A"
-        case .building: return stage == .buildQueued ? "Starting the build" : "Builder working"
+        case .gateA, .gateB, .gateC: return column.label
+        case .breakdown: return stage == .breakdownReview ? "Checker reviewing tickets" : "Planner splitting the work"
+        case .integration: return "Checker reading the merged code"
+        case .building:
+            if stage != .buildQueued { return "Builder working" }
+            return currentTickets.contains { !$0.unmerged(in: tickets).isEmpty }
+                ? "Tickets waiting for others to merge" : "Starting the build"
         case .prReview: return "Reviewer reading the PR"
         case .fixing: return "Builder fixing, round \(fixRound ?? 0)"
         case .shipping:
@@ -264,7 +298,7 @@ public struct FactoryInFlightSummary: Sendable, Equatable {
     public var lines: [LineCount]
 
     public init(runs: [FactoryRun], lines: [FactoryLine], warningAt: Int?) {
-        let building = runs.filter { $0.status == .building }
+        let building = runs.filter { $0.status == .building && $0.stage?.isPastBuilds != true }
         text = "\(building.count) building" + (warningAt.map { " (warning past \($0))" } ?? "")
         isOver = warningAt.map { building.count > $0 } ?? false
         self.lines = lines.map { line in
