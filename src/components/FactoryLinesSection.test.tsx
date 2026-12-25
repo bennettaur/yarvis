@@ -544,6 +544,25 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  it("saves a line that merges its own PRs", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = () => host.querySelector<HTMLSelectElement>("[aria-label='Merge']");
+    await waitFor(() => select() !== null, "the line");
+    const merge = select();
+    if (!merge) throw new Error("no merge select");
+    expect(merge.value).toBe("ask");
+    merge.value = "auto";
+    merge.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.textContent?.includes("merges it as you") ?? false, "the note");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.merge).toBe("auto");
+    unmount();
+  });
+
   it("keeps a saved harness that is no longer offered, marked unavailable", async () => {
     stored = { ...stored, factoryLines: [{ ...SAVED, harness: "unticked" }] };
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));

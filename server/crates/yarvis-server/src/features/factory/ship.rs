@@ -8,7 +8,8 @@
 //! shipping the PR. Its links are `factory`-sourced, so heads-down doesn't
 //! count the PR as work the user handed it, and asks before acting on it.
 //! The PR stays a draft: the stream waits at its reviewer stage until the
-//! user marks it ready, and the user merges it. Only a stream the factory
+//! user marks it ready, and the user merges it, unless the run's line merges its
+//! own PRs ([`auto_merge`](super::auto_merge)). Only a stream the factory
 //! opened is dropped when the run ends early; one it took over is left to
 //! the user.
 //!
@@ -38,6 +39,7 @@ use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{ask_about_unpublished, request_approval};
+use super::auto_merge;
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
@@ -131,6 +133,9 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         return Ok(());
     }
     let number = run.ticket.pr_number.ok_or("the run has no PR")?;
+    let merges_itself = auto_merge::applies(state, db, &run)
+        .await
+        .map_err(|e| e.to_string())?;
     let link = pr_link(&run, number);
     let existing = find_streams_linked_to(db, &link)
         .await
@@ -151,8 +156,13 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
             let summary = format!(
-                "The factory built {} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
-                ticket(&run)
+                "The factory built {} and its PR passed review. {}",
+                ticket(&run),
+                if merges_itself {
+                    "Yarvis marks it ready and merges it once CI passes."
+                } else {
+                    "It stays a draft until you mark it ready, and you merge it."
+                }
             );
             let mut links = vec![LinkToStreamInput {
                 created_by: WorkStreamLinkSource::Factory,
@@ -203,7 +213,15 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
-    if let Err(e) = tell_user_pr_is_ready(db, &run, number).await {
+    if merges_itself {
+        return Ok(());
+    }
+    let body = format!(
+        "The factory built {} ({}). The PR is a draft waiting for your review.",
+        ticket(&run),
+        run.build_title()
+    );
+    if let Err(e) = tell_user_pr_is_ready(db, &run, &body).await {
         tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
     }
     Ok(())
@@ -223,9 +241,14 @@ async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
     .await
 }
 
-/// Rings when the PR is handed to its ship stream. Keyed by build, so ringing
+/// Rings when the PR needs the user to take it on. Keyed by build, so ringing
 /// again for the same one (a hand-off retried after a crash) is harmless.
-async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
+pub(super) async fn tell_user_pr_is_ready(
+    db: &PgPool,
+    run: &FactoryRun,
+    body: &str,
+) -> sqlx::Result<()> {
+    let number = run.ticket.pr_number.unwrap_or_default();
     let title = format!(
         "Factory PR ready: {}/{}#{number}",
         run.ticket.repo_owner, run.ticket.repo_name
@@ -233,11 +256,7 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
     raise_attention(
         db,
         RaiseAttention {
-            body: Some(format!(
-                "The factory built {} ({}). The PR is a draft waiting for your review.",
-                ticket(run),
-                run.build_title()
-            )),
+            body: Some(body.to_string()),
             nav_target: Some(pr_nav_target(&PrRef::Github {
                 owner: run.ticket.repo_owner.clone(),
                 repo: run.ticket.repo_name.clone(),
@@ -457,7 +476,7 @@ async fn confirm_head_changed(state: &AppState, run: &FactoryRun) -> Result<(), 
 }
 
 /// How often a shipping run reads its PR from GitHub when nothing else
-/// prompted a read.
+/// prompted a read and its line doesn't merge it.
 const PR_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Whether GitHub's head or base branch differs from what the run's last
@@ -481,11 +500,16 @@ fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead
 /// dropped-stream request open (`dropped_open`), that request is cancelled
 /// first, since the new one supersedes it.
 async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
+    let every = if auto_merge::wanted(state, run) {
+        auto_merge::RECHECK
+    } else {
+        PR_RECHECK
+    };
     let due = run
         .ticket
         .pr_checked_at
         .as_ref()
-        .is_none_or(|at| Utc::now() - at.0 > PR_RECHECK);
+        .is_none_or(|at| Utc::now() - at.0 > every);
     let Some(number) = run.ticket.pr_number else {
         return Ok(());
     };
@@ -517,8 +541,10 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
             head_sha: head.head_sha,
             base_ref: head.base_ref,
         }
-    } else {
+    } else if dropped_open {
         return Ok(());
+    } else {
+        return auto_merge::advance(state, db, run, i64::from(number)).await;
     };
     if dropped_open {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;

@@ -140,7 +140,9 @@ Every ticket is queued on a line. A line is a named profile that says:
   [the final check](#the-final-check);
 - where its tickets are also filed (**File tickets in**): nowhere, to start
   with, or [a tracker](#tickets-in-a-tracker);
-- how its PRs merge. Only **You merge every PR** exists for now.
+- how its PRs merge (**Merge**): **You merge every PR**, to start with, or
+  **When its review and CI pass**. See
+  [PRs the factory merges](#prs-the-factory-merges);
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
   **Container** all build.
@@ -681,7 +683,8 @@ its progress shows. The attention bell says "Factory PR ready" with a link to
 the PR.
 
 The PR stays a draft. The stream waits at its reviewer stage until you mark
-the PR ready, and you merge it: no line merges on its own. While the PR has
+the PR ready, and you merge it, unless its line
+[merges its own PRs](#prs-the-factory-merges). While the PR has
 commits its review didn't read, or a "changed after review" question is
 open, Yarvis won't merge it or turn on auto-merge; answer the question first,
 or merge on GitHub yourself. It also won't while the run is still building or
@@ -717,6 +720,33 @@ and a close or a change asks as above.
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
+
+### PRs the factory merges
+
+On a line whose **Merge** is **When its review and CI pass**, Yarvis finishes
+the PR for you, on repos that build with your login. It looks every couple of
+minutes, and once the reviewer passed the PR it:
+
+1. marks the PR ready for review;
+2. waits for CI. At least one check has to pass and none may fail, so a repo
+   with no CI never merges on its own;
+3. merges the commit the reviewer read, once GitHub says every branch rule is
+   met. It squashes, or uses a method the repo allows if squashing is off.
+
+It leaves the PR to you when:
+
+- the review sent it to you, for a safety flag, a protected path, or because
+  the reviewer or the fix rounds needed a person. That holds even if you chose
+  **Ship it as is**;
+- the PR changed after its review;
+- you put it back to draft, or pause the run;
+- you set the line back to **You merge every PR**, which also covers runs
+  already under way;
+- the repo builds as the GitHub App, where every merge needs your approval.
+
+If a check fails, GitHub refuses the merge, or the PR is still waiting an hour
+after it was marked ready (for a human review your branch rules ask for, say),
+the bell says so once. Yarvis keeps looking, and merges it if that clears.
 
 ## Building as the GitHub App
 
@@ -1656,7 +1686,4 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in from a tracker other than GitHub;
-- merging on repos that build with your login, and the line settings that
-  go with it. You mark those factory PRs ready and merge them as you would
-  any other.
+- feeding tickets in from a tracker other than GitHub.
