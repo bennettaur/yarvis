@@ -468,6 +468,10 @@ to a browser. Cookies are not used for auth (see "Browser tokens and XSS").
 The UI is always served by the server it talks to, in a browser and in the
 Tauri window alike, so every request is same-origin and needs no CORS.
 
+Less-visited pages are separate chunks (`src/components/shell/lazyPages.tsx`),
+fetched once the browser is idle. A page left open across a server update can
+ask for a chunk that no longer exists; that page then offers a reload.
+
 In front of the app are three screens, in this order: sign-in (passphrase
 and code, or first-run setup), the vault unlock screen while the vault is locked, and the boot
 screen while the server's startup work runs (`/api/sidecar/health`). There's also a devices page in Settings and
