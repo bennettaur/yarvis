@@ -189,7 +189,7 @@ public struct PlanDraft: Sendable, Equatable {
     }
 
     /// The line picked, or the first that still fits the repos kept.
-    public var line: String { lines.contains { $0.id == lineId } ? lineId : lines.first?.id ?? "" }
+    public var effectiveLineId: String { lines.contains { $0.id == lineId } ? lineId : lines.first?.id ?? "" }
 
     public var canAccept: Bool { review.hash != nil && !repos.isEmpty }
 
@@ -207,7 +207,7 @@ public struct PlanDraft: Sendable, Equatable {
     var body: JSONValue? {
         guard let hash = review.hash, canAccept else { return nil }
         return .object([
-            "hash": .string(hash), "title": .string(title), "lineId": .string(line),
+            "hash": .string(hash), "title": .string(title), "lineId": .string(effectiveLineId),
             "repos": .array(repos.map { repo in
                 .object([
                     "cloneUrl": .string(repo.cloneUrl),
@@ -219,10 +219,9 @@ public struct PlanDraft: Sendable, Equatable {
         ])
     }
 
-    /// Every line break the editor draws as one, so a criterion is a line the
-    /// user saw. A line break is one `Character` when it is "\r\n".
+    /// Splits on every line break the editor draws, so a criterion is a line the user saw.
     private static func criteria(_ text: String) -> [String] {
-        nonBlank(text.unicodeScalars.split { $0 == "\n" || $0 == "\r" }.map { String($0) })
+        nonBlank(text.split(whereSeparator: \.isNewline).map(String.init))
     }
 
     private static func nonBlank(_ lines: [String]) -> [String] {
@@ -236,14 +235,14 @@ public struct PlanDraft: Sendable, Equatable {
 public struct PlanShown: Sendable, Equatable {
     var review: PlanReview
     var repos: [Int]
-    var line: String
+    var lineId: String
     var above: [String?]
 
     /// `above` is anything over the plan that can come and go on its own.
     public init(_ draft: PlanDraft, above: [String?]) {
         review = draft.review
         repos = draft.repos.map(\.id)
-        line = draft.line
+        lineId = draft.effectiveLineId
         self.above = above
     }
 }
@@ -273,11 +272,15 @@ extension YarvisClient {
         try await get(PlanReview.self, Self.shapingPath(id, "/plan"))
     }
 
+    /// The server checks up to 10 new repos one after another, for up to 30
+    /// seconds each, before it answers.
+    private static let acceptTimeout: TimeInterval = 6 * 60
+
     /// Starts one run with a ticket per repo. The server refuses it when the
     /// session has changed the plan since the draft was loaded.
     public func acceptShapingPlan(id: String, _ draft: PlanDraft) async throws {
         guard let body = draft.body else { return }
-        try await send("POST", Self.shapingPath(id, "/accept"), body: body)
+        try await send("POST", Self.shapingPath(id, "/accept"), body: body, timeout: Self.acceptTimeout)
     }
 
     public func saveShapingDoc(id: String, _ edit: ShapingDocEdit) async throws {

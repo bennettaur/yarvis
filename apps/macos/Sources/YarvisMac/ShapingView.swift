@@ -21,6 +21,7 @@ struct ShapingSection: View {
             TextField("A short name for it", text: $model.shapingForm.title)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Title")
+                .onSubmit { Task { await model.startShaping() } }
             BorderedEditor(text: $model.shapingForm.pitch,
                            placeholder: "What you have in mind, in your own words. Links are welcome.")
                 .accessibilityLabel("What you have in mind")
@@ -165,12 +166,16 @@ private struct ShapingDocView: View {
                     Button(copied == content ? "Copied" : "Copy markdown") {
                         if copyToPasteboard(content) { copied = content }
                     }
-                    if detail.doc.hash != nil { Button("Edit") { model.startEdit() } }
+                    if detail.doc.hash != nil {
+                        // Until the saved version is read back, this is the one before it.
+                        Button("Edit") { model.startEdit() }.disabled(model.saving)
+                    }
                 }
             }
             ErrorLine(text: model.saveError)
             if let edit = model.edit {
-                let stale = edit.isStale(detail.doc)
+                // A read during a save can already show the user's own version.
+                let stale = !model.saving && edit.isStale(detail.doc)
                 if stale {
                     Text("The session has changed the doc since you started editing, so this can't be saved. Copy what you need, cancel, and edit the new version.")
                         .font(.caption).foregroundStyle(.orange)
@@ -222,10 +227,13 @@ private struct PlanReviewPanel: View {
                 .disabled(model.busy)
                 Text("Accepting starts one run with a build for each repo below, and approves the criteria. Each build opens its own draft PR, which you merge unless the line does. On a public repo the title and criteria are public once the PR opens.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("The session wrote the title, repos, criteria and requirements below. Change what you don't agree with.")
+                Text("The session wrote the title, repos, criteria and requirements below.")
                     .font(.caption).foregroundStyle(.secondary)
                 ErrorLine(text: model.error)
-                if let draft = Binding($model.draft) { plan(draft) }
+                if let draft = Binding($model.draft) {
+                    // Edits made while a plan loads or is accepted would be lost.
+                    VStack(alignment: .leading, spacing: 14) { plan(draft) }.disabled(model.busy)
+                }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -238,7 +246,7 @@ private struct PlanReviewPanel: View {
         if let problem = plan.review.problem { Text(verbatim: showInvisible(problem)).font(.caption).foregroundStyle(.orange) }
         PlanLineField(label: "Title", text: draft.title)
         LabeledContent("Line") {
-            Picker("Line", selection: Binding(get: { plan.line }, set: { draft.wrappedValue.lineId = $0 })) {
+            Picker("Line", selection: Binding(get: { plan.effectiveLineId }, set: { draft.wrappedValue.lineId = $0 })) {
                 ForEach(plan.lines) { Text($0.name).tag($0.id) }
             }
             .labelsHidden()
@@ -266,10 +274,10 @@ private struct PlanReviewPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.quaternary))
         }
-        ArmedWhileUnchanged(shown: PlanShown(plan, above: above + [model.error])) { armed in
+        ArmedWhileUnchanged(shown: PlanShown(plan, above: above + [model.error, model.busy ? "busy" : nil])) { armed in
             Button(model.busy ? "Working…" : "Accept and build", action: onAccept)
                 .buttonStyle(.borderedProminent)
-                .disabled(!armed || model.busy || !plan.canAccept)
+                .disabled(!armed || !plan.canAccept)
         }
     }
 }
@@ -347,7 +355,7 @@ private struct HiddenWarning: View {
     var body: some View {
         let hidden = hiddenParts(text)
         if !hidden.isEmpty {
-            Text(verbatim: "This has \(showInvisible(hidden.joined(separator: ", "))).")
+            Text(verbatim: "This has \(hidden.joined(separator: ", ")).")
                 .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
         }
     }

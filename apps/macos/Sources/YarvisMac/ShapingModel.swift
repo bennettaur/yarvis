@@ -15,7 +15,8 @@ final class ShapingRunModel {
 
     private(set) var detail: ShapingRunDetail?
     private(set) var loadError: String?
-    /// The run's terminal, set only while its session exists.
+    /// The run's terminal, set only while its session exists. Attaching to an
+    /// id with no session would start a plain shell under it.
     private(set) var terminal: TerminalController?
 
     var edit: ShapingDocEdit?

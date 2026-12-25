@@ -394,9 +394,11 @@ public struct FactoryTimeLimitField: Sendable, Equatable {
     /// What the field holds when nothing was typed since the last limit shown or entered.
     private var untouched: String? { saving ?? saved.map(String.init) }
 
-    /// Takes the server's limit. Something typed over the last one stays.
+    /// Takes the server's limit. Something typed over the last one stays, and
+    /// so does the text while a limit saves, since a read may show the one
+    /// before it. `finish` settles that.
     public mutating func show(saved minutes: Int) {
-        if saved == nil || text == untouched { text = String(minutes) }
+        if saved == nil || (saving == nil && text == untouched) { text = String(minutes) }
         saved = minutes
     }
 

@@ -57,7 +57,7 @@ public func hiddenParts(_ text: String) -> [String] {
         let label = source.substring(with: link.range(at: 1))
         let target = source.substring(with: link.range(at: 2))
         if let shown = hostOf(label), shown != hostOf(target) {
-            found.append("a link that reads \"\(label)\" but goes to \(target)")
+            found.append("a link that reads \"\(showInvisible(label))\" but goes to \(showInvisible(target))")
         }
     }
     return found

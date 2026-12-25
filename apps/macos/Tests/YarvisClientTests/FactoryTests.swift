@@ -325,6 +325,15 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(field.text == "60")
     }
 
+    @Test func aReadOfTheOldLimitDuringASaveKeepsTheNewOne() {
+        var field = field(typed: "90")
+        #expect(field.submit(busy: false) == 90)
+        field.show(saved: 60)
+        field.show(saved: 90)
+        field.finish()
+        #expect(field.text == "90")
+    }
+
     @Test func theOldLimitTypedDuringASaveStays() {
         var field = field(typed: "90")
         #expect(field.submit(busy: false) == 90)

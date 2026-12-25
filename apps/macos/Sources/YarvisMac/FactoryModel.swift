@@ -200,9 +200,12 @@ final class FactoryModel {
         startingShaping = true
         shapingError = nil
         do {
-            let run = try await client.startShapingRun(shapingForm)
-            shapingForm.clear()
-            openShapingId = run.id
+            let sent = shapingForm
+            let run = try await client.startShapingRun(sent)
+            // What was typed or opened while it started stays.
+            if shapingForm == sent { shapingForm.clear() }
+            if openRunId == nil, openShapingId == nil { openShapingId = run.id }
+            await loadShaping()
         } catch {
             shapingError = error.localizedDescription
         }
