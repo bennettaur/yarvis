@@ -499,19 +499,20 @@ pub async fn update_stream(
     }
     if let Some(mut ship) = patch.ship {
         if (closing || reopening)
-            && let Some(ship) = &mut ship
+            && let Some(new_ship) = ship.as_mut()
         {
-            ship.safe_to_ship = None;
+            new_ship.safe_to_ship = None;
         }
         q.push(", ship = ").push_bind(ship.map(Json));
     } else if closing {
         q.push(", ship = ship - 'safeToShip'");
     } else if patch.status.is_some() {
         // Reads the row's status in the write, so a stream closed since the
-        // read above counts as reopened.
-        q.push(
-            ", ship = CASE WHEN status IN ('done', 'dropped') THEN ship - 'safeToShip' ELSE ship END",
-        );
+        // read above counts as reopened. A patch with a ship has `expected_ship`
+        // to catch that.
+        q.push(", ship = CASE WHEN status = ANY(")
+            .push_bind(OPEN_STREAM_STATUSES.to_vec())
+            .push(") THEN ship ELSE ship - 'safeToShip' END");
     }
     if let Some(note) = patch.note.as_deref().filter(|n| !n.is_empty()) {
         let mut notes = existing.notes.clone();

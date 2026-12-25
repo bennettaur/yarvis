@@ -591,7 +591,8 @@ nothing up. A pass can't create a specialist itself.
   PR (see [Shipping a PR](#shipping-a-pr)), or telling it to merge outside
   your working hours.
 - Shipping a PR you [marked safe to ship](#mark-a-pr-safe-to-ship): merging
-  it and telling its workspace's session what to do, deploys included.
+  it at the commit you marked, and after that telling its workspace's session
+  what to do, deploys included.
 - In a pass given the review-prep routine only: asking the `review-scout`
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
@@ -758,15 +759,19 @@ ships that commit without asking you:
   stage without the **Review before merge** check.
 - At the merge stage, merging that PR, through an MCP merge tool or by
   telling its workspace's session, runs without asking, as long as the merge
-  names the commit you marked. GitHub then refuses it if someone pushed in the
-  meantime. A merge that doesn't name the commit, or a merge tool with no way
-  to name one, asks you as usual.
-- From the merge stage on, telling the PR's workspace's session what to do
-  runs without asking: merging at the merge stage, then deploying and the
-  rest after it. That is the workspace the PR was opened from, while it has
-  no other PR of its own, and only for instructions that name no other PR
-  and don't ask the session to commit or push, since that would ship a
-  commit you didn't mark. Before the merge stage, the usual rules apply.
+  is pinned to the commit you marked. GitHub then refuses it if someone pushed
+  in the meantime. For a merge tool, that means passing the commit as the head
+  it expects. For the session, it means exactly one command: `gh pr merge` with
+  the PR's number or URL, `--match-head-commit` and the full commit, and at
+  most `--squash`, `--merge`, `--rebase` or `--delete-branch`. Anything else
+  that merges, or a merge tool with no way to name a commit, follows the usual
+  rules.
+- After the merge, telling the PR's workspace's session what to do runs
+  without asking: deploying and the rest. That is the workspace the PR was
+  opened from, while it has no other PR of its own, and only for instructions
+  that name no other PR and don't ask the session to commit or push, since that
+  would ship a commit you didn't mark. Until the merge, the usual rules apply
+  to everything but the merge itself.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
@@ -778,7 +783,9 @@ and heads-down passes have no tool for it. A device needs the `approve`
 
 The mark doesn't cover turning on auto-merge or adding the PR to a merge
 queue. Those merge later, when the PR may have changed, so they follow the
-usual rules, which normally means asking you.
+usual rules, which normally means asking you. If the base branch requires a
+merge queue, though, a plain merge command joins the queue by itself, and
+Yarvis can't tell that from the command.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying
@@ -797,9 +804,10 @@ tells the session to do that work and push, and makes the merge itself on a
 later pass. If it has no tool that can merge the PR, it asks you to merge it.
 
 An MCP merge tool is rated [high risk](mcp.md#risk-and-trust), so each merge
-asks you, unless you marked the PR [safe to ship](#mark-a-pr-safe-to-ship) and
-the merge names the commit you marked, or you rated the tool **Write** and allowed it for heads-down mode. The rest of this
-section is about merges it may make on its own.
+asks you, with two exceptions. One is a PR you marked
+[safe to ship](#mark-a-pr-safe-to-ship), when the merge names the commit you
+marked. The other is a tool you rated **Write** and allowed for heads-down mode.
+The rest of this section is about merges it may make on its own.
 
 It doesn't merge outside your working hours. A merge it tries then, through an
 MCP tool or, against its instructions, by telling a workspace's session to

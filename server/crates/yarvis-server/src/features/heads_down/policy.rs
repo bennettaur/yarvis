@@ -811,42 +811,32 @@ static MERGES_LATER_TOOL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)auto|qu
 static MERGES_LATER_ARG: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)^auto$|auto_?(merge|complete)|merge_?when|queue"));
 
-/// Any wording that could have a session merge, wider than
-/// [`is_merge_instruction`]: it needs no PR named, and reads API names such as
-/// `mergePullRequest`. "Merged" and "mergeable" only ask about a merge.
-static MAY_MERGE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)merge([^da]|$)|merging|\bsquash|\bland(s|ing)?\b|\bship(s|ping)?\b|enqueue")
-});
-
-/// Wording that has a session merge later: auto-merge, `gh pr merge --auto` or a queue.
-static MAY_MERGE_LATER: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)auto[-_ ]?merg|\bauto\b|automatic|queue"));
-
-/// The `gh pr merge` flag that refuses the merge once the PR's head has moved.
-static MATCH_HEAD_COMMIT: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)--match-head-commit(?:=|\s+)["'`]?([0-9a-z]+)"#));
-
-/// Whether an instruction changes the PR's code. `--match-head-commit <sha>`
-/// doesn't count as asking for a commit.
-fn changes_code(readable_text: &str, sha: &str) -> bool {
-    let text = MATCH_HEAD_COMMIT.replace_all(readable_text, |caps: &regex::Captures| {
-        if &caps[1] == sha {
-            String::new()
-        } else {
-            caps[0].to_string()
+/// Whether an instruction is nothing but the `gh pr merge` command that merges
+/// `ship`'s PR now and only at `sha`. Any other wording could have the session
+/// merge a later commit, another PR, or past the branch rules, and no list of
+/// words would catch every way to say so.
+fn is_pinned_merge_command(instruction: &str, ship: &WorkStreamShip, sha: &str) -> bool {
+    // Split on spaces alone: a line break would end the command early.
+    let mut words = instruction.trim().split(' ').filter(|w| !w.is_empty());
+    if ["gh", "pr", "merge"]
+        .iter()
+        .any(|word| words.next() != Some(word))
+    {
+        return false;
+    }
+    let (mut names_pr, mut pinned) = (false, false);
+    while let Some(word) = words.next() {
+        match word {
+            "--squash" | "--merge" | "--rebase" | "--delete-branch" => {}
+            "--match-head-commit" if !pinned && words.next() == Some(sha) => pinned = true,
+            _ if !pinned && word.strip_prefix("--match-head-commit=") == Some(sha) => pinned = true,
+            _ if !names_pr && (word == ship.number.to_string() || word == ship.url) => {
+                names_pr = true;
+            }
+            _ => return false,
         }
-    });
-    CHANGES_CODE.is_match(&text)
-}
-
-/// Whether text names `sha` in full, and no other full commit hash.
-fn names_only_commit(readable_text: &str, sha: &str) -> bool {
-    let is_full_hash = |word: &str| word.len() >= 40 && word.chars().all(|c| c.is_ascii_hexdigit());
-    let mut words = readable_text
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| *word == sha || is_full_hash(word))
-        .peekable();
-    words.peek().is_some() && words.all(|word| word == sha)
+    }
+    names_pr && pinned
 }
 
 /// Whether an MCP merge call merges right away and only at `sha`. The tool has
@@ -870,25 +860,26 @@ fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) ->
             .and_then(|s| s.get("properties"))
             .is_some_and(|p| p.get(key).is_some())
     };
-    let mut heads = EXPECTED_HEAD_ARGS
+    let heads: Vec<&Value> = EXPECTED_HEAD_ARGS
         .iter()
         .filter(|key| declared(key))
         .filter_map(|key| map.get(*key))
-        .peekable();
-    !later && heads.peek().is_some() && heads.all(|head| head.as_str() == Some(sha))
+        .collect();
+    !later && !heads.is_empty() && heads.iter().all(|head| head.as_str() == Some(sha))
 }
 
 /// Whether a call ships a PR the user marked safe to ship. All of these hold:
 ///
 /// - The PR's ship stream is open, not paused and not done.
 /// - The call is an MCP merge of that PR while the stream is at its merge
-///   stage, or an instruction to the session of the workspace that opened
-///   the PR from its own branch, and has no other PR of its own. An
-///   instruction counts only from the merge stage on, may merge only at the
-///   merge stage and deploy only after the merge, names no other PR, and
-///   doesn't ask for a commit or push.
-/// - A merge happens now, not through auto-merge or a merge queue, and names
-///   the marked commit in full, so a push after the check below can't ship.
+///   stage, or it starts or instructs the session of the workspace that opened
+///   the PR from its own branch, and has no other PR of its own.
+/// - An MCP merge happens now, not through auto-merge or a merge queue, and
+///   passes the marked commit as the head it expects, so a push after the check
+///   below can't ship.
+/// - An instruction at the merge stage is exactly the command
+///   [`is_pinned_merge_command`] takes. After the merge it may deploy, but
+///   names no other PR, and doesn't ask for a merge, commit or push.
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
 ///
@@ -921,10 +912,10 @@ pub async fn is_safe_to_ship_call(
         return Ok(false);
     }
     let merges = is_merge_call(tool, args);
-    let deploys = reverts_or_deploys(tool, args);
-    let told = session_text(tool, args).flatten().unwrap_or_default();
-    let told_readable = readable(&told);
-    let may_merge = merges || MAY_MERGE.is_match(&told_readable);
+    let typed = session_text(tool, args);
+    let types_text = typed.is_some();
+    let told = typed.flatten().unwrap_or_default();
+    let changes_code = CHANGES_CODE.is_match(&readable(&told));
     let listed = match merge_target {
         Some(_) => listed_as_called(db, tool, content_hash).await?,
         None => None,
@@ -951,23 +942,16 @@ pub async fn is_safe_to_ship_call(
             }
             None => {
                 let url = canonical_pr_url(&ship.url);
-                let stage_allows = if ship.stage == ShipStage::Merge && may_merge {
-                    // `merges` too: working hours and open feedback only hold
-                    // back what reads as a merge.
-                    merges
-                        && !MAY_MERGE_LATER.is_match(&told_readable)
-                        && names_only_commit(&told_readable, &marked.head_sha)
-                } else if merges {
-                    false
-                } else if deploys {
-                    after_merge
+                let stage_allows = if after_merge {
+                    !merges && !changes_code
                 } else {
-                    ship.stage == ShipStage::Merge || after_merge
+                    // Starting the session types nothing into it.
+                    ship.stage == ShipStage::Merge
+                        && (!types_text || is_pinned_merge_command(&told, &ship, &marked.head_sha))
                 };
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && !changes_code(&told_readable, &marked.head_sha)
                     && own_prs.contains(&url)
                     && own_prs.iter().all(|own| *own == url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))

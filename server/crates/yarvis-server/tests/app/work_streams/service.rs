@@ -860,7 +860,11 @@ mod safe_to_ship_mark {
 
         let row = update_stream(api.db(), id, close(), expecting(marked_ship())).await;
         assert_eq!(row.unwrap().unwrap().ship, Some(unmarked_ship()));
-        // The next compare has to match what is stored.
+
+        // Closed without a ship in the patch, so SQL takes the mark off. What it
+        // leaves still has to match the ship a later write expects.
+        let id = marked_stream(&api).await;
+        update(&api, id, to(WorkStreamStatus::Done)).await.unwrap();
         let reopen = to(WorkStreamStatus::Active);
         let row = update_stream(api.db(), id, reopen, expecting(unmarked_ship())).await;
         assert!(row.unwrap().is_some());
