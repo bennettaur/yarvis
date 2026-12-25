@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import * as opener from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
+import type { TokenUsage } from "../../lib/headsDown";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
 import { PromptToolApi, promptTool } from "../../test/promptTool";
@@ -315,7 +316,11 @@ let reviewStream: unknown = { maxReady: 5, slots: [], backlog: [] };
 
 /** The run the page loads; a test may replace it. */
 let currentRun: typeof RUN | null = RUN;
-let passCounts = { passesToday: 4, maxPassesPerDay: null as number | null };
+let passCounts = {
+  passesToday: 4,
+  maxPassesPerDay: null as number | null,
+  usageToday: null as TokenUsage | null,
+};
 
 /** Writes the page made, in order, with their bodies. */
 const writes: { method: string; path: string; body: unknown }[] = [];
@@ -481,7 +486,7 @@ afterEach(() => {
   streamFrames = [];
   savedConfig = CONFIG;
   currentRun = RUN;
-  passCounts = { passesToday: 4, maxPassesPerDay: null };
+  passCounts = { passesToday: 4, maxPassesPerDay: null, usageToday: null };
   routinesAnswer = ROUTINES;
   reloadAnswer = ROUTINES;
   routineWriteAnswer = ROUTINES;
@@ -555,10 +560,39 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Passes today: 4");
     for (const unmount of mounted.splice(0)) unmount();
     clearResourceCache();
-    passCounts = { passesToday: 40, maxPassesPerDay: 40 };
+    passCounts = { passesToday: 40, maxPassesPerDay: 40, usageToday: null };
     const limited = await mount();
     await waitForText(limited, "Passes today: 40 of 40");
     expect(limited.textContent).toContain("Reached today's pass limit");
+  });
+
+  it("shows what passes used, with a cost only where the price is known", async () => {
+    const usage = {
+      inputTokens: 1_100_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 900_000,
+      costUsd: 0.84,
+      models: ["claude-haiku-5-5"],
+      steps: 12,
+      firstTokenMs: 1240,
+      toolsOffered: 48,
+    };
+    passCounts = { ...passCounts, usageToday: { ...usage, inputTokens: 3_100_000 } };
+    passesAnswer = [
+      { ...PASS, usage, callCount: 5 },
+      { ...FAILED_PASS, usage: { ...usage, costUsd: null } },
+    ];
+    const host = await mount();
+    await waitForText(host, "Passes today: 4 · 3.2M tokens · ~$0.84");
+    expect(host.textContent).toContain("Passes today: 4 · 3.2M tokens · ~$0.84");
+    const [priced, unpriced] = [
+      ...host.querySelectorAll('[title^="1.1M in (900K from cache), 100K out"]'),
+    ];
+    expect(priced?.getAttribute("title")).toEndWith(
+      "\nclaude-haiku-5-5: 12 steps, up to 48 tools offered, first token within 1.2s",
+    );
+    expect(priced?.textContent).toBe("· 1.2M tokens · ~$0.84");
+    expect(unpriced?.textContent).toBe("· 1.2M tokens");
   });
 
   it("shows the review stream: what holds a slot, with its risk, and the backlog", async () => {
@@ -1160,7 +1194,7 @@ describe("HeadsDownPanel waking", () => {
   });
 
   it("can't wake past the daily pass limit", async () => {
-    passCounts = { passesToday: 4, maxPassesPerDay: 4 };
+    passCounts = { passesToday: 4, maxPassesPerDay: 4, usageToday: null };
     const host = await mount();
     await waitForText(host, "Wake up now");
     expect(buttonNamed(host, "Wake up now").disabled).toBe(true);

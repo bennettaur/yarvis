@@ -19,6 +19,48 @@ export interface HeadsDownRun {
   stopAt: string | null;
 }
 
+/** What model calls used. Shown for information only: nothing acts on it. */
+export interface TokenUsage {
+  /** Includes `cacheReadTokens`. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  /** An estimate from list prices. Null when a model has no price in Yarvis. */
+  costUsd: number | null;
+  models: string[];
+  steps: number;
+  /** The slowest turn's. Null when no turn got an answer. */
+  firstTokenMs: number | null;
+  /** The most on any one step. */
+  toolsOffered: number;
+}
+
+const compactNumber = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+export const formatTokens = (tokens: number) => `${compactNumber.format(tokens)} tokens`;
+
+/** Such as "1.2M tokens · ~$0.84". */
+export function describeUsage(usage: TokenUsage): string {
+  const tokens = formatTokens(usage.inputTokens + usage.outputTokens);
+  if (usage.costUsd === null) return tokens;
+  return `${tokens} · ${usage.costUsd < 0.01 ? "under $0.01" : `~$${usage.costUsd.toFixed(2)}`}`;
+}
+
+export function usageDetail(usage: TokenUsage): string {
+  const n = compactNumber.format;
+  const firstToken =
+    usage.firstTokenMs === null
+      ? ""
+      : `, first token within ${(usage.firstTokenMs / 1000).toFixed(1)}s`;
+  return [
+    `${n(usage.inputTokens)} in (${n(usage.cacheReadTokens)} from cache), ${n(usage.outputTokens)} out`,
+    `${usage.models.join(", ")}: ${usage.steps} step${usage.steps === 1 ? "" : "s"}, up to ${usage.toolsOffered} tools offered${firstToken}`,
+  ].join("\n");
+}
+
 export interface HeadsDownPass {
   id: string;
   runId: string;
@@ -36,6 +78,8 @@ export interface HeadsDownPass {
    * result never came back (`noResult`). Only on the pass list.
    */
   failedCalls?: { name: string; server: string | null; error: string | null; noResult?: boolean }[];
+  /** Null when nothing was recorded. Only on the pass list. */
+  usage?: TokenUsage | null;
 }
 
 export interface HeadsDownState {
@@ -45,6 +89,8 @@ export interface HeadsDownState {
   openQuestionCount: number;
   /** Passes started since local midnight, in any run. */
   passesToday: number;
+  /** What those passes used. Null when nothing was recorded. */
+  usageToday: TokenUsage | null;
   /** The daily pass limit; null for none. */
   maxPassesPerDay: number | null;
   /** The model passes run on: the one saved in settings, or the default chat model. Null when none is usable. */

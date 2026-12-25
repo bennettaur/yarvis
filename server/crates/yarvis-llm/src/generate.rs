@@ -540,6 +540,13 @@ pub enum StreamEvent {
         tool_name: String,
         error: ToolError,
     },
+    /// The model's part of a step is over. The tools it called may still be
+    /// running, so a turn stopped then has this and no `StepFinish`.
+    ModelFinish {
+        usage: Usage,
+        /// How many tools the model was offered on this step.
+        tools_offered: usize,
+    },
     StepFinish {
         finish_reason: FinishReason,
         usage: Usage,
@@ -686,6 +693,15 @@ async fn run_stream(
         drop(stream);
         drop(context_messages);
         outcome?;
+        let (finish_reason, usage) = finish.unwrap_or((FinishReason::Other, Usage::default()));
+        emit(
+            tx,
+            StreamEvent::ModelFinish {
+                usage,
+                tools_offered: offered.len(),
+            },
+        )
+        .await?;
 
         // Results are reported as each tool finishes, and kept in call order
         // for the tool message.
@@ -723,7 +739,6 @@ async fn run_stream(
         }
         let results: Vec<StepToolResult> = slots.into_iter().flatten().collect();
 
-        let (finish_reason, usage) = finish.unwrap_or((FinishReason::Other, Usage::default()));
         emit(
             tx,
             StreamEvent::StepFinish {
