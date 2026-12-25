@@ -111,10 +111,21 @@ private val mostPressingFirst = listOf(
 )
 
 /** How many PRs are in each state, most pressing first, leaving out empty states. */
-fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> {
-    val counts = prs.groupingBy { prGlance(it) }.eachCount()
+fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> = countGlances(prs.map { prGlance(it) })
+
+@JvmName("summaryPrGlanceCounts")
+fun prGlanceCounts(prs: List<WorkspaceSummaryPr>): List<Pair<PrGlance, Int>> = countGlances(prs.map { prGlance(it) })
+
+private fun countGlances(glances: List<PrGlance>): List<Pair<PrGlance, Int>> {
+    val counts = glances.groupingBy { it }.eachCount()
     return mostPressingFirst.mapNotNull { glance -> counts[glance]?.let { glance to it } }
 }
+
+/**
+ * A list row with more PRs than this shows a count per state, since that many
+ * badges would push the workspace's name off the row.
+ */
+const val MAX_PR_BADGES = 8
 
 /** A repo with more PRs than this shows only its main one until asked for the rest. */
 private const val MAX_PRS_SHOWN = 3

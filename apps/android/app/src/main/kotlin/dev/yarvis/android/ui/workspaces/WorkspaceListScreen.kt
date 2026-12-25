@@ -131,7 +131,16 @@ private fun WorkspaceRow(ws: WorkspaceSummary, onClick: () -> Unit) {
 @Composable
 private fun PrBadges(ws: WorkspaceSummary) {
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (pr in ws.prs) {
+        if (ws.prs.size > MAX_PR_BADGES) {
+            for ((glance, count) in prGlanceCounts(ws.prs)) {
+                Text(
+                    "${glance.icon} $count",
+                    color = glanceColor(glance),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.semantics { contentDescription = "${glance.label}: $count" },
+                )
+            }
+        } else for (pr in ws.prs) {
             val glance = prGlance(pr)
             Text(
                 glance.icon,

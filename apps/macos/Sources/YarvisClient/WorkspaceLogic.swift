@@ -166,14 +166,25 @@ public struct PrGlanceCount: Sendable, Equatable {
 
 /// How many PRs are in each state, most pressing first, leaving out empty states.
 public func prGlanceCounts(_ prs: [WorkspaceRepoPr]) -> [PrGlanceCount] {
+    countGlances(prs.map { prGlance($0) })
+}
+
+public func prGlanceCounts(_ prs: [WorkspaceSummaryPr]) -> [PrGlanceCount] {
+    countGlances(prs.map { prGlance($0) })
+}
+
+private func countGlances(_ glances: [PrGlance]) -> [PrGlanceCount] {
     let mostPressingFirst: [PrGlance] = [.conflicts, .checksFailing, .changesRequested, .readyToMerge,
                                          .checksRunning, .approved, .open, .draft, .merged, .closed]
-    let glances = prs.map { prGlance($0) }
     return mostPressingFirst.compactMap { glance in
         let count = glances.filter { $0 == glance }.count
         return count > 0 ? PrGlanceCount(glance: glance, count: count) : nil
     }
 }
+
+/// A list row with more PRs than this shows a count per state, since that many
+/// badges would push the workspace's name off the row.
+public let maxPrBadges = 8
 
 /// A repo with more PRs than this shows only its main one until asked for the rest.
 let maxPrsShown = 3
