@@ -40,6 +40,7 @@ import dev.yarvis.android.api.FactoryRunMetrics
 import dev.yarvis.android.api.FactoryStep
 import dev.yarvis.android.api.FactoryTicket
 import dev.yarvis.android.ui.chat.relativeTime
+import dev.yarvis.android.ui.headsdown.shipStageLabel
 import dev.yarvis.android.ui.workspaces.openUrl
 import java.time.Instant
 
@@ -49,6 +50,7 @@ fun FactoryRunScreen(
     viewModel: FactoryRunViewModel,
     serverUrl: String,
     onOpenWorkspace: (workspaceId: String) -> Unit,
+    onOpenHeadsDown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -66,7 +68,7 @@ fun FactoryRunScreen(
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (state.loading) item(key = "loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp)) }
-                state.detail?.let { runPage(it, state, inputs, viewModel, serverUrl, onOpenWorkspace) }
+                state.detail?.let { runPage(it, state, inputs, viewModel, serverUrl, onOpenWorkspace, onOpenHeadsDown) }
             }
         }
     }
@@ -79,6 +81,7 @@ private fun LazyListScope.runPage(
     viewModel: FactoryRunViewModel,
     serverUrl: String,
     onOpenWorkspace: (String) -> Unit,
+    onOpenHeadsDown: () -> Unit,
 ) {
     val run = detail.run
     val many = hasManyTickets(run)
@@ -96,13 +99,21 @@ private fun LazyListScope.runPage(
         items(steps, key = { "step:${it.id}" }) { StepRow(it, onOpenWorkspace) }
     }
 
-    item(key = "header") { RunHeader(run, state.busy, viewModel) }
+    item(key = "header") { RunHeader(run, state.busy, viewModel, onOpenHeadsDown) }
     requests("run") { isForWholeRun(run, it.ticketId) }
     if (many) {
         for (ticket in run.tickets) {
             val ticketRequests = open.filter { it.ticketId == ticket.id }
             item(key = "ticket:${ticket.id}") {
-                TicketHeader(ticket, run.tickets, ticketRequests, canRetry(run, ticket), state.busy, onRetry = { viewModel.retry(ticket) })
+                TicketHeader(
+                    ticket,
+                    run.tickets,
+                    ticketRequests,
+                    canRetry(run, ticket),
+                    state.busy,
+                    onRetry = { viewModel.retry(ticket) },
+                    onOpenHeadsDown = onOpenHeadsDown,
+                )
             }
             requests(ticket.id) { it.ticketId == ticket.id }
             steps(ticket.id, run.steps.filter { it.ticketId == ticket.id })
@@ -126,7 +137,7 @@ private val RowPadding = Modifier.fillMaxWidth().padding(horizontal = 16.dp, ver
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewModel) {
+private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
     val context = LocalContext.current
     val many = hasManyTickets(run)
     val paused = isPaused(run)
@@ -148,7 +159,11 @@ private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewM
             }
             if (!many) {
                 run.prUrl?.let { PrLink(run.prNumber, it) }
-                if (run.workStreamId != null) Muted("Ship stream" + run.shipStage?.let { ": ${shipStageLabel(it)}" }.orEmpty())
+                if (run.workStreamId != null) {
+                    TextButton(onClick = onOpenHeadsDown, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text("Ship stream" + run.shipStage?.let { ": ${shipStageLabel(it)}" }.orEmpty())
+                    }
+                }
                 if (run.status == "pr_open") run.shippedHeadSha?.let { Muted(reviewedAt(it)) }
             }
         }
@@ -185,6 +200,7 @@ private fun TicketHeader(
     retryable: Boolean,
     busy: Boolean,
     onRetry: () -> Unit,
+    onOpenHeadsDown: () -> Unit,
 ) {
     val context = LocalContext.current
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp)) {
@@ -201,6 +217,9 @@ private fun TicketHeader(
                 TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Tracker item") }
             }
             ticket.prUrl?.let { PrLink(ticket.prNumber, it) }
+            if (ticket.shipStage != null) {
+                TextButton(onClick = onOpenHeadsDown, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Ship stream") }
+            }
             if (retryable) OutlinedButton(onClick = onRetry, enabled = !busy) { Text("Build it again") }
         }
         ticket.title?.takeIf { it.isNotEmpty() }?.let { title ->

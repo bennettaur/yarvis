@@ -4,6 +4,7 @@ import dev.yarvis.android.api.FactoryLine
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
 import dev.yarvis.android.api.FactoryTicket
+import dev.yarvis.android.ui.headsdown.shipStageLabel
 
 // Where a run stands and what it waits on, as the web has it
 // (`src/components/factory/board.ts` and `src/lib/factory.ts`).
@@ -72,20 +73,6 @@ private fun ticketRef(run: FactoryRun, runRepo: String, repoOf: (FactoryTicket) 
     if (run.sourceKind != "description") return "$runRepo#${run.sourceNumber}"
     val repos = if (hasManyTickets(run)) currentTickets(run).map(repoOf).distinct() else listOf(runRepo)
     return "${repos.joinToString(" + ")} description ${run.id.take(8)}"
-}
-
-fun shipStageLabel(stage: String): String = when (stage) {
-    "ci" -> "CI"
-    "reviewer" -> "Reviewer"
-    "feedback" -> "Review feedback"
-    "staging_test" -> "Staging test"
-    "merge" -> "Merge"
-    "deploy" -> "Deploy"
-    "monitor_deploy" -> "Watch deploy"
-    "monitor_production" -> "Watch production"
-    "test_production" -> "Production test"
-    "done" -> "Done"
-    else -> stage
 }
 
 /** A ticket that has shipped or ended shares its status's name with a run. */

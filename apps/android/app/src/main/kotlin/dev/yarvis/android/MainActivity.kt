@@ -561,6 +561,7 @@ private fun RouteContent(
                 vm,
                 serverUrl = session.serverUrl.toString(),
                 onOpenWorkspace = { id -> navigate { it.push(Route.Workspace(id, "Workspace")) } },
+                onOpenHeadsDown = { navigate { it.open(AttentionDestination.HeadsDown) } },
             )
         }
         is Route.ShapingRun -> {

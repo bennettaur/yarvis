@@ -1563,8 +1563,6 @@ The Android app has the page under **More → Factory**, with these differences:
 - The board lists each line's runs under their stage, and leaves out the
   stages with no runs. It doesn't flag slow runs or show **Where time goes**.
 - A run's page has no **Report a problem**.
-- The ship stream's stage is shown as text, since the app has no Heads down
-  page.
 - A shaping run's session opens full screen with **Open session**, rather than
   beside the requirements.
 - An answer isn't sent if the request changed or was answered elsewhere after
