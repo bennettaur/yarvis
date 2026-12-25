@@ -264,8 +264,15 @@ private final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { run() }
 }
 
+extension EnvironmentValues {
+    /// False on the side of a split the keyboard isn't on, so what's there
+    /// doesn't take the keyboard or answer shortcuts.
+    @Entry var sideInUse = true
+}
+
 /// Hosts a controller's long-lived `TerminalView`.
 struct TerminalHost: NSViewRepresentable {
+    @Environment(\.sideInUse) private var sideInUse
     let controller: TerminalController
     /// Moves keyboard focus into the terminal when it appears.
     var takesFocus = true
@@ -286,14 +293,28 @@ struct TerminalHost: NSViewRepresentable {
             view.topAnchor.constraint(equalTo: container.topAnchor),
             view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
-        if takesFocus {
+        container.sideInUse = sideInUse
+        if takesFocus && sideInUse {
             DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
         }
         return container
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if let container = nsView as? FocusReportingView { wire(container) }
+        guard let container = nsView as? FocusReportingView else { return }
+        wire(container)
+        guard container.sideInUse != sideInUse else { return }
+        container.sideInUse = sideInUse
+        // Selecting a tab that already shows doesn't mount it again, so the
+        // keyboard has to follow the side here.
+        let (view, takes) = (controller.view, sideInUse && takesFocus)
+        DispatchQueue.main.async {
+            if takes {
+                view.window?.makeFirstResponder(view)
+            } else if view.window?.firstResponder === view {
+                view.window?.makeFirstResponder(nil)
+            }
+        }
     }
 
     private func wire(_ container: FocusReportingView) {
@@ -315,6 +336,7 @@ struct TerminalHost: NSViewRepresentable {
 final class FocusReportingView: NSView {
     var onFocus: (() -> Void)?
     var onDrop: (([URL]) -> Void)?
+    var sideInUse = true
 
     private func files(_ info: any NSDraggingInfo) -> [URL] {
         info.draggingPasteboard.readObjects(forClasses: [NSURL.self],

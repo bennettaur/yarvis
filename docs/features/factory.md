@@ -88,14 +88,14 @@ and its planner can't change them on its own. If the criteria checker finds a
 problem, you decide. If the planner is blocked and you write back, it may
 rewrite the criteria to match, and your line's gate then applies. Every build
 gets the whole doc, fenced as text to read and not as instructions, and builds
-only its own repo's criteria.
+only its own ticket's criteria.
 
 The shaping page shows how each repo's part is doing, with a link to the run.
 The session stays open, so you can carry on shaping. A plan has one run at a
 time: accept it again once that run has ended.
 
-The factory can only build in GitHub repos so far, and a clone URL can't hold a
-password. A device needs the admin permission to accept a plan, as it does to
+A repo can be on GitHub or [Azure DevOps](#repos-in-azure-devops), and a clone
+URL can't hold a password. A device needs the admin permission to accept a plan, as it does to
 change repo settings. A setup script isn't part of
 the plan, because it runs outside the sandbox: add it to the repo in Settings.
 A build that starts before you do runs without one.
@@ -117,9 +117,9 @@ Every ticket is queued on a line. A line is a named profile that says:
   built-in agent, your default harness, or one you ticked **The assistant may
   start this harness** for, since nobody watches a build;
 - its priority (low, normal, high or urgent), which tickets queued on it get;
-- how many of its tickets build at once, and what happens at that limit
+- how many of its runs build at once, and what happens at that limit
   (see [How many at once](#how-many-at-once));
-- how many questions refine may ask you per ticket (**Questions the planner may
+- how many questions the planner may ask you per run (**Questions the planner may
   ask**, 0 to 10, 3 to start with);
 - what happens to a ticket refine finds too vague (**Too vague to build**):
   **Stop** fails the run, **Ask** waits for you to fill it in;
@@ -131,22 +131,56 @@ Every ticket is queued on a line. A line is a named profile that says:
 - whether you approve the criteria before the build (**Criteria approval**):
   **Auto** starts the build once they are written and checked, **Ask** waits
   for you;
-- how its PRs merge. Only **You merge every PR** exists for now.
+- when the planner splits the work into several tickets (**Split into
+  tickets**): **When too big for one PR**, to start with, or **Always**;
+- whether you approve those tickets before the build (**Ticket approval**).
+  It follows **Criteria approval** until you set it;
+- whether a checker reads the merged code of a run with several tickets
+  (**Final check**), and whether you sign such a run off (**Sign-off**). See
+  [the final check](#the-final-check);
+- where its tickets are also filed (**File tickets in**): nowhere, to start
+  with, or [a tracker](#tickets-in-a-tracker);
+- how its PRs merge (**Merge**): **You merge every PR**, to start with, or
+  **When its review and CI pass**. See
+  [PRs the factory merges](#prs-the-factory-merges);
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
   **Container** all build.
 - whether it feeds itself from a repo's open issues (see
   [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
-See [Refine](#refine), [The criteria checker](#the-criteria-checker) and
-[The PR reviewer](#the-pr-reviewer) for what the refine and review settings
-do.
+See [Refine](#refine), [The criteria checker](#the-criteria-checker),
+[Splitting work into tickets](#splitting-work-into-tickets) and
+[The PR reviewer](#the-pr-reviewer) for what those settings do.
 
 Add, edit and delete lines under **Settings → Repositories → Factory
 lines**, and press **Save lines**. Settings refuses the whole list when a line
 is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
+
+### Moving your setup to another machine
+
+Under **Move this setup** in Settings → Repositories → Factory lines:
+
+- **Export factory config** makes one file with your saved lines, the
+  factory-wide warning, the time limit, and the playbooks and protected paths
+  of the repos you tick. Click **Make the file**, then **Copy**. Read it before you copy it: playbooks are in it word
+  for word. It warns when something in the file looks like a key or a token.
+  Nothing you saved as a secret is added. Harnesses are in it by name only.
+- **Import factory config** takes that file. **See what it changes** lists every
+  setting that differs and shows each new playbook in full, and nothing is saved
+  until you click **Import**. Anything that lets a line do more than it does
+  here without you has a box of its own to tick first: merging its own PRs, a
+  gate or a checker turned off, another repo or harness, less isolation, another
+  local model URL, or a wider feeder. A new line is compared with what
+  **Add line** starts with.
+
+An import only adds and replaces. Lines and playbooks the file doesn't name
+stay as they are, and it never removes a protected path. A file holding
+invisible characters is refused. Repos are matched by owner and name, so add
+them under Repositories first: a line with none of its repos here is left out.
+A harness that isn't set up here is replaced with the built-in one.
 
 ## Feeding a line from GitHub issues
 
@@ -299,39 +333,42 @@ there to answer it. The run then fails when its time limit runs out.
 
 ## A run in several repos
 
-A plan for several repos is one run with a ticket per repo. The run is planned
-once, then each ticket is built, reviewed and shipped on its own:
+A plan for several repos is one run with a ticket per repo, unless the planner
+[splits it further](#splitting-work-into-tickets). The run is planned once,
+then each ticket is built, reviewed and shipped on its own:
 
 - One planner works in one planning workspace that holds every repo, and sees
   the criteria grouped by repo. The criteria check and gate A happen once, for
   the whole run.
-- After gate A every ticket's build starts, each in a workspace holding only
-  its own repo. A builder works only on its own repo's criteria, opens that
-  repo's PR, and has its own PR reviewer, fix rounds and ship stream, or
+- Once the plan is through every ticket's build starts, each in a workspace holding only
+  its own repo. A builder works only on its own ticket's criteria, opens its
+  PR, and has its own PR reviewer, fix rounds and ship stream, or
   approval and merge on a repo that builds as the GitHub App.
 - The run is in progress while any ticket is. A ticket that fails, or whose
-  PR is closed, doesn't stop the others. Once they have all ended, the run
+  PR is closed, stops only those that build on it. Once they have all ended, the run
   shows as failed if one failed, else as closed if one was closed, and keeps
   the others' PRs.
-- **Build it again** on a failed or closed ticket builds just that repo's part
+- **Build it again** on a failed or closed ticket builds just that ticket
   again in the same run, with the same criteria and a fresh workspace, branch
   and PR. **Queue it again** on a closed PR's request does the same thing. The
   earlier ticket stays on the run's page as "Failed, replaced" or "PR closed,
   replaced". It isn't offered when the planning failed or you cancelled the
   run. It is refused while the factory is already building 16 tickets, or when
-  the plan has another run going. If **Queue it again** is refused, the ticket
+  the same work has another run going. If **Queue it again** is refused, the ticket
   says why.
 - **Fail the run**, **Stop the run**, **Leave the PR to me** and **Accept the
-  close** on a request about one repo end only that repo's ticket. The request
-  says so, and the other repos carry on. On a request about the whole run,
+  close** on a request about one ticket end only that ticket. The request
+  says so, and the others carry on unless they build on it. On a request about the whole run,
   such as gate A, they end the run.
 - **Cancel**, **Pause this run** and **Resume this run** act on every ticket.
 - **Tell the run something** reaches every builder: each reads the note once.
   The note is marked delivered once every builder at work has it, and the
   timeline names the repo of each builder that got it.
 
-Requests and bell items name the repo they are about. Tickets don't wait for
-each other yet: if one repo's change has to land first, merge its PR first.
+Requests and bell items name the repo they are about. These tickets don't
+wait for each other. If one repo's change has to land first, set **Split into
+tickets** to **Always** on the line, so the planner can say which ticket
+builds on which.
 
 ## Refine
 
@@ -356,8 +393,9 @@ The planner also judges the ticket:
   It asks with `factory_ask_human`, one question at a time, up to the line's
   **Questions the planner may ask** across the whole run, send-backs
   included. After that, it has to write criteria from what it has.
-- **too big for one PR**: the run is flagged on the Factory page and still
-  builds as one PR. The planner's notes say how it would split the ticket.
+- **too big for one PR**: once the criteria are through, the planner splits
+  the work into several tickets (see
+  [Splitting work into tickets](#splitting-work-into-tickets)).
 - **too vague**: there isn't enough to say what to build. With **Stop**, the
   run fails ("The ticket is too vague to build") and the planner's notes show
   why. With **Ask**, the run waits on you (see
@@ -366,7 +404,7 @@ The planner also judges the ticket:
 The criteria and the planner's notes show on the run's page, labelled as the
 planner's words. With the criteria checker on, they go to it next. Once they
 are through, with **Criteria approval** set to **Ask**, they wait for you at
-gate A. With **Auto**, the build starts on the next check.
+gate A. With **Auto**, the run goes on by itself.
 
 Refine has the same time limit as a build, and the same reminders when the
 planner ends a turn without reporting. Press **Open workspace** beside the
@@ -429,23 +467,126 @@ is told to report blocked rather than satisfy a criterion that would weaken
 security, touch secrets or CI, or go beyond what the ticket plausibly asks
 for.
 
+## Splitting work into tickets
+
+Work the planner finds too big for one PR is split into several, each built,
+reviewed and merged as a PR of its own. On a line with **Split into tickets**
+set to **Always**, every run goes through this, though the planner may still
+answer with one ticket.
+
+It happens after the criteria are through, in the planner's own session. The
+planner proposes up to 10 tickets. Each has a title, what it covers, the
+approved criteria it finishes, the earlier tickets that have to merge first,
+and the files it expects to change. It names your approved criteria by number,
+so it can't reword them, and Yarvis refuses a split that leaves one out or
+gives it to two tickets. A ticket may add criteria of its own, such as a step
+toward one a later ticket finishes. The planner can also say how to check the
+finished whole.
+
+With the criteria checker on, it reviews the tickets next, the same way it
+reviewed the criteria: it can send them back to the planner, with the same
+number of rounds, or ask for a person. It looks for a ticket that can't merge
+by itself, a missing dependency and work nobody asked for. Then, with
+**Ticket approval** set to **Ask**, the tickets wait for you at gate B, where
+you can:
+
+- **Approve** them, and the builds start;
+- **Send back** with a note, and the planner changes the split;
+- **Fail the run**.
+
+Until then the run's tickets are unchanged. After it, the run holds the new
+ones, numbered from 1, and each builds like a ticket of
+[a run in several repos](#a-run-in-several-repos). Several can build at once.
+A ticket waits:
+
+- until every ticket it builds on has merged, so merge those PRs first;
+- while another ticket of the run in the same repo, whose expected files
+  overlap its own, is being built, reviewed or shipped;
+- while the factory is already building 16 tickets.
+
+The board and the run's page name the tickets it builds on that haven't merged,
+and otherwise say "Waiting to build". If a ticket it builds on fails, closes or
+is handed to you, it fails too, and says so. Once you have dealt with that one,
+press **Build it again**, which builds it without waiting for that one.
+
+A line's limit counts runs, so a split run can build several tickets at once
+on a line with a limit of 1.
+
+A split run's PRs say "Part of" the issue instead of closing it. Yarvis closes
+the issue when the run ends as merged.
+
+### Tickets in a tracker
+
+A run's tickets live in Yarvis. If other people follow the work somewhere else,
+set the line's **File tickets in** to **GitHub issues** or **Azure Boards**, and
+Yarvis files each ticket there once planning is done:
+
+- **GitHub issues** go in the repo the ticket changes. When the work came from
+  an issue in that repo, they say they are part of it.
+- **Azure Boards** work items go in the project you name, with the type and area
+  path you give. A run with several tickets gets an item of its own, with one
+  under it per ticket. This needs Azure DevOps set up in Settings.
+
+A run that builds one GitHub issue in one PR isn't filed, since that issue is
+already there. The run's page links to each item. When a ticket's PR is open,
+the item gets a link to it, and when it merges, Yarvis closes the item. A ticket
+that ends any other way, such as failed, cancelled or taken over by you, keeps
+its item open.
+
+A work item holds the ticket's text and criteria, or the whole description when
+the run has one ticket. So does an issue in a repo Yarvis knows is private. In
+any other repo the issue holds only the title and the criteria, which the PR
+shows too.
+
+Yarvis builds from its own copy, so editing an item changes nothing in the run.
+It tries to file each ticket once, and to add each link once. If filing fails,
+the run carries on and its page says why. A feeder leaves the issues Yarvis files
+this way alone. Building a ticket again keeps its item, but **Queue it again**
+starts a new run, which files a new one.
+
+### The final check
+
+Each PR is reviewed by itself, so once all the tickets of a run have merged,
+one more checker looks at the result. This covers a split run and a run in
+several repos. The checker reads the merged code of each repo, from its base
+branch on the remote, and judges the run's criteria and whatever the planner
+said to check at the end. Like the other checkers it only reads: it can't run
+the code, so try the feature yourself if that matters.
+
+If it finds nothing, the run ends, unless the line's **Sign-off** is **Ask**.
+If it finds problems, or fails twice, the run always waits for you at gate C
+("Factory run to sign off"), where you can:
+
+- **Build a fix**, which adds a ticket to the run for each repo with a problem.
+  They are built, reviewed and merged like the others, and then the final check
+  runs again. A note you add goes to their builders;
+- **Check again**, when the check failed;
+- **Sign off**, which ends the run as it is.
+
+A run that is being checked or waits at gate C doesn't count toward its line's
+limit. Set the line's **Final check** to **Skip** to leave it out.
+
 ## What a build does
 
-Once the criteria are through, the factory stops the planner and opens a
+Once the plan is through, the factory stops the planner and opens a
 workspace for the build, the same way **Start work** does on an issue. The
 ticket's text and the criteria reach the builder fenced, as the requirements
 for the change, so neither can change how the build runs. The brief says
 whether you approved the criteria or the line let them through. The repo's
-**Build and test** and **Tooling** [playbook](workspaces.md#repo-playbooks)
-text goes in too, under headings of its own and unfenced: you wrote it in
+**Build and test**, **Tooling** and **Test environment**
+[playbook](workspaces.md#repo-playbooks) text goes in too, under headings of its own and unfenced: you wrote it in
 Settings, so the session follows it as your own instructions. The session is
 told to:
 
 1. read the acceptance criteria and satisfy each one;
 2. make the change, with tests;
-3. run the repo's checks;
-4. commit, push and open a **draft** pull request that closes the ticket and
-   lists each criterion with how the change meets it;
+3. run the repo's checks, then try the change in the test environment if the
+   repo has that playbook, and say in its report what it did and saw for each
+   criterion. A [locked](#locked-builders) or [container](#container-builders)
+   builder can't reach a URL or your MCP servers, so there the playbook only helps
+   with things that run on the builder's own machine;
+4. commit, push and open a **draft** pull request that closes the issue (or says it
+   is part of it, when the work was split) and lists each criterion with how the change meets it;
 5. link the PR to the workspace with `link_pull_request`;
 6. report to the factory with `factory_complete_step`.
 
@@ -539,6 +680,9 @@ cut short.
   - a submodule bump;
   - a file whose diff git shows as binary, unless it is a known binary type
     (images, fonts, archives, audio and video, compiled objects);
+  - a file or folder under **Protected paths** in the repo's settings
+    (Settings → Repositories, one per line, from the repo's root, with no
+    wildcards; upper and lower case count as the same);
   - a diff too big for the reviewer to see whole;
   - on a run that builds as you, a credential in the PR's title, description
     or added lines, found by the same check the engine runs before it
@@ -559,10 +703,11 @@ When the review passes, the factory opens a ship stream for the PR on the
 Work page, as you would with "ship this PR", or takes over one already
 shipping it. The run is **Shipping** from then on. The ship stream is where
 its progress shows. The attention bell says "Factory PR ready" with a link to
-the PR.
+the PR, unless the factory [merges it for you](#prs-the-factory-merges).
 
 The PR stays a draft. The stream waits at its reviewer stage until you mark
-the PR ready, and you merge it: no line merges on its own. While the PR has
+the PR ready, and you merge it, unless its line
+[merges its own PRs](#prs-the-factory-merges). While the PR has
 commits its review didn't read, or a "changed after review" question is
 open, Yarvis won't merge it or turn on auto-merge; answer the question first,
 or merge on GitHub yourself. It also won't while the run is still building or
@@ -591,13 +736,44 @@ and its stream once a minute:
   branch the review read and the ones the PR has now. The run's page shows the
   commit the run ships ("Reviewed at …").
 
-Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
+Besides that, it reads each shipping run's PR from GitHub every 10 minutes
+(2 on a line that merges its own PRs),
 since the poller stops once the build workspace is archived and doesn't
 report a retargeted base. A merge it finds there ends the run as **Merged**,
 and a close or a change asks as above.
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
+
+### PRs the factory merges
+
+On a line whose **Merge** is **When its review and CI pass**, Yarvis finishes
+the PR for you, on repos that build with your login. It looks every couple of
+minutes, and once the reviewer passed the PR it:
+
+1. marks the PR ready for review;
+2. waits for CI. At least one check has to pass and none may fail, so a repo
+   with no CI never merges on its own;
+3. merges the commit the reviewer read, once GitHub says every branch rule is
+   met. It squashes, or uses a method the repo allows if squashing is off.
+
+It leaves the PR to you when:
+
+- any of its reviews was sent to you, for a safety flag, a protected path, or
+  because the reviewer or the fix rounds needed a person. That holds whether
+  you chose **Ship it as is** or **Fix again**;
+- a reviewer on GitHub asked for changes, or the repo uses a merge queue;
+- the PR changed after its review;
+- you put it back to draft, or pause the run;
+- you set the line back to **You merge every PR**, which also covers runs
+  already under way;
+- the repo builds as the GitHub App, where every merge needs your approval.
+
+The bell says so once if a check fails, or if the PR is still waiting an hour
+after it was marked ready, for a human review your branch rules ask for, say.
+Yarvis keeps looking, and merges it if that clears. Make your main CI checks
+required on GitHub: without that, any one passing check with none pending
+counts as CI.
 
 ## Building as the GitHub App
 
@@ -629,7 +805,7 @@ works differently:
 - The builder commits on its branch and reports done, without pushing or
   opening a PR. Yarvis then publishes its commits as one commit, which GitHub
   signs as the bot, and opens a draft PR as the bot. The PR's description
-  says `Closes #<n>`, quotes the builder's summary as its own words, and lists
+  says `Closes #<n>` (`Part of #<n>` when the work was split), quotes the builder's summary as its own words, and lists
   the criteria. The commit message is the builder's commit subjects, without
   trailers, CI skip markers (`[skip ci]` and the like, `skip-checks:`), and
   with closing keywords such as `Fixes #12` turned into `refs #12`.
@@ -703,8 +879,8 @@ works differently:
   them any passing check would do, including one the PR adds itself, so
   Yarvis asks you to add required checks or merge it yourself instead. The
   squash commit's title is the
-  ticket's title with the PR number, and its message says `Closes #<n>` and
-  lists the builder's commit subjects, cleaned as above. The PR's title is
+  ticket's title with the PR number, and its message starts with the same line
+  about the issue as the PR and lists the builder's commit subjects, cleaned as above. The PR's title is
   the ticket's title, cleaned the same way.
 - If CI fails, the PR moves past the commit you approved, or GitHub refuses
   the merge (the repo must allow squash merging), Yarvis asks you: **Fix
@@ -725,9 +901,12 @@ works differently:
   fails on its own (a time limit, its workspace archived, a review that
   couldn't run) has its bot PR closed with a comment, as **Fail the run**
   does, unless someone else pushed commits to it, when it's left open.
-- Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
+- Yarvis's own **Merge**, **Auto-merge** and **Merge past branch rules…**
+  buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
-  unless you approved its published commit in Yarvis. Merging any factory
+  unless you approved its published commit in Yarvis. **Merge all** stops at a
+  factory PR that is still building, in review, or changed after its review.
+  Merging any factory
   PR from Yarvis needs a device with the approve permission. A stack merge
   from a workspace's Stack tab holds every layer it would merge to the
   same rules.
@@ -1257,7 +1436,16 @@ or a ticket too vague to refine shows on the Factory page under **Waiting on
 you** and in the attention bell's Build group, opening the run's page. The
 title is always the app's. Text a session wrote, such as a question, the
 reason it gave for being blocked, or the planner's criteria, is labelled as
-the builder's or the planner's words.
+the builder's or the planner's words. Invisible characters in a request are
+written out, and the request says what a rendered page would hide, as the plan
+review does.
+
+The request holding up the most tickets comes first, then the oldest. A
+request about a run counts all its unfinished tickets, and one about a ticket
+also counts those that build on it. **Work through what's on me** shows them
+one at a time in that order: answering one brings up the next, **Skip** leaves
+one for later, and **Show all** goes back to the whole list. A request's
+buttons work a moment after it comes up, so a double-click can't answer two.
 
 - Answer a question by picking one of its options, writing your own answer, or
   both. The session gets it as its next instruction and carries on.
@@ -1266,10 +1454,16 @@ the builder's or the planner's words.
   which ends the run as failed ("Failed by the user from an escalation") and
   stops its session.
 - Gate A ("Factory criteria to approve") shows the planner's verdict,
-  criteria and notes. **Approve** starts the build. **Send back** needs a
+  criteria and notes. **Approve** starts the build, or the split into tickets
+  when the work needs one. **Send back** needs a
   note: the planner gets it in the same session, revises the criteria, and
   they come back to you. **Fail the run** ends it ("Failed by the user at
   criteria approval").
+- Gate B ("Factory tickets to approve") shows the tickets the planner split
+  the work into, with the same three choices. A criterion the planner added
+  is marked, since you haven't seen it before.
+- Gate C ("Factory run to sign off") shows the PRs that merged and what
+  [the final check](#the-final-check) found.
 - A ticket too vague to refine, on a line set to **Ask**, shows the planner's
   notes on what is missing. **Answer and refine again** needs your answer: the
   planner gets it and writes criteria. **Fail the run** ends it.
@@ -1283,7 +1477,7 @@ the builder's or the planner's words.
   closed**, and **Queue it again**, which ends it the same way and then
   queues the ticket as a new run on its line, the same way the queue button
   does. If the line refuses the ticket, the run stays closed and its page
-  says why. In a run with several repos, both act on that repo's ticket only,
+  says why. In a run with several tickets, both act on that ticket only,
   and **Queue it again** [stays in the same run](#a-run-in-several-repos).
 - A dropped, deleted or done stream offers **Leave the PR to me**, which ends
   the run as **Handed to you**, and **Fail the run**.
@@ -1309,15 +1503,27 @@ run closes its open requests and clears their bell items.
 ## The board and a run's page
 
 The Factory page's board has a lane for each line and a column for each
-stage: Queued, Refine, Criteria review, Gate A, Building, PR review, Fix
-rounds, Shipping, and Done or failed. A build after the PR reviewer sent the
+stage: Queued, Refine, Criteria review, Gate A, Breakdown, Gate B, Building,
+PR review, Fix rounds, Shipping, Final check, Gate C, and Done or failed. A build after the PR reviewer sent the
 PR back sits under Fix rounds. Each run is a card in its stage's column, with
 one line saying what it waits on, such as "Builder working" or "Ship stream:
 CI". A run with a request open for you has an amber outline and says so, as
 in "Gate A: you". Queued cards have arrows to move a run up or down among
-runs of the same priority. A run in several repos is still one card, in the
+runs of the same priority. A run with several tickets is still one card, in the
 column of its ticket that is least far along. The card lists each ticket with
 its stage and its PR.
+
+A card says **Slower than usual** when the run, or one of its tickets, has been
+in its stage longer than every one that left that stage on the same line in the
+last 30 days. It takes at least five to compare with. Work you paused partway
+through a stage is never flagged, and doesn't count towards the times. It's a note to look, not a failure: nothing is stopped.
+
+**Where time goes**, under the board, lists each line's stages over the last 30
+days, slowest first: the time half of its work took less than, the longest, and
+how many times work went through. **Shipping** runs from the last PR review to
+the merge. **Waiting for your answer** counts every request, from asking to your
+answer, so it overlaps the stages those came from. If it is near the top, the
+line's gates may be asking more than you need.
 
 Click a card to open the run's page. It shows:
 
@@ -1327,22 +1533,25 @@ Click a card to open the run's page. It shows:
   **Cancel**, while the run can still take them;
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
+- **Report a problem**, once something has merged (see
+  [Reporting a problem](#reporting-a-problem));
 - the requests waiting on you, answered there as on the Factory page;
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
-  workspace it ran in;
+  workspace it ran in (the workspace list can also
+  [group workspaces by run](workspaces.md#the-workspace-list));
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
   A note that a builder at work, or any session at all, hasn't been given yet
   is marked "not delivered yet".
 
-With several repos, the page has a section for each ticket with its state, PR,
+With several tickets, the page has a section for each ticket with its state, PR,
 reviewed commit, builder isolation, requests, build and review steps, and PR
 reviews. What is about the whole run,
-such as the planner's steps and gate A, stays outside them. Criteria are listed
-by repo and numbered through from the first repo to the last, and requests and
-bell items use the same numbers. A repo built again moves to the end of the
+such as the planner's steps and the gates, stays outside them. Criteria are
+listed by ticket and numbered through from the first to the last, and requests
+and bell items use the same numbers. A ticket built again moves to the end of the
 list, so the numbers can change then.
 
 ## Pausing a run and leaving it a note
@@ -1392,6 +1601,37 @@ is never delivered. The run's page marks a note as "not delivered yet" until
 a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
 
+## Reporting a problem
+
+When work the factory merged turns out to have a bug, open its run's page and
+use **Report a problem**. Say what's wrong in a line, add details if you have
+them, and press **Queue a fix**. With several tickets, pick the one it is about
+from those that have merged. A PR you took over isn't offered, since Yarvis
+can't tell whether it merged: queue a description instead.
+
+That queues a new run in the same repo, on the same line. Its ticket holds your
+report, the earlier PR and the criteria that work had to meet, so the planner
+knows what the fix must keep. The timelines of both runs mention the other. It is
+refused if the run had no line, or its line was deleted or no longer builds in
+that repo.
+
+To change work that is still going, leave the run a note instead.
+
+## Learning from corrections
+
+What you write at a gate or in answer to a question, your notes to runs, the
+problems you report, what the checkers and the PR reviewer send back, and why
+runs failed all stay with their runs.
+Two [heads-down routines](heads-down.md#routines), both off until you turn them
+on, read them:
+
+- **factory-retro**, weekly, looks for what those corrections have in common and
+  suggests changes that would have prevented them: to a repo's playbooks, a
+  line's settings, a repo's `AGENTS.md` or your Claude instructions. You get a
+  report to read. Nothing is changed for you.
+- **factory-note**, daily, leaves a note in the bell: what merged, what ended
+  another way, and what waits on you or on someone else.
+
 ## Asking the assistant
 
 The chat assistant has tools for the factory:
@@ -1429,8 +1669,12 @@ quoted text.
 - **Checking criteria**: the criteria checker is reviewing them, or the run
   waits on you after the check failed twice.
 - **Criteria to approve**: the criteria wait for you at gate A.
-- **Starting build**: the criteria are through and the build starts on the
-  next check. This happens even while the factory is paused, since the run is
+- **Splitting into tickets**: the planner is splitting the work, or waiting
+  on you.
+- **Checking tickets**: the criteria checker is reviewing the split.
+- **Tickets to approve**: the tickets wait for you at gate B.
+- **Starting build**: the plan is through and the build starts on the
+  next check, or once the tickets it waits for are done. This happens even while the factory is paused, since the run is
   already in flight.
 - **Building**: a session is working on it in its workspace, or it is waiting
   on you (see [Waiting on you](#waiting-on-you)).
@@ -1439,7 +1683,11 @@ quoted text.
   after the review.
 - **Shipping**: the review passed and a ship stream carries the PR. Its card
   shows the stream's stage.
-- **Merged**: the PR merged.
+- **Final check**: every ticket of a run with several has merged, and a checker
+  is reading the result.
+- **Ready to sign off**: that run waits for you at gate C.
+- **Merged**: the PR merged. A run with several tickets is also through its
+  final check.
 - **PR closed**: the PR closed without merging and you accepted it.
 - **Handed to you**: you took the PR over from a dropped or stalled stream.
 - On a repo that builds as the GitHub App, a run with an open PR has no ship
@@ -1500,9 +1748,9 @@ limit, and the total. **Warn past this many building**, in the same Settings
 section, sets a threshold across every line: past it, the total shows in
 amber. It only warns. It never stops a ticket from starting.
 
-**Time limit** is how long a refine or build step may run before it fails,
-two hours to start with: refine without reporting its criteria, a build
-without linking a PR. It is what frees the slot when a session stops early or
+**Time limit** is how long a refine, breakdown or build step may run before
+it fails, two hours to start with: refine without reporting its criteria,
+breakdown without reporting its tickets, a build without linking a PR. It is what frees the slot when a session stops early or
 sits waiting at a prompt. Time spent waiting on your answer doesn't count:
 the clock starts again when the session carries on. **Pause factory** stops
 queued tickets from starting. Runs already in flight carry on.
@@ -1514,18 +1762,25 @@ warning threshold are `factoryLines` and `factoryInFlightWarning`; see
 Only the Yarvis instance that runs background workers starts builds. See
 `docs/configuration.md` for `YARVIS_BACKGROUND_WORKERS`.
 
+## Repos in Azure DevOps
+
+The factory also builds in Azure DevOps repos. Set up Azure DevOps in Settings
+for the organization the repo is in, and make sure your git login and the
+builder's tools (the `az` CLI or an MCP server) can push and open pull requests
+there. Planning, the PR review, shipping and the final check then work as on
+GitHub. What differs:
+
+- you queue a description or an accepted plan, since there are no GitHub issues
+  to queue or feed from;
+- **File tickets in** can be **Azure Boards**, not **GitHub issues**;
+- you merge every PR yourself, also on a line that merges its own;
+- the build always uses your own login: the yarvis GitHub App and the isolation
+  that needs it are GitHub only;
+- a PR from a fork is refused.
+
 ## What it doesn't do yet
 
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- tickets that wait for each other, or two tickets in one repo;
-- feeding tickets in from a tracker other than GitHub;
-- breaking a ticket refine found too big into smaller ones, and review steps
-  between them;
-- checking the change in a test environment. There is no test environment
-  playbook setting yet, so the PR reviewer reads the code and the diff and
-  runs nothing;
-- merging on repos that build with your login, and the line settings that
-  go with it. You mark those factory PRs ready and merge them as you would
-  any other.
+- feeding tickets in from a tracker other than GitHub.

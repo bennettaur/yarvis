@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Links work to an existing workspace: an open task, a GitHub issue from one
-/// of its issue-enabled repos, or a JIRA ticket by key or URL. The web's
-/// `LinkWorkModal`, with its wording.
+/// of its issue-enabled repos, a JIRA ticket by key or URL, or a new ticket
+/// drafted from the workspace. The web's `LinkWorkModal`, with its wording.
 struct LinkWorkSheet: View {
     let model: WorkspaceDetailModel
     let detail: WorkspaceDetail
@@ -11,11 +11,13 @@ struct LinkWorkSheet: View {
     @State private var tab: Source = .tasks
     @State private var busy = false
     @State private var error: String?
+    @State private var newTicket = NewTicketForm()
 
     enum Source: String, CaseIterable, Identifiable {
         case tasks = "Tasks"
         case github = "GitHub"
         case jira = "JIRA"
+        case new = "New ticket"
 
         var id: String { rawValue }
     }
@@ -30,12 +32,14 @@ struct LinkWorkSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .help("Close")
                     .accessibilityLabel("Close")
+                    .disabled(filing)
             }
             Picker("Source", selection: $tab) {
                 ForEach(Source.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .disabled(filing)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             switch tab {
             case .tasks:
@@ -50,11 +54,22 @@ struct LinkWorkSheet: View {
                 LinkJiraTab(disabled: busy) { input in
                     link { await model.linkIssue(input) }
                 }
+            case .new:
+                NewTicketTab(model: model, form: $newTicket, disabled: busy) { input in
+                    link { await model.linkIssue(input) }
+                } onFiled: {
+                    dismiss()
+                }
             }
         }
         .padding(16)
         .frame(minWidth: 420, idealWidth: 480, maxWidth: 640, minHeight: 360, idealHeight: 440)
+        .interactiveDismissDisabled(filing)
     }
+
+    /// Leaving while a ticket is filed would hide how it ended, and filing it
+    /// again from a new sheet would make a second one.
+    private var filing: Bool { newTicket.working == .filing }
 
     private func link(_ action: @escaping () async -> String?) {
         busy = true

@@ -295,6 +295,20 @@ pub(crate) fn allowed_merge_methods(repo: &Value) -> Vec<MergeMethod> {
     methods
 }
 
+/// Whether branch rules hold `pr` up and GitHub says the viewer may merge past
+/// them. False for anything a bypass can't fix (a draft, conflicts) or while
+/// GitHub is still working mergeability out. A repo with a merge queue is left
+/// out, since a direct merge there would jump the queue too.
+pub(crate) fn can_bypass_rules(pr: &Value, repo: &Value) -> bool {
+    truthy(&pr["viewerCanMergeAsAdmin"])
+        && matches!(pr["mergeStateStatus"].as_str(), Some("BLOCKED" | "BEHIND"))
+        && pr["mergeable"].as_str() == Some("MERGEABLE")
+        && pr["state"].as_str() == Some("OPEN")
+        && pr["isDraft"].as_bool() == Some(false)
+        && pr["isMergeQueueEnabled"].as_bool() == Some(false)
+        && !allowed_merge_methods(repo).is_empty()
+}
+
 /// Maps GitHub's PullRequestReviewState enum onto the shared state.
 pub(crate) fn map_review_state(state: &Value) -> ReviewerState {
     match js_string(state).unwrap_or_default().to_uppercase().as_str() {
@@ -425,6 +439,7 @@ pub fn to_pr_detail(pr: &Value, repo: Option<&Value>, viewer_login: Option<&str>
         auto_merge_enabled: truthy(&pr["autoMergeRequest"]),
         can_enable_auto_merge: truthy(&pr["viewerCanEnableAutoMerge"]),
         can_disable_auto_merge: truthy(&pr["viewerCanDisableAutoMerge"]),
+        can_bypass_rules: can_bypass_rules(pr, repo.unwrap_or(&Value::Null)),
         // A check the token may not read comes back as null.
         checks: non_null(rollup_nodes(pr)).map(to_check_item).collect(),
         checks_unavailable: None,

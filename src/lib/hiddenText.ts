@@ -33,7 +33,9 @@ export function hiddenParts(text: string): string[] {
   for (const [, label = "", target = ""] of text.matchAll(LINK)) {
     const shown = hostOf(label);
     if (shown && shown !== hostOf(target)) {
-      found.push(`a link that reads "${label}" but goes to ${target}`);
+      found.push(
+        `a link that reads "${showInvisible(label)}" but goes to ${showInvisible(target)}`,
+      );
     }
   }
   return found;

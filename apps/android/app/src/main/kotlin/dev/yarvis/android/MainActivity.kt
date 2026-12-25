@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,6 +75,9 @@ import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
 import dev.yarvis.android.ui.approvals.ApprovalBanner
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ArtifactsScreen
+import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
@@ -172,6 +176,7 @@ internal enum class Tab(val label: String) {
 internal enum class MorePage(val route: Route) {
     Terminal(Route.TerminalSessions),
     Tasks(Route.Tasks),
+    Artifacts(Route.Artifacts),
 }
 
 /** A screen within a tab. Each tab keeps a stack of these, and Back pops it. */
@@ -207,6 +212,12 @@ internal sealed interface Route {
 
     @Serializable
     data object Tasks : Route
+
+    @Serializable
+    data object Artifacts : Route
+
+    @Serializable
+    data class Artifact(val id: String) : Route
 
     @Serializable
     data object TerminalSessions : Route
@@ -265,6 +276,8 @@ internal data class NavState(
         is AttentionDestination.Terminal ->
             show(Tab.More, listOf(Route.More, Route.TerminalSessions, Route.Terminal(destination.sessionKey, "Terminal", cwd = null)))
         is AttentionDestination.ChatThread -> show(Tab.Chat, listOf(Route.ChatList, Route.ChatThread(destination.sessionId)))
+        is AttentionDestination.Artifact ->
+            show(Tab.More, listOf(Route.More, Route.Artifacts, Route.Artifact(destination.id)))
         AttentionDestination.HeadsDown -> show(Tab.HeadsDown, listOf(Route.HeadsDown))
     }
 
@@ -379,7 +392,9 @@ private fun SignedInScreens(
                 title = { Text(title(top), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     if (nav.stack.size > 1) {
-                        IconButton(onClick = { nav = nav.pop() }) {
+                        // The same as the system's Back, so it closes an artifact open over a chat before leaving the chat.
+                        val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                        IconButton(onClick = { back?.onBackPressed() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     }
@@ -450,7 +465,7 @@ private fun RouteContent(
                     threadKey = top.key,
                 )
             }
-            ChatThreadScreen(vm)
+            ChatThreadScreen(vm, session.client)
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
@@ -485,6 +500,12 @@ private fun RouteContent(
             val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
+        Route.Artifacts -> {
+            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client) }
+            ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
+        }
+        is Route.Artifact ->
+            ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
             onOpen = { sessionId, title -> openTerminal(TerminalTarget(sessionId, title, null)) },
@@ -511,6 +532,7 @@ private fun RouteContent(
                 vm,
                 settings,
                 onOpenWorkspace = { id, name -> navigate { it.open(AttentionDestination.Workspace(id, name, terminal = null)) } },
+                onOpenArtifact = { id -> navigate { it.open(AttentionDestination.Artifact(id)) } },
             )
         }
         Route.Attention -> {
@@ -522,13 +544,15 @@ private fun RouteContent(
     }
 }
 
-private fun title(route: Route): String = when (route) {
+internal fun title(route: Route): String = when (route) {
     Route.ChatList, is Route.ChatThread -> "Chat"
     Route.WorkspaceList -> "Workspaces"
     is Route.Workspace -> route.name
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"
+    Route.Artifacts -> "Artifacts"
+    is Route.Artifact -> "Artifact"
     Route.TerminalSessions -> "Terminal"
     is Route.Terminal -> route.title
     Route.HeadsDown -> "Heads down"

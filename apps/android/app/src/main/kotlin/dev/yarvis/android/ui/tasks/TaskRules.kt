@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.tasks
 
+import android.text.format.DateFormat
 import dev.yarvis.android.api.ProgressNote
 import dev.yarvis.android.api.TaskOwner
 import dev.yarvis.android.api.TaskScope
@@ -118,8 +119,16 @@ fun taskToday(now: Instant = Instant.now()): String = now.atOffset(ZoneOffset.UT
 
 fun isOverdue(target: String?, today: String): Boolean = target != null && target < today
 
-/** The date chip: Today, Tomorrow, Yesterday, a weekday within the week ahead, "3d ago", or a date such as "Oct 14". */
-fun describeTaskDate(target: String, today: String, locale: Locale = Locale.getDefault()): String {
+/**
+ * The date chip: Today, Tomorrow, Yesterday, a weekday within the week ahead, "3d ago", or a date such as "Oct 14".
+ * [monthDay] gives a locale's pattern for that date, since some put the day first.
+ */
+fun describeTaskDate(
+    target: String,
+    today: String,
+    locale: Locale = Locale.getDefault(),
+    monthDay: (Locale) -> String = { DateFormat.getBestDateTimePattern(it, "MMMd") },
+): String {
     val (day, days) = try {
         val day = LocalDate.parse(target)
         day to ChronoUnit.DAYS.between(LocalDate.parse(today), day)
@@ -132,7 +141,7 @@ fun describeTaskDate(target: String, today: String, locale: Locale = Locale.getD
         days == -1L -> "Yesterday"
         days in 2..6 -> day.dayOfWeek.getDisplayName(TextStyle.FULL, locale)
         days < 0 -> "${-days}d ago"
-        else -> DateTimeFormatter.ofPattern("MMM d", locale).format(day)
+        else -> DateTimeFormatter.ofPattern(monthDay(locale), locale).format(day)
     }
 }
 

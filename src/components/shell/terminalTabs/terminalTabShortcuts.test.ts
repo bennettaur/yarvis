@@ -65,3 +65,18 @@ describe("resolveTerminalTabShortcut in a browser", () => {
     }
   });
 });
+
+describe("moving a tab to the other side", () => {
+  const backslash = (over: Partial<ShortcutEvent>) =>
+    press({ key: "\\", code: "Backslash", ...over });
+
+  it("is Cmd+\\ on the desktop and in a browser, as in Review", () => {
+    expect(resolveTerminalTabShortcut(backslash({ metaKey: true }), "desktop")).toBe("other-side");
+    expect(resolveTerminalTabShortcut(backslash({ metaKey: true }), "browser")).toBe("other-side");
+  });
+
+  it("leaves Ctrl+\\ to the shell, which quits with it", () => {
+    expect(resolveTerminalTabShortcut(backslash({ ctrlKey: true }), "desktop")).toBeNull();
+    expect(resolveTerminalTabShortcut(backslash({ ctrlKey: true }), "browser")).toBeNull();
+  });
+});

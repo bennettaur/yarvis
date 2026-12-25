@@ -244,6 +244,47 @@ extension YarvisClient {
         try await get(VerificationRunConfig.self, Self.sidecar("/api/pr-models/verification"))
     }
 
+    // MARK: Draft comments
+
+    public func reviewDrafts(workspaceId: String, prId: String) async throws -> ReviewDrafts {
+        try await get(ReviewDrafts.self, Self.reviewPrPath(workspaceId, prId, "/drafts"))
+    }
+
+    public func answerReviewDraft(workspaceId: String, prId: String, draftId: String,
+                                  _ answer: DraftAnswer) async throws -> ReviewDraft {
+        var body: [String: JSONValue] = [:]
+        switch answer {
+        case .accept(let text):
+            body["action"] = .string("accept")
+            if let text { body["body"] = .string(text) }
+        case .drop: body["action"] = .string("drop")
+        case .reopen: body["action"] = .string("reopen")
+        }
+        return try Self.decode(ReviewDraft.self, await send(
+            "PATCH", Self.reviewPrPath(workspaceId, prId, "/drafts/\(encodePathSegment(draftId))"),
+            body: .object(body)))
+    }
+
+    static let postDraftsTimeout: TimeInterval = 10 * 60
+
+    /// Posts every accepted draft: one review on GitHub, one thread each on Azure.
+    public func postReviewDrafts(workspaceId: String, prId: String, summary: String,
+                                 seen: SeenCommits) async throws -> PostedDrafts {
+        var body = seen.fields
+        if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["summary"] = .string(summary) }
+        var req = try request("POST", Self.reviewPrPath(workspaceId, prId, "/drafts/post"), body: .object(body))
+        // The server answers once every draft is up, one request each on
+        // Azure. Giving up sooner would leave posted ones marked accepted, to
+        // go up twice on a retry.
+        req.timeoutInterval = Self.postDraftsTimeout
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        // A 502 still says how many went up before the provider refused one.
+        if (res as? HTTPURLResponse)?.statusCode == 502,
+           let partial = try? JSONDecoder().decode(PostedDrafts.self, from: data) { return partial }
+        try checkAuthed(data, res)
+        return try Self.decode(PostedDrafts.self, data)
+    }
+
     // MARK: Mutation testing
 
     public func mutationTesting(workspaceId: String, prId: String) async throws -> MutationTestingState {
@@ -369,6 +410,21 @@ extension YarvisClient {
         try await send("POST", Self.prPath(ref, "/merge"), body: Self.mergeBody(method, headSha))
     }
 
+    /// What merging past the branch rules would skip; refused when GitHub
+    /// doesn't offer it.
+    public func mergeBypass(_ ref: PrRef) async throws -> MergeBypassOffer {
+        try await get(MergeBypassOffer.self, Self.prPath(ref, "/merge-bypass"))
+    }
+
+    /// Merges past the branch rules. `confirmed` is the offer the user was
+    /// shown; the server refuses a merge that would differ from it.
+    public func mergePastRules(_ ref: PrRef, method: MergeMethod, confirmed: MergeBypassOffer) async throws {
+        try await send("POST", Self.prPath(ref, "/merge-bypass"), body: .object([
+            "method": .string(method.rawValue), "headSha": .string(confirmed.headSha),
+            "baseRef": .string(confirmed.baseRef), "rules": .array(confirmed.rules.map { .string($0) }),
+        ]))
+    }
+
     public func enableAutoMerge(_ ref: PrRef, method: MergeMethod, headSha: String) async throws {
         try await send("POST", Self.prPath(ref, "/auto-merge"), body: Self.mergeBody(method, headSha))
     }
@@ -471,14 +527,16 @@ extension YarvisClient {
 
     /// A slow agent run; answers with the new insight.
     public func askAboutLines(_ ref: PrRef, _ ask: AskAboutLines) async throws -> PrInsight {
-        try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object([
+        var body: [String: JSONValue] = [
             "ref": ref.json,
             "path": .string(ask.path),
             "startLine": .number(Double(ask.startLine)),
             "endLine": .number(Double(ask.endLine)),
             "selection": .string(ask.selection),
             "question": .string(ask.question),
-        ]))
+        ]
+        if let head = ask.headSha { body["headSha"] = .string(head) }
+        return try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object(body))
     }
 
     /// Posts the answer on the PR; `placement` says where it landed.

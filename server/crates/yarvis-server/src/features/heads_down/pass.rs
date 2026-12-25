@@ -28,8 +28,7 @@ use super::policy::{
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
-    PromptRoutineTool, PromptWatch, build_pass_prompt, build_prompt_without_comments,
-    build_retry_prompt,
+    PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
 };
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
@@ -37,10 +36,12 @@ use super::routines::{
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, claim_stream_comments, earlier_messages, earlier_stream_comments, finish_pass,
-    get_active_run, last_finished_pass, last_user_activity_at, list_questions, mark_messages_seen,
-    may_run_passes, ms_until_stop, pass_tool_calls, read_a_comment_since, routine_history,
-    start_pass, unseen_messages, unspent_approvals,
+    any_pass_had_comments, claim_stream_comments, earlier_messages, earlier_stream_comments,
+    finish_pass, get_active_run, last_finished_pass, last_pass_notes, last_user_activity_at,
+    list_questions, mark_messages_seen, mark_pass_had_comments, mark_replies_delivered,
+    mark_replies_shown, may_run_passes, ms_until_stop, pass_tool_calls, routine_history,
+    start_pass, tool_calls_since, undelivered_replies, unmark_replies_shown, unseen_messages,
+    unspent_approvals,
 };
 use crate::AppState;
 use crate::features::agent_tools::store::list_registry_tools_in;
@@ -54,11 +55,13 @@ use crate::features::chat::tool_family::ToolDeps;
 use crate::features::chat::tool_review::MAX_REQUEST_CHARS;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::llm::provider_context;
-use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
+use crate::features::scheduled_tasks::service::{
+    claim_due_wakes, list_pending_wakes, mark_wakes_delivered, return_wakes,
+};
 use crate::features::work_streams::service::{
     ListStreamsOptions, list_streams, load_links_by_stream,
 };
-use crate::features::work_streams::ship::github_pr_state_check;
+use crate::features::work_streams::ship::pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
     MAX_WATCHES_PER_PASS, due_watches, expire_watches, mark_watches_offered,
@@ -360,15 +363,23 @@ pub async fn run_pass(
             routine_history(db),
         )
         .map_err(|e| e.to_string())?;
-    let (answers, approved_calls) = tokio::try_join!(
-        answered_since(
-            db,
-            last.as_ref().map_or(run.started_at.0, |p| p.started_at.0)
-        ),
+    let (replies, last_notes, approved_calls) = tokio::try_join!(
+        undelivered_replies(db, run.started_at.0),
+        last_pass_notes(db, run.id),
         // The same window decide_call spends grants in: this run, and the last day.
         unspent_approvals(db, run.started_at.0.max(now - ChronoDuration::days(1))),
     )
     .map_err(|e| e.to_string())?;
+    let reply_ids: Vec<Uuid> = replies.iter().map(|q| q.id).collect();
+    let first_shown: Vec<Uuid> = replies
+        .iter()
+        .filter(|q| q.shown_at.is_none())
+        .map(|q| q.id)
+        .collect();
+    let replies_shown_since = replies.iter().filter_map(|q| q.shown_at).map(|t| t.0).min();
+    let (answers, dismissed): (Vec<_>, Vec<_>) = replies
+        .into_iter()
+        .partition(|q| q.status == QuestionStatus::Answered);
     let within_working_hours = is_within_working_hours(&local_now, config.working_hours.as_ref());
     let during_night_shift = is_night_shift(&local_now, config.night_shift.as_ref());
     let always_on = config.always_on;
@@ -436,7 +447,7 @@ pub async fn run_pass(
         });
     let minutes_since_user_replied =
         ((now - last_activity).num_milliseconds() as f64 / 60_000.0).round() as i64;
-    // A failed pass left no notes, so this one is told what it got through instead.
+    // A failed pass left no notes of its own, so this one is told what it got through.
     let last_failure = match last
         .as_ref()
         .and_then(|p| Some((p.error.clone()?, p.chat_session_id?)))
@@ -514,6 +525,10 @@ pub async fn run_pass(
     // Whether `attempt` is already in the transcript, so a failure after it can't save it twice.
     let mut attempt_saved = false;
     let mut error: Option<String> = None;
+    let mut wake_ids: Vec<Uuid> = Vec::new();
+    // Whether the model said or called anything, so has read the prompt.
+    let mut model_answered = false;
+    let mounts = state.mounted_tools.hold(&session.id.to_string());
 
     let body = async {
         // Stopped, paused or past its stop time while the pass was getting
@@ -533,9 +548,6 @@ pub async fn run_pass(
             stop.stop(by);
             return Err("stopped before it started".to_string());
         }
-        // Claimed only once the pass is sure to run, so a paused run keeps them.
-        let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
-        let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
         let last_said = last_said(db, run.id, LAST_SAID_SHOWN)
             .await
             .map_err(|e| e.to_string())?;
@@ -556,6 +568,33 @@ pub async fn run_pass(
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
 
+        // Claimed only once the pass has a model to run on: each claim uses up
+        // one of a wake-up's few deliveries.
+        let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
+        wake_ids = wakes.iter().map(|w| w.id).collect();
+        let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
+        mark_replies_shown(db, &reply_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Repeats come with every call made since they were first shown, not
+        // only the last pass's: any of those passes may have acted on them.
+        let shown_since = wakes
+            .iter()
+            .filter(|w| w.wake_deliveries > 1)
+            .filter_map(|w| w.fired_at)
+            .chain(replies_shown_since)
+            .min();
+        let calls_since_shown = match shown_since {
+            Some(since) => {
+                let mut except = vec![pass.id];
+                // Already listed with its error.
+                except.extend(last.as_ref().filter(|p| p.error.is_some()).map(|p| p.id));
+                tool_calls_since(db, run.id, since, &except)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            None => vec![],
+        };
         // Before the claim, so a new comment isn't listed as an earlier one too.
         let earlier_comments = earlier_stream_comments(db, EARLIER_COMMENTS_PER_STREAM)
             .await
@@ -568,13 +607,12 @@ pub async fn run_pass(
         if !comments.is_empty() {
             changed();
         }
-        // One read earlier in the run counts even once its stream has closed,
-        // since what Yarvis said then can repeat it.
-        let has_comments = !comments.is_empty()
-            || !earlier_comments.is_empty()
-            || read_a_comment_since(db, run.started_at)
+        if !comments.is_empty() || !earlier_comments.is_empty() {
+            mark_pass_had_comments(db, pass.id)
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        let any_pass_had_comments = any_pass_had_comments(db).await.map_err(|e| e.to_string())?;
 
         let tool_deps = PassToolDeps {
             state: state.clone(),
@@ -603,7 +641,7 @@ pub async fn run_pass(
             .any(|r| r.name == REVIEW_PREP_ROUTINE)
             .then_some(pass_started_at);
 
-        let prompt_context = PassContext {
+        let mut message = build_pass_prompt(&PassContext {
             now: local_now.fixed_offset(),
             run: run.clone(),
             guidance: config.guidance.clone(),
@@ -616,11 +654,13 @@ pub async fn run_pass(
             comments,
             earlier_comments,
             answers,
+            dismissed,
             approved_calls,
             open_questions,
             last_said,
-            last_notes: last.as_ref().and_then(|p| p.notes.clone()),
+            last_notes,
             last_failure,
+            calls_since_shown,
             routines: routines
                 .iter()
                 .map(|r| PromptRoutine {
@@ -665,10 +705,7 @@ pub async fn run_pass(
             slack_watcher_on,
             wakes,
             pending_wakes,
-        };
-        let mut message = build_pass_prompt(&prompt_context);
-        let prompt_without_comments =
-            has_comments.then(|| build_prompt_without_comments(prompt_context));
+        });
 
         let turn_params = |message: String| {
             let mut params =
@@ -690,7 +727,7 @@ pub async fn run_pass(
                     review: user_said_something.then(|| PassReviewContext {
                         db: db.clone(),
                         user_request: user_request.clone(),
-                        prompt_without_comments: prompt_without_comments.clone(),
+                        any_pass_had_comments,
                         cancel: stop.cancel.clone(),
                         deps: review_deps.clone(),
                     }),
@@ -699,7 +736,7 @@ pub async fn run_pass(
                     merge_feedback: Some(merge_feedback.clone()),
                     send_instruction: None,
                     review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
+                    check_pr: Some(pr_state_check(state.clone())),
                 },
             ));
             params.confirm_builtins = Some(confirm_builtins.clone());
@@ -722,6 +759,7 @@ pub async fn run_pass(
             while let Some(event) = turn.next().await {
                 prompt_sent = true;
                 attempt.record(&event);
+                model_answered |= !attempt.text.is_empty() || !attempt.activity.is_empty();
                 if let AgentEvent::Error {
                     message,
                     transient,
@@ -803,7 +841,7 @@ pub async fn run_pass(
     stop.disarm();
     handles.set_pass_abort(None);
     handles.set_pass_stop_time_handler(None);
-    state.mounted_tools.unmount_all(&session.id.to_string());
+    drop(mounts);
     // Seen once a pass has had them in its prompt, even one that failed
     // part-way: re-sending the same instruction every pass would loop on it.
     if prompt_sent {
@@ -815,6 +853,23 @@ pub async fn run_pass(
 
     let outcome = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let stopped_by = stop.stopped_by();
+    // Only now: a pass cut short may not have acted on them, so a later one
+    // is given them again.
+    if outcome.finished {
+        if let Err(e) = mark_replies_delivered(db, &reply_ids).await {
+            tracing::error!("[heads-down] marking answers delivered failed: {e}");
+        }
+        if let Err(e) = mark_wakes_delivered(db, &wake_ids).await {
+            tracing::error!("[heads-down] marking wake-ups delivered failed: {e}");
+        }
+    } else if !model_answered {
+        if let Err(e) = unmark_replies_shown(db, &first_shown).await {
+            tracing::error!("[heads-down] marking answers unread failed: {e}");
+        }
+        if let Err(e) = return_wakes(db, &wake_ids).await {
+            tracing::error!("[heads-down] giving wake-ups back failed: {e}");
+        }
+    }
     // Once finish_pass has run, the pass is done: a turn that then ends with
     // no closing text, or fails on a later step, hasn't lost anything. A stop
     // the user asked for, or the stop time they set, is not a failure.

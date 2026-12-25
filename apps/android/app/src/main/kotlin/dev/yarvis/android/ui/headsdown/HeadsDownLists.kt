@@ -237,7 +237,7 @@ private fun LivePassCard(live: LivePass, links: WorkspaceLinks) {
                     Note(live.thought)
                 }
             }
-            if (live.activity.isNotEmpty()) ToolActivityList(live.activity)
+            if (live.activity.isNotEmpty()) ToolActivityList(live.activity, links.openArtifact)
             if (live.text.isNotEmpty()) PassMarkdown(live.text, links)
         }
     }
@@ -263,7 +263,7 @@ private fun PassCard(pass: HeadsDownPass, transcript: PassTranscript?, links: Wo
                     val replies = messages.filter { it.role == "assistant" }
                     if (replies.isEmpty()) Note("Nothing recorded for this pass.")
                     for (reply in replies) {
-                        reply.toolCalls?.takeIf { it.isNotEmpty() }?.let { ToolActivityList(it) }
+                        reply.toolCalls?.takeIf { it.isNotEmpty() }?.let { ToolActivityList(it, links.openArtifact) }
                         if (reply.content.isNotEmpty()) PassMarkdown(reply.content, links)
                     }
                 }
@@ -341,7 +341,7 @@ private fun YarvisSaid(message: ConversationMessage, page: HeadsDownPage, links:
     if (message.callCount > 0 && passId != null) {
         Foldable(describeCalls(message), key = "calls:${message.id}", onOpen = { viewModel.loadTranscript(passId) }) {
             TranscriptView(page.transcripts[passId]) { messages ->
-                ToolActivityList(messages.firstOrNull { it.id == message.id }?.toolCalls.orEmpty())
+                ToolActivityList(messages.firstOrNull { it.id == message.id }?.toolCalls.orEmpty(), links.openArtifact)
             }
         }
     }

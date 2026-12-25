@@ -63,6 +63,7 @@ fun HeadsDownScreen(
     viewModel: HeadsDownViewModel,
     settings: HeadsDownSettingsViewModel,
     onOpenWorkspace: (id: String, name: String) -> Unit,
+    onOpenArtifact: (id: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val page by viewModel.state.collectAsStateWithLifecycle()
@@ -75,7 +76,10 @@ fun HeadsDownScreen(
     val questions = remember(page.questions, reviews) { page.questions.sortedBy { it.id !in reviews } }
 
     val openWorkspace by rememberUpdatedState(onOpenWorkspace)
-    val links = remember(page.workspaceNames) { WorkspaceLinks(page.workspaceNames) { id, name -> openWorkspace(id, name) } }
+    val openArtifact by rememberUpdatedState(onOpenArtifact)
+    val links = remember(page.workspaceNames) {
+        WorkspaceLinks(page.workspaceNames, openArtifact = { openArtifact(it) }, open = { id, name -> openWorkspace(id, name) })
+    }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, lifecycle) {

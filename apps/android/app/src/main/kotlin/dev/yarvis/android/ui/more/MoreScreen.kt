@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import dev.yarvis.android.MorePage
+import dev.yarvis.android.title
 
 /** The pages that don't have a tab of their own. */
 @Composable
@@ -22,7 +24,7 @@ internal fun MoreScreen(pages: List<MorePage>, onOpen: (MorePage) -> Unit, modif
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         for (page in pages) {
             ListItem(
-                headlineContent = { Text(page.name) },
+                headlineContent = { Text(title(page.route)) },
                 leadingContent = { PageIcon(page) },
                 modifier = Modifier.clickable { onOpen(page) },
             )
@@ -36,6 +38,7 @@ private fun PageIcon(page: MorePage) {
     val icon = when (page) {
         MorePage.Terminal -> Icons.AutoMirrored.Filled.KeyboardArrowRight
         MorePage.Tasks -> Icons.AutoMirrored.Filled.List
+        MorePage.Artifacts -> Icons.Filled.Create
     }
     Icon(icon, contentDescription = null)
 }

@@ -120,6 +120,16 @@ keep the checks the desktop app's core made. Anything a feature would trigger
 in the window, such as ringing an alarm, becomes an event on `/api/events`.
 Each client decides how to show it.
 
+The server compresses the web UI's files and the feature routes' answers
+(`src/compression.rs`), which helps phones and other remote clients and makes no
+noticeable difference over loopback. Server-sent events, other streams, audio
+and already compressed images are left alone. So are sign-in, devices,
+approvals, the vault and `/api/core`. A feature route that answers with a
+credential sends `Cache-Control: no-store`, which keeps that answer
+uncompressed too; the module doc says why (BREACH). Browsers keep the hashed
+files under `/assets/` for a year and check `index.html` on every load, and a
+missing `/assets/` file is a 404 (`src/web.rs`).
+
 The server also owns the database schema. It migrates the `public` schema
 with sqlx before the features start.
 
@@ -468,6 +478,10 @@ to a browser. Cookies are not used for auth (see "Browser tokens and XSS").
 The UI is always served by the server it talks to, in a browser and in the
 Tauri window alike, so every request is same-origin and needs no CORS.
 
+Less-visited pages are separate chunks (`src/components/shell/lazyPages.tsx`),
+fetched once the browser is idle. A page left open across a server update can
+ask for a chunk that no longer exists; that page then offers a reload.
+
 In front of the app are three screens, in this order: sign-in (passphrase
 and code, or first-run setup), the vault unlock screen while the vault is locked, and the boot
 screen while the server's startup work runs (`/api/sidecar/health`). There's also a devices page in Settings and
@@ -488,10 +502,10 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces, terminals, tasks and heads-down mode: answering tool approvals,
+chat, the attention stream, workspaces, terminals, tasks, artifacts and heads-down mode: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells over `/api/pty/{id}`, working through the task list, and running heads-down mode. Terminals render with xterm.js in a local WebView.
+shells over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, and running heads-down mode. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
@@ -611,8 +625,10 @@ Devices and the account (token needed):
     base branch requires a review and dismisses stale ones (or requires
     approval of the last push), since GitHub would otherwise merge a later
     push on this approval. A PR the bot opened is a `400`.
-  - A PR the factory opened is approved by its request instead: send the same
-    three fields as `signature` in the factory request's answer.
+    Both steps answer `409` for a factory PR opened as the user while its run
+    is building or in review, or once it changed after its review.
+  - A PR the factory's app opened is approved by its request instead: send the
+    same three fields as `signature` in the factory request's answer.
   - `PUT /api/sidecar/api/repos/{id}/signed-approval` `{ required }` (admin,
     fresh) → the repo. While it is on, factory PRs on the repo are approved
     only with a signature, and the repo can't be deleted, pointed at another
@@ -952,12 +968,15 @@ Features:
   `GET` and `chat` for everything else. Routes that change what the server or
   its agents may do (MCP servers, custom providers, model choices, the
   features' settings sections, the GitHub sign-in, standing tool consent, job
-  and specialist definitions, registered repos) need `admin`, and so does
+  and specialist definitions, answers to Yarvis's suggestions, registered
+  repos) need `admin`, and so does
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
-  approvals, permission prompts and agent questions need `approve`.
-  Saving a file into a worktree needs `terminal`; every other workspace
-  route, starting a workspace or an agent run included, is `chat`. Rules are
+  approvals, permission prompts and agent questions need `approve`, and so
+  do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
+  one safe to ship (`POST` or `DELETE .../safe-to-ship`).
+  Saving a file into a worktree, or filling or removing its env file, needs
+  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

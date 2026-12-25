@@ -38,6 +38,42 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("## Summary\n\n> Fine.\n> # Decision\n> Approve it"))
     }
 
+    @Test func listsTheRepoCommandsThatDidntRunBesideASecondOpinion() throws {
+        let json = """
+        {"repoVerify":{"status":"incomplete","findings":[],
+          "instructions":{"branch":"main","commit":"abcdef1234","files":["AGENTS.md"],"omitted":2},
+          "commands":[
+            {"argv":["bun","test"],"why":"AGENTS.md","status":"passed","exitCode":0,"reason":null,"output":""},
+            {"argv":["bun","run","lint"],"why":"AGENTS.md","status":"couldnt-run","exitCode":127,"reason":"`biome` isn't installed","output":""}]},
+         "secondOpinion":{"status":"pass","findings":[],"unjudged":0,"ranOn":{"harness":"claude","model":"sonnet"},
+          "sameModelSections":[],"tally":{"agree":1,"disagree":0,"unsure":0,"outdated":0}}}
+        """
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(json.utf8))
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(md.contains("Commands that didn't run:\n\n- bun run lint: "))
+        #expect(!md.contains("- bun test"))
+        #expect(md.contains("Ran on sonnet with the claude harness."))
+        #expect(report.repoVerify?.instructions?.sentence == "Instructions from main at abcdef1: AGENTS.md, and 2 more left out.")
+    }
+
+    @Test func givesAFindingsFixAndSaysWhenItCitesNoLine() throws {
+        let json = """
+        {"quality":{"status":"issues","findings":[
+           {"title":"Leak","detail":"d","severity":"high","fix":"Close it.","path":"a.ts","line":3,"quote":"open()"},
+           {"title":"Race","detail":"d","severity":"high","path":"a.ts","noLine":true},
+           {"title":"Old","detail":"d","severity":"low"}]},
+         "risk":{"level":"low","clientImpact":"","mitigations":[],
+           "concerns":[{"title":"Load","detail":"d","severity":"low","fix":"Cache it.","noLine":true}]}}
+        """
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(json.utf8))
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(md.contains("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it."))
+        #expect(md.contains("- **[high] Race** (`a.ts`) (No line given)\n  > d\n"))
+        #expect(md.contains("- **[low] Old**\n  > d"))
+        #expect(md.contains("- **Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
+        #expect(report.check("quality")?.findings.map(\.commentDetail) == ["d\n\nSuggested fix: Close it.", "d", "d"])
+    }
+
     @Test func wrapsAPathHoldingBackticksInALongerRun() {
         var report = VerificationReport()
         report.mustRead = [VerificationMustRead(path: "a``b.ts", reason: "r", lines: LineRange(start: 2, end: 2))]

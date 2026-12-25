@@ -20,10 +20,12 @@ use super::call_reason::{
     check_reason, missing_required, split_call_reason, takes_reason, with_call_reason,
 };
 use super::mounted_tools::MountedTools;
+use super::trust::trusted_server_ids;
 use crate::AppState;
 use crate::error::ApiError;
 use crate::features::agent_tools::categories::{ToolCategories, same_category};
 use crate::features::agent_tools::registry::sync_builtins;
+use crate::features::agent_tools::risk::runs_by_rating;
 use crate::features::agent_tools::store::{RegistryTool, ToolApproval, list_registry_tools};
 use crate::features::chat::tool_family::{
     Confirm, ConfirmInput, ToolFamily, ToolPolicy, UntrustedReads,
@@ -41,6 +43,9 @@ pub struct ApprovalRequest {
     pub reason: Option<String>,
     /// The tool's own description, for a surface that reviews the call itself.
     pub description: Option<String>,
+    /// An MCP tool's content hash, so what the user sets from this prompt is
+    /// refused if the tool changes meanwhile.
+    pub content_hash: Option<String>,
     /// The conversation as the step that made the call sent it.
     pub messages: Arc<Vec<Message>>,
 }
@@ -63,6 +68,20 @@ pub struct ApprovalHooks {
     /// What the model is told on a denial when `on_request` gave no message.
     /// A surface where the user answers later says so.
     pub denied_message: Option<String>,
+}
+
+impl ApprovalHooks {
+    /// The same hooks, with each request naming the definition it is for.
+    fn for_definition(&self, content_hash: String) -> Self {
+        let on_request = self.on_request.clone();
+        Self {
+            on_request: Arc::new(move |mut request| {
+                request.content_hash = Some(content_hash.clone());
+                on_request(request)
+            }),
+            denied_message: self.denied_message.clone(),
+        }
+    }
 }
 
 /// A call for auto mode's decision model. It can only approve: false falls
@@ -155,6 +174,7 @@ impl ApprovalTool {
             args: args.clone(),
             reason,
             description,
+            content_hash: None,
             messages: context.messages.clone(),
         })
         .await;
@@ -305,11 +325,40 @@ fn keyed(key: &str, tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
     Arc::new(KeyedTool { spec, inner: tool })
 }
 
+/// A tool whose use keeps it mounted.
+struct MountedTool {
+    registry_id: String,
+    session_id: String,
+    mounted: MountedTools,
+    inner: Arc<dyn Tool>,
+}
+
+impl Tool for MountedTool {
+    fn spec(&self) -> &ToolSpec {
+        self.inner.spec()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let result = self.inner.execute(input, context).await;
+            // After the call, which may have waited a long time for approval.
+            self.mounted.refresh(&self.session_id, &self.registry_id);
+            result
+        })
+    }
+}
+
 /// A connected MCP server's tool, as chat mounts it.
 #[derive(Clone)]
 pub struct McpLiveTool {
     /// `mcp:<serverId>:<toolName>`.
     pub registry_id: String,
+    /// The definition this connection offers, as the registry hashes it.
+    pub content_hash: String,
     /// The schema is the server's JSON, passed through. `callReason` is added
     /// by the approval wrapper, never by the server.
     pub tool: Arc<dyn Tool>,
@@ -322,8 +371,8 @@ pub trait McpToolSource: Send + Sync {
     fn live_tools(&self) -> Vec<McpLiveTool>;
 }
 
-/// Whether the user's stored "auto" consent for an MCP tool lets a call skip
-/// the prompt. Consent is given in Settings or from the chat bar, about turns
+/// Whether the user's stored "auto" consent or rating for an MCP tool lets a
+/// call skip the prompt. Both are given in Settings or from the chat bar, about turns
 /// the user typed and read back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StandingConsent {
@@ -398,14 +447,18 @@ pub async fn assemble_agent_toolset(
     state: &AppState,
     mut options: ToolsetOptions,
 ) -> Result<AgentToolset, ApiError> {
-    let registry = read_registry_with_builtins(state, &options.families).await?;
+    // Read before the registry, so a tool redefined in between is never paired
+    // with the consent its old definition had.
     let live = options
         .live_tools
         .take()
         .unwrap_or_else(|| state.mcp.live_tools());
+    let registry = read_registry_with_builtins(state, &options.families).await?;
+    let trusted_servers = trusted_server_ids(state).await;
     let meta = meta_tools(state, &options.session_id);
     Ok(build_toolset(
         &registry,
+        &trusted_servers,
         options,
         live,
         meta,
@@ -515,17 +568,21 @@ fn reviewer_for_turn(options: &ToolsetOptions) -> Option<ToolCallReviewer> {
 /// The sync half of assembly, over a registry already read.
 fn build_toolset(
     registry: &[RegistryTool],
+    trusted_servers: &HashSet<String>,
     options: ToolsetOptions,
-    live_tools: Vec<McpLiveTool>,
+    mut live_tools: Vec<McpLiveTool>,
     meta: Vec<Arc<dyn Tool>>,
     mounted: MountedTools,
     approvals: ToolApprovals,
 ) -> AgentToolset {
     let policy_by_id: HashMap<&str, ToolPolicy> =
         registry.iter().map(|r| (r.id.as_str(), r.policy)).collect();
-    let approval_by_id: HashMap<&str, ToolApproval> = registry
+    // What the user decided about a tool counts only for the definition this
+    // connection offers.
+    let runs_unasked: HashSet<(&str, &str)> = registry
         .iter()
-        .map(|r| (r.id.as_str(), r.approval))
+        .filter(|r| r.approval == ToolApproval::Auto || runs_by_rating(r, trusted_servers))
+        .map(|r| (r.id.as_str(), r.content_hash.as_str()))
         .collect();
     let disabled = |id: &str| policy_by_id.get(id) == Some(&ToolPolicy::Disabled);
 
@@ -534,6 +591,14 @@ fn build_toolset(
     let mut add = |tools: &mut ToolSet, tool: Arc<dyn Tool>| {
         keys.insert(tool.spec().name.clone());
         tools.insert(tool);
+    };
+    let keep_mounted = |registry_id: String, inner: Arc<dyn Tool>| -> Arc<dyn Tool> {
+        Arc::new(MountedTool {
+            registry_id,
+            session_id: options.session_id.clone(),
+            mounted: mounted.clone(),
+            inner,
+        })
     };
 
     // A built-in this turn wants confirmed is wrapped like an MCP tool, but
@@ -556,7 +621,8 @@ fn build_toolset(
     let mut extra_names = Vec::new();
     for (index, (tool, confirm)) in builtins.enumerate() {
         let name = tool.spec().name.clone();
-        if disabled(&format!("builtin:{name}")) {
+        let id = format!("builtin:{name}");
+        if disabled(&id) {
             continue;
         }
         let wrapped = match builtin_gate(&name, &confirm, &options) {
@@ -579,7 +645,7 @@ fn build_toolset(
         if index >= family_tool_count {
             extra_names.push(name);
         }
-        add(&mut tools, wrapped);
+        add(&mut tools, keep_mounted(id, wrapped));
     }
 
     // Live MCP tools, keyed by `model_tool_key` and behind approval. A
@@ -592,6 +658,9 @@ fn build_toolset(
         let mut collided: HashSet<String> = HashSet::new();
         let mut mcp_tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
         let mut order: Vec<String> = Vec::new();
+        // Servers are listed in no fixed order, and the provider's prompt
+        // cache only holds while the tools are sent in the same one.
+        live_tools.sort_by(|a, b| a.registry_id.cmp(&b.registry_id));
         for live in live_tools {
             let id = live.registry_id;
             if disabled(&id) {
@@ -603,7 +672,8 @@ fn build_toolset(
             }
             registry_id_by_key.insert(key.clone(), id.clone());
             let tool = keyed(&key, live.tool);
-            let auto = approval_by_id.get(id.as_str()) == Some(&ToolApproval::Auto);
+            let auto = runs_unasked.contains(&(id.as_str(), live.content_hash.as_str()));
+            let hooks = hooks.for_definition(live.content_hash);
             let wrapped = match (auto, options.standing_consent) {
                 (true, StandingConsent::Honour) => tool,
                 (true, StandingConsent::UntilUntrustedRead) => {
@@ -611,24 +681,18 @@ fn build_toolset(
                     wrap_tool_with_conditional_approval(
                         &id,
                         tool,
-                        Some(hooks.clone()),
+                        Some(hooks),
                         Arc::new(move |_| reads.any()),
                         reviewer.clone(),
                         approvals.clone(),
                     )
                 }
-                _ => wrap_tool_with_approval(
-                    &id,
-                    tool,
-                    hooks.clone(),
-                    reviewer.clone(),
-                    approvals.clone(),
-                ),
+                _ => wrap_tool_with_approval(&id, tool, hooks, reviewer.clone(), approvals.clone()),
             };
             if !mcp_tools.contains_key(&key) {
                 order.push(key.clone());
             }
-            mcp_tools.insert(key, wrapped);
+            mcp_tools.insert(key, keep_mounted(id, wrapped));
         }
         // Neither side of a collision is offered: keeping either would let one
         // server's tool answer to the name the model has for another's.
@@ -712,7 +776,7 @@ struct UnmountToolsInput {
 }
 
 const SEARCH_TOOLS_DESCRIPTION: &str = "Search for tools you don't currently have mounted, by what you want to do, by category, or both. Every tool has a category: a built-in's area (browser, jira, workspaces, prReview, ...) or mcp:<server name> for a tool from an MCP server, and results list every category there is. A category without a query lists that category's tools. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.";
-const MOUNT_TOOLS_DESCRIPTION: &str = "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.";
+const MOUNT_TOOLS_DESCRIPTION: &str = "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or go 30 minutes without using them. The result lists other tools in the same categories that aren't mounted yet. Mount only what you need to keep your context focused.";
 const UNMOUNT_TOOLS_DESCRIPTION: &str = "Remove tools from your working set when you're done with them, to keep your context lean. Pass specific ids, or all: true to unmount everything.";
 
 /// The always-present meta tools: search the registry, mount chosen tools so
@@ -824,7 +888,7 @@ fn mount(
     let mut note = if to_mount.is_empty() {
         "No tools were mounted.".to_string()
     } else {
-        "These tools are now callable, each under its callAs name. An MCP tool call asks the user to approve it first, unless they have marked that tool as auto-approved.".to_string()
+        "These tools are now callable, each under its callAs name. An MCP tool call asks the user to approve it first, unless their settings let that tool run without asking.".to_string()
     };
     let mut result = json!({
         "mounted": to_mount

@@ -18,6 +18,9 @@ class FakeTasksApi : TasksApi {
     /** Holds an owner's open tasks back until completed. */
     val openGates = mutableMapOf<TaskOwner, CompletableDeferred<Unit>>()
 
+    /** Holds complete, reopen and delete back until completed. */
+    var changeGate: CompletableDeferred<Unit>? = null
+
     /** Holds [createTask] back until completed. */
     var createGate: CompletableDeferred<Unit>? = null
 
@@ -38,11 +41,16 @@ class FakeTasksApi : TasksApi {
         act("create:$new")
     }
 
-    override suspend fun completeTask(id: String) = act("complete:$id")
+    override suspend fun completeTask(id: String) = change("complete:$id")
 
-    override suspend fun reopenTask(id: String) = act("reopen:$id")
+    override suspend fun reopenTask(id: String) = change("reopen:$id")
 
-    override suspend fun deleteTask(id: String) = act("delete:$id")
+    override suspend fun deleteTask(id: String) = change("delete:$id")
+
+    private suspend fun change(call: String) {
+        changeGate?.await()
+        act(call)
+    }
 
     private fun act(call: String) {
         calls += call

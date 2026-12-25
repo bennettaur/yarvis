@@ -262,6 +262,16 @@ impl JiraClient {
         .await
     }
 
+    /// Up to 50 issues assigned to the current user in an in-progress status,
+    /// most recent first.
+    pub async fn in_progress_assigned_to_me(&self) -> Result<Vec<IssueSummary>, ClientError> {
+        self.search_issues(
+            "assignee = currentUser() AND statusCategory = \"In Progress\" ORDER BY updated DESC",
+            None,
+        )
+        .await
+    }
+
     /// Up to 20 open issues the current user reported. "Created by me" means
     /// reporter, which the detail view shows and which defaults to the creator.
     pub async fn created_by_me(&self) -> Result<Vec<IssueSummary>, ClientError> {
@@ -374,6 +384,8 @@ impl JiraClient {
         Ok(to_comment(&comment))
     }
 
+    /// Files an issue. Once JIRA has answered with a key this never fails: a
+    /// caller told of an error would retry and file a second one.
     pub async fn create_issue(&self, input: &NewJiraIssue) -> Result<IssueSummary, ClientError> {
         let mut fields = json!({
             "project": { "key": input.project_key },
@@ -389,7 +401,17 @@ impl JiraClient {
         let key = created["key"]
             .as_str()
             .ok_or_else(|| ClientError::Response("jira create returned no issue key".into()))?;
-        self.issue_summary_by_key(key).await
+        Ok(match self.issue_summary_by_key(key).await {
+            Ok(summary) => summary,
+            Err(_) => self.to_summary(&json!({
+                "key": key,
+                "fields": {
+                    "summary": input.summary,
+                    "project": { "key": input.project_key },
+                    "issuetype": { "name": input.issue_type_name },
+                },
+            })),
+        })
     }
 
     pub async fn issue_summary_by_key(&self, key: &str) -> Result<IssueSummary, ClientError> {

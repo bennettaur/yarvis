@@ -42,3 +42,9 @@ tauri-plugin-global-shortcut = "2"
 # across dependency tables, so this only affects test builds.
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"
+
+# Backtraces need only file and line. Leaving out what a debugger needs to show
+# variables makes builds faster and smaller. For full debug info, build with
+# CARGO_PROFILE_DEV_DEBUG=full (docs/development.md).
+[profile.dev]
+debug = "line-tables-only"

@@ -57,6 +57,15 @@ class NavStateTest {
     }
 
     @Test
+    fun `an artifact opens over the Artifacts page on More`() {
+        val nav = NavState().open(AttentionDestination.Artifact("a1"))
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More, Route.Artifacts, Route.Artifact("a1")), nav.stack)
+        assertEquals(nav, decodeNavState(nav.encode()))
+    }
+
+    @Test
     fun `opening leaves the other tabs' stacks alone`() {
         val start = NavState().select(Tab.Chat).push(Route.ChatThread("c9"))
 

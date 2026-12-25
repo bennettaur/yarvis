@@ -3,6 +3,7 @@ import { refKey } from "../../../lib/pr/ref";
 import type { PrRef } from "../../../lib/pr/types";
 import { listViewed, markManyViewed, setViewed } from "../../../lib/pr/viewed";
 import {
+  cachedFetch,
   invalidate,
   PROVIDER_FRESHNESS,
   primeCache,
@@ -25,7 +26,11 @@ import {
   reviewWorkspacePrefix,
   useReviewChangedFiles,
 } from "../../../lib/reviewWorkspaces/cache";
-import { listReviewDrafts, type ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
+import {
+  listReviewDrafts,
+  type ReviewDraft,
+  type ReviewDrafts,
+} from "../../../lib/reviewWorkspaces/drafts";
 import {
   type FeedbackInput,
   type ReportFeedback,
@@ -151,6 +156,15 @@ export function useReviewDrafts(
   key: string,
 ): Resource<ReviewDrafts> {
   return useCachedResource(key, () => listReviewDrafts(workspaceId, prId), SIDECAR_FRESHNESS);
+}
+
+/** The PR's drafts read once, for a caller that isn't showing them; shares the hooks' cache. */
+export async function readReviewDrafts(workspaceId: string, pr: PrShas): Promise<ReviewDraft[]> {
+  const checklist = await cachedFetch(verificationKey(pr.id), () =>
+    verificationChecklist(workspaceId, pr.id),
+  );
+  const key = draftsKey(pr.id, pr.headSha, checklist);
+  return (await cachedFetch(key, () => listReviewDrafts(workspaceId, pr.id))).drafts;
 }
 
 /** What CI, scanners and bots said about the PR. A provider call, so held longer. */

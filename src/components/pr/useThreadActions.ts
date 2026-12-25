@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { replyToPrThread, setPrThreadResolved } from "../../lib/pr/api";
 import { invalidate, prDetailKey } from "../../lib/pr/cache";
+import { refKey } from "../../lib/pr/ref";
 import type { PrRef, ReviewThread } from "../../lib/pr/types";
-import type { ThreadViewProps } from "./ThreadView";
+import type { ReplyDraft, ThreadViewProps } from "./ThreadView";
 
 /**
  * Comparable form of a comment body. A provider echoes a body back with its own
@@ -24,6 +25,14 @@ interface PostedReply {
   afterCount: number;
 }
 
+/**
+ * Replies being written, by PR and thread. Kept outside the components because
+ * a thread that turns outdated moves from its line to the PR's comments, which
+ * mounts it again.
+ */
+const replyDrafts = new Map<string, string>();
+export const clearReplyDrafts = () => replyDrafts.clear();
+
 type ThreadsById = ReadonlyMap<string, ReviewThread>;
 
 function replyIsPending(reply: PostedReply, byId: ThreadsById): boolean {
@@ -44,6 +53,14 @@ function pendingOverrides(
   }
   return out;
 }
+
+const draftFor = (key: string): ReplyDraft => ({
+  text: () => replyDrafts.get(key) ?? "",
+  save: (text) => {
+    if (text) replyDrafts.set(key, text);
+    else replyDrafts.delete(key);
+  },
+});
 
 export interface ThreadActions {
   /**
@@ -116,6 +133,8 @@ export function useThreadActions(prRef: PrRef, threads: ReviewThread[]): ThreadA
           .filter((r) => r.threadId === thread.id)
           .map(({ id, body }) => ({ id, body })),
         onReply: (body) => reply(thread, body),
+        // Azure leaves the id off some threads, which then can't be told apart.
+        draft: thread.id ? draftFor(`${refKey(prRef)}:${thread.id}`) : undefined,
         onResolve: () => setThreadResolved(thread, true),
         onUnresolve: () => setThreadResolved(thread, false),
       };

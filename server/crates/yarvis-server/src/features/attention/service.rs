@@ -89,6 +89,14 @@ pub struct AttentionItem {
     pub updated_at: Timestamp,
     pub read_at: Option<Timestamp>,
     pub resolved_at: Option<Timestamp>,
+    /// The decision model judged this not worth a notification. It still
+    /// shows in the bar like any other item.
+    pub quiet: bool,
+    /// This server is still asking the decision model about the item, so a
+    /// client shows it but waits for its next frame before notifying.
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deciding: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -157,7 +165,9 @@ pub async fn create_attention(db: &PgPool, input: NewAttention) -> sqlx::Result<
          ON CONFLICT (session_key, kind) WHERE status = 'pending' DO UPDATE SET
              category = EXCLUDED.category, title = EXCLUDED.title, body = EXCLUDED.body,
              nav_target = EXCLUDED.nav_target, risk = EXCLUDED.risk,
-             payload = EXCLUDED.payload, updated_at = $11
+             payload = EXCLUDED.payload, updated_at = $11,
+             -- That judgement was about the old text.
+             quiet = false
          RETURNING *",
     )
     .bind(input.source)

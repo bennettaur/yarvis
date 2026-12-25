@@ -19,6 +19,7 @@ use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::DecisionModelConfig;
 use yarvis_llm::types::Message;
+use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
 use yarvis_server::features::heads_down::auto_approve::{
     PassReviewContext, ReviewDeps, approval_question, approval_situation,
@@ -29,8 +30,6 @@ use yarvis_server::features::heads_down::service::{
     ask_question, start_run,
 };
 use yarvis_server::features::mcp::chat_tools::{ApprovalRequest, ApprovalRequested, ReviewCall};
-use yarvis_server::features::memory::embedder::Embedder;
-use yarvis_server::features::memory::store::MemoryStore;
 use yarvis_server::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, create_stream, link_to_stream,
 };
@@ -49,7 +48,7 @@ async fn run(db: &PgPool, focus: Option<&str>) -> HeadsDownRun {
 }
 
 /// The user answering an approval for `tool` with `args` on the page.
-async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
+pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
     let question = ask_question(
         db,
         &QuestionInput {
@@ -57,6 +56,7 @@ async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
             situation: Some(approval_situation(tool, &args)),
             action: Some(tool.into()),
             tool_args: Some(args),
+            tool_hash: Some("h".into()),
             ..QuestionInput::question(approval_question(tool))
         },
     )
@@ -68,8 +68,6 @@ async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
 async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     answer_question(
         db,
-        &MemoryStore::new(db.clone()),
-        &Embedder::Hash,
         id,
         &AnswerInput {
             choice: Some(choice.into()),
@@ -80,14 +78,28 @@ async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     .unwrap();
 }
 
+/// Allows the tool in heads-down mode. It counts there because the user also
+/// rated the tool no riskier than a write.
 async fn allow_unattended(db: &PgPool, tool: &str) {
-    let name = tool.rsplit(':').next().unwrap();
+    list_tool(db, tool, true, Some(ToolRisk::Write)).await;
+}
+
+/// A listed MCP tool with the user's settings for it, replacing any it had.
+async fn list_tool(db: &PgPool, tool: &str, unattended: bool, confirmed: Option<ToolRisk>) {
+    let mut parts = tool.splitn(3, ':').skip(1);
+    let server = parts.next().and_then(|id| Uuid::parse_str(id).ok());
     sqlx::query(
-        "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
-         VALUES ($1, 'mcp', $2, 'h', true)",
+        "INSERT INTO agent_tools
+             (id, source, server_id, name, content_hash, unattended, risk_confirmed)
+         VALUES ($1, 'mcp', $2, $3, 'h', $4, $5)
+         ON CONFLICT (id) DO UPDATE
+         SET unattended = EXCLUDED.unattended, risk_confirmed = EXCLUDED.risk_confirmed",
     )
     .bind(tool)
-    .bind(name)
+    .bind(server)
+    .bind(parts.next().unwrap())
+    .bind(unattended)
+    .bind(confirmed)
     .execute(db)
     .await
     .unwrap();
@@ -129,35 +141,35 @@ async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLink
     stream.id
 }
 
-const PROMPT_WITHOUT_COMMENTS: &str = "It is outside the user's working hours.";
-
 /// Decision model calls that never touch a network; `approves` is its verdict.
 #[derive(Clone)]
-struct FakeDeps {
-    approves: bool,
-    enabled: bool,
-    usable: bool,
-    /// The verdict on a call shown without the comments.
-    approves_without_comments: bool,
+pub struct FakeDeps {
+    pub approves: bool,
+    pub enabled: bool,
+    pub usable: bool,
+    /// The verdict on a call shown without the conversation.
+    pub approves_request_alone: bool,
     /// The comment check's answer.
-    comments_object: bool,
-    calls: Arc<Mutex<Vec<String>>>,
+    pub comments_object: bool,
+    pub calls: Arc<Mutex<Vec<String>>>,
     /// The messages each review was shown.
-    messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    pub messages: Arc<Mutex<Vec<Vec<Message>>>>,
+    pub user_requests: Arc<Mutex<Vec<String>>>,
     /// The comments each comment check was given.
-    comments: Arc<Mutex<Vec<Vec<String>>>>,
+    pub comments: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl FakeDeps {
-    fn new(approves: bool) -> Self {
+    pub fn new(approves: bool) -> Self {
         Self {
             approves,
             enabled: true,
             usable: true,
-            approves_without_comments: approves,
+            approves_request_alone: approves,
             comments_object: false,
             calls: Arc::default(),
             messages: Arc::default(),
+            user_requests: Arc::default(),
             comments: Arc::default(),
         }
     }
@@ -166,7 +178,7 @@ impl FakeDeps {
         self.comments.lock().unwrap().clone()
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -192,17 +204,14 @@ impl ReviewDeps for FakeDeps {
         &self,
         _selection: &ModelSelection,
         call: &ReviewCall,
-        _user_request: &str,
+        user_request: &str,
         _cancel: CancellationToken,
     ) -> ToolReviewOutcome {
         self.calls.lock().unwrap().push(call.id.clone());
         self.messages.lock().unwrap().push(call.messages.to_vec());
-        let comment_free = matches!(
-            call.messages.first(),
-            Some(Message::User { content }) if content == PROMPT_WITHOUT_COMMENTS
-        );
-        let approved = if comment_free {
-            self.approves_without_comments
+        self.user_requests.lock().unwrap().push(user_request.into());
+        let approved = if call.messages.is_empty() {
+            self.approves_request_alone
         } else {
             self.approves
         };
@@ -232,7 +241,7 @@ fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
     PassReviewContext {
         db: db.clone(),
         user_request: "Ship the billing PR".into(),
-        prompt_without_comments: None,
+        any_pass_had_comments: false,
         cancel: CancellationToken::new(),
         deps: Arc::new(deps),
     }
@@ -276,6 +285,7 @@ impl Hooks {
             args,
             reason: reason.map(String::from),
             description: None,
+            content_hash: Some("h".into()),
             messages: Arc::default(),
         })
         .await

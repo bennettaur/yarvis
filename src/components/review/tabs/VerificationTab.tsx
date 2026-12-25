@@ -14,11 +14,16 @@ import {
 } from "../../../lib/pr/models";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import { invalidate } from "../../../lib/resourceCache";
-import { assessReview } from "../../../lib/reviewWorkspaces/decision";
 import { verificationReportMarkdown } from "../../../lib/reviewWorkspaces/exportReport";
+import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import {
+  type ItemTarget,
+  mutationTarget,
+  reviewPage,
+} from "../../../lib/reviewWorkspaces/reviewPage";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -39,7 +44,12 @@ import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import DecisionPanel from "./DecisionPanel";
-import type { FeedbackController, FindingPoster, ReportActions } from "./ReportItemActions";
+import {
+  type FeedbackController,
+  type FindingPoster,
+  RatingFeedback,
+  type ReportActions,
+} from "./ReportItemActions";
 import {
   reportOf,
   useMutationTesting,
@@ -69,6 +79,7 @@ export function findingPoster(
 ): FindingPoster {
   return {
     toPr: async (f, section) => {
+      requireCommit(seen);
       const { placement } = await postPrComment(
         prRef,
         { path: f.path, line: f.line, body: findingCommentBody(f, section) },
@@ -191,6 +202,7 @@ export function resultVerdict(
     default: {
       const check = report[section];
       if (!check) return null;
+      if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
       if (check.findings.length === 0) return { text: "Pass", tone: "good" };
       const high = check.findings.some((f) => f.severity === "high");
       return {
@@ -362,10 +374,13 @@ function MutationRow({
   state,
   error,
   onOpenTab,
+  feedback,
 }: {
   state: MutationTestingState | null;
   error: string | null;
   onOpenTab: () => void;
+  /** Absent when the result is a problem above, which asks there. */
+  feedback?: React.ReactNode;
 }) {
   const run = state?.run ?? null;
   const chip = run && run.status !== "running" ? mutationChip(run) : null;
@@ -379,7 +394,7 @@ function MutationRow({
       >
         Mutation testing
       </span>
-      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {run?.status === "running" && (
           <span className="flex items-center gap-1.5 text-xs text-zinc-400">
             <Loader />
@@ -396,7 +411,8 @@ function MutationRow({
           </span>
         )}
         {error && <span className="text-xs text-red-400">{error}</span>}
-      </span>
+        {feedback}
+      </div>
       <button
         type="button"
         onClick={onOpenTab}
@@ -504,9 +520,9 @@ function suggestedSections(
 const NO_ITEMS: ChecklistItem[] = [];
 
 /**
- * The verification checklist: every section of the report, grouped by theme,
- * each run on its own when the reviewer chooses, with the report its newest
- * results make below. Every file and line in the report opens the diff there.
+ * The PR's review on one page: what the checks' newest results add up to, the
+ * decision, and folded away, the checklist that runs each check when the
+ * reviewer chooses. Every file and line in the report opens the diff there.
  *
  * While a check runs, the checklist is re-read every few seconds rather than
  * each run's event stream followed: one long stream per check would take up
@@ -587,13 +603,19 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       poster,
       feedback: controller,
       ask: async (target, question) => {
-        const insight = await askAboutLines(ctx.prRef, { ...target, selection: "", question });
+        const insight = await askAboutLines(ctx.prRef, {
+          ...target,
+          selection: "",
+          question,
+          // Only a current result's items can be asked about, so their lines are at this head.
+          headSha: ctx.pr.headSha ?? undefined,
+        });
         // So the diff tabs show it beside the code.
         invalidate(reviewInsightsKey(ctx.prRef));
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, ctx.prRef]);
+  }, [poster, items, feedback, saveFeedback, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(
@@ -662,6 +684,29 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const currentEvidence =
     evidence.data && evidence.data.headSha === checklist.data?.headSha ? evidence.data.items : null;
   const mutationRun = mutation.data?.run ?? null;
+  const headSha = checklist.data?.headSha ?? null;
+  let evidenceNote: string | null = null;
+  if (evidence.error) evidenceNote = `Couldn't read CI results: ${evidence.error}`;
+  else if (evidence.data && headSha && evidence.data.headSha !== headSha) {
+    evidenceNote = `CI results are for ${shortSha(evidence.data.headSha)}; the checkout is at ${shortSha(headSha)}.`;
+  }
+  const mutationResult = mutationTarget(mutationRun);
+  const verdictOn = ({ section, runId: ownRunId, kind, item }: ItemTarget) => {
+    const { feedback: saved } = reportActions;
+    const runId = ownRunId ?? saved?.runFor(section);
+    return runId ? saved?.get(section, runId, feedbackItemKey(kind, item))?.verdict : null;
+  };
+  const page = reviewPage({
+    report,
+    evidence: currentEvidence,
+    evidenceNote,
+    items,
+    defaultSections: checklist.data?.defaultSections ?? DEFAULT_SECTIONS,
+    headSha,
+    mutation: mutationRun,
+    upstack,
+    verdictOn,
+  });
   // Built on click, so polling a running check doesn't rebuild it every few seconds.
   const exportMarkdown = () =>
     verificationReportMarkdown({
@@ -672,10 +717,10 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         headRef: pr.headRef,
         baseRef: pr.baseRef,
       },
-      headSha: checklist.data?.headSha ?? null,
+      headSha,
       report,
       items,
-      assessment: assessReview(report, currentEvidence, items, mutationRun, upstack),
+      assessment: page.assessment,
       evidence: currentEvidence,
       mutation: mutationRun,
     });
@@ -688,226 +733,226 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     );
   }
 
+  const checks = (
+    <section aria-label="Checklist" className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {harnesses.length > 1 && (
+          <select
+            aria-label="Harness for the checks you run"
+            title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
+            value={runHarness}
+            onChange={(e) => setRunHarness(e.target.value)}
+            className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+          >
+            <option value="">
+              {settingsHarness?.name ??
+                `${verificationSettings?.harness} (no longer saved; checks fail)`}
+            </option>
+            {/* The first option already names the harness set in Settings. */}
+            {harnesses
+              .filter((h) => h.id !== settingsHarness?.id)
+              .map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+          </select>
+        )}
+        <select
+          aria-label="Model for the checks you run"
+          title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
+          value={runChoice.model ?? ""}
+          onChange={(e) =>
+            setRunChoice((prev) => ({
+              ...prev,
+              model: (e.target.value || undefined) as VerificationModel | undefined,
+            }))
+          }
+          className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+        >
+          <option value="">Each check's model</option>
+          {VERIFICATION_MODELS.map((m) => (
+            <option key={m} value={m}>
+              {VERIFICATION_MODEL_LABELS[m]}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Effort for the checks you run"
+          title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
+          value={runChoice.effort ?? ""}
+          onChange={(e) =>
+            setRunChoice((prev) => ({
+              ...prev,
+              effort: (e.target.value || undefined) as VerificationEffort | undefined,
+            }))
+          }
+          className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+        >
+          <option value="">Each check's effort</option>
+          {VERIFICATION_EFFORTS.map((effort) => (
+            <option key={effort} value={effort}>
+              {effort} effort
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => void run(picked)}
+          disabled={starting || notReady || picked.length === 0}
+          title={
+            notReady
+              ? "Waiting for the checkout"
+              : picked.length === 0
+                ? "Pick at least one check"
+                : undefined
+          }
+          className="rounded bg-sky-700 px-3 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-50"
+        >
+          {starting ? "Starting…" : `Run picked (${picked.length})`}
+        </button>
+      </div>
+      <p className="text-xs text-zinc-500">
+        Each check is an agent that reads every changed file's diff. Run the ones you want; each
+        runs on its own, and the page shows each check's newest result. Beside them is what CI, code
+        scanners and bots already reported on the PR.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+        {evidence.loading && <span>Reading CI checks and scanner results…</span>}
+        {!evidence.loading && (
+          <button
+            type="button"
+            onClick={() => void evidence.refresh()}
+            disabled={evidence.refreshing}
+            className="ml-auto text-sky-400 hover:text-sky-300 disabled:opacity-50"
+          >
+            {evidence.refreshing ? "Re-reading CI results…" : "Re-read CI results"}
+          </button>
+        )}
+      </div>
+
+      {(checklist.data?.themes ?? []).map((theme) => {
+        const rows = items.filter((i) => i.theme === theme.id);
+        const evidenceRows = evidence.data?.items.filter((i) => i.theme === theme.id) ?? [];
+        if (rows.length === 0 && evidenceRows.length === 0) return null;
+        return (
+          <section key={theme.id} className="space-y-1">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              {theme.label}
+            </h3>
+            <ul className="divide-y divide-zinc-800/60">
+              {rows.map((item) => (
+                <ChecklistRow
+                  key={item.section}
+                  item={item}
+                  report={report}
+                  picked={picked.includes(item.section)}
+                  onToggle={() => toggle(item.section)}
+                  onRun={() => void run([item.section])}
+                  onCancel={async (runId) => {
+                    await cancelAgentRun(runId);
+                    await refresh();
+                  }}
+                  canRun={!notReady}
+                  starting={starting}
+                  onOpenTab={
+                    item.section === "flow"
+                      ? () => ctx.openTab({ kind: "diagram", prId: pr.id })
+                      : undefined
+                  }
+                />
+              ))}
+              {theme.id === "correctness" && (
+                <MutationRow
+                  state={mutation.data ?? null}
+                  error={mutation.error}
+                  onOpenTab={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+                  feedback={
+                    mutationResult &&
+                    !page.needsAnswer.some((n) => n.source.kind === "mutation") && (
+                      <RatingFeedback target={mutationResult} actions={reportActions} />
+                    )
+                  }
+                />
+              )}
+              {evidenceRows.map((item) => (
+                <EvidenceRow key={item.id} item={item} onOpen={open} />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+
+      <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
+          More tickets for the change map and claims
+        </span>
+        <input
+          type="text"
+          value={ticketText}
+          onChange={(e) => setTypedTickets(e.target.value)}
+          placeholder="ABC-123, #45 or a ticket link"
+          className="min-w-[16rem] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600"
+        />
+      </label>
+
+      {size && (
+        // Say up front what the checks won't read whole.
+        <div className="text-xs text-zinc-400" data-testid="file-notices">
+          <FileNotices notices={fileNotices(size)} />
+        </div>
+      )}
+
+      {actionError && (
+        <p role="alert" className="text-xs text-red-400">
+          {actionError}
+        </p>
+      )}
+    </section>
+  );
+
   return (
-    <div className="h-full overflow-y-auto">
-      {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
-      <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold text-zinc-200">Verification</h2>
-          {checklist.data && (
-            <CopyButton
-              value={exportMarkdown}
-              subject="report as Markdown"
-              title="Copy the whole report as Markdown, to paste into Claude"
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
+        <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
+          {checklist.error && <p className="text-xs text-red-400">{checklist.error}</p>}
+          {(checklist.data || !checklist.error) && (
+            <VerificationReportView
+              page={page}
+              report={report}
+              onOpen={open}
+              viewed={viewed.viewed}
+              actions={reportActions}
+              upstack={upstack}
+              diffSource={{ workspaceId, pr }}
+              onOpenMutation={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+              tools={
+                checklist.data && (
+                  <CopyButton
+                    value={exportMarkdown}
+                    subject="report as Markdown"
+                    title="Copy the whole report as Markdown, to paste into Claude"
+                  />
+                )
+              }
+              checks={checks}
             />
           )}
-          <span className="ml-auto flex items-center gap-2">
-            {harnesses.length > 1 && (
-              <select
-                aria-label="Harness for the checks you run"
-                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
-                value={runHarness}
-                onChange={(e) => setRunHarness(e.target.value)}
-                className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-              >
-                <option value="">
-                  {settingsHarness?.name ??
-                    `${verificationSettings?.harness} (no longer saved; checks fail)`}
-                </option>
-                {/* The first option already names the harness set in Settings. */}
-                {harnesses
-                  .filter((h) => h.id !== settingsHarness?.id)
-                  .map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
-              </select>
-            )}
-            <select
-              aria-label="Model for the checks you run"
-              title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
-              value={runChoice.model ?? ""}
-              onChange={(e) =>
-                setRunChoice((prev) => ({
-                  ...prev,
-                  model: (e.target.value || undefined) as VerificationModel | undefined,
-                }))
-              }
-              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-            >
-              <option value="">Each check's model</option>
-              {VERIFICATION_MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {VERIFICATION_MODEL_LABELS[m]}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Effort for the checks you run"
-              title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
-              value={runChoice.effort ?? ""}
-              onChange={(e) =>
-                setRunChoice((prev) => ({
-                  ...prev,
-                  effort: (e.target.value || undefined) as VerificationEffort | undefined,
-                }))
-              }
-              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-            >
-              <option value="">Each check's effort</option>
-              {VERIFICATION_EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort} effort
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => void run(picked)}
-              disabled={starting || notReady || picked.length === 0}
-              title={
-                notReady
-                  ? "Waiting for the checkout"
-                  : picked.length === 0
-                    ? "Pick at least one check"
-                    : undefined
-              }
-              className="rounded bg-sky-700 px-3 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-50"
-            >
-              {starting ? "Starting…" : `Run picked (${picked.length})`}
-            </button>
-          </span>
         </div>
-
+      </div>
+      {/* Capped by the pane, not the window, so an open form never covers the whole report. */}
+      <div className="mx-auto flex max-h-[60%] w-4/5 min-w-[min(100%,48rem)] shrink-0 flex-col px-4">
         <DecisionPanel
           prRef={ctx.prRef}
           seen={{ headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha }}
+          page={page}
           report={report}
           evidence={currentEvidence}
-          items={items}
-          mutation={mutationRun}
-          upstack={upstack}
           currentSections={currentSections}
           changedPaths={changedPaths}
-          onOpen={open}
         />
-
-        <p className="text-xs text-zinc-500">
-          Each check is an agent that reads every changed file's diff. Run the ones you want; each
-          runs on its own, and the report below shows each check's newest result. Beside them is
-          what CI, code scanners and bots already reported on the PR.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-          {evidence.loading && <span>Reading CI checks and scanner results…</span>}
-          {evidence.data &&
-            checklist.data?.headSha &&
-            evidence.data.headSha !== checklist.data.headSha && (
-              <span className="text-amber-300">
-                CI results are for {shortSha(evidence.data.headSha)}; the checkout is at{" "}
-                {shortSha(checklist.data.headSha)}.
-              </span>
-            )}
-          {evidence.error && (
-            <span className="text-red-400">Couldn't read CI results: {evidence.error}</span>
-          )}
-          {!evidence.loading && (
-            <button
-              type="button"
-              onClick={() => void evidence.refresh()}
-              disabled={evidence.refreshing}
-              className="ml-auto text-sky-400 hover:text-sky-300 disabled:opacity-50"
-            >
-              {evidence.refreshing ? "Re-reading CI results…" : "Re-read CI results"}
-            </button>
-          )}
-        </div>
-
-        {(checklist.data?.themes ?? []).map((theme) => {
-          const rows = items.filter((i) => i.theme === theme.id);
-          const evidenceRows = evidence.data?.items.filter((i) => i.theme === theme.id) ?? [];
-          if (rows.length === 0 && evidenceRows.length === 0) return null;
-          return (
-            <section key={theme.id} className="space-y-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                {theme.label}
-              </h3>
-              <ul className="divide-y divide-zinc-800/60">
-                {rows.map((item) => (
-                  <ChecklistRow
-                    key={item.section}
-                    item={item}
-                    report={report}
-                    picked={picked.includes(item.section)}
-                    onToggle={() => toggle(item.section)}
-                    onRun={() => void run([item.section])}
-                    onCancel={async (runId) => {
-                      await cancelAgentRun(runId);
-                      await refresh();
-                    }}
-                    canRun={!notReady}
-                    starting={starting}
-                    onOpenTab={
-                      item.section === "flow"
-                        ? () => ctx.openTab({ kind: "diagram", prId: pr.id })
-                        : undefined
-                    }
-                  />
-                ))}
-                {theme.id === "correctness" && (
-                  <MutationRow
-                    state={mutation.data ?? null}
-                    error={mutation.error}
-                    onOpenTab={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
-                  />
-                )}
-                {evidenceRows.map((item) => (
-                  <EvidenceRow key={item.id} item={item} onOpen={open} />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
-
-        <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
-            More tickets for the change map and claims
-          </span>
-          <input
-            type="text"
-            value={ticketText}
-            onChange={(e) => setTypedTickets(e.target.value)}
-            placeholder="ABC-123, #45 or a ticket link"
-            className="min-w-[16rem] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600"
-          />
-        </label>
-
-        {size && (
-          // Say up front what the checks won't read whole.
-          <div className="text-xs text-zinc-400" data-testid="file-notices">
-            <FileNotices notices={fileNotices(size)} />
-          </div>
-        )}
-
-        {actionError && (
-          <p role="alert" className="text-xs text-red-400">
-            {actionError}
-          </p>
-        )}
-        {checklist.error && <p className="text-xs text-red-400">{checklist.error}</p>}
-
-        {report && (
-          <VerificationReportView
-            report={report}
-            onOpen={open}
-            viewed={viewed.viewed}
-            actions={reportActions}
-            currentSections={currentSections}
-            upstack={upstack}
-            diffSource={{ workspaceId, pr }}
-          />
-        )}
       </div>
     </div>
   );

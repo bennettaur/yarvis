@@ -189,7 +189,9 @@ class AttentionGroupsTest {
         assertNull(dest("sessionKey" to "review-claude:r1", type = "terminal"))
         assertEquals(AttentionDestination.ChatThread("c1"), dest("sessionId" to "c1", type = "chat"))
         assertNull(dest(type = "chat"))
-        for (other in listOf("pr", "azure-pr", "issue", "task", "artifact", "review-workspace")) {
+        assertEquals(AttentionDestination.Artifact("a1"), dest("id" to "a1", type = "artifact"))
+        assertNull(dest(type = "artifact"))
+        for (other in listOf("pr", "azure-pr", "issue", "task", "review-workspace")) {
             assertNull(other, dest(type = other))
         }
         assertNull(attentionDestination(item("none", 1)))

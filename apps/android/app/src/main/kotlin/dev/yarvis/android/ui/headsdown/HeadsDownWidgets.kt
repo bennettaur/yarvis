@@ -32,7 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.mikepenz.markdown.m3.Markdown
-import dev.yarvis.android.ui.chat.WebLinksOnly
+import dev.yarvis.android.ui.artifacts.ModelLinks
 import java.time.LocalTime
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -45,8 +45,12 @@ internal val Violet = Color(0xFF8B5CF6)
 
 internal val muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
-/** The workspaces text on the page may name by id, and what opening one does. */
-internal class WorkspaceLinks(val names: Map<String, String>, val open: (id: String, name: String) -> Unit)
+/** The workspaces text on the page may name by id, and what opening one, or an artifact, does. */
+internal class WorkspaceLinks(
+    val names: Map<String, String>,
+    val openArtifact: (id: String) -> Unit,
+    val open: (id: String, name: String) -> Unit,
+)
 
 /** Text with the ids of known workspaces shown as links named after them. */
 @Composable
@@ -75,8 +79,8 @@ internal fun MentionText(
 
 /**
  * What a pass wrote. It can quote things a pass read, so its links open only a
- * workspace the user has, or a web page in the browser. Text whose links can't
- * be trusted to name their workspace shows without markdown.
+ * workspace the user has, an artifact, or a web page in the browser. Text whose
+ * links can't be trusted to name their workspace shows without markdown.
  */
 @Composable
 internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
@@ -86,7 +90,8 @@ internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
         return
     }
     val references = remember(content) { referenceLinks(content) }
-    WebLinksOnly(
+    ModelLinks(
+        links.openArtifact,
         openInApp = { url ->
             val id = linkedWorkspace(url, links.names)
             if (id != null) links.open(id, links.names.getValue(id))

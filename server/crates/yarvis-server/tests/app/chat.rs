@@ -33,6 +33,7 @@ mod destructive_tools {
             "factory_tell_run",
             "factory_pause_run",
             "web_search",
+            "create_specialist",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[
@@ -85,6 +86,16 @@ mod destructive_tools {
             // Ask before a chat call on a repo some line's feeder reads.
             "create_repo_issue",
             "update_repo_issue",
+            // Asks once the turn holds someone else's words.
+            "search_browsing_history",
+            // Ask once the turn has read the browsing history.
+            "remember",
+            "correct_memory",
+            "take_note",
+            "create_task",
+            "update_task",
+            "raise_attention",
+            "suggest_improvement",
         ];
 
         pub const SCHEDULED_TASK: &[&str] = &[
@@ -1193,6 +1204,8 @@ mod agent {
     use yarvis_server::features::mcp::chat_tools::{
         ApprovalHooks, ApprovalRequested, McpLiveTool, model_tool_key,
     };
+    use yarvis_server::features::mcp::service::{McpServerInput, Transport, create_mcp_server};
+    use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
 
     use crate::common::features::Api;
 
@@ -1335,6 +1348,14 @@ mod agent {
                 if text == "hello" && finish_reason.as_deref() == Some("stop")
         )));
         assert_eq!(roles(&api, session).await, [Role::User, Role::Assistant]);
+    }
+
+    #[tokio::test]
+    async fn asks_for_prompt_caching() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::text("hello")]);
+        collect(&api, model.clone(), session).await;
+        assert!(turn_request(&model).prompt_cache);
     }
 
     #[tokio::test]
@@ -1578,6 +1599,7 @@ mod agent {
     fn live_tool(id: &str, name: &str, schema: Value) -> McpLiveTool {
         McpLiveTool {
             registry_id: id.to_string(),
+            content_hash: String::new(),
             tool: yarvis_llm::generate::tool(name, name, schema, |_, _| {
                 async { Ok(json!({ "pages": [] })) }.boxed()
             }),
@@ -1649,6 +1671,65 @@ mod agent {
         assert_eq!(status["read"], ToolActivityStatus::Ok);
         assert_eq!(status["after-delete"], ToolActivityStatus::Denied);
         assert_eq!(status["after-mcp"], ToolActivityStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_read_tool_asks_until_its_server_is_trusted() {
+        let (api, session) = setup().await;
+        let input = McpServerInput {
+            name: "notes".into(),
+            transport: Transport::Http,
+            url: Some("https://mcp.example.com/mcp".into()),
+            command: None,
+            args: vec![],
+            header_names: vec![],
+            oauth: false,
+            oauth_scope: None,
+            enabled: true,
+        };
+        let server = create_mcp_server(&api.state, input).await.unwrap();
+        let id = format!("mcp:{}:get_note", server.id);
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash, risk_confirmed)
+             VALUES ($1, 'mcp', $2::uuid, 'get_note', '', 'always', '', 'read')",
+        )
+        .bind(&id)
+        .bind(&server.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+        // How the call ended, and how many approvals the turn asked for.
+        let turn = async || {
+            let args = json!({ "callReason": "The user asked" });
+            let model = ScriptedModel::new(vec![
+                calls("c1", &model_tool_key(&id), args),
+                Step::text("done"),
+            ]);
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let denying = denying(&api).on_request;
+            let counter = asked.clone();
+            let mut params = params(&api, model, session);
+            params.approval = Some(ApprovalHooks {
+                on_request: Arc::new(move |request| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    denying(request)
+                }),
+                denied_message: None,
+            });
+            params.live_tools = Some(vec![live_tool(
+                &id,
+                "get_note",
+                json!({ "type": "object", "properties": {} }),
+            )]);
+            let status = tool_result(&run(params).await).unwrap().0;
+            (status, asked.load(std::sync::atomic::Ordering::Relaxed))
+        };
+
+        assert_eq!(turn().await, (ToolActivityStatus::Denied, 1));
+        set_server_trust(&api.state, &server.id, true, Some(&endpoint_hash(&server)))
+            .await
+            .unwrap();
+        assert_eq!(turn().await, (ToolActivityStatus::Ok, 0));
     }
 
     #[tokio::test]
@@ -2387,12 +2468,21 @@ mod routes {
 
     impl Env {
         async fn custom_provider(&self, base_url: &str) -> String {
+            self.custom_provider_of(CustomProviderApiKind::Openai, base_url)
+                .await
+        }
+
+        async fn custom_provider_of(
+            &self,
+            api_kind: CustomProviderApiKind,
+            base_url: &str,
+        ) -> String {
             let row = create_custom_provider(
                 &self.api.state.settings,
                 CustomProviderInput {
                     name: "litellm".into(),
                     base_url: base_url.into(),
-                    api_kind: CustomProviderApiKind::Openai,
+                    api_kind,
                     models: vec![ModelInfo {
                         id: "gpt-4o".into(),
                         capabilities: vec![ModelCapability::Chat],
@@ -2528,6 +2618,79 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// A compressor would hold the first words back until it had enough to pack.
+    #[tokio::test]
+    async fn a_reply_arrives_piece_by_piece_for_a_client_that_accepts_compression() {
+        let chunk = |delta: Value, finish: Value| {
+            let data = json!({
+                "id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "gpt-4o",
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+            });
+            Ok::<_, std::io::Error>(format!("data: {data}\n\n"))
+        };
+        let (send_piece, pieces) = tokio::sync::mpsc::unbounded_channel();
+        let pieces = std::sync::Arc::new(std::sync::Mutex::new(Some(pieces)));
+        let model_server = axum::Router::new().fallback(move || {
+            let pieces = pieces.lock().unwrap().take().expect("one model call");
+            let body = futures_util::stream::unfold(pieces, async |mut pieces| {
+                pieces.recv().await.map(|piece| (piece, pieces))
+            });
+            async move {
+                (
+                    [("content-type", "text/event-stream")],
+                    axum::body::Body::from_stream(body),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, model_server).await.unwrap() });
+
+        let env = env().await;
+        let provider = env
+            .custom_provider_of(CustomProviderApiKind::OpenaiChat, &base_url)
+            .await;
+        let session = env.session().await;
+        let body = json!({ "sessionId": session, "message": "hi", "provider": provider, "model": "gpt-4o" });
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/sidecar/api/chat")
+            .header("content-type", "application/json")
+            .header("host", "localhost")
+            .header("accept-encoding", "gzip, br")
+            .header("authorization", format!("Bearer {}", env.api.token))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response =
+            tower::ServiceExt::oneshot(yarvis_server::app(env.api.state.clone()), request)
+                .await
+                .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("content-encoding"));
+
+        let mut stream = response.into_body().into_data_stream();
+        let mut seen = String::new();
+        let mut read_until = async |wanted: &str| {
+            while !seen.contains(wanted) {
+                let next = tokio::time::timeout(std::time::Duration::from_secs(20), stream.next());
+                let piece = next
+                    .await
+                    .unwrap_or_else(|_| panic!("no {wanted:?} in {seen}"));
+                let piece = piece.unwrap_or_else(|| panic!("ended without {wanted:?}: {seen}"));
+                seen.push_str(&String::from_utf8_lossy(&piece.unwrap()));
+            }
+        };
+        // Each piece is sent only once the one before it was read.
+        send_piece
+            .send(chunk(json!({ "content": "alpha" }), Value::Null))
+            .unwrap();
+        read_until("alpha").await;
+        send_piece
+            .send(chunk(json!({ "content": "omega" }), json!("stop")))
+            .unwrap();
+        read_until("omega").await;
     }
 
     #[tokio::test]

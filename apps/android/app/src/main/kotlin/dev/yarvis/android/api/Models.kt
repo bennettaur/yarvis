@@ -147,10 +147,12 @@ sealed interface AttentionNavTarget {
     /** A chat thread, or the assistant overlay when [sessionId] is null. */
     data class Chat(val sessionId: String?) : AttentionNavTarget
 
+    data class Artifact(val id: String) : AttentionNavTarget
+
     /** The Heads down page. */
     data object HeadsDown : AttentionNavTarget
 
-    /** A PR, issue, task, artifact or review target, which only the web opens. */
+    /** A PR, issue, task or review target, which only the web opens. */
     data class Other(val type: String?) : AttentionNavTarget
 
     companion object {
@@ -163,6 +165,7 @@ sealed interface AttentionNavTarget {
                 "workspace-claude" -> field("workspaceId")?.let(::WorkspaceAgent)
                 "terminal" -> field("sessionKey")?.let { Terminal(it, field("workspaceId")) }
                 "chat" -> Chat(field("sessionId"))
+                "artifact" -> field("id")?.let(::Artifact)
                 "heads-down" -> HeadsDown
                 else -> null
             } ?: Other(type)
@@ -193,6 +196,10 @@ data class AttentionItem(
     val payload: JsonElement? = null,
     val createdAt: String,
     val updatedAt: String,
+    /** The decision model judged it not worth a notification. */
+    val quiet: Boolean = false,
+    /** The decision model is still being asked, so the next copy says whether to notify. */
+    val deciding: Boolean = false,
 ) {
     val target: AttentionNavTarget? get() = AttentionNavTarget.from(navTarget)
 

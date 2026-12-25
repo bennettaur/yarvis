@@ -157,13 +157,16 @@ sealed interface AttentionDestination {
 
     data class ChatThread(val sessionId: String) : AttentionDestination
 
+    /** The Artifacts page, on that artifact. */
+    data class Artifact(val id: String) : AttentionDestination
+
     /** The Heads down tab, which lists what heads-down mode waits on and the merges it made. */
     data object HeadsDown : AttentionDestination
 }
 
 /**
  * Where [item] leads, or null when it is answered in the sheet or points
- * somewhere only the web opens (a PR, an issue, a task, an artifact).
+ * somewhere only the web opens (a PR, an issue, a task).
  */
 fun attentionDestination(item: AttentionItem): AttentionDestination? {
     if (item.hasAnswerDialog) return null
@@ -176,6 +179,7 @@ fun attentionDestination(item: AttentionItem): AttentionDestination? {
             AttentionDestination.Workspace(target.workspaceId, name, terminal = PtyIds.agent(target.workspaceId))
         is AttentionNavTarget.Terminal -> terminalDestination(target, name)
         is AttentionNavTarget.Chat -> target.sessionId?.let(AttentionDestination::ChatThread)
+        is AttentionNavTarget.Artifact -> AttentionDestination.Artifact(target.id)
         AttentionNavTarget.HeadsDown -> AttentionDestination.HeadsDown
         is AttentionNavTarget.Other, null -> null
     }

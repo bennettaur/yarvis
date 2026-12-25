@@ -164,13 +164,32 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func patchesOneDecisionField() async throws {
-        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false}"#)
+        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
         let saved = try await c.saveDecisionModelConfig(.autoApproveTools(true))
-        #expect(saved.autoApproveTools)
+        #expect(saved.autoApproveTools && saved.triageAttention == .trial)
         let r = try sent(id)
         #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .bool(true)]))
         _ = try await c.saveDecisionModelConfig(.model(nil))
         #expect(try sent(id, 1).body == .object(["model": .null]))
+        _ = try await c.saveDecisionModelConfig(.decideMemory(.on))
+        #expect(try sent(id, 2).body == .object(["decideMemory": .string("on")]))
+    }
+
+    @Test func readsWhatADecisionWasAndWhatHappened() async throws {
+        let (c, id) = client(200, #"{"tallies":[{"choice":null,"outcome":"waiting","count":2}],"records":[{"id":"r","mode":"trial","choice":"quiet","reason":"routine","acted":false,"elapsedMs":9,"createdAt":"2026-12-01T10:00:00Z","subject":"Done","detail":null,"outcome":"opened-soon"}]}"#)
+        let report = try await c.decisionReport(.attentionTriage)
+        #expect(try sent(id).query == "decision=attention-triage")
+        #expect(DecisionReport.choiceLabel(report.tallies[0].choice) == "No answer")
+        #expect(DecisionReport.outcomeLabel(report.records[0].outcome) == "read within 5 minutes")
+    }
+
+    @Test func checksAnEnvTemplateForWarnings() async throws {
+        let (c, id) = client(200, #"{"warnings":[{"line":2,"message":"looks like a key"}]}"#)
+        let found = try await c.checkEnvTemplate("PORT=3000\nKEY=x")
+        #expect(found == [EnvTemplateWarning(line: 2, message: "looks like a key")])
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/repos/env-template/check")
+        #expect(r.body == .object(["template": .string("PORT=3000\nKEY=x")]))
     }
 
     @Test func aSpecialistTrialLeavesOutEmptyOptions() async throws {
@@ -216,6 +235,25 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(r.body?["tracker"] == .object(["provider": .string("azure-boards"), "project": .string("Web")]))
         #expect(r.body?["verificationChecks"] == .null && r.body?["name"] == nil)
         #expect(r.body?["playbooks"]?["ci"] == .string(""))
+    }
+
+    @Test func sendsProtectedPathsOnlyForASavedRepo() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.protectedPaths = "src/billing\n\ndb/schema.sql"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"] == nil)
+        d.id = "r1"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"]
+            == .array([.string("src/billing"), .string("db/schema.sql")]))
+    }
+
+    @Test func savingARepoKeepsAPlaybookTheFormDoesNotShow() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.playbooks = ["containerSetup": "apt-get install -y jq", "tooling": "Use jq"]
+        let playbooks = try ReposRules.input(d).get().playbooks
+        #expect(playbooks["containerSetup"] == "apt-get install -y jq")
+        #expect(playbooks["tooling"] == "Use jq" && playbooks["revert"] == "")
     }
 
     @Test func readsAGithubSignInOutcome() async throws {
@@ -460,6 +498,20 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try ReposRules.input(d).get().tracker == RepoTracker(provider: "github"))
     }
 
+    @Test func sendsTheEnvTemplateAndRefusesABadTimeLimit() throws {
+        var repo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u")
+        repo.envTemplate = "A=op://v/i/f"
+        repo.envTtlMinutes = 30
+        var d = ReposRules.Draft(repo)
+        let json = try ReposRules.input(d).get().json
+        #expect(json["envTemplate"] == .string("A=op://v/i/f"))
+        #expect(json["envPath"] == .null && json["envTtlMinutes"] == .number(30))
+        d.envTtlMinutes = "0"
+        #expect(throws: SettingsFormError("The env file's time limit must be a whole number of minutes, or blank.")) {
+            try ReposRules.input(d).get()
+        }
+    }
+
     @Test func togglingAVerificationCheckStartsFromTheDefaults() {
         #expect(!ReposRules.defaultSections.contains("flow") && !ReposRules.defaultSections.contains("repoVerify"))
         let picked = ReposRules.toggled(nil, "repoVerify")
@@ -590,9 +642,22 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
             == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
         #expect(PrSettingsRules.commit("2.5", .maxMutants, saved: saved)
             == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
-        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved)
+        #expect(PrSettingsRules.commit("0.05", .planningBudgetUsd, saved: saved)
             == .failure(.init(message: "Planning budget (USD) must be at least 0.1.")))
         #expect(PrSettingsRules.commit("0.75", .planningBudgetUsd, saved: saved) == .success(0.75))
+    }
+
+    @Test func anEmptyBudgetIsNone() {
+        var saved = MutationTestingConfig.defaults
+        #expect(PrSettingsRules.text(.planningBudgetUsd, in: saved) == "")
+        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved) == nil)
+        saved.planningBudgetUsd = 1
+        #expect(PrSettingsRules.text(.planningBudgetUsd, in: saved) == "1")
+        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved) == .success(0))
+        #expect(PrSettingsRules.budgetText(0) == "")
+        #expect(PrSettingsRules.commitBudget("", saved: 0) == nil)
+        #expect(PrSettingsRules.commitBudget("", saved: 3) == .success(0))
+        #expect(PrSettingsRules.commitBudget("0", saved: 3) == .success(0))
     }
 
     @Test func budgetsBelowTheMinimumAreRefused() {

@@ -10,9 +10,10 @@ import { type AttentionGroup, arrangeAttention, countByCategory } from "../../li
 import { markAttention, markAttentionScope, useAttentionGroups } from "../../lib/attentionStore";
 import { formatRelativeTime } from "../../lib/time";
 import { useGroupByCategory } from "../../lib/useGroupByCategory";
-import type { WipItem, WipSource } from "../../lib/wip";
+import type { WipItem } from "../../lib/wip";
 import LoadingIndicator from "../LoadingIndicator";
 import { sessionTabTitle } from "../shell/terminalTabs/sessionIds";
+import WipList from "../WipList";
 import { KIND_DOT, KIND_HINT } from "./attentionKinds";
 import RiskBadge, { RISK_ACCENT } from "./RiskBadge";
 
@@ -35,24 +36,6 @@ const CATEGORY_LABEL: Record<AttentionCategory, string> = {
   build: "Build",
   slack: "Slack",
   general: "General",
-};
-
-const WIP_HINT: Record<WipSource, string> = {
-  pr: "One of your open pull requests",
-  "starred-pr": "A pull request you starred",
-  review: "A guided review you haven't read to the end",
-  issue: "An issue you are working on, labelled for you, or starred",
-  task: "One of today's open tasks",
-  workspace: "A workspace currently in use",
-};
-
-const WIP_LABEL: Record<WipSource, string> = {
-  pr: "PR",
-  "starred-pr": "★ PR",
-  review: "Review",
-  issue: "Issue",
-  task: "Task",
-  workspace: "Workspace",
 };
 
 /**
@@ -188,31 +171,6 @@ function RingingAlarmRow({ alarm, onOpen }: { alarm: Alarm; onOpen: () => void }
   );
 }
 
-function WipRow({ item, onOpen }: { item: WipItem; onOpen: (item: WipItem) => void }) {
-  return (
-    <li className="hover:bg-zinc-800/60">
-      <button
-        type="button"
-        onClick={() => onOpen(item)}
-        className="flex w-full items-start gap-3 px-4 py-3 text-left"
-      >
-        <span
-          title={WIP_HINT[item.source]}
-          className="mt-0.5 shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-zinc-400"
-        >
-          {WIP_LABEL[item.source]}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-zinc-100">{item.title}</span>
-          {item.subtitle && (
-            <span className="block truncate text-xs text-zinc-500">{item.subtitle}</span>
-          )}
-        </span>
-      </button>
-    </li>
-  );
-}
-
 /**
  * Narrows the stream to one category and switches category grouping on or
  * off. A category with nothing pending is still offered, so the bar doesn't
@@ -284,16 +242,23 @@ export default function AttentionPanel({
   onCollapse,
   onOpenAttention,
   wip,
+  wipUnavailable,
+  wipError,
   wipLoading,
   onOpenWip,
+  onRefreshWip,
   onOpenAlarms,
 }: {
   open: boolean;
   onCollapse: () => void;
   onOpenAttention: (item: AttentionItem) => void;
   wip: WipItem[];
+  /** Sources the list couldn't read. */
+  wipUnavailable: string[];
+  wipError: string | null;
   wipLoading: boolean;
   onOpenWip: (item: WipItem) => void;
+  onRefreshWip: () => void;
   onOpenAlarms: () => void;
 }) {
   const groups = useAttentionGroups();
@@ -379,14 +344,15 @@ export default function AttentionPanel({
         <SectionHeader label="In progress" count={wip.length} />
         {wipLoading && wip.length === 0 ? (
           <LoadingIndicator className="px-4 py-4 text-xs text-zinc-500" />
-        ) : wip.length === 0 ? (
-          <p className="px-4 py-4 text-xs text-zinc-500">No work in progress.</p>
         ) : (
-          <ul className="divide-y divide-zinc-800">
-            {wip.map((item) => (
-              <WipRow key={item.id} item={item} onOpen={onOpenWip} />
-            ))}
-          </ul>
+          <WipList
+            items={wip}
+            unavailable={wipUnavailable}
+            error={wipError}
+            refreshing={wipLoading}
+            onOpen={onOpenWip}
+            onRefresh={onRefreshWip}
+          />
         )}
       </div>
     </aside>

@@ -84,6 +84,70 @@ class TasksViewModelTest {
     }
 
     @Test
+    fun `a failed first load shows the error instead of loading, and the next one clears it`() = runTest {
+        api.loadFailure = IOException("offline")
+        val vm = viewModel()
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals("Couldn't load tasks: offline", vm.state.value.loadError)
+        assertFalse(vm.state.value.loading)
+
+        api.loadFailure = null
+        vm.refresh()
+        advanceUntilIdle()
+        assertNull(vm.state.value.loadError)
+        assertEquals(listOf("m"), vm.state.value.open?.map { it.id })
+    }
+
+    @Test
+    fun `a second tap on a task does nothing while its change runs`() = runTest {
+        val change = CompletableDeferred<Unit>()
+        api.changeGate = change
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        vm.toggleDone(mine)
+        vm.askToDelete(mine)
+        assertEquals(setOf("m"), vm.state.value.changing)
+
+        change.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("complete:m"), api.calls.filter { it.endsWith(":m") })
+        assertTrue(vm.state.value.changing.isEmpty())
+    }
+
+    @Test
+    fun `a changed task leaves the list even when the reload fails`() = runTest {
+        val vm = viewModel()
+        vm.refresh()
+        advanceUntilIdle()
+        api.loadFailure = IOException("offline")
+
+        vm.toggleDone(mine)
+        vm.toggleDone(vm.state.value.done.single())
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), vm.state.value.open?.map { it.id })
+        assertTrue(vm.state.value.done.isEmpty())
+        assertEquals("Couldn't load tasks: offline", vm.state.value.loadError)
+    }
+
+    @Test
+    fun `a task whose change failed can be tapped again`() = runTest {
+        api.actionFailure = IOException("offline")
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.changing.isEmpty())
+
+        api.actionFailure = null
+        vm.toggleDone(mine)
+        advanceUntilIdle()
+        assertEquals(2, api.calls.count { it == "complete:m" })
+        assertNull(vm.state.value.actionError)
+    }
+
+    @Test
     fun `adding sends today's date for Today and none for This week, then clears the field`() = runTest {
         val vm = viewModel()
         vm.setNewTitle("  Write tests ")

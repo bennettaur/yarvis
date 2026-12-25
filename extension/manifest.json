@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Yarvis",
-  "version": "0.5.0",
-  "description": "Lets Yarvis read, and move around within, the site open in this Chrome tab, and listen to it, on request.",
+  "version": "0.6.0",
+  "description": "Lets Yarvis read, and move around within, the site open in this Chrome tab, and listen to it, on request. Can remember the pages you view, if you turn that on.",
   "minimum_chrome_version": "116",
   "permissions": [
     "activeTab",

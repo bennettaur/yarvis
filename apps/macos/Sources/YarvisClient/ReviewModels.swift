@@ -74,6 +74,12 @@ public struct ReviewWorkspacePr: Codable, Sendable, Equatable, Hashable, Identif
 
     /// What the review recorded as looked at when the user comments or reviews.
     public var seen: SeenCommits { SeenCommits(headSha: headSha, mergeBaseSha: mergeBaseSha) }
+
+    /// Why a review or comment can't be sent: a PR still being cloned has no commit to put it on.
+    public var reviewRefusal: String? {
+        headSha != nil ? nil : "This pull request is still being fetched, so there's no commit to review yet. "
+            + "Try again once it's here."
+    }
 }
 
 /// A review workspace. The list's rows carry PRs without their setup logs.
@@ -456,6 +462,7 @@ public struct RereviewSize: Codable, Sendable, Equatable {
     public var readBytes: Int
     public var overAgentBudget: Bool
     public var estimatedCostUsd: Double
+    /// 0 is no budget.
     public var budgetUsd: Double
     public var overBudget: Bool
 }
@@ -501,6 +508,7 @@ public struct StartedRereview: Codable, Sendable, Equatable {
 /// `GET /api/pr-models/rereview`; the tab reads only `autoStart`.
 public struct RereviewRunConfig: Codable, Sendable, Equatable {
     public var model: String
+    /// 0 is no budget.
     public var maxBudgetUsd: Double
     public var autoStart: Bool
 }

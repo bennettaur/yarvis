@@ -83,7 +83,7 @@ class YarvisClient(
     /** For the SSE streams and terminal sockets, which need no read timeout. */
     private val streamHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, HeadsDownApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi {
     private val rest = Rest(baseUrl, http, token)
 
     /**
@@ -467,6 +467,32 @@ class YarvisClient(
 
     override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig =
         rest.put("$SIDECAR/keep-awake/config", config, KeepAwakeConfig.serializer(), KeepAwakeConfig.serializer())
+
+    // ---- artifacts ----
+
+    override suspend fun artifacts(): List<ArtifactSummary> =
+        rest.get("$SIDECAR/artifacts", ListSerializer(ArtifactSummary.serializer()))
+
+    override suspend fun artifact(id: String): Artifact? = try {
+        rest.get("$SIDECAR/artifacts/${encode(id)}", Artifact.serializer())
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
+    }
+
+    override fun artifactStream(id: String): Flow<String> {
+        val call = streamHttp.newCall(
+            rest.request("$SIDECAR/artifacts/${encode(id)}/stream").header("Accept", "text/event-stream").build(),
+        )
+        return sseFlow(call).mapNotNull { runCatching { YarvisJson.decodeFromString(ArtifactFrame.serializer(), it) }.getOrNull()?.type }
+    }
+
+    override suspend fun deleteArtifact(id: String) {
+        rest.delete("$SIDECAR/artifacts/${encode(id)}")
+    }
+
+    override suspend fun deleteArtifacts(ids: List<String>) {
+        rest.post("$SIDECAR/artifacts/delete", ArtifactIds(ids), ArtifactIds.serializer(), Unit.serializer())
+    }
 
     // ---- terminals ----
 

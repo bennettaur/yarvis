@@ -130,6 +130,17 @@ pub fn summarize_prep(
     ) {
         concerns.push("a simpler approach".to_string());
     }
+    let commands_not_run = list(field("repoVerify").and_then(|v| v.get("commands")))
+        .iter()
+        .filter(|c| matches!(str_at(c, "status"), Some("not-run" | "couldnt-run")))
+        .count();
+    if commands_not_run > 0 {
+        concerns.push(plural(
+            commands_not_run,
+            "repo verification command that didn't run",
+            "repo verification commands that didn't run",
+        ));
+    }
     let not_run = items
         .iter()
         .filter(|i| asked.contains(&i.section) && !i.current)
@@ -293,6 +304,21 @@ mod tests {
                 "a simpler approach",
                 "1 check without a result"
             ]
+        );
+    }
+
+    #[test]
+    fn doesnt_say_no_problems_when_a_repo_command_didnt_run() {
+        let r = report(json!({
+            "repoVerify": { "status": "incomplete", "findings": [], "commands": [
+                { "status": "passed" }, { "status": "couldnt-run" }, { "status": "not-run" },
+            ] },
+        }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::ReviewDeeper);
+        assert_eq!(
+            summary.reasons,
+            ["2 repo verification commands that didn't run"]
         );
     }
 
