@@ -1,18 +1,37 @@
 import { useEffect, useState } from "react";
-import { getWipConfig, saveWipConfig, type WipConfig, type WipSourcesConfig } from "../lib/wip";
+import { invalidate } from "../lib/resourceCache";
+import {
+  getWipConfig,
+  saveWipConfig,
+  WIP_KEY,
+  type WipConfig,
+  type WipSourcesConfig,
+} from "../lib/wip";
 import LoadingIndicator from "./LoadingIndicator";
 
 /** The toggleable sources, in display order, with human labels. */
 const SOURCE_FIELDS: { key: keyof WipSourcesConfig; label: string; hint: string }[] = [
-  { key: "myPrs", label: "My open PRs", hint: "Every open PR you authored (can be noisy)" },
+  {
+    key: "myPrs",
+    label: "My open PRs",
+    hint: "Every open PR you authored on GitHub and Azure DevOps (can be noisy)",
+  },
   { key: "starredPrs", label: "Starred PRs", hint: "PRs you've starred" },
   {
     key: "reviews",
     label: "Guided reviews",
     hint: "Guided reviews you haven't read to the end",
   },
-  { key: "issues", label: "Issues", hint: "Issues you've started work on, plus starred issues" },
-  { key: "tasks", label: "Today's tasks", hint: "Open tasks due today" },
+  {
+    key: "issues",
+    label: "Issues",
+    hint: "Issues you've started work on, JIRA and Azure Boards tickets assigned to you and in progress, and starred issues",
+  },
+  {
+    key: "tasks",
+    label: "Today's tasks",
+    hint: "Open tasks due today, overdue or marked in progress",
+  },
   { key: "workspaces", label: "Active workspaces", hint: "Workspaces currently in use" },
 ];
 
@@ -93,6 +112,7 @@ export default function WipSection() {
     setError(null);
     try {
       setConfig(await saveWipConfig(config));
+      invalidate(WIP_KEY);
       setSavedAt(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -106,7 +126,7 @@ export default function WipSection() {
       <div>
         <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">Sources</h2>
         <p className="mb-2 text-xs text-zinc-500">
-          Which streams feed the "In progress" list in the attention bar.
+          Which streams feed the "In progress" list in the attention bar and on the Tasks page.
         </p>
         <div className="divide-y divide-zinc-800/70">
           {SOURCE_FIELDS.map((f) => (

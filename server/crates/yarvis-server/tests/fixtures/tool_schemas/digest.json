@@ -28,7 +28,7 @@
     }
   },
   "find_dangling_work": {
-    "description": "Everything the user has left in flight: their own open PRs, reviews requested of them, reviews they started and never signed off, reviews review prep got ready that they haven't opened, heads-down questions waiting on them, active workspaces, overdue tasks, and your own open todos. Use it for 'what have I got hanging', or before suggesting what to work on. Items the user has dismissed are left out.",
+    "description": "Everything the user has left in flight: their own open PRs, reviews requested of them, reviews they started and never signed off, reviews review prep got ready that they haven't opened, issues and tickets they have in progress, heads-down questions waiting on them, active workspaces, overdue tasks, and your own open todos. Items linked to the same workspace are listed together: a PR, or without one the ticket, then the task, holds the rest under related. Covers GitHub, Azure DevOps and JIRA, whichever are set up; one that couldn't be read is named in unavailable, so say the list may be incomplete. Use it for 'what have I got hanging', or before suggesting what to work on. Items the user has dismissed are left out.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -79,7 +79,7 @@
     }
   },
   "work_summary": {
-    "description": "The material for a summary of a period's work: activity counts, review verdicts given, the user's own PRs and their current state, tasks completed, workspaces archived, and any day summaries already written. Use it for 'what did I get done this week' and write the prose yourself from what it returns.",
+    "description": "The material for a summary of a period's work: activity counts, review verdicts given, the user's own PRs and their current state, tasks completed, workspaces archived, any day summaries already written and, for the current week, what is still in progress. Use it for 'what did I get done this week' and write the prose yourself from what it returns.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

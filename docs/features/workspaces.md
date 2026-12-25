@@ -1395,6 +1395,30 @@ you to do, and notes it left you are in the bell too. Work that is only in
 progress, such as a guided review you're partway through, is in the bar's
 **In progress** list instead.
 
+### In progress
+
+The **In progress** list shows what you have in flight. Choose its sources under
+**Settings → Work in progress**:
+
+- your open pull requests on GitHub and Azure DevOps, and the ones you starred
+- guided reviews you haven't read to the end
+- issues you started work on from Yarvis, JIRA and Azure Boards tickets assigned
+  to you and in progress, GitHub issues with a label you choose, and starred
+  issues
+- tasks due today, overdue or marked in progress
+- active workspaces
+
+One piece of work shows once. A pull request's ticket, task and workspace sit
+under it when they are linked to the same workspace; similar titles are never
+enough. Without a pull request, the ticket leads, then the task. Click any of them to open it.
+
+A service you haven't set up is left out. One that couldn't be read is named
+above the list, so you know something may be missing. What JIRA, Azure DevOps
+and GitHub's label searches said is kept for four minutes, so opening the list
+often doesn't use up their rate limits. Press **Refresh** under the list to ask them again at once.
+
+### The attention bar
+
 The bar sits beside the page, so you can leave it open and watch items come in
 while you work. Press the bell again, or **»** in the bar, to collapse it when
 you need the room. Yarvis remembers which you chose, in this browser. The bar
