@@ -317,17 +317,38 @@ final class QuickSwitchKeys {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard let model, let window, event.window === window, window.attachedSheet == nil else { return false }
+        if model.isClosed {
+            // Closed before the panel was drawn, so its `onDisappear` never comes.
+            guard field != nil else {
+                remove()
+                return false
+            }
+            return true
+        }
         holdFocus()
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         // Shift with an arrow selects text in the search field.
         let isArrow = [kVK_UpArrow, kVK_DownArrow].contains(Int(event.keyCode))
         guard modifiers.isEmpty || (modifiers == .shift && !isArrow),
               // Text an input method is still composing gets the key instead.
-              (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
-              model.handle(keyCode: event.keyCode) else { return false }
+              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        guard model.handle(keyCode: event.keyCode) else {
+            guard field?.window !== window else { return false }
+            // The search field isn't up yet, so the view behind would get this key.
+            if let typed = event.characters, isPrintable(typed) { model.state.query += typed }
+            return true
+        }
         // The key may have closed the switcher. Held down, its repeats would go to the view behind.
         if model.isClosed { RepeatSwallower.start(keyCode: event.keyCode) }
         return true
+    }
+}
+
+/// False for Delete and the like, and for function keys, which AppKit reports
+/// as characters in U+F700 to U+F8FF.
+private func isPrintable(_ typed: String) -> Bool {
+    typed.unicodeScalars.allSatisfy {
+        !CharacterSet.controlCharacters.contains($0) && !(0xF700...0xF8FF).contains($0.value)
     }
 }
 
