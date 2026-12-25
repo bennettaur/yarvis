@@ -49,6 +49,8 @@ describe("redactSecrets", () => {
       "MIIEpA",
     ],
     ["an email address ending in git", "foo.git@example.com", "foo.git@"],
+    ["an email address with an accent", "andré.git@example.com", "example.com"],
+    ["a JWT joined to other text", `id-${jwt}`, jwt],
   ])("removes %s", (_, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
   });
@@ -81,6 +83,23 @@ describe("redactSecrets", () => {
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 
+  it.each([
+    "api-key",
+    "apiKey",
+    "access_token",
+    "accessToken",
+    "refresh_token",
+    "refreshToken",
+    "id_token",
+    "idToken",
+    "secret_access_key",
+    "secretAccessKey",
+    "client_secret",
+    "clientSecret",
+  ])("removes the value of %s", (name) => {
+    expect(redactSecrets(`${name}=abc123def456`)).toBe(`${name}=[redacted]`);
+  });
+
   it("leaves git remotes alone", () => {
     expect(redactSecrets("-git@github.com:me/x")).toBe("-git@github.com:me/x");
     expect(redactSecrets("git@github.com:bennettaur/yarvis.git")).toBe(
@@ -91,7 +110,7 @@ describe("redactSecrets", () => {
 
 describe("redactSecrets on a huge text with no spaces", () => {
   const secrets = `${githubToken} https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com`;
-  it.each(["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-"])(
+  it.each(["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-", "-eyJ", "eyJaaaaaaaa-"])(
     "removes secrets after a run of %s",
     (part) => {
       const run = part.repeat(Math.floor(100_000 / part.length));
@@ -173,9 +192,24 @@ describe("buildErrorReport", () => {
       logLines: ["MIIEpA", "-----END PRIVATE KEY----- after", "next line"],
     });
     expect(body).not.toContain("MIIEpA");
-    expect(body).toContain("[redacted private key] after\nnext line");
+    expect(body).toContain(
+      "```\n[redacted private key]\n[redacted private key] after\nnext line\n```",
+    );
     expect(body).toContain("kept message");
     expect(body).toContain("kept detail");
+  });
+
+  it("removes a private key whose start is missing from the message or details", () => {
+    const { title, body } = buildErrorReport({
+      ...base,
+      error: {
+        message: "MIIEpA\n-----END PRIVATE KEY----- kept message",
+        detail: "IBAAKC\n-----END PRIVATE KEY----- kept detail",
+      },
+    });
+    expect(title).toBe("Error report: [redacted private key] kept message");
+    for (const part of ["MIIEpA", "IBAAKC"]) expect(body).not.toContain(part);
+    expect(body).toContain("[redacted private key] kept detail");
   });
 
   it("removes a private key cut off in the message or running into the log", () => {

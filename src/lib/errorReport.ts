@@ -47,8 +47,12 @@ const REDACTIONS: [RegExp, string][] = [
     /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
     REDACTED,
   ],
-  // A JSON web token: three base64url segments, the first a JSON header.
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
+  // A JSON web token: three base64url segments, the first a JSON header. It
+  // starts at the front of a run and first checks that two more segments follow.
+  [
+    /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})([A-Za-z0-9_-]*?)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+    `$1${REDACTED}`,
+  ],
   // A cookie header carries a session: drop the rest of the line.
   [/\b((?:set-)?cookie\s*:\s*)[^\n]+/gi, `$1${REDACTED}`],
   // A credential in a query string, such as an Azure SAS `sig`.
@@ -65,9 +69,10 @@ const REDACTIONS: [RegExp, string][] = [
   ],
   // An email address, but not a git remote's `git@host`. It starts only at the
   // front of a run of address characters, and repeats because an address can
-  // follow another in the same run.
+  // follow another in the same run. The letter check keeps the git exception off
+  // `andré.git@host`, whose run starts after the `é`.
   [
-    /(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+/g,
+    /(?<![A-Za-z0-9._%+-])(?!(?<![\p{L}\p{N}_])[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+/gu,
     "[email]",
   ],
   // The user's name in a home directory path.
@@ -142,22 +147,26 @@ function safeParts(parts: { text: string; max: number }[]): string[] {
 }
 
 /**
- * The log lines, with a BEGIN put back when they open inside a private key. The
- * report holds only the newest lines, so a key's BEGIN can be older than them.
+ * The lines, with a BEGIN put back when they open inside a private key. The log
+ * holds only its newest lines, and an error can quote the end of some output, so
+ * a key's BEGIN can be missing from either.
  */
-function withKeyStart(logLines: string[]): string[] {
-  const opensInsideKey = keyMarkers(logLines.join("\n"))[0]?.startsWith("-----END");
-  return opensInsideKey ? [KEY_START + logLines[0], ...logLines.slice(1)] : logLines;
+function withKeyStart(lines: string[]): string[] {
+  const opensInsideKey = keyMarkers(lines.join("\n"))[0]?.startsWith("-----END");
+  return opensInsideKey ? [KEY_START + lines[0], ...lines.slice(1)] : lines;
 }
 
 /** The issue's title and Markdown body, redacted. */
 export function buildErrorReport(input: ErrorReportInput): { title: string; body: string } {
-  const firstLine = input.error.message.split("\n")[0].trim() || "Unknown error";
+  const [errorMessage] = withKeyStart([input.error.message]);
+  const [errorDetail] = withKeyStart([input.error.detail ?? ""]);
+  // Redacted whole, since only a later line may show that the first is in a key.
+  const firstLine = redactSecrets(errorMessage).split("\n")[0].trim() || "Unknown error";
   const title = safe(`Error report: ${firstLine}`, TITLE_CHARS);
 
   const [message, detail, ...log] = safeParts([
-    { text: input.error.message, max: MESSAGE_CHARS },
-    { text: input.error.detail ?? "", max: DETAIL_CHARS },
+    { text: errorMessage, max: MESSAGE_CHARS },
+    { text: errorDetail, max: DETAIL_CHARS },
     ...withKeyStart(input.logLines).map((text) => ({ text, max: LOG_LINE_CHARS })),
   ]);
 

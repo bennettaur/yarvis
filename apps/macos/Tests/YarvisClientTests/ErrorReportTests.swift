@@ -33,6 +33,7 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         ("x@someone@example.com", "someone@example.com"),
         ("andré.git@example.com", "example.com"),
         ("foo.git@example.com", "foo.git@"),
+        ("id-\(jwt)", jwt),
         ("-----BEGIN PRIVATE KEY-----\nMIIEpA\nIBAAKC", "IBAAKC"),
         ("password=-----BEGIN RSA PRIVATE KEY-----\nMIIEpA", "MIIEpA"),
     ])
@@ -40,7 +41,7 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         #expect(!ErrorReport.redactSecrets(input).contains(secret))
     }
 
-    @Test(arguments: ["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-"])
+    @Test(arguments: ["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-", "-eyJ", "eyJaaaaaaaa-"])
     func removesSecretsAfterAHugeRunWithNoSpaces(part: String) {
         let run = String(repeating: part, count: 100_000 / part.count)
         let secrets = "\(githubToken) https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com"
@@ -102,6 +103,15 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         for part in ["[redacted private key] after\nnext line", "kept message", "kept detail"] {
             #expect(report.body.contains(part))
         }
+    }
+
+    @Test func removesAPrivateKeyWhoseStartIsMissingFromTheMessageOrDetail() {
+        let report = ErrorReport.build(view: "Chat", message: "MIIEpA\n-----END PRIVATE KEY----- kept message",
+                                       detail: "IBAAKC\n-----END PRIVATE KEY----- kept detail",
+                                       appVersion: "0.1.0", os: "macOS", logLines: [])
+        #expect(report.title == "Error report: [redacted private key] kept message")
+        for part in ["MIIEpA", "IBAAKC"] { #expect(!report.body.contains(part)) }
+        #expect(report.body.contains("[redacted private key] kept detail"))
     }
 
     @Test func removesAPrivateKeyCutOffInTheMessageOrRunningIntoTheLog() {

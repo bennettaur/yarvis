@@ -452,8 +452,8 @@ pub async fn list_review_drafts(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<
         .await
 }
 
-/// A draft as the page showed it. A verification that finished meanwhile can
-/// have moved the draft or reworded it, and its id stays the same.
+/// A draft as the page showed it. A push or a verification that finished
+/// meanwhile can have moved the draft or reworded it, and its id stays the same.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShownDraft {
@@ -519,11 +519,13 @@ pub async fn answer_review_draft(
             .await?
             .ok_or_else(|| ReviewWorkspaceError::not_found("draft not found"))?;
     if row.status == "posted" {
-        return Err(ReviewWorkspaceError::conflict("draft already posted"));
+        return Err(ReviewWorkspaceError::conflict(
+            "This draft was already posted.",
+        ));
     }
     if row.stale && !matches!(answer, DraftAction::Drop) {
         return Err(ReviewWorkspaceError::conflict(
-            "the finding is gone from the latest verification",
+            "The latest verification no longer reports this finding, so its draft can only be dropped.",
         ));
     }
     let (status, outcome, edited_body) = match answer {
@@ -550,7 +552,7 @@ pub async fn answer_review_draft(
         DraftAction::Reopen => {
             if row.status != ACCEPTED {
                 return Err(ReviewWorkspaceError::conflict(
-                    "only an accepted draft can be reopened",
+                    "Only an accepted draft can be reopened.",
                 ));
             }
             (OPEN, None, None)
@@ -839,7 +841,7 @@ pub async fn post_accepted_drafts(
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let Some(head_sha) = pr.head_sha.clone() else {
         return Err(ReviewWorkspaceError::conflict(
-            "the pull request is still being fetched",
+            "The pull request is still being fetched.",
         ));
     };
     let is_github = matches!(pr.pr_ref, PrRef::Github { .. });

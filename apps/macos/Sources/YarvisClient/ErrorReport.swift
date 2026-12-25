@@ -40,7 +40,7 @@ public enum ErrorReport {
         Rule(#"(://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@"),
         Rule(#"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 [redacted]", ignoringCase: true),
         Rule(#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"#, "[redacted]"),
-        Rule(#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[redacted]"),
+        Rule(#"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})([A-Za-z0-9_-]*?)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "$1[redacted]"),
         Rule(#"\b((?:set-)?cookie\s*:\s*)[^\n]+"#, "$1[redacted]", ignoringCase: true),
         Rule(#"([?&](?:sig|signature|key|api[_-]?key|access[_-]?token|token|code|session|auth)=)[^&\s#"']+"#, "$1[redacted]", ignoringCase: true),
         Rule(#"\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
@@ -65,7 +65,10 @@ public enum ErrorReport {
     /// log is missing when it couldn't be read.
     public static func build(view: String, message: String, detail: String?, appVersion: String, os: String,
                              logLines: [String], logError: String? = nil) -> (title: String, body: String) {
-        let firstLine = message.split(separator: "\n", omittingEmptySubsequences: false).first
+        let message = withKeyStart([message])[0]
+        let detail = detail.map { withKeyStart([$0])[0] }
+        // Redacted whole, since only a later line may show that the first is in a key.
+        let firstLine = redactSecrets(message).split(separator: "\n", omittingEmptySubsequences: false).first
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         let title = safe("Error report: \(firstLine.isEmpty ? "Unknown error" : firstLine)", titleChars)
 
@@ -120,13 +123,14 @@ public enum ErrorReport {
         keyMarkers(text).last?.hasPrefix("-----BEGIN") ?? false
     }
 
-    /// The log lines, with a BEGIN put back when they open inside a private key.
-    /// The report holds only the newest lines, so a key's BEGIN can be older than them.
-    private static func withKeyStart(_ logLines: [String]) -> [String] {
-        guard let first = logLines.first,
-              keyMarkers(logLines.joined(separator: "\n")).first?.hasPrefix("-----END") == true
-        else { return logLines }
-        return [keyStart + first] + logLines.dropFirst()
+    /// The lines, with a BEGIN put back when they open inside a private key. The log
+    /// holds only its newest lines, and an error can quote the end of some output,
+    /// so a key's BEGIN can be missing from either.
+    private static func withKeyStart(_ lines: [String]) -> [String] {
+        guard let first = lines.first,
+              keyMarkers(lines.joined(separator: "\n")).first?.hasPrefix("-----END") == true
+        else { return lines }
+        return [keyStart + first] + lines.dropFirst()
     }
 
     private static let keyStart = "-----BEGIN PRIVATE KEY-----"

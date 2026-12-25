@@ -149,7 +149,8 @@ For each draft:
 - **Edit** opens its text, in a box that grows to fit it. **Save and accept**
   keeps your version. While an accepted draft is being edited, posting waits
   until you save or cancel. If the draft changes while you edit, its new line
-  and text show above yours, and **Keep my edit** lets you save.
+  and text show above yours, and **Keep my edit** lets you save. If the draft
+  goes away while you edit, the bar above the diff keeps your text to copy.
 - **Drop** removes it from the diff.
 - **Undo** on an accepted draft puts it back to undecided.
 

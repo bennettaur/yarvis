@@ -49,8 +49,8 @@ export async function listReviewDrafts(workspaceId: string, prId: string): Promi
 export type DraftAnswer = { action: "accept"; body?: string } | { action: "drop" | "reopen" };
 
 /**
- * What the server compares with the draft it has. A verification that finished
- * meanwhile can move a draft or reword it, and its id stays the same.
+ * What the server compares with the draft it has. A push or a verification that
+ * finished meanwhile can move a draft or reword it, and its id stays the same.
  */
 const asShown = (d: ReviewDraft) => ({
   id: d.id,
@@ -60,7 +60,7 @@ const asShown = (d: ReviewDraft) => ({
   text: draftText(d),
 });
 
-/** Whether a draft still has the place and text it had when it was `shown`. */
+/** Whether a draft still has the commit, place and text it had when it was `shown`. */
 export const sameAsShown = (shown: ReviewDraft, current: ReviewDraft): boolean =>
   JSON.stringify(asShown(shown)) === JSON.stringify(asShown(current));
 

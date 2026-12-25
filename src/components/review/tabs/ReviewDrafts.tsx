@@ -3,6 +3,7 @@ import { invalidate, prDetailKey } from "../../../lib/pr/cache";
 import { primeCache } from "../../../lib/resourceCache";
 import {
   clearDraftEdit,
+  type DraftEdit,
   setDraftEdit,
   useDraftEdits,
 } from "../../../lib/reviewWorkspaces/draftEdits";
@@ -25,6 +26,8 @@ const BUTTON =
   "rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
 
 export interface DraftActions {
+  /** The PR the drafts are on. */
+  prId: string;
   answer: (draft: ReviewDraft, answer: DraftAnswer) => Promise<boolean>;
   /** Posts the accepted drafts `shown`. Resolves true when everything went up. */
   post: (shown: readonly ReviewDraft[], summary: string) => Promise<boolean>;
@@ -56,6 +59,7 @@ export function useDraftActions(
         headSha: current?.headSha ?? ctx.pr.headSha,
         drafts: (current?.drafts ?? []).map((d) => (d.id === updated.id ? updated : d)),
       }));
+      if (a.action === "drop") clearDraftEdit(draft.id);
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -97,7 +101,7 @@ export function useDraftActions(
     }
   };
 
-  return { answer, post, busy, error, notice };
+  return { prId: ctx.pr.id, answer, post, busy, error, notice };
 }
 
 /**
@@ -130,7 +134,8 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
           {changed && (
             <div className="mb-1 rounded border border-amber-800 p-2 text-zinc-300">
               <p role="alert" className="text-amber-400">
-                This draft changed since you started editing. It is now on {draft.path}:{draft.line}
+                This draft or the code changed since you started editing. It is now on {draft.path}:
+                {draft.line}
                 {" and reads:"}
               </p>
               <Markdown>{draftText(draft)}</Markdown>
@@ -200,7 +205,13 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
             <button
               type="button"
               disabled={actions.busy}
-              onClick={() => setDraftEdit(draft.id, { text: draftText(draft), shown: draft })}
+              onClick={() =>
+                setDraftEdit(draft.id, {
+                  prId: actions.prId,
+                  text: draftText(draft),
+                  shown: draft,
+                })
+              }
               className={BUTTON}
             >
               Edit
@@ -336,6 +347,29 @@ function StaleDraft({
 }
 
 /**
+ * An edit whose draft can't be accepted any more: its finding is gone, or it was
+ * answered somewhere else. No row shows it, so the typed text is kept here.
+ */
+function HomelessEdit({ draftId, edit }: { draftId: string; edit: DraftEdit }) {
+  return (
+    <div className="rounded border border-amber-800 p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-amber-400">
+          Your edit on {edit.shown.path}:{edit.shown.line} has no draft to save to. Copy it if you
+          want to keep it.
+        </p>
+        <button type="button" onClick={() => clearDraftEdit(draftId)} className={BUTTON}>
+          Discard edit
+        </button>
+      </div>
+      <p className="mt-1 max-h-[40vh] select-text overflow-y-auto whitespace-pre-wrap text-zinc-100">
+        {edit.text}
+      </p>
+    </div>
+  );
+}
+
+/**
  * The PR's drafts at a glance: how many are left to answer, posting the
  * accepted ones as one review, and the stale ones, whose finding the latest
  * verification no longer reports.
@@ -357,7 +391,15 @@ export function DraftsBar({
   const open = current.filter((d) => d.status === "open");
   const accepted = current.filter((d) => d.status === "accepted");
   const stale = drafts.filter((d) => d.stale && (d.status === "open" || d.status === "accepted"));
-  if (open.length + accepted.length + stale.length === 0 && !actions.notice && !actions.error) {
+  const answerable = new Set([...open, ...accepted].map((d) => d.id));
+  const homeless = [...edits].filter(
+    ([id, edit]) => edit.prId === ctx.pr.id && !answerable.has(id),
+  );
+  if (
+    open.length + accepted.length + stale.length + homeless.length === 0 &&
+    !actions.notice &&
+    !actions.error
+  ) {
     return null;
   }
   const github = ctx.prRef.provider === "github";
@@ -401,6 +443,9 @@ export function DraftsBar({
           </>
         )}
       </div>
+      {homeless.map(([id, edit]) => (
+        <HomelessEdit key={id} draftId={id} edit={edit} />
+      ))}
       {stale.length > 0 && (
         <ul className="space-y-0.5">
           {stale.map((d) => (

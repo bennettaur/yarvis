@@ -2,10 +2,12 @@ import { useSyncExternalStore } from "react";
 import type { ReviewDraft } from "./drafts";
 
 export interface DraftEdit {
+  /** The review workspace's PR the draft is on. */
+  prId: string;
   text: string;
   /**
-   * The draft as the user last saw it while editing. The edit outlives its
-   * tab, so by the time it is saved the draft can have moved.
+   * The draft as it was when the edit began, or when the user last chose
+   * **Keep my edit**. Saving waits while the draft differs from it.
    */
   shown: ReviewDraft;
 }

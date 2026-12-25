@@ -3,7 +3,7 @@ import { createElement } from "react";
 import type { PrRef } from "../../../lib/pr/types";
 import { clearResourceCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
-import { resetDraftEdits } from "../../../lib/reviewWorkspaces/draftEdits";
+import { resetDraftEdits, setDraftEdit } from "../../../lib/reviewWorkspaces/draftEdits";
 import { draftsByLine, inlineDrafts, type ReviewDraft } from "../../../lib/reviewWorkspaces/drafts";
 import { mountForInteraction, waitFor } from "../../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
@@ -211,6 +211,14 @@ describe("review drafts", () => {
       shown: { text: draft({}).body },
     });
     expect(host.textContent).toContain("My own words");
+    expect(host.querySelector("textarea")).toBeNull();
+
+    button(host, "Post 1 as one review")?.click();
+    await waitFor(() => host.textContent?.includes("Posted 1 comment") ?? false, "the post");
+    expect(requests.find((r) => r.method === "POST")?.body).toMatchObject({
+      shown: [shownAs(draft({ editedBody: "My own words" }))],
+    });
+    await waitFor(() => host.textContent?.includes("0 accepted") ?? false, "the refresh");
 
     const drops = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Drop");
     last(drops)?.click();
@@ -272,10 +280,12 @@ describe("review drafts", () => {
     stored = [draft({ status: "accepted", outcome: "accepted" })];
     const host = await mount();
     await waitFor(() => button(host, "Post 1 as one review") !== undefined, "the bar");
+    stored = [draft({ body: "Reworded finding" })];
     refuse =
       "The accepted drafts changed since they were shown, so nothing was posted. Check them, then post again.";
     button(host, "Post 1 as one review")?.click();
-    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the refusal");
+    await waitFor(() => host.textContent?.includes("Reworded finding") ?? false, "the new text");
+    expect(host.textContent).toContain("1 to answer · 0 accepted");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(refuse);
   });
 
@@ -301,6 +311,47 @@ describe("review drafts", () => {
     button(host, "Cancel")?.click();
     await waitFor(() => !post().disabled, "the post button to come back");
     expect(host.textContent).not.toContain("Save or cancel the edit");
+  });
+
+  it.each([
+    ["is deleted", []],
+    ["goes stale", [draft({ stale: true, editedBody: "Older words" })]],
+  ])("keeps the typed text in the bar when its draft %s during the edit", async (_, after) => {
+    stored = [draft({})];
+    const host = await mount();
+    await waitFor(() => button(host, "Edit") !== undefined, "the draft");
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "My own words");
+    expect(button(host, "Discard edit")).toBeUndefined();
+
+    stored = after;
+    refuse = "The draft is gone.";
+    button(host, "Save and accept")?.click();
+    await waitFor(() => button(host, "Discard edit") !== undefined, "the kept edit");
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).toContain("Your edit on src/a.ts:4 has no draft to save to.");
+    expect(host.textContent).toContain("My own words");
+
+    button(host, "Discard edit")?.click();
+    await waitFor(() => !host.textContent?.includes("My own words"), "the edit to go");
+  });
+
+  it("forgets an edit when its stale draft is dropped", async () => {
+    stored = [draft({ stale: true, editedBody: "Older words" })];
+    setDraftEdit("d1", { prId: "pr", text: "My own words", shown: draft({}) });
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("My own words") ?? false, "the kept edit");
+    button(host, "Drop")?.click();
+    await waitFor(() => !host.textContent?.includes("My own words"), "the edit to go");
+  });
+
+  it("leaves another PR's edits out of the bar", async () => {
+    stored = [draft({})];
+    setDraftEdit("other", { prId: "pr2", text: "Elsewhere", shown: draft({ id: "other" }) });
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("1 to answer") ?? false, "the bar");
+    expect(host.textContent).not.toContain("Elsewhere");
   });
 
   it("lists a stale draft in the bar, not on its line", async () => {
