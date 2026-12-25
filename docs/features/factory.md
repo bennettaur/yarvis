@@ -1554,6 +1554,27 @@ listed by ticket and numbered through from the first to the last, and requests
 and bell items use the same numbers. A ticket built again moves to the end of the
 list, so the numbers can change then.
 
+### On Android
+
+The Android app has the page under **More → Factory**, with these differences:
+
+- The requests waiting on you come first, all at once: there is no **Work
+  through what's on me**. Shaping is at the bottom.
+- The board lists each line's runs under their stage, and leaves out the
+  stages with no runs. It doesn't flag slow runs or show **Where time goes**.
+- A run's page has no **Report a problem**.
+- A shaping run's session opens full screen with **Open session**, rather than
+  beside the requirements.
+- The answer buttons, **Cancel** on a run's page and **Accept and build** go
+  grey for a moment whenever something that may have moved them changes, so a
+  tap can't land on the wrong one.
+- An answer isn't sent if the request changed or was answered elsewhere after
+  it was shown. Approving a PR also stops if the commit on the card is no
+  longer the one the factory ships.
+- A repo that needs [a signed approval](#building-as-the-github-app) sends you
+  to the browser to approve.
+- Lines are edited in Settings on the web or in the Mac app.
+
 ## Pausing a run and leaving it a note
 
 **Pause this run** on a queued or building run's page holds that one run.

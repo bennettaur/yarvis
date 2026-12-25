@@ -191,6 +191,8 @@ class AttentionGroupsTest {
         assertNull(dest(type = "chat"))
         assertEquals(AttentionDestination.Artifact("a1"), dest("id" to "a1", type = "artifact"))
         assertNull(dest(type = "artifact"))
+        assertEquals(AttentionDestination.FactoryRun("f1"), dest("runId" to "f1", type = "factory", source = "system"))
+        assertNull(dest(type = "factory"))
         for (other in listOf("pr", "azure-pr", "issue", "task", "review-workspace")) {
             assertNull(other, dest(type = other))
         }

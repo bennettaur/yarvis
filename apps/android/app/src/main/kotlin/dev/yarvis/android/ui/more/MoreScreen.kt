@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -39,6 +40,7 @@ private fun PageIcon(page: MorePage) {
         MorePage.Terminal -> Icons.AutoMirrored.Filled.KeyboardArrowRight
         MorePage.Tasks -> Icons.AutoMirrored.Filled.List
         MorePage.Artifacts -> Icons.Filled.Create
+        MorePage.Factory -> Icons.Filled.PlayArrow
     }
     Icon(icon, contentDescription = null)
 }

@@ -160,6 +160,9 @@ sealed interface AttentionDestination {
     /** The Artifacts page, on that artifact. */
     data class Artifact(val id: String) : AttentionDestination
 
+    /** The Factory page, on that run. */
+    data class FactoryRun(val runId: String) : AttentionDestination
+
     /** The Heads down tab, which lists what heads-down mode waits on and the merges it made. */
     data object HeadsDown : AttentionDestination
 }
@@ -180,6 +183,7 @@ fun attentionDestination(item: AttentionItem): AttentionDestination? {
         is AttentionNavTarget.Terminal -> terminalDestination(target, name)
         is AttentionNavTarget.Chat -> target.sessionId?.let(AttentionDestination::ChatThread)
         is AttentionNavTarget.Artifact -> AttentionDestination.Artifact(target.id)
+        is AttentionNavTarget.Factory -> AttentionDestination.FactoryRun(target.runId)
         AttentionNavTarget.HeadsDown -> AttentionDestination.HeadsDown
         is AttentionNavTarget.Other, null -> null
     }

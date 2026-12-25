@@ -164,6 +164,8 @@ sealed interface AttentionNavTarget {
 
     data class Artifact(val id: String) : AttentionNavTarget
 
+    data class Factory(val runId: String) : AttentionNavTarget
+
     /** The Heads down page. */
     data object HeadsDown : AttentionNavTarget
 
@@ -181,6 +183,7 @@ sealed interface AttentionNavTarget {
                 "terminal" -> field("sessionKey")?.let { Terminal(it, field("workspaceId")) }
                 "chat" -> Chat(field("sessionId"))
                 "artifact" -> field("id")?.let(::Artifact)
+                "factory" -> field("runId")?.let(::Factory)
                 "heads-down" -> HeadsDown
                 else -> null
             } ?: Other(type)
