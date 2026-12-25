@@ -112,6 +112,7 @@ final class AppModel {
     private(set) var review: ReviewModel?
     private(set) var issues: IssuesModel?
     private(set) var prs: PrsModel?
+    private(set) var mergeQueue: MergeQueueModel?
     private(set) var settings: SettingsModel?
     private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
@@ -190,7 +191,9 @@ final class AppModel {
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
         issues = IssuesModel(app: self, client: client)
-        prs = PrsModel(app: self, client: client)
+        let mergeQueue = MergeQueueModel(client: client)
+        self.mergeQueue = mergeQueue
+        prs = PrsModel(app: self, client: client, mergeQueue: mergeQueue)
         settings = SettingsModel(app: self, client: client)
         memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
@@ -252,6 +255,7 @@ final class AppModel {
         review?.resync()
         issues?.resync()
         prs?.resync()
+        mergeQueue?.resync()
         settings?.resync()
         memory?.resync()
         calendar?.resync()
@@ -340,6 +344,7 @@ final class AppModel {
         review = nil
         issues = nil
         prs = nil
+        mergeQueue = nil
         settings = nil
         memory = nil
         calendar = nil

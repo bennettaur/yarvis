@@ -105,7 +105,10 @@ Native:
   The lists are `/api/github/search` (My PRs, and Needs review with the
   query from `/api/github/config`), `/api/github/reviewing` and
   `/api/azure/search`, with saved filters, stars and the per-row
-  `GET {PR}` status (GitHub only). A PR's detail shares the Review page's
+  `GET {PR}` status (GitHub only). My PRs' Ready to merge section reads
+  `GET /api/github/merge-queue` and merges through
+  `POST /api/github/merge-queue/merge`, sending each ready PR's
+  `headSha` in the order shown (`mergeQueue`, `mergeQueued`). A PR's detail shares the Review page's
   action bar, conflict banner, thread views and line-comment blocks
   through `PrProviderSource`, which both a review workspace's
   `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
@@ -125,7 +128,14 @@ Native:
   reviews), and `{PR}/files` plus the viewed set when the head moves.
   The list filter, row order for the arrow keys (`filterPrs`,
   `visiblePrOrder`, `stepSelection`) and N's next unviewed file
-  (`nextUnviewedFile`) are in `PrsLogic.swift`.
+  (`nextUnviewedFile`) are in `PrsLogic.swift`, as is the saved filters'
+  search state (`PrFilterSearch`), which drops an answer for a filter the
+  user has moved off. The merge queue's state is `MergeQueueState` in
+  `MergeQueue.swift`: a merge needs the inline confirm, a double
+  click can't give it, and a reload that changes the ready PRs, their
+  commits or their merge methods withdraws it. The page and Omni's
+  PullRequests widgets share one `MergeQueueModel`, so only one merge runs
+  at a time. Coming back to the section keeps a queue under a minute old.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
