@@ -210,6 +210,12 @@ function StreamCard({
       await write();
       onChanged();
     });
+  /** Reads the PR's head and asks about it. Marks nothing yet. */
+  const askToMark = () =>
+    run(async () => {
+      const { headSha } = await getSafeToShipHead(stream.id);
+      setHeadToMark(headSha);
+    });
   const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
   const shipping =
     stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
@@ -301,9 +307,7 @@ function StreamCard({
             <button
               type="button"
               disabled={disabled}
-              onClick={() =>
-                void run(async () => setHeadToMark((await getSafeToShipHead(stream.id)).headSha))
-              }
+              onClick={() => void askToMark()}
               aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
               title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"

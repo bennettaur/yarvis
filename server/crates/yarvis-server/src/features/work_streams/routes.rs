@@ -201,7 +201,8 @@ fn ship_error(e: ShipUpdateError) -> ApiError {
     }
 }
 
-/// The commit a mark is for: the one the page showed the user.
+/// A PR's head commit: what the GET answers, and what the page sends back to
+/// mark it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SafeHead {
