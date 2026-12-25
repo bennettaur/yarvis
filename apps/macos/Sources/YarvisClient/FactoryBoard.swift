@@ -310,6 +310,12 @@ public struct FactoryInFlightSummary: Sendable, Equatable {
     }
 }
 
+/// Cuts text to a server limit, which counts Unicode scalars. A Swift
+/// `Character` can hold several.
+func clipScalars(_ text: String, to limit: Int) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
+}
+
 /// The form that queues a ticket. Until the user picks, it queues on the
 /// first line, for the first of that line's repos.
 public struct FactoryQueueForm: Sendable, Equatable {
@@ -318,21 +324,16 @@ public struct FactoryQueueForm: Sendable, Equatable {
         public var label: String { self == .issue ? "GitHub issue" : "Description" }
     }
 
-    /// The server's limits, which count Unicode scalars. A Swift `Character`
-    /// can hold several.
+    /// The server's limits.
     public static let maxTitle = 256
     public static let maxDescription = 65_536
-
-    private static func clip(_ text: String, to limit: Int) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit)))
-    }
 
     public var lineId = ""
     public var repoId = ""
     public var kind = Kind.issue
     public var number = "" { didSet { number = number.filter { $0.isASCII && $0.isNumber } } }
-    public var title = "" { didSet { title = Self.clip(title, to: Self.maxTitle) } }
-    public var description = "" { didSet { description = Self.clip(description, to: Self.maxDescription) } }
+    public var title = "" { didSet { title = clipScalars(title, to: Self.maxTitle) } }
+    public var description = "" { didSet { description = clipScalars(description, to: Self.maxDescription) } }
 
     public init() {}
 

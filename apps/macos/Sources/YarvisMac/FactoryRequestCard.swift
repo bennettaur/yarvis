@@ -9,8 +9,8 @@ struct FactoryRequestList: View {
     /// False for a moment after anything the page's cards show or sit under
     /// changes, so none can take a click meant for what was there before.
     let armed: Bool
-    /// By request id, and kept by the page, since a note moves the cards below it.
-    @Binding var notes: [String: FactoryCardNote]
+    /// By request id, and kept by the page, since an outcome moves the cards below it.
+    @Binding var outcomes: [String: FactoryCardOutcome]
     let onAnswered: () async -> Void
 
     var body: some View {
@@ -18,7 +18,7 @@ struct FactoryRequestList: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Waiting on you (\(requests.count))").font(.headline)
                 ForEach(requests) { request in
-                    FactoryRequestCard(request: request, factory: factory, armed: armed, note: $notes[request.id],
+                    FactoryRequestCard(request: request, factory: factory, armed: armed, outcome: $outcomes[request.id],
                                        onAnswered: onAnswered)
                 }
             }
@@ -32,7 +32,7 @@ private struct FactoryRequestCard: View {
     let request: FactoryRequest
     let factory: FactoryModel
     let armed: Bool
-    @Binding var note: FactoryCardNote?
+    @Binding var outcome: FactoryCardOutcome?
     let onAnswered: () async -> Void
 
     @State private var text = ""
@@ -79,7 +79,7 @@ private struct FactoryRequestCard: View {
                         .disabled(waiting || answer == nil)
                 }
             }
-            switch note {
+            switch outcome {
             case .needsSignature:
                 Text(FactoryRequest.needsSignatureText).font(.callout)
                 Button("Open in Browser") { factory.app.openInBrowser() }
@@ -105,22 +105,17 @@ private struct FactoryRequestCard: View {
         // Return in the answer field comes here without passing a disabled button.
         guard !waiting else { return }
         busy = true
-        note = nil
+        outcome = nil
         let answer = answer
         Task {
             defer { busy = false }
             do {
-                // Read when the user approves, since the setting covers
-                // requests that were already waiting.
-                if request.approvesPr(choice), request.needsSignature(try await factory.client.repos()) {
-                    note = .needsSignature
-                    return
-                }
-                try await factory.client.answerFactoryRequest(id: request.id, choice: choice, answer: answer)
+                outcome = try await factory.client.answer(request, choice: choice, text: answer)
+                guard outcome == nil else { return }
                 text = ""
                 await onAnswered()
             } catch {
-                note = .failed(error.localizedDescription)
+                outcome = .failed(error.localizedDescription)
             }
         }
     }

@@ -343,9 +343,27 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
 @Suite struct FactoryCardsShownTests {
     private let open = request(.approvePr) { $0.body = "Approve abc1234?" }
 
-    private func shown(_ requests: [FactoryRequest]? = nil, notes: [String: FactoryCardNote] = [:],
-                       run shownRun: FactoryRun? = nil, above: [String?] = [nil]) -> FactoryCardsShown {
-        FactoryCardsShown(requests: requests ?? [open], notes: notes, run: shownRun ?? run(), above: above)
+    private func shown(_ requests: [FactoryRequest]? = nil, outcomes: [String: FactoryCardOutcome] = [:],
+                       run shownRun: FactoryRun? = nil, errors: [String?] = [nil]) -> FactoryCardsShown {
+        FactoryCardsShown(requests: requests ?? [open], outcomes: outcomes, run: shownRun ?? run(), errors: errors)
+    }
+
+    @Test func everythingAboveTheCardsOnTheBoardCounts() throws {
+        let line = try JSONDecoder().decode(FactoryLine.self, from: json(#"""
+        {"id":"main","name":"Main","priority":"normal","repos":["r"],"harness":"x","merge":"ask",
+        "inFlight":{"limit":1,"mode":"hold"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto",
+        "criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2}
+        """#))
+        func board(paused: Bool? = false, runs: [FactoryRun] = [], noLines: Bool = false, unreadable: Int = 0,
+                   form: FactoryQueueForm.Kind = .issue) -> FactoryCardsShown {
+            FactoryCardsShown(requests: [open], outcomes: [:], paused: paused,
+                              inFlight: FactoryInFlightSummary(runs: runs, lines: [line], warningAt: nil),
+                              noLines: noLines, unreadableLines: unreadable, form: form)
+        }
+        let changes = [board(paused: true), board(paused: nil), board(runs: [run()]), board(noLines: true),
+                       board(unreadable: 1), board(form: .description)]
+        #expect(changes.allSatisfy { $0 != board() })
+        #expect(board() == board())
     }
 
     @Test func anythingACardSaysOrSitsUnderCounts() {
@@ -355,10 +373,10 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
             shown([request(.approvePr) { $0.body = "Approve abc1234?"; $0.holdsUp = 2 }]),
             shown([open, request(.gate, id: "q2")]),
             shown([request(.gate, id: "q2"), open]),
-            shown(notes: ["q1": .needsSignature]),
-            shown(notes: ["q1": .failed("offline")]),
+            shown(outcomes: ["q1": .needsSignature]),
+            shown(outcomes: ["q1": .failed("offline")]),
             shown(run: run { $0.tickets = [ticket()] }),
-            shown(above: ["offline"]),
+            shown(errors: ["offline"]),
         ]
         #expect(changes.allSatisfy { $0 != shown() })
         #expect(shown() == shown())
@@ -366,6 +384,21 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
 }
 
 @Suite struct FactoryRunPageTests {
+    @Test func eachOpenRequestShowsOnce() {
+        let requests = [
+            request(.gateC, id: "whole"), request(.blocked, id: "a") { $0.ticketId = "t1" },
+            request(.blocked, id: "b") { $0.ticketId = "t2" }, request(.blocked, id: "lost") { $0.ticketId = "gone" },
+            request(.gate, id: "old") { $0.status = "answered" },
+        ]
+        func detail(_ tickets: [FactoryTicket]) -> FactoryRunDetail {
+            FactoryRunDetail(run: run { $0.tickets = tickets }, events: [], requests: requests, unreadNoteIds: [])
+        }
+        #expect(detail([ticket("t1")]).openRequestsForRun.map(\.id) == ["whole", "a", "b", "lost"])
+        let several = detail([ticket("t1"), ticket("t2")])
+        #expect(several.openRequestsForRun.map(\.id) == ["whole", "lost"])
+        #expect(several.run.tickets.map { several.openRequests(for: $0).map(\.id) } == [["a"], ["b"]])
+    }
+
     private var several: FactoryRun {
         run { r in
             r.gateAPassedBy = "user"
@@ -767,6 +800,50 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(try sent(id) == ("POST /api/sidecar/api/factory/requests/q1/answer", .object(["choice": .string("Approve")])))
         try await c.answerFactoryRequest(id: "q1", choice: nil, answer: "blue")
         #expect(try sent(id).1 == .object(["answer": .string("blue")]))
+    }
+
+    /// A client whose repo wants a signature or not, or whose repo list can't be read (nil).
+    private func approver(signed: Bool?) -> (YarvisClient, String) {
+        let (session, id) = StubProtocol.session { request, _ in
+            guard request.url?.path.hasSuffix("/api/repos") == true else { return (200, json("{}")) }
+            guard let signed else { return (500, json("{}")) }
+            return (200, json("""
+            [{"id":"r","name":"w","owner":"Acme","repo":"Widget","cloneUrl":"x","defaultBranch":"main",
+            "provider":"github","createdAt":"","updatedAt":"","requireSignedApproval":\(signed)}]
+            """))
+        }
+        return (YarvisClient(baseURL: base, token: "t", session: session), id)
+    }
+
+    private func posts(_ id: String) -> Int {
+        StubProtocol.recorded(id).filter { $0.0.httpMethod == "POST" }.count
+    }
+
+    @Test func anApprovalThatNeedsAKeyIsNeverSent() async throws {
+        let (signed, signedId) = approver(signed: true)
+        #expect(try await signed.answer(request(.approvePr), choice: "Approve", text: nil) == .needsSignature)
+        #expect(posts(signedId) == 0)
+        // Its other options need no key.
+        #expect(try await signed.answer(request(.approvePr), choice: "Fail the run", text: nil) == nil)
+        #expect(posts(signedId) == 1)
+
+        let (unknown, unknownId) = approver(signed: nil)
+        await #expect(throws: (any Error).self) {
+            try await unknown.answer(request(.approvePr), choice: "Approve", text: nil)
+        }
+        #expect(posts(unknownId) == 0)
+
+        let (open, openId) = approver(signed: false)
+        #expect(try await open.answer(request(.approvePr), choice: "Approve", text: "ok") == nil)
+        #expect(try sent(openId) == ("POST /api/sidecar/api/factory/requests/q1/answer",
+                                     .object(["choice": .string("Approve"), "answer": .string("ok")])))
+    }
+
+    @Test func changingTheTimeLimitKeepsAPauseMadeElsewhere() async throws {
+        let (c, id) = client(#"{"paused":true,"buildTimeoutMinutes":60}"#)
+        _ = try await c.updateFactoryConfig { $0.buildTimeoutMinutes = 90 }
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["GET", "PUT"])
+        #expect(try sent(id).1 == .object(["paused": .bool(true), "buildTimeoutMinutes": .number(90)]))
     }
 
     @Test func savesTheConfigWhole() async throws {

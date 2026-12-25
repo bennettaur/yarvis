@@ -39,7 +39,7 @@ struct FactoryPrLink: View {
 
 private struct FactoryBoardPage: View {
     @Bindable var model: FactoryModel
-    @State private var notes: [String: FactoryCardNote] = [:]
+    @State private var outcomes: [String: FactoryCardOutcome] = [:]
 
     var body: some View {
         ScrollView {
@@ -49,9 +49,8 @@ private struct FactoryBoardPage: View {
                 lineCounts
                 FactoryQueueCard(model: model)
                 if !model.requests.isEmpty {
-                    ArmedWhileUnchanged(shown: FactoryCardsShown(requests: model.requests, notes: notes,
-                                                                 above: model.aboveCards)) { armed in
-                        FactoryRequestList(requests: model.requests, factory: model, armed: armed, notes: $notes) {
+                    ArmedWhileUnchanged(shown: model.cardsShown(outcomes)) { armed in
+                        FactoryRequestList(requests: model.requests, factory: model, armed: armed, outcomes: $outcomes) {
                             await model.refresh()
                         }
                     }

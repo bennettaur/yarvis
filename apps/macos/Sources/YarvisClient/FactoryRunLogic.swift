@@ -89,8 +89,8 @@ extension FactoryRequest {
     }
 }
 
-/// What a request's card says under its buttons after a click.
-public enum FactoryCardNote: Equatable, Sendable {
+/// What a request's card says under its buttons after a click that didn't answer it.
+public enum FactoryCardOutcome: Equatable, Sendable {
     case needsSignature
     case failed(String)
 }
@@ -102,29 +102,37 @@ public enum FactoryCardNote: Equatable, Sendable {
 public struct FactoryCardsShown: Equatable, Sendable {
     var requests: [FactoryRequest]
     /// By request id.
-    var notes: [String: FactoryCardNote]
+    var outcomes: [String: FactoryCardOutcome]
     /// The run whose page the cards are on, since its header and tickets sit above them.
     var run: FactoryRun?
     /// Anything else above the cards that can change height on its own.
     var above: [String?]
 
-    public init(requests: [FactoryRequest], notes: [String: FactoryCardNote], run: FactoryRun? = nil, above: [String?]) {
+    /// The cards on a run's page, under its header and errors.
+    public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], run: FactoryRun, errors: [String?]) {
         self.requests = requests
-        self.notes = notes
+        self.outcomes = outcomes
         self.run = run
-        self.above = above
+        above = errors
+    }
+
+    /// The cards on the board page, under the header, the intro, the counts and the form.
+    public init(requests: [FactoryRequest], outcomes: [String: FactoryCardOutcome], paused: Bool?,
+                inFlight: FactoryInFlightSummary?, noLines: Bool, unreadableLines: Int, form: FactoryQueueForm.Kind) {
+        self.requests = requests
+        self.outcomes = outcomes
+        above = [paused.map(String.init), noLines ? "no lines" : nil, String(unreadableLines), form.rawValue, inFlight?.text]
+            + (inFlight?.lines.map(\.text) ?? [])
     }
 }
 
 // MARK: Notes
 
 public enum FactoryNote {
-    /// The server's `MAX_NOTE_CHARS`, which counts Unicode scalars.
+    /// The server's `MAX_NOTE_CHARS`.
     public static let maxChars = 2000
 
-    public static func clip(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.prefix(maxChars)))
-    }
+    public static func clip(_ text: String) -> String { clipScalars(text, to: maxChars) }
 
     static let sent = "Sent to the running session, and saved on the run."
     /// The same words as `NOTE_SAVED` in the server's `factory/notes.rs`.
@@ -440,6 +448,18 @@ extension FactoryRunDetail {
     }
 
     public var openRequests: [FactoryRequest] { requests.filter { $0.status == "open" } }
+
+    /// The open requests shown at the top of the page: all of them, or with
+    /// several tickets, those no ticket's section shows.
+    public var openRequestsForRun: [FactoryRequest] {
+        guard run.hasManyTickets else { return openRequests }
+        let shown = Set(run.tickets.map(\.id))
+        return openRequests.filter { !shown.contains($0.ticketId ?? "") }
+    }
+
+    public func openRequests(for ticket: FactoryTicket) -> [FactoryRequest] {
+        openRequests.filter { $0.ticketId == ticket.id }
+    }
 }
 
 // MARK: Metrics

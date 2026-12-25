@@ -429,8 +429,8 @@ Native:
   stage, and the issues feeders passed over. A run opens its page: its
   status, criteria, steps, reviews, metrics and timeline, a section per
   ticket for a run with several, Move up / Move down, Pause / Resume, Cancel,
-  Build it again, and a note for the run. Both read again every 10
-  seconds. Request buttons ignore clicks for a moment after anything the
+  Build it again, and a note for the run. The board's runs and requests, and
+  a run's page, are read again every 10 seconds. Request buttons ignore clicks for a moment after anything the
   cards show or sit under changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the

@@ -36,26 +36,23 @@ struct FactoryRunView: View {
 private struct FactoryRunBody: View {
     let model: FactoryRunModel
     let detail: FactoryRunDetail
-    @State private var notes: [String: FactoryCardNote] = [:]
+    @State private var outcomes: [String: FactoryCardOutcome] = [:]
 
     private var run: FactoryRun { detail.run }
     private var many: Bool { run.hasManyTickets }
 
-    /// With several tickets, a ticket's own steps and requests show under it.
-    private func forWholeRun(_ ticketId: String?) -> Bool { !many || ticketId == nil }
-
     var body: some View {
         header
         if many || !detail.openRequests.isEmpty {
-            ArmedWhileUnchanged(shown: FactoryCardsShown(requests: detail.openRequests, notes: notes, run: run,
-                                                         above: [model.actionError, model.loadError])) { armed in
+            ArmedWhileUnchanged(shown: FactoryCardsShown(requests: detail.openRequests, outcomes: outcomes, run: run,
+                                                         errors: [model.actionError, model.loadError])) { armed in
                 // One view, so the wait runs once rather than for each part.
                 VStack(alignment: .leading, spacing: 20) {
-                    FactoryRequestList(requests: detail.openRequests.filter { forWholeRun($0.ticketId) },
-                                       factory: model.factory, armed: armed, notes: $notes) { await model.reload() }
+                    FactoryRequestList(requests: detail.openRequestsForRun,
+                                       factory: model.factory, armed: armed, outcomes: $outcomes) { await model.reload() }
                     if many {
                         ForEach(run.tickets) { ticket in
-                            FactoryTicketSection(model: model, detail: detail, ticket: ticket, armed: armed, notes: $notes)
+                            FactoryTicketSection(model: model, detail: detail, ticket: ticket, armed: armed, outcomes: $outcomes)
                         }
                     }
                 }
@@ -63,7 +60,8 @@ private struct FactoryRunBody: View {
         }
         if run.isLive { FactoryTellRun(model: model) }
         if run.hasCriteriaToShow { FactoryCriteria(run: run) }
-        FactorySteps(steps: run.steps.filter { forWholeRun($0.ticketId) }, app: model.factory.app)
+        // With several tickets, a ticket's own steps show under it.
+        FactorySteps(steps: run.steps.filter { !many || $0.ticketId == nil }, app: model.factory.app)
         FactoryCriteriaReviews(reviews: run.criteriaReviews)
         if !many { FactoryPrReviews(reviews: run.prReviews, offset: 0) }
         if let metrics = detail.metrics { FactoryMetrics(metrics: metrics) }
@@ -135,12 +133,12 @@ private struct FactoryTicketSection: View {
     let detail: FactoryRunDetail
     let ticket: FactoryTicket
     let armed: Bool
-    @Binding var notes: [String: FactoryCardNote]
+    @Binding var outcomes: [String: FactoryCardOutcome]
 
     private var run: FactoryRun { detail.run }
 
     var body: some View {
-        let open = detail.openRequests.filter { $0.ticketId == ticket.id }
+        let open = detail.openRequests(for: ticket)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(ticket.name).font(.headline)
@@ -174,7 +172,7 @@ private struct FactoryTicketSection: View {
             if let error = ticket.error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
-            FactoryRequestList(requests: open, factory: model.factory, armed: armed, notes: $notes) { await model.reload() }
+            FactoryRequestList(requests: open, factory: model.factory, armed: armed, outcomes: $outcomes) { await model.reload() }
             FactorySteps(steps: run.steps.filter { $0.ticketId == ticket.id }, app: model.factory.app)
             FactoryPrReviews(reviews: run.prReviews.filter { $0.ticketId == ticket.id }, offset: run.criteriaBefore(ticket))
         }

@@ -38,6 +38,8 @@ final class FactoryModel {
     var timeLimit = ""
 
     private var generation = 0
+    private var configGeneration = 0
+    private var timeLimitWaiting = false
     private var started = false
 
     init(app: AppModel, client: YarvisClient) {
@@ -62,7 +64,8 @@ final class FactoryModel {
         await load()
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
-            await refresh()
+            // Without these there's no pause button or queue form, so a failed read is tried again.
+            if surroundingsError != nil { await load() } else { await refresh() }
         }
     }
 
@@ -72,44 +75,55 @@ final class FactoryModel {
         _ = await (board, around)
     }
 
+    /// Reads one thing, so that its failure doesn't hide the others read beside it.
+    private nonisolated static func read<Value: Sendable>(
+        _ load: @Sendable () async throws -> Value
+    ) async -> Result<Value, any Error> {
+        do { return .success(try await load()) } catch { return .failure(error) }
+    }
+
     /// The runs and the open requests.
     func refresh() async {
         generation += 1
-        let generation = generation
+        let (generation, client) = (generation, client)
         refreshing = true
-        do {
-            async let runs = client.factoryRuns()
-            async let requests = client.factoryRequests()
-            let loaded = try await (runs, requests)
-            guard generation == self.generation else { return }
-            (self.runs, self.requests) = loaded
-            loadError = nil
-        } catch {
-            guard generation == self.generation else { return }
-            // Leaving the board cancels its load, which isn't a failure to show.
-            if !Task.isCancelled { loadError = error.localizedDescription }
-        }
+        async let readRuns = Self.read { try await client.factoryRuns() }
+        async let readRequests = Self.read { try await client.factoryRequests() }
+        let (runs, requests) = await (readRuns, readRequests)
+        guard generation == self.generation else { return }
         refreshing = false
+        // Leaving the board cancels its load, which isn't a failure to show.
+        guard !Task.isCancelled else { return }
+        var failure: (any Error)?
+        do { self.runs = try runs.get() } catch { failure = error }
+        do { self.requests = try requests.get() } catch { failure = failure ?? error }
+        loadError = failure?.localizedDescription
     }
 
     /// The config, the lines and the repos, which change only when the user
     /// changes them.
     private func loadSurroundings() async {
+        let (configGeneration, client) = (configGeneration, client)
+        async let readConfig = Self.read { try await client.factoryConfig() }
+        async let readSettings = Self.read { try await client.coreSettings() }
+        async let readRepos = Self.read { try await client.repos() }
+        let (config, settings, repos) = await (readConfig, readSettings, readRepos)
+        guard !Task.isCancelled else { return }
+        var failure: (any Error)?
         do {
-            async let config = client.factoryConfig()
-            async let settings = client.coreSettings()
-            async let repos = client.repos()
-            let loaded = try await (config, settings, repos)
-            show(loaded.0)
-            lines = loaded.1.factoryLines?.lines ?? []
-            unreadableLines = loaded.1.factoryLines?.unreadable.count ?? 0
-            warningAt = loaded.1.factoryInFlightWarning
-            self.repos = loaded.2
-            skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips()
-            surroundingsError = nil
-        } catch {
-            if !Task.isCancelled { surroundingsError = error.localizedDescription }
-        }
+            let config = try config.get()
+            if configGeneration == self.configGeneration { show(config) }
+        } catch { failure = error }
+        do {
+            let settings = try settings.get()
+            lines = settings.factoryLines?.lines ?? []
+            unreadableLines = settings.factoryLines?.unreadable.count ?? 0
+            warningAt = settings.factoryInFlightWarning
+        } catch { failure = failure ?? error }
+        do { self.repos = try repos.get() } catch { failure = failure ?? error }
+        do { skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips() } catch { failure = failure ?? error }
+        guard !Task.isCancelled else { return }
+        surroundingsError = failure?.localizedDescription
     }
 
     private func show(_ config: FactoryConfig) {
@@ -126,11 +140,9 @@ final class FactoryModel {
         return FactoryInFlightSummary(runs: runs ?? [], lines: lines, warningAt: warningAt)
     }
 
-    /// The parts of the board page above the request cards that can change
-    /// height: the header, the intro, the counts and the form.
-    var aboveCards: [String?] {
-        [config.map { $0.paused ? "paused" : "running" }, lines.map { _ in "lines" }, inFlight?.text, form.kind.rawValue]
-            + (inFlight?.lines.map(\.text) ?? [])
+    func cardsShown(_ outcomes: [String: FactoryCardOutcome]) -> FactoryCardsShown {
+        FactoryCardsShown(requests: requests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
+                          noLines: hasNoLines, unreadableLines: unreadableLines, form: form.kind)
     }
 
     /// The lines whose feeder may have passed over issues.
@@ -149,6 +161,10 @@ final class FactoryModel {
             actionError = error.localizedDescription
         }
         busy = false
+        if timeLimitWaiting {
+            timeLimitWaiting = false
+            await saveTimeLimit()
+        }
     }
 
     var canQueue: Bool {
@@ -168,24 +184,42 @@ final class FactoryModel {
         await act { try await client.moveFactoryRun(id: run.id, up: up) }
     }
 
-    func togglePaused() async {
-        guard var next = config else { return }
-        next.paused.toggle()
-        await act { show(try await client.saveFactoryConfig(next)) }
+    private func saveConfig(_ change: @Sendable (inout FactoryConfig) -> Void) async {
+        await act {
+            // Drops a load that overlaps the save, since it may hold the config from before it.
+            configGeneration += 1
+            defer { configGeneration += 1 }
+            do {
+                show(try await client.updateFactoryConfig(change))
+            } catch {
+                // The server may still have saved it.
+                if let saved = try? await client.factoryConfig() { show(saved) }
+                throw error
+            }
+        }
     }
 
-    /// Saves the typed time limit, or puts the saved one back when it isn't valid.
+    func togglePaused() async {
+        guard let config else { return }
+        await saveConfig { $0.paused = !config.paused }
+    }
+
+    /// Saves the typed time limit, or puts the saved one back when it isn't
+    /// valid. During another action it waits for that to finish.
     func saveTimeLimit() async {
-        guard var next = config else { return }
-        guard let minutes = factoryTimeLimit(timeLimit, saved: next.buildTimeoutMinutes) else {
-            timeLimit = String(next.buildTimeoutMinutes)
+        guard let config else { return }
+        guard !busy else {
+            timeLimitWaiting = true
             return
         }
-        next.buildTimeoutMinutes = minutes
+        guard let minutes = factoryTimeLimit(timeLimit, saved: config.buildTimeoutMinutes) else {
+            timeLimit = String(config.buildTimeoutMinutes)
+            return
+        }
         let typed = timeLimit
-        await act { show(try await client.saveFactoryConfig(next)) }
+        await saveConfig { $0.buildTimeoutMinutes = minutes }
         // Go back to the saved limit when the save failed, unless another was typed meanwhile.
-        if timeLimit == typed, let config { timeLimit = String(config.buildTimeoutMinutes) }
+        if timeLimit == typed, let config = self.config { timeLimit = String(config.buildTimeoutMinutes) }
     }
 }
 
