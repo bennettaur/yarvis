@@ -185,7 +185,7 @@ stubSidecarApi({
             headers: { "content-type": "application/json" },
           });
         }
-        requests = [];
+        requests = requests.filter((q) => path !== `/api/factory/requests/${q.id}/answer`);
       }
       if (path.endsWith("/notes")) {
         return "error" in noteReply
@@ -827,6 +827,81 @@ describe("FactoryPanel", () => {
       () => !(host.textContent?.includes("Waiting on you") ?? true),
       "the request gone after answering",
     );
+    unmount();
+  });
+
+  it("works through the requests one at a time, keeping the one on screen", async () => {
+    runs = [run({ status: "building" })];
+    const first = request({ id: "q1", title: "First question", holdsUp: 3 });
+    const second = request({ id: "q2", title: "Second question", holdsUp: 1 });
+    const third = request({ id: "q3", title: "Third question", holdsUp: 1 });
+    const fourth = request({ id: "q4", title: "Fourth question" });
+    requests = [first, second, third];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const press = (text: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === text)?.click();
+    const shown = () =>
+      [first, second, third, fourth]
+        .map((r) => r.title)
+        .filter((title) => host.textContent?.includes(title));
+    await waitFor(() => shown().length === 3, "every request");
+    expect(host.textContent).toContain("Holds up 3 tickets");
+
+    press("Work through what's on me");
+    await waitFor(() => shown().join() === "First question", "only the first");
+    press("Skip");
+    await waitFor(() => shown().join() === "Second question", "the next one");
+
+    // Another request moves ahead of it on the next read.
+    requests = [third, first, second, fourth];
+    invalidate(FACTORY_CACHE_KEYS.requests);
+    await waitFor(() => host.textContent?.includes("on you (4)") ?? false, "the re-read");
+    expect(shown()).toEqual(["Second question"]);
+
+    press("Skip");
+    await waitFor(() => shown().join() === "Third question", "the last one");
+    press("Skip");
+    await waitFor(() => host.textContent?.includes("Fourth question") ?? false, "the new one");
+    press("Skip");
+    await waitFor(() => shown().length === 4, "the whole list once none is left");
+    const fifth = request({ id: "q5", title: "Fifth question" });
+    requests = [...requests, fifth];
+    invalidate(FACTORY_CACHE_KEYS.requests);
+    await waitFor(() => host.textContent?.includes(fifth.title) ?? false, "a later request");
+    expect(shown()).toHaveLength(4);
+    unmount();
+  });
+
+  it("brings up the next request once one is answered, with its buttons off at first", async () => {
+    runs = [run({ status: "building" })];
+    const options = [{ label: "Keep it", recommended: true }];
+    requests = [
+      request({ id: "q1", title: "First question", options }),
+      request({ id: "q2", title: "Second question", options }),
+      request({ id: "q3", title: "Third question", options }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const button = (text: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(text));
+    const showing = (title: string) => host.textContent?.includes(title) ?? false;
+    await waitFor(() => button("Work through") !== undefined, "the walk button");
+    button("Work through")?.click();
+    await waitFor(() => !showing("Second question"), "only the first");
+    await waitFor(() => button("Keep it")?.disabled === false, "the first one's buttons");
+    button("Keep it")?.click();
+
+    await waitFor(() => showing("Second question"), "the next request");
+    expect(button("Keep it")?.disabled).toBe(true);
+    expect(showing("Third question")).toBe(false);
+    expect(posts.map((p) => p.path)).toEqual(["/api/factory/requests/q1/answer"]);
+
+    button("Show all")?.click();
+    await waitFor(() => showing("Third question"), "the whole list");
+    expect(button("Work through")).toBeDefined();
     unmount();
   });
 
