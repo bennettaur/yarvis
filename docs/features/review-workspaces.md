@@ -111,11 +111,9 @@ head in a tab of its own. A markdown file also has **Diff** and **Preview**:
   **Viewed, next →** marks it and opens the next file you haven't viewed.
 - A **Must read** badge, from the verification report, says why the file
   matters and jumps to the lines it points at.
-- When the [verification report](#verification-report) has something to say
-  about the file, a strip above the diff gives the must-read question. It also lists each must-read flag, risk concern
-  and check finding that cites a line, with its source: **Looks off** for a flag, **Risk**, or the check's name. Click a
-  line number to jump there. The must-read lines are marked in amber on the
-  new side of the diff, and each cited line in red; hover one to read why.
+- Lines the [verification report](#verification-report) is about are marked on
+  the new side: must-read lines in amber, and each line a flag, risk concern or
+  finding cites in red. Hover one to read why.
 - **Draft comments** from the verification report sit under their lines. See
   [Draft comments](#draft-comments).
 
@@ -275,23 +273,49 @@ theme:
 - **This repo's own checks**: repo verification and playbook verification
   (see [Repo and playbook verification](#repo-and-playbook-verification)).
 
-At the top, **Decision** sums the checklist up. It opens with what the PR is
-for, suggests a decision, and lists every reason for it:
+The page says each thing once, worst first, so what you must answer is all in
+one place. From the top:
 
-- **Changes needed** when CI fails, a scanner raised a high alert, a claim is
-  missing or contradicted, or a check found something high.
-- **Review deeper first** for a high-risk change, an outlier, a claim only
-  partly met, a medium finding, a simpler approach, a security bot's comment,
-  a mutation-testing pass on this commit whose verdict was weak or mixed, a
-  high finding on a line the PR stacked above changes (see below; it still
-  blocks too),
-  CI that hasn't passed on the current commit (still running, no checks, or
-  not read yet), a check not yet run on that commit, or one that covered only
-  part of the change: it left files unread, or part of it failed. A repo
-  verification command that didn't run or couldn't counts too.
-- **Looks ready to approve** when CI passed, the checks have run on this
-  commit, and none of that is there.
-- **Run the checks first** when nothing has run on this commit.
+1. **The verdict**, with what CI says, which commit the checks ran at, and one
+   sentence on what the PR is for:
+   - **Changes needed** when CI fails, a scanner raised a high alert, a claim
+     is missing or contradicted, or a check found something high.
+   - **Ready** when CI passed, the default checks have run on this commit, and
+     nothing blocks the PR or needs a closer look. A low security finding or
+     scanner alert can still be listed.
+   - **Can't tell yet** for anything else: a medium finding, an outlier, a
+     high-risk change, a claim only partly met, a simpler approach, a security
+     bot's comment, weak or mixed mutation testing on this commit, CI that
+     hasn't passed, a check that hasn't run on this commit or covered only
+     part of the change, or a repo verification command that didn't run or
+     couldn't.
+2. **Needs an answer**: one numbered list of the problems that keep the PR
+   from ready. Each says what is wrong, where, the
+   suggested fix, and which checks found it. When the risk check scored a
+   change within three lines, it also says whether a test runs those lines.
+   Every malicious-intent and security finding, code scanning alert and
+   security bot comment is listed here whatever its severity. Where an item
+   has more to it, such as a theme's proof, **More** holds it.
+3. **Read these**: at most four must-read places, with one question each, those
+   where something looks off first. A place where nothing looks off is left out
+   when a problem above is about the same lines. **More
+   places to read** has those and any past four.
+4. **Not covered**: checks that are missing, running, failed, incomplete or
+   from an older commit, files no check read, and what CI or a scanner
+   couldn't say. A check is incomplete when it left files unread, part of it
+   failed, or a command it asked for didn't run; the commands are named. It
+   shows only when there are some, and is never folded. **Go to the checks** opens the checklist.
+5. Folded rows, each with a count: **Low findings**, **Follow-ups**
+   (improvement ideas), **Refuted or rejected**, **Claims**, **Tripwires to
+   confirm**, **Other files by theme**, and **Checks and scores**, which has the
+   checklist, the run controls and the scores. That last one is open until a
+   check has run.
+6. **Approve** and **Request changes**, on a bar that stays at the bottom.
+
+**Refuted or rejected** holds low findings and improvement ideas you rejected
+or the second opinion disagreed with, and risk concerns you rejected. A
+rejected high or medium finding stays in the list above, since the verdict
+still counts it.
 
 On a GitHub PR with another stacked on it, the checklist also reads what the
 PR directly above changes in this one. While that PR is built on this one's
@@ -299,15 +323,13 @@ current head, its diff is against this PR's code, so its changed lines are
 this PR's lines. A check finding within a few lines of one, in a result for
 the current commit, is marked **changed in #N above**, which opens that PR:
 the problem may already be fixed there. A high finding marked that way still
-blocks, since the PR above is the author's too; the decision says where to
-look. A PR above that hasn't been restacked onto this one's head is ignored,
+blocks, since the PR above is the author's too. A PR above that hasn't been restacked onto this one's head is ignored,
 since its line numbers no longer match.
 
-The suggestion is a summary, not a gate. The three buttons work whatever it
-suggests:
+The verdict is a summary, not a gate. Both buttons work whatever it says:
 
-- **Approve** names anything the report raised and any check not run on this
-  commit, takes an optional comment, and approves the PR when you submit it.
+- **Approve** says how many things above need an answer and how many checks
+  haven't run on this commit, or that something wasn't covered, takes an optional comment, and approves the PR when you submit it.
 - **Request changes** drafts the review from the report: unmet claims,
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
@@ -318,9 +340,6 @@ suggests:
   summary in full, which you can edit too. Mentions in text the report or a
   check wrote are defused, so nothing it says pings anyone. The line comments go first. If one
   fails, nothing else is sent, and a retry skips the ones already posted.
-- **Review deeper** lists where to look first: outlier themes, high-risk
-  themes, the must-read files and the lines of high findings. Each opens the
-  diff there.
 
 Nothing is posted until you submit.
 
@@ -375,7 +394,7 @@ again after a minute. If CI ran on a different commit than the checkout, the
 tab says so. Azure DevOps PRs show their build and policy checks; Azure has no
 annotations, code scanning alerts or bot comments to show.
 
-The copy button beside the **Verification** heading copies the whole report
+The copy button at the end of the verdict line copies the whole report
 as Markdown, to paste into Claude and talk the PR through. It has the
 suggested decision and its reasons, which head each check's result is from,
 every check's newest result, the newest mutation-testing pass if it finished,
@@ -387,24 +406,9 @@ is quoted, line breaks in one-line fields are flattened, and hidden and
 control characters are stripped, so that text can't pass for part of the
 report's own structure.
 
-Below the checklist, the report shows each check's newest result, grouped
-under the questions a review answers:
-
-1. **What is it trying to do?** The summary, the must-read files and the
-   change map.
-2. **Does it do what it claims?** The claims.
-3. **Is it safe to ship?** Risk, security, test quality, bugs, performance,
-   observability, and what the second opinion found the others missed.
-4. **Anything malicious or unrelated?** The malicious-intent check, and the
-   change map's outliers.
-5. **Does it meet the quality bar?** The simpler approach, complexity,
-   comments, code quality and improvements.
-6. **Does it pass this repo's own checks?** Repo verification and playbook
-   verification, each with the steps a read-only run left for you.
-
-Each question and each section opens with a line saying what it is for. A
-section whose result is from an older head is marked "older head". Every
-file and line in the report opens the diff there.
+The report shows each check's newest result. An item whose result is from an
+older head is marked "older head". Every file and line in the report opens the
+diff there. What some of the checks say:
 
 - **Change map** groups the change into themes, such as "retry failed uploads"
   or "tests for the retry", so you can review one theme at a time. It opens
@@ -438,8 +442,8 @@ file and line in the report opens the diff there.
   line in the diff. A verdict about the code has to name where in the code;
   one that doesn't is shown as **Can't tell**. Unfinished work no claim covers, such as a TODO on the
   main path or a review comment's request the code still doesn't make, is
-  listed under **Unfinished work**. The section names the tickets it read
-  and any it couldn't.
+  listed as a finding, marked **Unfinished work**. **Checks and scores** names
+  the tickets it read, and **Not covered** any it couldn't.
 
   The tickets come from three places:
   - The issues the PR closes on GitHub, or its linked work items on Azure
@@ -499,8 +503,8 @@ file and line in the report opens the diff there.
   where the selection would do), logic it copies a third time, or a missing
   seam that would make the next change small. A finding can name code
   outside the diff when the root cause is there. These are follow-ups, not
-  reasons to hold the PR: they never block or change the suggested decision,
-  the suggestion doesn't wait for the check to run, and they start unticked
+  reasons to hold the PR: they never block or change the verdict,
+  which doesn't wait for the check to run, and they start unticked
   in a drafted review. Their severity says how much each is worth.
 
 A drafted review puts a finding on its line only when the PR changes that
@@ -518,13 +522,13 @@ reaches, goes into the review's summary instead.
   what the PR would score if none of it were proven, and **With its tests**,
   what is left once the PR's tests count.
 
-  **Problems found** lists the agent's concerns, high ones boxed in red,
-  each with a suggested fix. **Changes that need your attention** are the
-  ones scoring 4 or 5, each with what to confirm, the test that proves it
+  The agent's concerns are listed with the other findings, each with a
+  suggested fix. The changes scoring 4 or 5 are under the **high risk** item in
+  **Needs an answer**, each with what to confirm, the test that proves it
   if there is one, and what to add to prove it, which is what **Post to PR**
-  sends. A mitigation, such as a feature flag, shows under the problem or
-  change it limits. **Every scored change** lists the rest, grouped by the
-  change map's themes when there is one.
+  sends. A mitigation, such as a feature flag, shows under the concern or
+  change it limits. The scores and **Every scored change**, grouped by the
+  change map's themes when there is one, are under **Checks and scores**.
 - **Simpler approach** rates the PR as a whole, where the complexity check
   looks at its code line by line. One agent reads the description and the
   code, then searches the checkout for something the PR could have reused or
@@ -544,18 +548,17 @@ findings, unfinished work and risk concerns are all compared. The problem
 stays under the first of: malicious intent, security, bugs, unfinished work, the
 other checks in report order, then risk. Risk comes last because the suggested
 decision counts findings by severity but not risk concerns, so folding a
-finding into a concern would stop it holding the PR. It is marked **also
-reported by** with the other sections, and keeps the highest severity any of
-them gave it. A claim the code doesn't fully meet stays in the claims list.
+finding into a concern would stop it holding the PR. It names every section
+that found it, and keeps the highest severity any of them gave it. A claim the
+code doesn't fully meet is a problem of its own.
 When a finding in the same file says the same thing and is at least as
 serious as the claim (medium for a partial claim, high for a missing or
-contradicted one), the claim is marked **see** with that finding's section and
-isn't drafted as a comment of its own. An improvement idea never stands in
+contradicted one), the claim is shown on that finding instead, stays in the
+**Claims** row marked **see** with the finding's section, and isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
 The report names at most four must-read files, each with one question to
-answer while reading it. (A report made before this limit can name eight, and
-also says what each change does and why it matters.) **Show
+answer while reading it. (A report made before this limit can name eight.) **Show
 the diff** opens the part of the diff the question is about, without leaving
 the report.
 
@@ -565,20 +568,19 @@ Its agent also quotes that line, and Yarvis looks the quote up in the PR's
 code. If the text isn't there, the agent is asked once to correct it, unless
 it has already used its one retry or the run is short of time. A finding
 that still cites no real line is kept, but marked **No line given**, listed
-last and not drafted as a line comment. It still counts toward the
-suggested decision, since a wrong line doesn't make the problem unreal. A
+after the others of its severity and not drafted as a line comment. It still
+counts toward the verdict, since a wrong line doesn't make the problem unreal. A
 binary file has no text to quote, so a finding about one is marked too.
 
-Under each must-read file, the report lists anything in it that already looks
-off or unclear, marked **Looks off**, such as a branch that looks inverted or a
-value that seems to be ignored, each linking to its line. These are questions
-to check while you read. They are also marked on the file's diff, and like a
-finding they can be posted, rejected or asked about.
+**Looks off**, under a must-read place, lists anything in it that already looks
+wrong or unclear, such as a branch that looks inverted or a value that seems to
+be ignored, each linking to its line. These are questions to check while you
+read. They are also marked on the file's diff, and like a finding they can be
+posted, rejected or asked about.
 
 The report doubles as a to-do list. Once you mark a file viewed (in its diff,
 the Changed files tree or the PRs tab), every must-read, risk concern and
-finding in that file is struck through, and **Must read** counts how many of
-its files you've viewed.
+finding in that file is struck through.
 
 An item that names a file and line can be sent on once you've read it: a
 risk concern, a change that needs attention, a finding, a **Looks off** flag,
@@ -606,8 +608,8 @@ the code in the diff.
 ### Telling the report what it got wrong
 
 Beside each item's buttons, **Was this right?** lets you say what you thought
-of it, so the checks can be tuned from your answers. Every item has it: the
-summary, each must-read and its flags, change map themes, claims, risk changes
+of it, so the checks can be tuned from your answers. Every item has it: each
+must-read and its flags, change map themes, claims, risk changes
 and concerns, findings and the simpler-approach rating.
 
 - **Agree**, or **Accept risk** on a change map theme, a risk change or a
@@ -657,22 +659,23 @@ good result stays. A run's time limit covers all of its processes.
 An agent can also answer without opening every diff it was given. Yarvis checks
 what each one read, and asks for another pass over just the diffs it skipped,
 twice at most and only while the run has time. If some are still unread, the
-check counts as incomplete: the **Decision** says so, and won't suggest
-approving.
+check counts as incomplete: **Not covered** says so, and the verdict isn't
+**Ready**.
 
 Yarvis then counts, from the files the agents actually opened, which changed
 files no check read in full. A read only counts when it shows the lines: a
 read that failed, a diff with lines too long for the agent to see whole, or
-only part of a diff read, doesn't. When any file is short, the report opens
-with a **Not examined** section listing each one and why. Click a path to
-open its diff. Nothing else in the report covers those files. Below it:
+only part of a diff read, doesn't. When any file is short, **Not covered**
+lists each one and why. Click a path to open its diff. Nothing else in the
+report covers those files. Two more lists go with the count:
 
-- **Generated, skimmed**, folded away: the bulk whose first page was read.
-- **Not examined by** a check: changed files that check didn't read, though
+- **Generated, skimmed**, under **Checks and scores**: the bulk whose first
+  page was read.
+- **Not examined by** a check, under **Not covered**: changed files that check didn't read, though
   another check did. Every check is handed the same list of patches to read,
   whatever kind of file each one is.
 
-When every file was read, the report says that at least one check read each
+When every file was read, **Checks and scores** says that at least one check read each
 one. The count covers the checks whose results are for the PR's head (or,
 when none are, for the newest result's head): a file counts as read when any
 of them read it.
@@ -703,14 +706,14 @@ Each verdict is shown under the finding it is about: **Second opinion agrees**,
 **disagrees** or **is unsure**, with the reason and, where it gave one, the
 line that backs it. A disagreement that doesn't point at a line in the
 checkout is shown as unsure. What it found that
-the others missed is listed under **Second opinion**, and you can post those
+the others missed is listed with the other findings, marked **Second opinion**, and you can post those
 findings, add them to a workspace or give feedback on them like any others. One that
-repeats a finding of another check is folded into it, marked "also reported by
-Second opinion". One that repeats a risk concern or an improvement is shown as
+repeats a finding of another check is folded into it, which then names both. One that repeats a risk concern or an improvement is shown as
 well as the original, never instead of it.
 
-A disagreement never hides a finding, lowers its severity or takes it out of
-the decision, because the code that convinced the model was written by the
+A disagreement never lowers a finding's severity or takes it out of the
+decision. It only moves a low finding or an improvement idea to **Refuted or
+rejected**, and never a security or malicious-intent one, because the code that convinced the model was written by the
 PR's author. Read the reason and decide yourself. When a check runs again, the
 verdicts on its old findings are dropped and the report says how many, so run
 the second opinion again to judge the new ones. It judges at most 80 findings.
@@ -782,8 +785,8 @@ is listed with how it went, why, and the end of its output:
 - **Not run**: Yarvis didn't start it.
 
 A check with a command that couldn't run or didn't run never shows as passing:
-with no findings it is **incomplete**, and the suggested decision says so either
-way.
+with no findings it is **incomplete**. Either way it is listed under **Not
+covered**, and the verdict isn't **Ready**.
 
 #### What the sandbox stops
 
@@ -1308,7 +1311,7 @@ PR, it:
    estimated review time, and opens the PR's verification checklist. The
    verdict comes from the checks alone: **Changes likely needed**, **Review
    deeper first** or **The checks found no problems**, with the reasons. CI
-   and bot comments aren't part of it; the Decision panel adds them when you
+   and bot comments aren't part of it; the verdict on the Verification tab adds them when you
    open the PR. The time assumes about 300 changed lines an hour, plus a
    minute a file.
 
@@ -1398,7 +1401,7 @@ items are resolved on the job's next run.
 | Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
 | Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
 | Option+V | Mark the file viewed and open the next one you haven't |
-| Option+O | Open the **Decision**, at the top of the Verification tab |
+| Option+O | Open the **Decision** bar, at the bottom of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor |
 | Shift+F12 | Find references to it |
 
@@ -1412,11 +1415,12 @@ press its own buttons, so they do nothing where a button is missing or
 disabled, or while a dialog is open. Drafts go in file order, then by line, and
 wrap round. After you drop one with
 Option+X, Option+N goes on from where it was. If you have scrolled the outlined
-item out of view, the first press only scrolls back to it. Stale drafts
+item out of view, the first press only scrolls back to it. On the Verification
+tab, Option+N skips what is inside a closed row, so open the row to step
+through it. Stale drafts
 are left out: they have no line, so drop them from the **Draft comments** bar.
 No shortcut posts a comment or submits a review. Option+O puts you at the
-Decision, where Tab reaches **Approve**, **Request changes** and **Review
-deeper**.
+Decision, where Tab reaches **Approve** and **Request changes**.
 
 In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
 cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See

@@ -1,3 +1,4 @@
+import { CLAIM_LABEL, isUnmetClaim } from "../../../lib/reviewWorkspaces/reviewPage";
 import {
   CHECK_LABEL,
   type Severity,
@@ -6,7 +7,7 @@ import {
   type VerificationReport,
 } from "../../../lib/reviewWorkspaces/verification";
 import { type LineDecoration, plainHoverText } from "../editor";
-import { CLAIM_LABEL, FLAG_LABEL, isUnmetClaim } from "./VerificationReportView";
+import { FLAG_LABEL } from "./VerificationReportView";
 
 /** One thing the verification report says about a line of a file. */
 export interface FileNote {

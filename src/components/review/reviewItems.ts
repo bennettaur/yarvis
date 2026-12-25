@@ -62,14 +62,35 @@ export function stepDraft(
   return (file < 0 ? undefined : ordered.find(fromFile)) ?? ordered[0] ?? null;
 }
 
-/** The report item after (1) or before (-1) `from`, skipping those folded away. */
-export function stepFinding(panel: Element, from: Element | null, dir: 1 | -1): HTMLElement | null {
-  const items = [...panel.querySelectorAll<HTMLElement>("[data-review-item]")].filter(
+/** The report items on screen, in reading order, leaving out those folded away. */
+const shownFindings = (panel: Element) =>
+  [...panel.querySelectorAll<HTMLElement>("[data-review-item]")].filter(
     (item) => !item.closest("details:not([open])"),
   );
+
+/** An item's place among those shown, kept to go on from once it has moved or gone. */
+export const findingPlace = (panel: Element, item: HTMLElement) =>
+  shownFindings(panel).indexOf(item);
+
+/**
+ * The report item after (1) or before (-1) `from`, skipping those folded away.
+ * When `from` isn't shown any more, as when a rejection folds it, it goes on
+ * from `place`, where `from` was.
+ */
+export function stepFinding(
+  panel: Element,
+  from: Element | null,
+  dir: 1 | -1,
+  place = -1,
+): HTMLElement | null {
+  const items = shownFindings(panel);
   const at = from ? items.indexOf(from as HTMLElement) : -1;
-  if (at < 0) return items[dir === 1 ? 0 : items.length - 1] ?? null;
-  return items[(at + dir + items.length) % items.length] ?? null;
+  if (at >= 0) return items[(at + dir + items.length) % items.length] ?? null;
+  if (from && place >= 0 && items.length > 0) {
+    const next = dir === 1 ? place : Math.min(place, items.length) - 1;
+    return items[(next + items.length) % items.length] ?? null;
+  }
+  return items[dir === 1 ? 0 : items.length - 1] ?? null;
 }
 
 /** A draft's card, or null after opening the row it is folded into. */
@@ -136,5 +157,7 @@ export function scrollToItem(item: HTMLElement): void {
 export function inView(item: HTMLElement, panel: Element): boolean {
   const shown = withText(item).getBoundingClientRect();
   const tab = panel.getBoundingClientRect();
-  return shown.bottom >= tab.top && shown.top <= tab.bottom;
+  // The Decision bar takes the bottom of the Verification tab.
+  const bar = panel.querySelector("[data-review-decision]")?.getBoundingClientRect();
+  return shown.bottom >= tab.top && shown.top <= (bar?.top ?? tab.bottom);
 }

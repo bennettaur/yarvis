@@ -4,7 +4,7 @@ import type { FeedbackInput, ReportFeedback } from "../../../lib/reviewWorkspace
 import type { VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import type { AskTarget, ReportActions } from "./ReportItemActions";
-import VerificationReportView from "./VerificationReportView";
+import { reportView } from "./reviewPageFixture";
 
 const report: VerificationReport = {
   mustRead: [
@@ -93,7 +93,7 @@ function mountReport(options: HostOptions = {}) {
       },
       ...options.extra,
     };
-    return createElement(VerificationReportView, {
+    return reportView({
       report,
       onOpen: { open: () => {}, canOpen: () => true },
       actions,

@@ -4,8 +4,10 @@ import type { ReviewDraft } from "../../lib/reviewWorkspaces/drafts";
 import { mountForInteraction, waitFor } from "../../test/render";
 import {
   draftsInFileOrder,
+  findingPlace,
   focusedItem,
   focusWhenShown,
+  inView,
   openDraftCard,
   pressControl,
   stepDraft,
@@ -83,6 +85,33 @@ it("steps through the report both ways, past what is folded away", () => {
   expect(stepFinding(panel, at("a"), 1)?.id).toBe("b");
   expect(stepFinding(panel, at("b"), 1)?.id).toBe("a");
   expect(stepFinding(panel, null, -1)?.id).toBe("b");
+});
+
+it("goes on from where a report item was once a rejection has folded it away", () => {
+  const panel = document.createElement("div");
+  panel.innerHTML = ["a", "b", "c"]
+    .map((id) => `<p id="${id}" data-review-item="finding"></p>`)
+    .join("");
+  const b = panel.querySelector<HTMLElement>("#b") as HTMLElement;
+  const place = findingPlace(panel, b);
+  b.remove();
+  expect(stepFinding(panel, b, 1, place)?.id).toBe("c");
+  expect(stepFinding(panel, b, -1, place)?.id).toBe("a");
+});
+
+it("counts a report item behind the Decision bar as out of view", () => {
+  const panel = document.createElement("div");
+  panel.innerHTML = `<div><p data-review-item="finding"></p></div><p data-review-decision></p>`;
+  const at = (el: Element | null, top: number, bottom: number) => {
+    if (el) el.getBoundingClientRect = () => ({ top, bottom }) as DOMRect;
+  };
+  const item = panel.querySelector<HTMLElement>("[data-review-item]") as HTMLElement;
+  at(panel, 0, 100);
+  at(panel.querySelector("[data-review-decision]"), 60, 100);
+  at(item.parentElement, 70, 90);
+  expect(inView(item, panel)).toBe(false);
+  at(item.parentElement, 40, 90);
+  expect(inView(item, panel)).toBe(true);
 });
 
 describe("a draft in its diff", () => {
