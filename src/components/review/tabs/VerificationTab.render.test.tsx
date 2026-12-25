@@ -1180,6 +1180,33 @@ describe("evidence from CI, scanners and bots", () => {
     expect(row(mounted.host, "Test quality")).toBeDefined();
   });
 
+  it("takes feedback on a mutation result that needs no answer, beside it in the checklist", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        id: "m1",
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "strong", killed: 9, survived: 0, uncovered: 0, valid: 9 },
+      } as MutationRun,
+    };
+    const host = await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    const inRow = () => button(row(host, "Mutation testing"), "Agree");
+    await waitFor(() => !!inRow(), "the question");
+    inRow()?.click();
+    await waitFor(
+      () => textOf(row(host, "Mutation testing").innerHTML).includes("You agreed"),
+      "the answer",
+    );
+    expect(savedFeedback[0]).toMatchObject({
+      runId: "m1",
+      section: "tests",
+      kind: "mutation",
+      item: { rating: "strong" },
+    });
+  });
+
   it("shows mutation testing with the checks, and opens its tab to run it", async () => {
     const opened: unknown[] = [];
     mutationState = {

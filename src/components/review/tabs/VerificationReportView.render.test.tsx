@@ -112,6 +112,63 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says by the verdict why it isn't ready, and goes to the section that lists it", async () => {
+    const mounted = await mountForInteraction(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        currentSections: new Set(["tests", "risk"]),
+      }),
+    );
+    try {
+      const header = mounted.host.querySelector("header") as HTMLElement;
+      const button = (label: string) =>
+        [...header.querySelectorAll("button")].find((b) => b.textContent?.includes(label));
+      // The concern below isn't counted: it doesn't hold the verdict.
+      button("1 finding to answer")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Needs an answer");
+      button("out of date")?.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Not covered");
+      expect(header.textContent).not.toContain("Eviction is untested");
+      expect(header.textContent?.split("CI: no results for this commit")).toHaveLength(2);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("says once in the header that CI is still running", async () => {
+    const running = {
+      source: "lint",
+      title: "lint: running",
+      detail: "",
+      severity: "info" as const,
+      path: null,
+      line: null,
+      url: null,
+    };
+    const ci = {
+      id: "ci-checks" as const,
+      theme: "correctness" as const,
+      label: "CI checks",
+      description: "",
+      summary: "1 of 2 still running",
+      tone: "muted" as const,
+      entries: [running],
+      hiddenEntries: 0,
+      note: null,
+    };
+    const host = await renderToHtml(
+      reportView({
+        report,
+        onOpen: { open: () => {}, canOpen: () => true },
+        input: { evidence: [ci] },
+      }),
+    );
+    const header = textOf(host.slice(0, host.indexOf("</header>")));
+    expect(header).toContain("CI: 1 check without a result");
+    expect(header).not.toContain("still running");
+  });
+
   it("steps in reading order, into a fold only once it is open", async () => {
     const finding = (title: string, severity: "high" | "low") => ({
       status: "issues" as const,

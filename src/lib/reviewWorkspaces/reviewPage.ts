@@ -14,11 +14,12 @@ import {
   assessReview,
   FOLLOW_UP_CHECKS,
   HIGH_IMPACT_BAND,
+  isRequiredCheck,
   type Suggestion,
   withFix,
 } from "./decision";
 import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
-import type { MutationRun } from "./mutation";
+import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
   CHECK_LABEL,
@@ -31,6 +32,7 @@ import {
   type EvidenceItem,
   type FindingOpinion,
   findingListLabel,
+  type ImpactBand,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -41,6 +43,7 @@ import {
   type VerificationClaim,
   type VerificationConcern,
   type VerificationFinding,
+  type VerificationImpact,
   type VerificationMustRead,
   type VerificationReport,
   type VerificationUpstack,
@@ -91,6 +94,8 @@ const isSimplerWay = (rating: VerificationApproach["rating"]) =>
 /** What the reviewer's feedback, posts and follow-up questions on an item are about. */
 export interface ItemTarget {
   section: ReportSection;
+  /** The run it came from, when that isn't the one that wrote `section`. */
+  runId?: string;
   /** How the section is named on a posted comment and in a follow-up question. */
   sectionLabel: string;
   kind: FeedbackKind;
@@ -110,9 +115,9 @@ export type ItemSource =
   | { kind: "claim" }
   | { kind: "theme"; theme: ChangeTheme }
   | { kind: "approach" }
-  | { kind: "evidence"; entry: EvidenceEntry | null }
+  | { kind: "evidence"; from: EvidenceItem["id"]; entry: EvidenceEntry | null }
   | { kind: "risk"; changes: VerificationChange[] }
-  | { kind: "mutation" };
+  | { kind: "mutation"; run: MutationRun };
 
 export interface PageItem {
   id: string;
@@ -148,11 +153,22 @@ export interface NotCovered {
   files?: { path: string; reason?: string }[];
 }
 
+/** One thing keeping the verdict from ready: something found, or what checks or CI didn't clear. */
+export interface VerdictReason {
+  kind: "found" | "checks" | "ci";
+  /** Counts, or what CI said: the section names each one. */
+  text: string;
+  /** The section that lists what it counts; absent when the text already says it all. */
+  listedIn?: "needsAnswer" | "notCovered";
+}
+
 export interface ReviewPage {
   verdict: Verdict;
+  /** Why the verdict isn't ready; empty when it is. */
+  reasons: VerdictReason[];
   assessment: Assessment;
   ci: { text: string; tone: EvidenceItem["tone"] };
-  /** Which commit the checks ran at. */
+  /** Which commit the checks ran at; empty when `reasons` says it all. */
   ranAt: string;
   intent?: string;
   /** Whether any check has a result, whatever its commit. */
@@ -197,6 +213,17 @@ export interface ReviewPageInput {
 
 const SEVERITY_RATINGS = ["low", "medium", "high"] as const;
 const RISK_RATINGS = ["none", "low", "medium", "high"] as const;
+
+type Risk = NonNullable<VerificationReport["risk"]>;
+
+/** The risk level a band alone implies; copies the server's (`review_workspaces/verification/report.rs`). */
+export const LEVEL_FOR_BAND: Record<ImpactBand, Risk["level"]> = {
+  1: "low",
+  2: "low",
+  3: "medium",
+  4: "high",
+  5: "high",
+};
 const RANK: Record<Severity, number> = { high: 0, medium: 1, low: 2 };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -296,6 +323,81 @@ export function approachTarget(approach: VerificationApproach): ItemTarget {
   };
 }
 
+/** The titles below key saved feedback, so the level, score or result goes in `rating` instead. */
+export function riskLevelTarget(risk: Risk): ItemTarget {
+  return {
+    section: "risk",
+    sectionLabel: SECTION_LABEL.risk,
+    kind: "riskLevel",
+    item: { title: "Overall risk level", detail: risk.clientImpact, rating: risk.level },
+    canPost: false,
+    ratings: SEVERITY_RATINGS,
+  };
+}
+
+export function impactTarget(risk: Risk, impact: VerificationImpact): ItemTarget {
+  return {
+    section: "risk",
+    sectionLabel: "Impact",
+    kind: "impact",
+    item: { title: "Impact score", detail: risk.clientImpact, rating: `${impact.band}/5` },
+    canPost: false,
+    ratings: SEVERITY_RATINGS.filter((r) => r !== LEVEL_FOR_BAND[impact.band]),
+  };
+}
+
+/** Null until a pass has a result for the PR's head. */
+export function mutationTarget(run: MutationRun | null): ItemTarget | null {
+  const summary = currentMutationSummary(run);
+  if (!run || !summary) return null;
+  const { verdict, killed, survived, uncovered, valid } = summary;
+  return {
+    section: "tests",
+    runId: run.id,
+    sectionLabel: "Mutation testing",
+    kind: "mutation",
+    item: {
+      title: "Mutation testing",
+      detail: `Of ${valid} mutants scored, ${killed} caught and ${survived} missed; ${uncovered} in code no test runs.`,
+      rating: verdict,
+    },
+    canPost: false,
+  };
+}
+
+/**
+ * The suggested verdict. The label is in its title, and so its key, so what
+ * was said about one verdict doesn't show beside another. No single run writes
+ * it, so the caller picks which current `section` to file it under.
+ */
+export function verdictTarget(
+  { verdict, reasons, assessment }: Pick<ReviewPage, "verdict" | "reasons" | "assessment">,
+  section: ReportSection,
+): ItemTarget {
+  const { blockers, concerns, notRun } = assessment;
+  const said: [string, readonly string[]][] = [
+    // Counts and names first: the reflection reads only the start, and claims run long.
+    ["Why", reasons.map((r) => r.text)],
+    ["Not run on this commit", notRun],
+    ["Needs changes for", blockers],
+    ["Needs a closer look for", concerns],
+  ];
+  return {
+    section,
+    sectionLabel: "Suggested verdict",
+    kind: "verdict",
+    item: {
+      title: VERDICT_LABEL[verdict],
+      detail: said
+        .filter(([, list]) => list.length > 0)
+        .map(([label, list]) => `${label}: ${list.join("; ")}.`)
+        .join(" "),
+      rating: verdict,
+    },
+    canPost: false,
+  };
+}
+
 const SAFETY_CHECKS: ReadonlySet<string> = new Set(["malice", "security"]);
 
 /** Whether a malicious-intent or security check reported it, itself or as the same problem. */
@@ -356,7 +458,7 @@ function evidenceProblems(evidence: readonly EvidenceItem[]): UnplacedItem[] {
       line: entry?.line ?? undefined,
       foundBy: [entry && !entry.title.startsWith(entry.source) ? entry.source : item.label],
       current: true,
-      source: { kind: "evidence", entry },
+      source: { kind: "evidence", from: item.id, entry },
       ...draft,
     });
   for (const item of evidence) {
@@ -406,15 +508,17 @@ function grouped(items: readonly ChecklistItem[], reason: (i: ChecklistItem) => 
   return [...groups].map(([why, labels]) => ({ why, labels: labels.join(", ") }));
 }
 
+/** CI checks without a result: still running, cancelled or unknown. */
+const unfinishedCi = (ci: EvidenceItem) =>
+  ci.entries.filter((e) => !e.path && (e.severity === "low" || e.severity === "info"));
+
 /** What CI and the scanners couldn't say, which a clean tally would hide. */
 function evidenceGaps(evidence: readonly EvidenceItem[]): string[] {
   const gaps: string[] = [];
   for (const item of evidence) {
     if (item.note && item.note !== NO_SCANNING_NOTE) gaps.push(`${item.label}: ${item.note}`);
     if (item.id !== "ci-checks") continue;
-    const unfinished = item.entries.filter(
-      (e) => !e.path && (e.severity === "low" || e.severity === "info"),
-    );
+    const unfinished = unfinishedCi(item);
     if (unfinished.length > 0) {
       gaps.push(`CI checks without a result: ${unfinished.map((e) => e.title).join(", ")}.`);
     } else if (item.tone === "muted" && item.entries.length > 0) {
@@ -549,11 +653,113 @@ function notCoveredBy(
   return gaps;
 }
 
-function ranAt(items: readonly ChecklistItem[], headSha: string | null): string {
+/** Whether a listed problem keeps the verdict from ready, by `assessReview`'s rules. CI's are in `ciVerdictReasons`. */
+function holdsVerdict({ source, severity, target, claims }: PageItem): boolean {
+  if (claims.length > 0) return true;
+  switch (source.kind) {
+    case "finding":
+      return severity !== "low" && !!target && !FOLLOW_UP_CHECKS.has(target.section);
+    case "concern":
+      return false;
+    case "evidence":
+      return source.from === "code-scanning"
+        ? source.entry?.severity === "high"
+        : source.from === "security-bots" && !!source.entry;
+    default:
+      return true;
+  }
+}
+
+/** Why a required check doesn't count yet, or null when it does. */
+function unfinishedState({ latest, result }: ChecklistItem): string | null {
+  if (result?.current) return result.incomplete ? "incomplete" : null;
+  if (latest?.status === "running") return "still running";
+  if (latest?.status === "failed" || latest?.status === "cancelled") return latest.status;
+  return result ? "out of date" : "not run";
+}
+
+/** Why CI holds the verdict. Its summary counts only failed and running checks, so it can say all passed. */
+function ciVerdictReasons(
+  item: EvidenceItem | undefined,
+  text: string,
+  evidenceNote: ReviewPageInput["evidenceNote"],
+): VerdictReason[] {
+  if (!item) return [{ kind: "ci", text, ...(evidenceNote && { listedIn: "notCovered" }) }];
+  if (item.tone === "good") return [];
+  const reasons: VerdictReason[] = [];
+  if (item.tone !== "muted") {
+    const level = item.tone === "bad" ? "high" : "medium";
+    const onlyAnnotated =
+      item.entries.some((e) => e.severity === level) &&
+      !item.entries.some((e) => e.severity === level && !e.path);
+    const left = `CI left ${item.tone === "bad" ? "errors" : "warnings"}`;
+    reasons.push({ kind: "ci", text: onlyAnnotated ? left : text, listedIn: "needsAnswer" });
+  }
+  const unfinished = unfinishedCi(item).length;
+  if (unfinished > 0) {
+    const count = `CI: ${plural(unfinished, "check", "checks")} without a result`;
+    reasons.push({ kind: "ci", text: count, listedIn: "notCovered" });
+  } else if (reasons.length === 0) {
+    const listed = evidenceGaps([item]).length > 0;
+    reasons.push({
+      kind: "ci",
+      text: item.entries.length > 0 ? "CI left notices" : text,
+      ...(listed && { listedIn: "notCovered" }),
+    });
+  }
+  return reasons;
+}
+
+/** Why the verdict isn't ready. Every reason in `assessReview` has to be counted in one of these. */
+function verdictReasons(
+  { report, items, evidence, evidenceNote }: ReviewPageInput,
+  needs: readonly PageItem[],
+  ci: ReviewPage["ci"],
+): VerdictReason[] {
+  const reasons: VerdictReason[] = [];
+  const found = needs.filter(holdsVerdict).length;
+  if (found > 0) {
+    const text = `${plural(found, "finding", "findings")} to answer`;
+    reasons.push({ kind: "found", text, listedIn: "needsAnswer" });
+  }
+
+  const states = new Map<string, number>();
+  for (const i of items) {
+    const state = isRequiredCheck(i.section) && unfinishedState(i);
+    if (state) states.set(state, (states.get(state) ?? 0) + 1);
+  }
+  if (states.size > 0) {
+    const text = [...states]
+      .map(([state, n], at) => `${at === 0 ? plural(n, "check", "checks") : n} ${state}`)
+      .join(", ");
+    reasons.push({ kind: "checks", text, listedIn: "notCovered" });
+  }
+  // It holds the verdict without being a required check.
+  if (incompleteWhy(report, "repoVerify")) {
+    const unrun = commandsWithoutResult(report?.repoVerify?.commands).length;
+    const text =
+      unrun > 0
+        ? `${plural(unrun, "repo command", "repo commands")} without a result`
+        : "Repo verification is incomplete";
+    reasons.push({ kind: "checks", text, listedIn: "notCovered" });
+  }
+
+  const ciChecks = evidence?.find((e) => e.id === "ci-checks");
+  return [...reasons, ...ciVerdictReasons(ciChecks, ci.text, evidenceNote)];
+}
+
+/** Empty when no check ran at the head and the reasons already say why. */
+function ranAt(
+  items: readonly ChecklistItem[],
+  headSha: string | null,
+  reasons: readonly VerdictReason[],
+): string {
   const results = items.filter((i) => i.result);
-  if (results.length === 0) return "No check has run";
   const current = results.filter((i) => i.result?.current).length;
-  if (current === results.length) return `Checks ran at ${short(headSha)}`;
+  const saidAbove = reasons.some((r) => r.kind === "checks");
+  if (saidAbove && current === 0) return "";
+  if (results.length === 0) return "No check has run";
+  if (saidAbove || current === results.length) return `Checks ran at ${short(headSha)}`;
   const older = `${plural(results.length - current, "check", "checks")} at an older commit`;
   return current > 0
     ? `Checks ran at ${short(headSha)}, ${older}`
@@ -734,16 +940,19 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       target: approachTarget(approach),
     });
   }
-  const mutants = mutation?.isCurrentHead && mutation.status === "succeeded" && mutation.summary;
-  if (mutants && (mutants.verdict === "weak" || mutants.verdict === "mixed")) {
+  const mutants = currentMutationSummary(mutation);
+  if (mutation && mutants && (mutants.verdict === "weak" || mutants.verdict === "mixed")) {
     place(needs, {
       severity: "medium",
-      badge: "tests",
-      title: `The tests missed ${plural(mutants.survived, "deliberate bug", "deliberate bugs")} of ${mutants.valid}`,
+      badge: `tests: ${mutants.verdict}`,
+      title:
+        mutants.survived > 0
+          ? `The tests missed ${plural(mutants.survived, "deliberate bug", "deliberate bugs")} of ${mutants.valid}`
+          : "Too few deliberate bugs reached a test to call the tests strong",
       details: [],
       foundBy: ["Mutation testing"],
       current: true,
-      source: { kind: "mutation" },
+      source: { kind: "mutation", run: mutation },
     });
   }
   for (const draft of evidenceProblems(evidence ?? [])) place(needs, draft);
@@ -781,14 +990,17 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   const flagged = (m: { entry: VerificationMustRead }) => (m.entry.flags?.length ? 0 : 1);
   const toRead = mustRead.filter((m) => !m.raisedAbove).sort((a, b) => flagged(a) - flagged(b));
 
-  const ci = evidence?.find((e) => e.id === "ci-checks");
+  const ciChecks = evidence?.find((e) => e.id === "ci-checks");
+  const ci: ReviewPage["ci"] = ciChecks
+    ? { text: `CI: ${ciChecks.summary}`, tone: ciChecks.tone }
+    : { text: "CI: no results for this commit", tone: "warn" };
+  const reasons = verdictReasons(input, needs, ci);
   return {
     verdict: VERDICT_FOR[assessment.suggestion],
+    reasons,
     assessment,
-    ci: ci
-      ? { text: `CI: ${ci.summary}`, tone: ci.tone }
-      : { text: "CI: no results for this commit", tone: "warn" },
-    ranAt: ranAt(items, headSha),
+    ci,
+    ranAt: ranAt(items, headSha, reasons),
     intent: report?.changeMap?.intent || report?.summary,
     anyResult: items.some((i) => i.result),
     ran: currentSections.size,
