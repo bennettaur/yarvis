@@ -131,7 +131,6 @@ export interface FactoryLine {
   repos: string[];
   /** The harness its builder sessions start with. */
   harness: string;
-  /** Only `ask` for now: the user merges every PR. */
   /** `auto`: the factory merges a PR once its review and CI pass. */
   merge: "ask" | "auto";
   /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */

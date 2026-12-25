@@ -1360,6 +1360,8 @@ mod tests {
             merge_state_status: Some("CLEAN".into()),
             checks_sha: Some(head.into()),
             checks,
+            changes_requested: false,
+            merge_queue: false,
             merge_methods: Vec::new(),
         }
     }

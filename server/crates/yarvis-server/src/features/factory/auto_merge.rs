@@ -9,7 +9,7 @@
 //! look. A PR it can't merge yet stays the user's to merge, and they are told
 //! once per reason.
 //!
-//! A PR that went to the user during its review is theirs to merge.
+//! A PR the user was asked about during any of its reviews is theirs to merge.
 
 use chrono::Utc;
 use sqlx::PgPool;
@@ -17,42 +17,46 @@ use sqlx::PgPool;
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{Next, judge_merge, mark_ready_now, under_lock};
 use super::lines::current_lines;
+use super::requests::RequestPurpose;
 use super::ship::{end_as_merged, tell_user_pr_is_ready};
 use super::store::{FactoryRun, lock_and_get_ticket_run, record_ticket_event};
 use crate::AppState;
-use crate::factory_lines::{FactoryLine, LineMerge};
+use crate::factory_lines::LineMerge;
 use crate::features::github::github_client;
 
 /// How often such a run's PR is read. CI usually ends minutes after the
 /// review does.
 pub(super) const RECHECK: chrono::Duration = chrono::Duration::minutes(2);
 
-/// How long after the PR left draft it may wait on CI, a branch rule or a
-/// reviewer before the user is told it needs them.
+/// How long the PR may wait on CI, a branch rule or GitHub before the user is
+/// told it needs them.
 const GRACE: chrono::Duration = chrono::Duration::hours(1);
 
 /// Whether the line merges this run's PRs. The line as it is now has to agree
 /// with the run's snapshot, so turning the setting off also stops runs already
 /// under way.
 pub(super) fn wanted(state: &AppState, run: &FactoryRun) -> bool {
-    let auto = |line: &FactoryLine| line.merge == LineMerge::Auto;
-    run.ticket.github_identity() == GithubIdentity::User
+    line_merges(run)
         && run.line().is_some_and(|line| {
-            auto(&line)
-                && current_lines(state)
-                    .iter()
-                    .any(|now| now.id == line.id && auto(now))
+            current_lines(state)
+                .iter()
+                .any(|now| now.id == line.id && now.merge == LineMerge::Auto)
         })
 }
 
-/// Whether the line merges this run's PR and its reviewer passed what the run
-/// ships without anyone having to step in.
-pub(super) async fn applies(state: &AppState, db: &PgPool, run: &FactoryRun) -> sqlx::Result<bool> {
-    if !wanted(state, run) {
-        return Ok(false);
-    }
+/// Whether the run's line merged its own PRs when the run was queued.
+fn line_merges(run: &FactoryRun) -> bool {
+    run.ticket.github_identity() == GithubIdentity::User
+        && run.line().is_some_and(|line| line.merge == LineMerge::Auto)
+}
+
+/// Whether the reviewer passed what the run ships without the user having been
+/// asked about the PR in any of its reviews.
+async fn passed_on_its_own(db: &PgPool, run: &FactoryRun) -> sqlx::Result<bool> {
     let clean: Option<bool> = sqlx::query_scalar(
         "SELECT verdict = 'pass' AND NOT COALESCE(needs_human, false) AND app_flag IS NULL
+                AND NOT EXISTS (SELECT 1 FROM factory_requests q
+                                WHERE q.ticket_id = $1 AND q.purpose = $4)
          FROM factory_pr_reviews
          WHERE ticket_id = $1 AND head_sha = $2 AND base_ref = $3 AND verdict IS NOT NULL
          ORDER BY created_at DESC LIMIT 1",
@@ -60,68 +64,148 @@ pub(super) async fn applies(state: &AppState, db: &PgPool, run: &FactoryRun) -> 
     .bind(run.ticket.id)
     .bind(run.ticket.shipped_head_sha.as_deref())
     .bind(run.ticket.shipped_base_ref.as_deref())
+    .bind(RequestPurpose::PrReviewUnresolved.as_str())
     .fetch_optional(db)
     .await?;
     Ok(clean.unwrap_or(false))
 }
 
-/// Takes the run's PR one step closer to merged.
+/// Whether the engine merges this run's PR.
+pub(super) async fn applies(state: &AppState, db: &PgPool, run: &FactoryRun) -> sqlx::Result<bool> {
+    Ok(wanted(state, run) && passed_on_its_own(db, run).await?)
+}
+
+/// Why a PR isn't merging.
+struct Held {
+    /// The app's words, the same each time the PR is held for this reason.
+    why: &'static str,
+    /// What GitHub said, when it said something.
+    detail: Option<String>,
+    /// Waiting won't clear it, so the user hears right away.
+    now: bool,
+}
+
+impl Held {
+    fn waiting(why: &'static str, detail: Option<String>) -> Self {
+        Self {
+            why,
+            detail,
+            now: false,
+        }
+    }
+
+    fn now(why: &'static str) -> Self {
+        Self {
+            why,
+            detail: None,
+            now: true,
+        }
+    }
+}
+
+/// Takes the run's PR one step closer to merged, and tells the user when it
+/// is held up.
 pub(super) async fn advance(
     state: &AppState,
     db: &PgPool,
     run: &FactoryRun,
     number: i64,
 ) -> Result<(), String> {
-    if !applies(state, db, run).await.map_err(|e| e.to_string())? {
+    if !line_merges(run)
+        || !passed_on_its_own(db, run)
+            .await
+            .map_err(|e| e.to_string())?
+    {
         return Ok(());
     }
-    let Some(shipped) = run.ticket.shipped_head_sha.as_deref() else {
+    let held = if wanted(state, run) {
+        step(state, db, run, number).await?
+    } else {
+        // The hand-off didn't ring, since the line merged its own PRs then.
+        Some(Held::now("its line no longer merges its own PRs"))
+    };
+    let Some(held) = held else {
         return Ok(());
+    };
+    let since = run
+        .ticket
+        .pr_ready_at
+        .as_ref()
+        .or(run.ticket.ship_stage_changed_at.as_ref());
+    if !held.now && since.is_some_and(|at| Utc::now() - at.0 < GRACE) {
+        return Ok(());
+    }
+    tell_user_once(db, run, number, &held).await
+}
+
+async fn step(
+    state: &AppState,
+    db: &PgPool,
+    run: &FactoryRun,
+    number: i64,
+) -> Result<Option<Held>, String> {
+    let Some(shipped) = run.ticket.shipped_head_sha.as_deref() else {
+        return Ok(None);
     };
     let github = github_client(state)
         .await?
         .ok_or("GitHub token not configured")?;
     let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
-    let pr = github
-        .factory_pr_state(owner, repo, number)
-        .await
-        .map_err(|e| e.to_string())?;
+    let pr = match github.factory_pr_state(owner, repo, number).await {
+        Ok(pr) => pr,
+        Err(e) => {
+            return Ok(Some(Held::waiting(
+                "Yarvis can't read its checks from GitHub",
+                Some(e.to_string()),
+            )));
+        }
+    };
     // Merged, closed or changed since the caller read it: its next look says so.
     if pr.merged
         || pr.state != "OPEN"
         || pr.head_sha.as_deref() != Some(shipped)
         || pr.base_ref != run.ticket.shipped_base_ref
     {
-        return Ok(());
+        return Ok(None);
     }
-    let ready_at = run.ticket.pr_ready_at.as_ref().map(|at| at.0);
+    if pr.changes_requested {
+        return Ok(Some(Held::now("a reviewer asked for changes")));
+    }
+    if pr.merge_queue {
+        return Ok(Some(Held::now(
+            "its repo uses a merge queue, which Yarvis leaves to you",
+        )));
+    }
+    let Some(ready_at) = run.ticket.pr_ready_at.as_ref().map(|at| at.0) else {
+        let marked = mark_ready_now(db, run, &github, number, pr.is_draft).await;
+        return Ok(marked
+            .err()
+            .map(|e| Held::waiting("Yarvis can't mark it ready for review", Some(e))));
+    };
     // Someone put the PR back to draft, which holds it.
-    if pr.is_draft && ready_at.is_some() {
-        return Ok(());
+    if pr.is_draft {
+        return Ok(None);
     }
-    let Some(ready_at) = ready_at else {
-        return mark_ready_now(db, run, &github, number, pr.is_draft).await;
-    };
-    let waited = Utc::now() - ready_at > GRACE;
-    let why = match judge_merge(&pr, shipped, ready_at, Utc::now()) {
-        Next::Merge => {
-            let Err(e) = merge(state, db, run, &github, number, shipped, pr.merge_method()).await
-            else {
-                return Ok(());
-            };
-            format!("GitHub refused the merge: {e}")
-        }
-        Next::ChecksFailed => "a check failed".to_string(),
-        Next::WaitForChecks if waited => "a check is still running or was cancelled".to_string(),
-        Next::NoChecks if waited => {
-            "no CI check has passed on it, and Yarvis doesn't merge untested code".to_string()
-        }
-        Next::NotClean(merge_state) if waited => format!(
-            "GitHub doesn't allow the merge yet (merge state {merge_state}): it may need a review, a required check or an update from its base branch"
-        ),
-        _ => return Ok(()),
-    };
-    tell_user_once(db, run, number, shipped, &why).await
+    Ok(match judge_merge(&pr, shipped, ready_at, Utc::now()) {
+        Next::Merge => merge(state, db, run, &github, number, shipped, pr.merge_method())
+            .await
+            .err()
+            .map(|e| Held::waiting("GitHub refuses the merge", Some(e))),
+        Next::ChecksFailed => Some(Held::now("a check failed")),
+        Next::WaitForChecks => Some(Held::waiting(
+            "a check is still running or was cancelled",
+            None,
+        )),
+        Next::NoChecks => Some(Held::waiting(
+            "no CI check has passed on it, and Yarvis doesn't merge untested code",
+            None,
+        )),
+        Next::NotClean(merge_state) => Some(Held::waiting(
+            "GitHub doesn't allow the merge yet: it may need a review, a required check or an update from its base branch",
+            Some(format!("merge state {merge_state}")),
+        )),
+        _ => None,
+    })
 }
 
 /// Merges `shipped`, with the run's lock held across the call, so a cancel or
@@ -170,30 +254,35 @@ async fn tell_user_once(
     db: &PgPool,
     run: &FactoryRun,
     number: i64,
-    shipped: &str,
-    why: &str,
+    held: &Held,
 ) -> Result<(), String> {
+    let shipped = run.ticket.shipped_head_sha.as_deref().unwrap_or_default();
     let short: String = shipped.chars().take(7).collect();
-    let detail = format!("{short}: {why}");
+    let told_as = format!("{short}: {}", held.why);
     let told: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM factory_events
                         WHERE ticket_id = $1 AND kind = 'auto_merge_waiting' AND detail = $2)",
     )
     .bind(run.ticket.id)
-    .bind(&detail)
+    .bind(&told_as)
     .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?;
     if told {
         return Ok(());
     }
-    record_ticket_event(db, run, "auto_merge_waiting", Some(&detail))
-        .await
-        .map_err(|e| e.to_string())?;
+    let detail = held
+        .detail
+        .as_ref()
+        .map_or(String::new(), |detail| format!(" ({detail})"));
     let body = format!(
-        "PR #{number} passed review but hasn't merged: {why}. Yarvis merges it if that clears, or you can merge it yourself."
+        "PR #{number} passed review but hasn't merged: {}{detail}. Yarvis merges it if that clears, or you can merge it yourself.",
+        held.why
     );
     tell_user_pr_is_ready(db, run, &body)
+        .await
+        .map_err(|e| e.to_string())?;
+    record_ticket_event(db, run, "auto_merge_waiting", Some(&told_as))
         .await
         .map_err(|e| e.to_string())
 }

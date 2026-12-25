@@ -58,13 +58,15 @@ use super::requests::{
 use super::steps::{StepKind, start_step};
 use super::store::{
     FactoryRun, SOURCE_DESCRIPTION, ShipEnd, Stage, clear_request_bells, end_shipping_in,
-    lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
+    lock_and_get_ticket_run, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
 use crate::error::ApiError;
 use crate::features::attention::nav_target::pr_nav_target;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
+};
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, UpdateOptions, UpdateStreamInput,
     create_stream_with_links, find_streams_linked_to, update_stream,
@@ -241,6 +243,10 @@ async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
     .await
 }
 
+fn pr_bell(run: &FactoryRun) -> String {
+    format!("factory-pr:{}", run.build_key())
+}
+
 /// Rings when the PR needs the user to take it on. Keyed by build, so ringing
 /// again for the same one (a hand-off retried after a crash) is harmless.
 pub(super) async fn tell_user_pr_is_ready(
@@ -262,7 +268,7 @@ pub(super) async fn tell_user_pr_is_ready(
                 repo: run.ticket.repo_name.clone(),
                 number: i64::from(number),
             })),
-            dedupe_key: Some(format!("factory-pr:{}", run.build_key())),
+            dedupe_key: Some(pr_bell(run)),
             ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
         },
     )
@@ -403,7 +409,10 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         seen => seen,
     };
     let ask_about = match seen {
-        Seen::Nothing if !facts.waiting => return recheck(state, run, false).await,
+        Seen::Nothing if !facts.waiting => return recheck(state, run, None).await,
+        Seen::Nothing if facts.open_purpose.as_deref() == Some(STALLED) => {
+            return while_waiting(state, run, facts).await;
+        }
         Seen::Nothing => return Ok(()),
         Seen::NeedsStream => return hand_off(state, run.ticket.id).await,
         Seen::StageMoved(stage) => {
@@ -441,11 +450,20 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     ask(state, run, ask_about).await
 }
 
-/// While a request waits on the user, only a dropped-stream one keeps the
-/// GitHub read going: the poller may be gone, and a merge or close settles it.
+const STALLED: &str = "ship_stalled";
+
+/// While a request waits on the user, a dropped-stream one keeps the GitHub
+/// read going: the poller may be gone, and a merge or close settles it. So
+/// does a stalled one on a line that merges its own PRs, which a late review
+/// or check can still let through.
 async fn while_waiting(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
-    if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
-        return recheck(state, run, true).await;
+    let open = facts.open_purpose.as_deref();
+    let dropped = RequestPurpose::StreamDropped;
+    if open == Some(dropped.as_str()) {
+        return recheck(state, run, Some(dropped)).await;
+    }
+    if open == Some(STALLED) && auto_merge::wanted(state, run) {
+        return recheck(state, run, Some(RequestPurpose::ShipStalled)).await;
     }
     Ok(())
 }
@@ -497,9 +515,13 @@ fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead
 /// once the build workspace is archived and never reports a retargeted
 /// base, so a merge, a close, a push or a new base can otherwise go unseen.
 /// A merge ends the run. A close or a change files its request; with a
-/// dropped-stream request open (`dropped_open`), that request is cancelled
-/// first, since the new one supersedes it.
-async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
+/// request `open`, that one is cancelled first, since the new one supersedes
+/// it.
+async fn recheck(
+    state: &AppState,
+    run: &FactoryRun,
+    open: Option<RequestPurpose>,
+) -> Result<(), String> {
     let every = if auto_merge::wanted(state, run) {
         auto_merge::RECHECK
     } else {
@@ -541,12 +563,12 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
             head_sha: head.head_sha,
             base_ref: head.base_ref,
         }
-    } else if dropped_open {
+    } else if open == Some(RequestPurpose::StreamDropped) {
         return Ok(());
     } else {
         return auto_merge::advance(state, db, run, i64::from(number)).await;
     };
-    if dropped_open {
+    if let Some(open) = open {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
             .await
@@ -562,7 +584,7 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
              WHERE ticket_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
         )
         .bind(run.ticket.id)
-        .bind(RequestPurpose::StreamDropped.as_str())
+        .bind(open.as_str())
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -692,13 +714,12 @@ pub fn check_failed(e: &ApiError) -> String {
 pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    if lock_ticket(&mut tx, ticket_id)
+    let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
         .map_err(|e| e.to_string())?
-        .is_none()
-    {
+    else {
         return Ok(());
-    }
+    };
     let Some(cancelled) = end_shipping_in(&mut tx, ticket_id, ShipEnd::Merged, None)
         .await
         .map_err(|e| e.to_string())?
@@ -707,6 +728,9 @@ pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(
     };
     tx.commit().await.map_err(|e| e.to_string())?;
     clear_request_bells(db, &cancelled).await;
+    if let Err(e) = resolve_raised_attention(db, &pr_bell(&run), AttentionSource::System).await {
+        tracing::warn!("[factory] couldn't clear a merged PR's bell: {e}");
+    }
     Ok(())
 }
 

@@ -134,7 +134,8 @@ const FACTORY_PR_STATE_QUERY: &str = "query($owner:String!,$repo:String!,$number
   repository(owner:$owner,name:$repo){
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
     pullRequest(number:$number){
-      state merged isDraft headRefOid baseRefName mergeStateStatus
+      state merged isDraft headRefOid baseRefName mergeStateStatus isMergeQueueEnabled
+      latestOpinionatedReviews(first:50){ nodes{ state } }
     }
   }
 }";
@@ -181,6 +182,10 @@ pub struct FactoryPrState {
     pub checks_sha: Option<String>,
     /// Every check run and commit status on that commit.
     pub checks: Vec<CheckOutcome>,
+    /// A reviewer's last word on the PR asks for changes.
+    pub changes_requested: bool,
+    /// PRs into the base branch go through a merge queue.
+    pub merge_queue: bool,
     /// The merge strategies the repo allows.
     pub merge_methods: Vec<MergeMethod>,
 }
@@ -234,6 +239,10 @@ fn factory_pr_state_from(repository: &Value, commit: &Value) -> FactoryPrState {
         merge_state_status: opt_str(&pr["mergeStateStatus"]),
         checks_sha: opt_str(&commit["oid"]),
         checks: arr(contexts).iter().filter_map(check_from).collect(),
+        changes_requested: arr(&pr["latestOpinionatedReviews"]["nodes"])
+            .iter()
+            .any(|review| review["state"] == "CHANGES_REQUESTED"),
+        merge_queue: pr["isMergeQueueEnabled"] == true,
         merge_methods: allowed_merge_methods(repository),
     }
 }

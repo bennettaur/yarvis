@@ -232,7 +232,7 @@ export default function FactoryPanel({
         planner writes acceptance criteria, your line approves them or asks you to, then a builder
         writes the code in a workspace of its own and opens a draft PR. A PR reviewer checks it
         against the criteria and sends fixes back, then a ship stream carries it. It stays a draft
-        until you mark it ready, and you merge it.
+        until you mark it ready and merge it, unless its line merges its own PRs.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
 

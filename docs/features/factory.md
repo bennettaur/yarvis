@@ -680,7 +680,7 @@ When the review passes, the factory opens a ship stream for the PR on the
 Work page, as you would with "ship this PR", or takes over one already
 shipping it. The run is **Shipping** from then on. The ship stream is where
 its progress shows. The attention bell says "Factory PR ready" with a link to
-the PR.
+the PR, unless the factory [merges it for you](#prs-the-factory-merges).
 
 The PR stays a draft. The stream waits at its reviewer stage until you mark
 the PR ready, and you merge it, unless its line
@@ -713,7 +713,8 @@ and its stream once a minute:
   branch the review read and the ones the PR has now. The run's page shows the
   commit the run ships ("Reviewed at …").
 
-Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
+Besides that, it reads each shipping run's PR from GitHub every 10 minutes
+(2 on a line that merges its own PRs),
 since the poller stops once the build workspace is archived and doesn't
 report a retargeted base. A merge it finds there ends the run as **Merged**,
 and a close or a change asks as above.
@@ -735,18 +736,21 @@ minutes, and once the reviewer passed the PR it:
 
 It leaves the PR to you when:
 
-- the review sent it to you, for a safety flag, a protected path, or because
-  the reviewer or the fix rounds needed a person. That holds even if you chose
-  **Ship it as is**;
+- any of its reviews was sent to you, for a safety flag, a protected path, or
+  because the reviewer or the fix rounds needed a person. That holds whether
+  you chose **Ship it as is** or **Fix again**;
+- a reviewer on GitHub asked for changes, or the repo uses a merge queue;
 - the PR changed after its review;
 - you put it back to draft, or pause the run;
 - you set the line back to **You merge every PR**, which also covers runs
   already under way;
 - the repo builds as the GitHub App, where every merge needs your approval.
 
-If a check fails, GitHub refuses the merge, or the PR is still waiting an hour
-after it was marked ready (for a human review your branch rules ask for, say),
-the bell says so once. Yarvis keeps looking, and merges it if that clears.
+The bell says so once if a check fails, or if the PR is still waiting an hour
+after it was marked ready, for a human review your branch rules ask for, say.
+Yarvis keeps looking, and merges it if that clears. Make your main CI checks
+required on GitHub: without that, any one passing check with none pending
+counts as CI.
 
 ## Building as the GitHub App
 
