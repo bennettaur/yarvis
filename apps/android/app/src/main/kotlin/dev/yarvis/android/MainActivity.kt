@@ -534,10 +534,10 @@ private fun RouteContent(
         }
         Route.HeadsDown -> {
             val vm = viewModel(key = "heads-down:${session.id}") {
-                HeadsDownViewModel(session.client, session.attention, workspaces = { session.client.workspaces(badges = false) })
+                HeadsDownViewModel(session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
             }
             val settings = viewModel(key = "heads-down-settings:${session.id}") {
-                HeadsDownSettingsViewModel(session.client, session.client::providers, onSaved = vm::refresh)
+                HeadsDownSettingsViewModel(session.client, session.signingOut, session.client::providers, onSaved = vm::refresh)
             }
             HeadsDownScreen(
                 vm,

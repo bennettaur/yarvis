@@ -83,6 +83,8 @@ fun parseInRange(text: String, range: IntRange): Int? = text.toIntOrNull()?.take
 /** The Heads down page's Settings tab: pace, working hours, model, allowed tools, and keeping the server's Mac awake. */
 class HeadsDownSettingsViewModel(
     private val api: HeadsDownApi,
+    /** True once the user taps Sign out. The form stays up until the server answers, but must not save. */
+    private val signingOut: StateFlow<Boolean>,
     private val providers: suspend () -> List<ProviderInfo>,
     /** The page's header and routine list depend on these settings. */
     private val onSaved: () -> Unit,
@@ -147,7 +149,7 @@ class HeadsDownSettingsViewModel(
     fun save() {
         val sent = _state.value.draft ?: return
         val started = _state.value.saved ?: return
-        if (!_state.value.canSave) return
+        if (signingOut.value || !_state.value.canSave) return
         saves++
         _state.update { it.copy(saving = true, actionError = null) }
         viewModelScope.launch {
@@ -163,6 +165,7 @@ class HeadsDownSettingsViewModel(
     }
 
     fun removeTool(tool: AllowedTool) {
+        if (signingOut.value) return
         _state.update { it.copy(actionError = null) }
         viewModelScope.launch {
             reportFailure {
@@ -174,7 +177,7 @@ class HeadsDownSettingsViewModel(
 
     /** Each switch saves at once. */
     fun saveKeepAwake(config: KeepAwakeConfig) {
-        if (_state.value.savingKeepAwake) return
+        if (signingOut.value || _state.value.savingKeepAwake) return
         _state.update { it.copy(savingKeepAwake = true, keepAwakeError = null) }
         viewModelScope.launch {
             val error = failureOf {

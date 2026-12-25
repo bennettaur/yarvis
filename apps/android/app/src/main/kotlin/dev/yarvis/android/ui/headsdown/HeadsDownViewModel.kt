@@ -117,6 +117,8 @@ object ActionKey {
 class HeadsDownViewModel(
     private val api: HeadsDownApi,
     private val attention: AttentionRepository,
+    /** True once the user taps Sign out. The page stays up until the server answers, but must not act. */
+    private val signingOut: StateFlow<Boolean>,
     private val workspaces: suspend () -> List<WorkspaceSummary>,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownPage())
@@ -333,6 +335,7 @@ class HeadsDownViewModel(
             clearError(ActionKey.ALLOW_TOOL)
             api.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
             settle(question)
+            if (signingOut.value) return@act
             val why = try {
                 if (api.allowHeadsDownTool(tool)) return@act
                 "it or its suggested risk changed after this prompt was shown, or the server removed it."
@@ -437,10 +440,11 @@ class HeadsDownViewModel(
 
     /**
      * Runs one action at a time per control, so a double tap can't act twice.
+     * It does nothing once the user signs out.
      * The lists are read again either way: a refusal usually means they were out of date.
      */
     private fun act(key: String, action: suspend () -> Unit) {
-        if (key in _state.value.busy) return
+        if (signingOut.value || key in _state.value.busy) return
         _state.update { it.copy(busy = it.busy + key, actionErrors = it.actionErrors - key) }
         viewModelScope.launch {
             try {

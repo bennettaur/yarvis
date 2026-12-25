@@ -24,6 +24,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -46,10 +47,11 @@ class HeadsDownViewModelTest {
 
     private val api = FakeHeadsDownApi()
     private val attentionApi = FakeAttentionApi()
+    private val signingOut = MutableStateFlow(false)
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, workspaces)
+        return HeadsDownViewModel(api, repository, signingOut, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -134,6 +136,32 @@ class HeadsDownViewModelTest {
     }
 
     @Test
+    fun `nothing acts once the user signs out`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+        signingOut.value = true
+        vm.allowTool(toolApproval("q1"))
+        vm.answer(toolApproval("q1"), HeadsDownAnswer(choice = "approve"))
+        advanceUntilIdle()
+
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
+    fun `signing out while an approval is sent allows no tool`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.allowTool(toolApproval("q1"))
+        signingOut.value = true
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(api.calls.none { it.startsWith("allow:") })
+        assertEquals(1, api.calls.size)
+    }
+
+    @Test
     fun `starting sends the focus and stop time and clears them`() = runTest {
         val vm = loaded()
         vm.setDraft(ActionKey.RUN, " Ship the billing PR ")
@@ -199,7 +227,7 @@ class HeadsDownViewModelTest {
         attentionApi.pending += item("a2", 2, sessionKey = "heads-down:q2")
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
         repository.reloadAttention()
-        val vm = loaded(HeadsDownViewModel(api, repository) { emptyList() })
+        val vm = loaded(HeadsDownViewModel(api, repository, signingOut) { emptyList() })
 
         vm.answer(question("q2"), HeadsDownAnswer(answer = "Yes"))
         advanceUntilIdle()

@@ -9,6 +9,7 @@ import dev.yarvis.android.api.WorkingHours
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -30,7 +31,21 @@ class HeadsDownSettingsViewModelTest {
         ProviderInfo("speech", "Speech", emptyList(), available = true),
     )
     private var saved = 0
-    private val vm = HeadsDownSettingsViewModel(api, { catalog }) { saved++ }
+    private val signingOut = MutableStateFlow(false)
+    private val vm = HeadsDownSettingsViewModel(api, signingOut, { catalog }) { saved++ }
+
+    @Test
+    fun `nothing saves once the user signs out`() = runTest {
+        vm.refresh()
+        advanceUntilIdle()
+        signingOut.value = true
+        vm.save()
+        vm.removeTool(AllowedTool("mcp:slack:send", "slack__send"))
+        vm.saveKeepAwake(KeepAwakeConfig(keepDisplayOn = true, duringHeadsDown = true))
+        advanceUntilIdle()
+
+        assertTrue(api.calls.isEmpty())
+    }
 
     @Test
     fun `the form loads, and leaves out providers with no chat model`() = runTest {
