@@ -211,7 +211,7 @@ async fn an_issue_built_in_one_pr_is_not_filed_again() {
         .execute(refine.api().db())
         .await
         .unwrap();
-    tick(&refine).await;
+    sync(&refine.api().state).await.unwrap();
     assert_eq!(
         sent_to(&github, "POST", "/repos/acme/widget/issues").len(),
         1
