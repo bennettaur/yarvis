@@ -852,6 +852,15 @@ goes in the branch name and PR title. On Azure Boards, the work item gets an
 artifact link to the PR. That needs new client work (see
 [What we reuse, change and add](#what-we-reuse-change-and-add)).
 
+As built (`factory/tracker.rs`), the engine files the tickets once planning is
+done, on a line whose `tracker` is set. A repo's own `repos.tracker` isn't
+used. On GitHub each is an issue in its own repo that says "Part of #N", not a
+sub-issue. The builder never sees the item: the engine comments the PR's link
+on a GitHub issue, or adds it to a work item as a hyperlink, and closes the
+item itself once the PR merges. That works whether or not the item was filed
+before the builder started. Each ticket is filed at most once, since a create
+whose reply was lost may have worked.
+
 How tickets get filed is a line setting rather than a playbook, because the
 engine does it in code, not an agent. Text conventions such as title format or
 area path notes can go in a line's optional `ticketNotes`, which refine and

@@ -14,6 +14,7 @@ import {
   type FactoryLineFeeder,
   type FactoryLineInFlightMode,
   type FactoryLinePriority,
+  type FactoryTracker,
   getSettings,
   MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_FIX_ROUNDS,
@@ -52,6 +53,65 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <span className="mb-1 block">{label}</span>
       {children}
     </label>
+  );
+}
+
+/** Where the line's tickets are also filed, with what Azure Boards needs. */
+function TrackerFields({
+  tracker,
+  onChange,
+}: {
+  tracker: FactoryTracker | null;
+  onChange: (next: FactoryTracker | null) => void;
+}) {
+  const pick = (kind: string) => {
+    if (kind === "github") onChange({ kind });
+    else if (kind === "azureBoards") onChange({ kind, project: "", itemType: "Task" });
+    else onChange(null);
+  };
+  return (
+    <>
+      <Field label="File tickets in">
+        <select
+          aria-label="File tickets in"
+          value={tracker?.kind ?? ""}
+          onChange={(e) => pick(e.target.value)}
+          className={inputClass}
+        >
+          <option value="">Nowhere: only in Yarvis</option>
+          <option value="github">GitHub issues</option>
+          <option value="azureBoards">Azure Boards</option>
+        </select>
+      </Field>
+      {tracker?.kind === "azureBoards" ? (
+        <>
+          <Field label="Boards project">
+            <input
+              aria-label="Boards project"
+              value={tracker.project}
+              onChange={(e) => onChange({ ...tracker, project: e.target.value })}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Work item type">
+            <input
+              aria-label="Work item type"
+              value={tracker.itemType}
+              onChange={(e) => onChange({ ...tracker, itemType: e.target.value })}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Area path (optional)">
+            <input
+              aria-label="Area path (optional)"
+              value={tracker.areaPath ?? ""}
+              onChange={(e) => onChange({ ...tracker, areaPath: e.target.value || undefined })}
+              className={inputClass}
+            />
+          </Field>
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -327,6 +387,10 @@ function LineEditor({
             <option value="ask">Ask: I sign off</option>
           </select>
         </Field>
+        <TrackerFields
+          tracker={line.tracker ?? null}
+          onChange={(tracker) => onChange({ ...line, tracker })}
+        />
         <Field label="Checker rounds">
           <input
             aria-label="Checker rounds"

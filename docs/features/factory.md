@@ -138,6 +138,8 @@ Every ticket is queued on a line. A line is a named profile that says:
 - whether a checker reads the merged code of a run with several tickets
   (**Final check**), and whether you sign such a run off (**Sign-off**). See
   [the final check](#the-final-check);
+- where its tickets are also filed (**File tickets in**): nowhere, to start
+  with, or [a tracker](#tickets-in-a-tracker);
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
@@ -487,6 +489,27 @@ on a line with a limit of 1.
 
 A split run's PRs say "Part of" the issue instead of closing it. Yarvis closes
 the issue when the run ends as merged.
+
+### Tickets in a tracker
+
+A run's tickets live in Yarvis. If other people follow the work somewhere else,
+set the line's **File tickets in** to **GitHub issues** or **Azure Boards**, and
+Yarvis files each ticket there once planning is done:
+
+- **GitHub issues** go in the repo the ticket changes. When the work came from
+  an issue in that repo, they say they are part of it.
+- **Azure Boards** work items go in the project you name, with the type and area
+  path you give. A run with several tickets gets an item of its own, with one
+  under it per ticket. This needs Azure DevOps set up in Settings.
+
+A run that builds one GitHub issue in one PR isn't filed, since that issue is
+already there. The run's page links to each item. When a ticket's PR is open,
+the item gets a link to it, and when it merges, Yarvis closes the item. A ticket
+that fails or that you take over keeps its item open.
+
+Yarvis builds from its own copy, so editing an item changes nothing in the run.
+It tries to file each ticket once. If that fails, the run carries on and its
+page says why. A feeder never queues the issues Yarvis files this way.
 
 ### The final check
 

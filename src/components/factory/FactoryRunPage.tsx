@@ -531,6 +531,7 @@ function TicketSection({
           <ReviewedAt sha={ticket.shippedHeadSha} />
         ) : null}
         <span className="ml-auto flex gap-2">
+          {ticket.trackerUrl ? <TrackerLink url={ticket.trackerUrl} /> : null}
           {ticket.prUrl ? <PrLink url={ticket.prUrl} number={ticket.prNumber} /> : null}
           {ticket.shipStage ? (
             <ActionButton onClick={onOpenHeadsDown}>Ship stream</ActionButton>
@@ -589,6 +590,19 @@ function PrLink({ url, number }: { url: string; number: number | null }) {
   );
 }
 
+function TrackerLink({ url }: { url: string }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-lg border border-zinc-700 px-2 py-1 text-zinc-300 hover:border-zinc-500"
+    >
+      Tracker item
+    </a>
+  );
+}
+
 /** What each of the run's events means, in the app's words. */
 const EVENT_LABEL: Record<string, string> = {
   queued: "Queued",
@@ -618,6 +632,8 @@ const EVENT_LABEL: Record<string, string> = {
   final_check: "The final check finished",
   fix_queued: "You asked for a fix",
   issue_closed: "Closed the issue",
+  tracker_filed: "Filed in the tracker",
+  tracker_failed: "Couldn't file it in the tracker",
   user_note: "You left a note",
   note_delivered: "Your note went to the running session",
   paused: "You paused the run",

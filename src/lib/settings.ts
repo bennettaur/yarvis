@@ -116,6 +116,12 @@ export interface FactoryLineFeeder {
 }
 
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
+/** Where a line's tickets are also filed: as issues in each ticket's own repo,
+ *  or as work items in an Azure Boards project. */
+export type FactoryTracker =
+  | { kind: "github" }
+  | { kind: "azureBoards"; project: string; itemType: string; areaPath?: string };
+
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
   id: string;
@@ -151,6 +157,9 @@ export interface FactoryLine {
   /** Run gate C: whether the user signs such a run off. The server treats a
    *  missing value as `auto`. */
   gateC?: "auto" | "ask";
+  /** Where the line's tickets are also filed. The server treats a missing
+   *  value as nowhere. */
+  tracker?: FactoryTracker | null;
   /** How many times the checker may send the criteria back before the
    *  user decides at gate A. */
   criteriaReviewRounds: number;

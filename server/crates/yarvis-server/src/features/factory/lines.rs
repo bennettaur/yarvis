@@ -46,6 +46,7 @@ pub fn default_line(state: &AppState, repo_id: Uuid) -> Result<FactoryLine, Stri
         criteria_review_rounds: DEFAULT_CRITERIA_REVIEW_ROUNDS,
         fix_rounds: DEFAULT_FIX_ROUNDS,
         feeder: None,
+        tracker: None,
         confirm_fed: true,
         builder_isolation: Default::default(),
         container_credential: Default::default(),
