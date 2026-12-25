@@ -112,8 +112,7 @@ head in a tab of its own. A markdown file also has **Diff** and **Preview**:
 - A **Must read** badge, from the verification report, says why the file
   matters and jumps to the lines it points at.
 - When the [verification report](#verification-report) has something to say
-  about the file, a strip above the diff says what the file's change does and
-  gives the must-read reason. It also lists each must-read flag, risk concern
+  about the file, a strip above the diff gives the must-read question. It also lists each must-read flag, risk concern
   and check finding that cites a line, with its source: **Looks off** for a flag, **Risk**, or the check's name. Click a
   line number to jump there. The must-read lines are marked in amber on the
   new side of the diff, and each cited line in red; hover one to read why.
@@ -554,11 +553,21 @@ contradicted one), the claim is marked **see** with that finding's section and
 isn't drafted as a comment of its own. An improvement idea never stands in
 for a claim.
 
-Each must-read file comes with what its change does or is trying to do, a
-question to answer while reading it, and why it matters: what goes wrong, and
-for whom, if the answer is no. **Show
+The report names at most four must-read files, each with one question to
+answer while reading it. (A report made before this limit can name eight, and
+also says what each change does and why it matters.) **Show
 the diff** opens the part of the diff the question is about, without leaving
 the report.
+
+Each finding, piece of unfinished work and risk concern says what goes wrong
+and when, gives the fix in a sentence, and cites the changed line it is about.
+Its agent also quotes that line, and Yarvis looks the quote up in the PR's
+code. If the text isn't there, the agent is asked once to correct it, unless
+it has already used its one retry or the run is short of time. A finding
+that still cites no real line is kept, but marked **No line given**, listed
+last and not drafted as a line comment. It still counts toward the
+suggested decision, since a wrong line doesn't make the problem unreal. A
+binary file has no text to quote, so a finding about one is marked too.
 
 Under each must-read file, the report lists anything in it that already looks
 off or unclear, marked **Looks off**, such as a branch that looks inverted or a
@@ -636,7 +645,9 @@ would drop out of its context. So the diffs are split into reading groups of
 about 512 KB (one huge diff is split by lines), and the risk check and each
 finding check run as one agent process per group. Yarvis merges their
 answers itself: a check keeps its five most severe findings across groups,
-and risk takes the highest level any group gave. An agent whose answer
+counting those with no line last, and risk takes the highest level any group
+gave. High findings, and any from the malicious intent and security checks,
+are kept past the five. An agent whose answer
 doesn't fit the report's shape, or whose process fails, is asked once more.
 If it fails again while other groups answered, the check says that group
 didn't complete, so you know to review that area by hand. Otherwise, as for

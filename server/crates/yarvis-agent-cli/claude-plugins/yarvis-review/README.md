@@ -22,7 +22,10 @@ thread of its own process (`--agent yarvis-review:<agent>`), once per reading
 group for risk and the checks (the repo and playbook checks and the second
 opinion run once over the whole PR). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
-(`combine_section_answers`). Once the run answers it adds which changed files
+(`combine_section_answers`). It also looks up the line each finding quotes
+(`review_workspaces/verification/citations.rs`): an answer quoting a line that
+isn't there goes back to its agent once, and a finding that still does is kept,
+marked `noLine` and ranked last. Once the run answers it adds which changed files
 no agent read (`review_workspaces/coverage.rs`, from the run's Read calls).
 For the repo verification check it also writes the repo's `AGENTS.md`,
 `CLAUDE.md` and `.claude/` skills, agents and commands, read from the default
@@ -50,7 +53,9 @@ Every verification agent takes its inputs and trust rules from
 `shared/inputs-and-trust.md`, which `plugins.rs` puts in place of the
 `<!-- yarvis-review:inputs-and-trust -->` line when it writes a run's copy;
 `rereviewer` takes its own from `shared/rereview-inputs-and-trust.md`, in place
-of `<!-- yarvis-review:rereview-inputs-and-trust -->`. Claude Code has no
+of `<!-- yarvis-review:rereview-inputs-and-trust -->`. The agents that report
+findings, unfinished work or concerns also take the rules for one from
+`shared/findings.md`, in place of `<!-- yarvis-review:findings -->`. Claude Code has no
 include for agent files, so this is how each agent gets the same guardrail
 from one source. Every agent here runs as a run's main thread, so its
 `tools:` line lists `StructuredOutput`, the tool a run started with
