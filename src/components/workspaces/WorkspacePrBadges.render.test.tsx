@@ -51,6 +51,14 @@ describe("WorkspacePrBadges", () => {
     expect(html).not.toContain("web #1 ");
   });
 
+  it("keeps one badge per PR while they still fit", async () => {
+    const prs = Array.from({ length: 8 }, (_, i) => ({ ...PR, prNumber: i + 1 }));
+    const html = await renderToHtml(<WorkspacePrBadges prs={prs} />);
+
+    expect(html).toContain("web #8 ready to merge");
+    expect(html).not.toContain("ready to merge: ");
+  });
+
   it("renders nothing for a workspace with no PR yet", async () => {
     expect(await renderToHtml(<WorkspacePrBadges prs={[]} />)).toBe("");
   });

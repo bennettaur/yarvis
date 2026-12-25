@@ -2099,12 +2099,20 @@ async fn wont_let_the_agent_link_a_forks_pr_or_more_than_its_cap() {
         .unwrap();
     assert_eq!(pr_row(db, wr).await["head_branch"], "forker:yarvis/a");
 
-    for i in 0..MAX_AGENT_LINKED_PRS as i32 {
+    // With #42 above, this leaves room for exactly one more.
+    for i in 0..MAX_AGENT_LINKED_PRS as i32 - 2 {
         insert_pr(db, wr, 100 + i, Seed::default()).await;
     }
-    let (own, _) =
-        graphql_client(|_| json!({ "data": { "p0": { "pullRequest": polled_pr(7) } } })).await;
-    let refused = link_workspace_pr_with(db, &github(own), workspace_id, wr, 7, false)
+    let (own, _) = graphql_client(|variables| {
+        let number = variables["n0"].as_i64().unwrap();
+        json!({ "data": { "p0": { "pullRequest": polled_pr(number) } } })
+    })
+    .await;
+    let own = github(own);
+    link_workspace_pr_with(db, &own, workspace_id, wr, 7, false)
+        .await
+        .unwrap();
+    let refused = link_workspace_pr_with(db, &own, workspace_id, wr, 8, false)
         .await
         .unwrap_err();
     assert!(
