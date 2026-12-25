@@ -4,11 +4,11 @@
 
 use sqlx::PgConnection;
 use uuid::Uuid;
-use yarvis_forge::github::GithubClient;
 
 use super::config::get_factory_config;
 use super::engine::tick_soon;
 use super::feeder::file_start_request;
+use super::forge::{is_azure, repo_privacy};
 use super::lines::{DEFAULT_LINE_ID, current_lines, default_line};
 use super::notes::send_step_message_with;
 use super::protocol::RESUMED_PUBLISH;
@@ -117,11 +117,9 @@ pub async fn queue_description(
     let repo = get_repo(db, input.repo_id)
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
-    let github = github_client(state).await.map_err(QueueError::Internal)?;
-    let repo_private = match &github {
-        Some(github) => repo_privacy(github, &repo).await,
-        None => None,
-    };
+    let repo_private = repo_privacy(state, &repo)
+        .await
+        .map_err(QueueError::Internal)?;
     let run = NewRun {
         shaping_run_id: input.shaping_run_id,
         accepted: input.accepted,
@@ -265,6 +263,12 @@ async fn queue_issue(
     number: i32,
     priority: i32,
 ) -> Result<FactoryRun, QueueError> {
+    if is_azure(&repo.clone_url) {
+        return Err(QueueError::Refused(format!(
+            "{} is in Azure DevOps, which has no GitHub issues; describe the work instead",
+            repo.name
+        )));
+    }
     let github = github_client(state)
         .await
         .map_err(QueueError::Internal)?
@@ -282,7 +286,7 @@ async fn queue_issue(
         body: &issue.body,
         url: &issue.summary.url,
     };
-    enqueue_copy(state, &github, line, repo, &copy, priority, None).await
+    enqueue_copy(state, line, repo, &copy, priority, None).await
 }
 
 /// The issue text a run is built from, copied when it is queued.
@@ -371,28 +375,10 @@ pub(super) fn description_run<'a>(
     }
 }
 
-/// Whether the repo is private, snapshotted so a builder on a public repo is
-/// kept from the user's memories. A failed read leaves it unknown, which
-/// counts as public.
-pub(super) async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
-    match github.repo_is_private(&repo.owner, &repo.repo).await {
-        Ok(private) => private,
-        Err(e) => {
-            tracing::warn!(
-                "[factory] couldn't read whether {}/{} is private: {e}",
-                repo.owner,
-                repo.repo
-            );
-            None
-        }
-    }
-}
-
 /// Queues a copied issue on `line`: the one path for the user's queueing and
 /// the line's feeder (`fed`).
 pub(super) async fn enqueue_copy(
     state: &AppState,
-    github: &GithubClient,
     line: &FactoryLine,
     repo: &Repo,
     issue: &IssueCopy<'_>,
@@ -400,6 +386,9 @@ pub(super) async fn enqueue_copy(
     fed: Option<FedSource<'_>>,
 ) -> Result<FactoryRun, QueueError> {
     let number = issue.number;
+    let repo_private = repo_privacy(state, repo)
+        .await
+        .map_err(QueueError::Internal)?;
     let run = NewRun {
         repo_id: repo.id,
         source_kind: SOURCE_GITHUB_ISSUE,
@@ -410,7 +399,7 @@ pub(super) async fn enqueue_copy(
         source_key: None,
         priority,
         line,
-        repo_private: repo_privacy(github, repo).await,
+        repo_private,
         fed,
         shaping_run_id: None,
         accepted: None,

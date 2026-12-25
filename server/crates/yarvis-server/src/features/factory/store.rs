@@ -178,6 +178,10 @@ pub struct FactoryTicket {
     #[sqlx(rename = "ticket_repo_name")]
     #[serde(skip)]
     pub repo_name: String,
+    /// What says whether the repo is in GitHub or Azure DevOps.
+    #[sqlx(rename = "ticket_repo_clone_url")]
+    #[serde(skip)]
+    pub repo_clone_url: String,
     /// The ticket's number in the run's breakdown, from 1. `None` when the run
     /// wasn't broken down. A ticket built again keeps its number.
     #[sqlx(rename = "ticket_number")]
@@ -607,6 +611,7 @@ impl FactoryRun {
                 repo_id: Uuid::nil(),
                 repo_owner: "o".into(),
                 repo_name: "r".into(),
+                repo_clone_url: "https://github.com/o/r.git".into(),
                 number: None,
                 title: None,
                 scope: None,
@@ -782,6 +787,7 @@ macro_rules! select_run {
                     t.repo_id AS ticket_repo_id, t.number AS ticket_number,
                     t.title AS ticket_title, t.scope AS ticket_scope,
                     tr.owner AS ticket_repo_owner, tr.repo AS ticket_repo_name,
+                    tr.clone_url AS ticket_repo_clone_url,
                     t.status AS ticket_status,
                     t.workspace_id, t.pr_number, t.pr_url, t.work_stream_id,
                     t.work_stream_owned, t.ship_stage, t.ship_stage_changed_at,

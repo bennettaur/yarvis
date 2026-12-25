@@ -25,8 +25,8 @@ pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
     AllPrFiles, CheckItem, ChecksSummary, CommitsSince, DiffSide, NewComment, PrDetail, PrFile,
-    PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
-    ViewerReview,
+    PrHead, PrStatus, ReviewComment, ReviewDecision, ReviewThread, Reviewer, ReviewerState, Viewer,
+    ViewerReview, is_commit_sha,
 };
 
 const API_VERSION: &str = "7.1";
@@ -681,6 +681,53 @@ impl AzureDevOpsClient {
 
     async fn pr_raw(&self, r: &AzureRef) -> Result<AzurePullRequest, ClientError> {
         self.get(&self.pr_base(r)).await
+    }
+
+    /// Where the PR's branches point, never from the cache. Azure works these
+    /// out with the PR's merge, so they can trail a push by a few seconds.
+    pub async fn pr_head(&self, r: &AzureRef) -> Result<PrHead, ClientError> {
+        let pr = self.pr_raw(r).await?;
+        if pr.fork_source.is_some() {
+            return Err(ClientError::Response(
+                "the pull request comes from a fork".into(),
+            ));
+        }
+        let commit = |commit: &Option<AzureCommitRef>, which: &str| {
+            commit_id(commit)
+                .filter(|sha| is_commit_sha(sha))
+                .ok_or_else(|| ClientError::Response(format!("Azure gave no {which} commit yet")))
+        };
+        let status = pr.status.as_deref();
+        Ok(PrHead {
+            head_sha: commit(&pr.last_merge_source_commit, "head")?,
+            head_ref: pr.source_ref_name.clone().unwrap_or_default(),
+            base_sha: commit(&pr.last_merge_target_commit, "base")?,
+            node_id: String::new(),
+            base_ref: branch_name(pr.target_ref_name.as_deref()),
+            state: match status {
+                Some("completed" | "abandoned") => "closed".into(),
+                _ => "open".into(),
+            },
+            merged: status == Some("completed"),
+            title: pr.title.unwrap_or_default(),
+            body: pr.description.unwrap_or_default(),
+        })
+    }
+
+    /// Whether only the organization's people can see the project's repos, or
+    /// `None` when Azure doesn't say.
+    pub async fn project_is_private(&self, project: &str) -> Result<Option<bool>, ClientError> {
+        let url = format!(
+            "{}/_apis/projects/{}",
+            self.org_url,
+            encode_component(project)
+        );
+        let project: AzureProject = self.get(&url).await?;
+        Ok(match project.visibility.as_deref() {
+            Some("private" | "organization") => Some(true),
+            Some("public") => Some(false),
+            _ => None,
+        })
     }
 
     /// The PR's base and head commit ids, cached briefly.

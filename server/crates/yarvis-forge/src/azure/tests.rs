@@ -1146,3 +1146,76 @@ async fn does_not_report_a_rewrite_when_a_full_page_lacks_the_sha() {
     );
     assert_eq!(fake.count(), 1);
 }
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const BASE_SHA: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+fn raw_pr(status: &str) -> Value {
+    json!({
+        "pullRequestId": 41, "status": status, "title": "Refunds", "description": "Same day.",
+        "sourceRefName": "refs/heads/refunds", "targetRefName": "refs/heads/main",
+        "lastMergeSourceCommit": { "commitId": SHA },
+        "lastMergeTargetCommit": { "commitId": BASE_SHA },
+    })
+}
+
+fn pr_41() -> AzureRef {
+    AzureRef {
+        project: "My Shop".into(),
+        repo: "web".into(),
+        pr_id: 41,
+    }
+}
+
+#[tokio::test]
+async fn reads_where_a_prs_branches_point() {
+    for (status, state, merged) in [
+        ("active", "open", false),
+        ("completed", "closed", true),
+        ("abandoned", "closed", false),
+    ] {
+        let fake = routes(vec![containing(
+            "/My%20Shop/_apis/git/repositories/web/pullRequests/41",
+            raw_pr(status),
+        )]);
+        let head = client(fake).pr_head(&pr_41()).await.unwrap();
+        assert_eq!(head.head_sha, SHA);
+        assert_eq!(head.head_ref, "refs/heads/refunds");
+        assert_eq!(head.base_sha, BASE_SHA);
+        assert_eq!(head.base_ref, "main");
+        assert_eq!(head.body, "Same day.");
+        assert_eq!((head.state.as_str(), head.merged), (state, merged));
+    }
+}
+
+#[tokio::test]
+async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
+    let mut fork = raw_pr("active");
+    fork["forkSource"] = json!({ "repository": { "name": "web-fork" } });
+    let mut unready = raw_pr("active");
+    unready["lastMergeSourceCommit"] = Value::Null;
+    for (pr, why) in [(fork, "fork"), (unready, "head commit")] {
+        let err = client(routes(vec![any(pr)]))
+            .pr_head(&pr_41())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(why), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn reads_whether_a_project_is_private() {
+    for (visibility, private) in [
+        (json!("private"), Some(true)),
+        (json!("organization"), Some(true)),
+        (json!("public"), Some(false)),
+        (Value::Null, None),
+    ] {
+        let fake = routes(vec![containing(
+            "/acme/_apis/projects/My%20Shop",
+            json!({ "name": "My Shop", "visibility": visibility }),
+        )]);
+        let read = client(fake).project_is_private("My Shop").await.unwrap();
+        assert_eq!(read, private);
+    }
+}

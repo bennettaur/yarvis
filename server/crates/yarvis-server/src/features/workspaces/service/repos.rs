@@ -8,7 +8,8 @@ use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
 
 use super::remote::{
-    assert_safe_clone_url, is_github_clone_url, parse_git_url, primary_clone_path,
+    RepoRemote, assert_safe_clone_url, is_github_clone_url, parse_git_url, parse_repo_remote,
+    primary_clone_path,
 };
 use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
@@ -160,12 +161,22 @@ pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
 
 /// The registered repo a clone URL names, if any. On github.com an SSH and an
 /// HTTPS URL for one repo are the same repo, so owner/repo decides,
-/// case-insensitively. Elsewhere only the exact (trimmed) URL does:
-/// `parse_git_url` reads the last two path segments, so every Azure DevOps URL
-/// parses to owner `_git`, and owner/repo would match the wrong repo.
+/// case-insensitively. An Azure DevOps repo is known by its organization,
+/// project and name, since every one is stored with the owner `_git`.
+/// Elsewhere only the exact (trimmed) URL counts.
 pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<Option<Repo>> {
     let url = clone_url.trim();
     let rows = list_repos(db).await?;
+    if let Some(RepoRemote::Azure { org, project, repo }) = parse_repo_remote(url) {
+        let wanted = [org, project, repo];
+        return Ok(rows.into_iter().find(|r| {
+            matches!(parse_repo_remote(&r.clone_url), Some(RepoRemote::Azure { org, project, repo })
+                if [&org, &project, &repo]
+                    .iter()
+                    .zip(&wanted)
+                    .all(|(have, want)| have.eq_ignore_ascii_case(want)))
+        }));
+    }
     if !is_github_clone_url(url) {
         return Ok(rows.into_iter().find(|r| r.clone_url == url));
     }

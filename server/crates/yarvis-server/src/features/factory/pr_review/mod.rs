@@ -49,9 +49,9 @@ use yarvis_db::Timestamp;
 use self::reviewer::DIFF_FILE;
 pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
-use self::snapshot::forge_head;
 use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
+use super::forge::{forge_head, forge_name};
 use super::notes::send_step_message;
 use super::protocol::{pr_fix_message, user_fix_message};
 use super::publish_scan::{HeldSecrets, scan, scan_diff};
@@ -269,15 +269,19 @@ async fn ring_head_unconfirmed(db: &PgPool, run: &FactoryRun, attempt_id: Uuid) 
     let rung = raise_attention(
         db,
         RaiseAttention {
-            body: Some(
-                "The factory couldn't confirm the PR's head with GitHub for an hour. It keeps retrying."
-                    .into(),
-            ),
+            body: Some(format!(
+                "The factory couldn't confirm the PR's head with {} for an hour. It keeps retrying.",
+                forge_name(run)
+            )),
             dedupe_key: Some(key),
             ..RaiseAttention::new(
                 AttentionCategory::Build,
                 RaisableKind::Message,
-                format!("Factory PR review waiting on GitHub: {}", ticket(run)),
+                format!(
+                    "Factory PR review waiting on {}: {}",
+                    forge_name(run),
+                    ticket(run)
+                ),
             )
         },
     )
@@ -631,8 +635,8 @@ async fn launch(
 
 /// Why a person must look at a PR the builder pushed itself, when its title,
 /// body or diff carries a credential. On the user's identity the builder
-/// pushes and opens the PR, so this only detects: the credential is on
-/// GitHub already. An app run's PR was scanned before the engine published
+/// pushes and opens the PR, so this only detects: the credential is
+/// pushed already. An app run's PR was scanned before the engine published
 /// it.
 async fn secret_flag(
     state: &AppState,
@@ -652,9 +656,10 @@ async fn secret_flag(
         .or_else(|| scan_diff(&diff, &held));
     let found = finding.map(|f| {
         format!(
-            "The PR carries {}. It is on GitHub already: remove it from the branch's history \
+            "The PR carries {}. It is on {} already: remove it from the branch's history \
              and replace the credential if it's real.",
-            f.located()
+            f.located(),
+            forge_name(run)
         )
     });
     // The diff file stops at the reviewer's cap, so lines past it went

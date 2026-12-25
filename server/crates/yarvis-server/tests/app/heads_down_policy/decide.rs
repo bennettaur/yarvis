@@ -1002,6 +1002,39 @@ mod factory_prs {
     }
 
     #[tokio::test]
+    async fn asks_about_a_factory_pr_in_azure_devops_until_the_user_links_it() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let tool = "mcp:azure:update_pull_request";
+        allow_unattended(api.db(), tool).await;
+        let repo = billing_repo(api.db()).await;
+        factory_run(api.db(), repo, "pr_open", None).await;
+        let url = "https://dev.azure.com/acme/Shop/_git/billing/pullrequest/12";
+        sqlx::query("UPDATE repos SET owner = '_git', clone_url = 'https://dev.azure.com/acme/Shop/_git/billing'")
+            .execute(api.db())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE factory_tickets SET pr_url = $1")
+            .bind(url)
+            .execute(api.db())
+            .await
+            .unwrap();
+        let by_id =
+            |id: i64| json!({ "project": "Shop", "repositoryId": "billing", "pullRequestId": id });
+        let by_url = json!({ "url": format!("{url}?_a=files") });
+        assert_eq!(decide(&api, &run, tool, by_id(12)).await, Ask);
+        assert_eq!(decide(&api, &run, tool, by_url).await, Ask);
+        assert_eq!(decide(&api, &run, tool, by_id(13)).await, Run);
+
+        let link = WorkStreamLinkRef::Pr {
+            provider: PrProvider::Azure,
+            url: url.into(),
+        };
+        stream_linking(api.db(), link, WorkStreamLinkSource::Chat).await;
+        assert_eq!(decide(&api, &run, tool, by_id(12)).await, Run);
+    }
+
+    #[tokio::test]
     async fn asks_for_a_pr_whatever_its_runs_status() {
         for status in ["building", "failed", "merged"] {
             let api = Api::new().await;

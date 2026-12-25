@@ -43,6 +43,9 @@ pub struct AzureUser {
 pub struct AzureProject {
     pub id: Option<String>,
     pub name: Option<String>,
+    /// `private`, `public` or `organization`. Only the project itself has it,
+    /// not the one inside a repository.
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
