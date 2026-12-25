@@ -89,7 +89,9 @@ The Tool manager groups tools by where they come from: built-in, then one
 group per MCP server. Each group starts collapsed; click its name to open it. A
 group's header shows how many of its tools are allowed in chat and in heads-down
 mode. Search by name or description, or pick one server, to narrow the list.
-The Tool manager sets two things per tool.
+Pick a risk to see only the tools rated so, or the ones you haven't confirmed.
+The Tool manager sets how each tool is offered, whether it needs approval, and
+how risky it is.
 
 How the tool is offered:
 
@@ -116,15 +118,62 @@ Whether it needs approval, set separately for chat and for
 - **Allowed.** Runs without asking. On the approval bar, **Always allow in
   chat** sets this for that tool in chat only, and **Always allow in chat and
   heads-down** sets both. The bar that floats over other pages, and the
-  prompt on Agent Field, offer only the first. Allowing a tool for heads-down mode doesn't answer a call that is
+  prompt on Agent Field, offer only the first, and so does any prompt for a
+  high-risk tool. Allowing a tool for heads-down mode doesn't answer a call that is
   already waiting for you, and some calls
-  [always need you](heads-down.md#what-it-does-without-asking).
+  [always need you](heads-down.md#what-it-does-without-asking), such as any call
+  to a [high-risk tool](#risk-and-trust).
 
 To change several tools at once, tick them (or tick everything a server's group
 shows), then press **Allow in chat**, **Allow in heads-down**, **Allow in both**
 or **Ask everywhere**. Only ticked tools the list is showing change. A tool the
 server changed after you were shown it is skipped and named, so a change
-is never allowed unseen.
+is never allowed unseen. **Always allow** on a prompt works the same way: if
+the tool changed since the call was made, nothing is saved and the call keeps
+waiting for you.
+
+#### Risk and trust
+
+Each MCP tool has a risk:
+
+- **Read.** Only looks things up. It runs without asking, in chat and in
+  heads-down mode, once you have confirmed the rating and you trust its server.
+- **Write.** Changes something. It asks unless you allow it.
+- **High risk.** Deletes, deploys, merges, runs commands or messages people. It
+  asks in chat unless you allow it there. Heads-down mode always asks, even if
+  you allowed it there.
+
+Yarvis suggests a rating from the tool's name and from what the server says
+about it (its MCP `readOnlyHint` and `destructiveHint`), and takes the riskier.
+A server's word that a tool only reads never lowers the rating, and a tool
+whose name says nothing counts as **Write**. If you set up a decision model, it
+also rates each new tool and can raise the rating, never lower it. That sends
+the tool's name, description, arguments and hints to the model's provider. A suggested rating only ever makes a tool ask more. Until you confirm it, or
+pick another, the tool never runs because of it.
+
+Each server is **untrusted** until you trust it with the switch at the top of
+its group. Trust means you believe the server does what its tools say, so trust
+only servers you know. Changing a server's address or command takes the trust
+away.
+
+To set them:
+
+- **In the Tool manager.** Press **Confirm** beside a rating, or pick another.
+  For several at once, tick the tools and press **Confirm suggested ratings**,
+  which leaves the ones you already rated as they are, or use **Rate as…**.
+- **On an approval prompt** in the app, whether in the chat, floating over another page, or for
+  heads-down mode. The prompt shows the tool's risk, whether that is suggested
+  or confirmed, and whether the server is trusted. What you set there is
+  saved as confirmed, and is for later calls: the one waiting still needs
+  **Approve** or **Deny**.
+
+When a server changes a tool's name, description, arguments or hints, your
+rating is dropped and the tool asks again. If a tool changed after you were
+shown it, a rating you give it isn't saved, and Yarvis says so.
+
+A rating doesn't get round the other rules. Spoken turns ask for every MCP
+tool, and once a turn has read a web page or your browsing history, MCP tools
+ask for the rest of it.
 
 A denied call is not retried or worked around.
 
@@ -172,12 +221,12 @@ question so you can see how it answers. See
 [Decision specialists](assistant.md#decision-specialists).
 
 Your consent is for the tool as it was described. If a resync finds a tool's
-description or schema changed, it goes back to **Ask** in chat and in heads-down
+description, schema or hints changed, it goes back to **Ask** in chat and in heads-down
 mode. The Tool manager then lists the tools that ask again at the top, with what
 their servers now say about them. **Allow again where they were** gives each one
 back what it had, and **Keep asking** clears the list. A tool that drops off its
-server's list and comes back with the same name, description and schema keeps
-your settings; one that comes back changed asks again.
+server's list and comes back with the same name, description, schema and hints
+keeps your settings; one that comes back changed asks again.
 
 Names and descriptions come from the server, so the Tool manager shows them as
 plain text and writes hidden characters out, such as `⟦U+200B⟧`. Tick a tool to

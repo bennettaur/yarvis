@@ -6,8 +6,10 @@ import {
   type HeadsDownQuestion,
   MAX_ANSWER_CHARS,
 } from "../../lib/headsDown";
-import { setToolSettings } from "../../lib/mcp";
+import { effectiveRisk, setToolsConsent, toolChangedMessage } from "../../lib/mcp";
+import { usePromptTool } from "../../lib/usePromptTool";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
+import PromptToolTags from "../PromptToolTags";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 
 /**
@@ -20,17 +22,11 @@ export default function QuestionCard({
   question,
   onSending,
   onAnswered,
-  onAllowTool,
 }: {
   question: HeadsDownQuestion;
   /** Called as an answer is sent, before it is known to have arrived. */
   onSending?: () => void;
   onAnswered: () => void;
-  /**
-   * Lets the loop call this MCP tool without asking from now on, and approves
-   * this call. Offered only for an MCP tool's approval.
-   */
-  onAllowTool?: (toolId: string) => Promise<void>;
 }) {
   const [answerText, setAnswerText] = useState("");
   const [directions, setDirections] = useState("");
@@ -68,15 +64,30 @@ export default function QuestionCard({
 
   const isApproval = question.kind === "approval";
   const mcpTool = isApproval && question.action?.startsWith("mcp:") ? question.action : null;
+  const prompt = usePromptTool(mcpTool, question.toolHash);
+  // A high-risk tool asks here whatever is allowed, and nothing is allowed for
+  // a tool that isn't known to be the one asked about.
+  const canAllow =
+    mcpTool !== null &&
+    question.toolHash !== null &&
+    (prompt.tool === undefined ||
+      (prompt.tool !== null && prompt.current && effectiveRisk(prompt.tool) !== "high"));
 
+  /** Lets heads-down mode call the tool without asking from now on, and approves this call. */
   const allowTool = async (inChatToo = false) => {
-    if (!mcpTool || !onAllowTool) return;
+    if (!mcpTool || !question.toolHash) return;
     setBusy(true);
     setError(null);
-    onSending?.();
     try {
-      if (inChatToo) await setToolSettings(mcpTool, { approval: "auto", headsDown: true });
-      else await onAllowTool(mcpTool);
+      const { updated } = await setToolsConsent([{ id: mcpTool, contentHash: question.toolHash }], {
+        headsDown: true,
+        ...(inChatToo && { chat: "auto" }),
+      });
+      if (updated.length === 0) {
+        setError(toolChangedMessage(prompt.tool?.name ?? "the tool"));
+        return;
+      }
+      onSending?.();
       await answerQuestion(question.id, { choice: "approve" });
       onAnswered();
     } catch (e) {
@@ -104,6 +115,7 @@ export default function QuestionCard({
           {JSON.stringify(question.toolArgs, null, 2)}
         </pre>
       )}
+      <PromptToolTags prompt={prompt} />
 
       <div className="mt-3 flex flex-wrap gap-2">
         {isApproval ? (
@@ -117,7 +129,7 @@ export default function QuestionCard({
               {directions.trim() ? "Deny with directions" : "Deny"}
             </button>
             <div className="ml-auto flex flex-wrap justify-end gap-2">
-              {mcpTool && onAllowTool && (
+              {canAllow && (
                 <button
                   type="button"
                   disabled={busy}
@@ -127,7 +139,7 @@ export default function QuestionCard({
                   Always allow this tool in heads-down mode
                 </button>
               )}
-              {mcpTool && onAllowTool && (
+              {canAllow && (
                 <button
                   type="button"
                   disabled={busy}

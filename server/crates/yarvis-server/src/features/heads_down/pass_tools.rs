@@ -331,6 +331,7 @@ fn ask_user_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
                     options: input.options.unwrap_or_default(),
                     action: input.action,
                     tool_args: None,
+                    tool_hash: None,
                 },
                 None,
             )

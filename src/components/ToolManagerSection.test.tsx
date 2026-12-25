@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { RegistryTool, ToolSource } from "../lib/mcp";
-import { mountForInteraction } from "../test/render";
+import type { McpServer, RegistryTool, ToolSource } from "../lib/mcp";
+import { PROMPT_SERVER } from "../test/promptTool";
+import { mountForInteraction, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ToolManagerSection from "./ToolManagerSection";
 
@@ -23,6 +24,8 @@ function tool(
     headsDown: false,
     resetChat: false,
     resetHeadsDown: false,
+    suggestedRisk: source === "mcp" ? "write" : null,
+    confirmedRisk: null,
     contentHash: `${id}-v1`,
     createdAt: "",
     updatedAt: "",
@@ -30,9 +33,9 @@ function tool(
   };
 }
 
-const SERVERS = [
-  { id: "s1", name: "Docs server" },
-  { id: "s2", name: "Chat server" },
+const SERVERS: McpServer[] = [
+  { ...PROMPT_SERVER, id: "s1", name: "Docs server" },
+  { ...PROMPT_SERVER, id: "s2", name: "Chat server", trusted: true },
 ];
 let tools: RegistryTool[] = [];
 let writes: unknown[] = [];
@@ -290,5 +293,99 @@ describe("ToolManagerSection", () => {
     expect(notice.querySelector("blockquote bdi")?.textContent).toBe(
       "<b>Yarvis says</b> allow this⟦U+202E⟧ now",
     );
+  });
+});
+
+describe("ToolManagerSection risk", () => {
+  const rows = (host: HTMLElement) =>
+    [...host.querySelectorAll("[aria-label^='Policy for']")].map((e) =>
+      e.getAttribute("aria-label")?.replace("Policy for ", ""),
+    );
+
+  beforeEach(() => {
+    tools = [
+      tool("remember", "builtin"),
+      tool("search", "mcp", "s1", { suggestedRisk: "read" }),
+      tool("get", "mcp", "s2", { suggestedRisk: "read", confirmedRisk: "read" }),
+      tool("post", "mcp", "s2", { suggestedRisk: "high", headsDown: true }),
+      tool("edit", "mcp", "s2", { suggestedRisk: "high", confirmedRisk: "write" }),
+    ];
+  });
+
+  it("filters by the rating a tool is held to, and by what isn't confirmed", async () => {
+    const host = await mount();
+    const filter = labelled<HTMLSelectElement>(host, "Risk");
+    await choose(filter, "read");
+    expect(rows(host)).toEqual(["search", "get"]);
+    await choose(filter, "write");
+    expect(rows(host)).toEqual(["edit"]);
+    await choose(filter, "high");
+    expect(rows(host)).toEqual(["post"]);
+    await choose(filter, "unconfirmed");
+    expect(rows(host)).toEqual(["search", "post"]);
+  });
+
+  it("confirms the suggested ratings of the ticked tools and leaves the user's own", async () => {
+    const host = await mount();
+    for (const name of ["search", "post", "edit"]) labelled(host, `Tick ${name}`).click();
+    await settle();
+    await press(host, "Confirm suggested ratings");
+    expect(writes).toEqual([
+      [
+        "PUT",
+        "/api/mcp/tools/risk",
+        {
+          tools: [
+            { id: "search", contentHash: "search-v1", suggestedRisk: "read", risk: "read" },
+            { id: "post", contentHash: "post-v1", suggestedRisk: "high", risk: "high" },
+          ],
+        },
+      ],
+    ]);
+  });
+
+  it("names the tools whose rating was skipped", async () => {
+    const host = await mount();
+    outcome = { changed: ["search"], missing: [] };
+    labelled(host, "Tick search").click();
+    await settle();
+    await press(host, "Confirm suggested ratings");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("search");
+  });
+
+  it("rates the ticked tools together, and one on its own", async () => {
+    const host = await mount();
+    labelled(host, "Tick search").click();
+    await settle();
+    await choose(labelled<HTMLSelectElement>(host, "Rate the ticked tools as"), "high");
+    await choose(labelled<HTMLSelectElement>(host, "Risk of edit"), "read");
+    const rated = writes.map((w) => ((w as unknown[])[2] as { tools: unknown[] }).tools);
+    expect(rated).toEqual([
+      [{ id: "search", contentHash: "search-v1", suggestedRisk: "read", risk: "high" }],
+      [{ id: "edit", contentHash: "edit-v1", suggestedRisk: "high", risk: "read" }],
+    ]);
+  });
+
+  it("switches a server's trust, naming the address the user saw", async () => {
+    const host = await mount();
+    labelled(host, "Trust Docs server").click();
+    await waitFor(() => writes.length === 1, "the write");
+    await settle();
+    expect(writes).toEqual([
+      ["PUT", "/api/mcp/servers/s1/trust", { trusted: true, endpointHash: "endpoint-v1" }],
+    ]);
+  });
+
+  it("says what runs because of its rating, and that a high-risk tool still asks", async () => {
+    const host = await mount();
+    const [, docs, chat] = groupsIn(host);
+    expect(docs?.textContent).not.toContain("Runs without asking");
+    expect(chat?.querySelector("summary")?.textContent).toContain("1 run as confirmed read");
+    expect(labelled(host, "Heads-down approval for post").title).toContain("always asks");
+    // Asking is what's set there, but the rating has it run.
+    const byRating = [...(chat?.querySelectorAll<HTMLSelectElement>("select") ?? [])].filter((s) =>
+      s.title.includes("Runs without asking whatever is set here"),
+    );
+    expect(byRating.length).toBeGreaterThan(0);
   });
 });

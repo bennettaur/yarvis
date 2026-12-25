@@ -19,6 +19,7 @@ use uuid::Uuid;
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::DecisionModelConfig;
 use yarvis_llm::types::Message;
+use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
 use yarvis_server::features::heads_down::auto_approve::{
     PassReviewContext, ReviewDeps, approval_question, approval_situation,
@@ -57,6 +58,7 @@ pub async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
             situation: Some(approval_situation(tool, &args)),
             action: Some(tool.into()),
             tool_args: Some(args),
+            tool_hash: Some("h".into()),
             ..QuestionInput::question(approval_question(tool))
         },
     )
@@ -80,14 +82,28 @@ async fn answer(db: &PgPool, id: Uuid, choice: &str) {
     .unwrap();
 }
 
+/// Allows the tool in heads-down mode. It counts there because the user also
+/// rated the tool no riskier than a write.
 async fn allow_unattended(db: &PgPool, tool: &str) {
-    let name = tool.rsplit(':').next().unwrap();
+    list_tool(db, tool, true, Some(ToolRisk::Write)).await;
+}
+
+/// A listed MCP tool with the user's settings for it, replacing any it had.
+async fn list_tool(db: &PgPool, tool: &str, unattended: bool, confirmed: Option<ToolRisk>) {
+    let mut parts = tool.splitn(3, ':').skip(1);
+    let server = parts.next().and_then(|id| Uuid::parse_str(id).ok());
     sqlx::query(
-        "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
-         VALUES ($1, 'mcp', $2, 'h', true)",
+        "INSERT INTO agent_tools
+             (id, source, server_id, name, content_hash, unattended, risk_confirmed)
+         VALUES ($1, 'mcp', $2, $3, 'h', $4, $5)
+         ON CONFLICT (id) DO UPDATE
+         SET unattended = EXCLUDED.unattended, risk_confirmed = EXCLUDED.risk_confirmed",
     )
     .bind(tool)
-    .bind(name)
+    .bind(server)
+    .bind(parts.next().unwrap())
+    .bind(unattended)
+    .bind(confirmed)
     .execute(db)
     .await
     .unwrap();
@@ -273,6 +289,7 @@ impl Hooks {
             args,
             reason: reason.map(String::from),
             description: None,
+            content_hash: Some("h".into()),
             messages: Arc::default(),
         })
         .await

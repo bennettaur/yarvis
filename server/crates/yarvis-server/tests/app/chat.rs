@@ -1589,6 +1589,7 @@ mod agent {
     fn live_tool(id: &str, name: &str, schema: Value) -> McpLiveTool {
         McpLiveTool {
             registry_id: id.to_string(),
+            content_hash: String::new(),
             tool: yarvis_llm::generate::tool(name, name, schema, |_, _| {
                 async { Ok(json!({ "pages": [] })) }.boxed()
             }),

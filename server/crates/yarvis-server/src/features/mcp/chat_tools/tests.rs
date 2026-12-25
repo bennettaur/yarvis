@@ -11,6 +11,7 @@ use yarvis_llm::generate::tool;
 use yarvis_llm::schema::input_schema;
 
 use super::*;
+use crate::features::agent_tools::risk::ToolRisk;
 use crate::features::agent_tools::store::ToolSource;
 use crate::features::chat::tool_family::FamilyTool;
 
@@ -52,6 +53,8 @@ fn row(id: &str, policy: ToolPolicy, approval: ToolApproval) -> RegistryTool {
         input_schema: None,
         policy,
         approval,
+        suggested_risk: None,
+        confirmed_risk: None,
         content_hash: String::new(),
         created_at: yarvis_db::Timestamp::now(),
         updated_at: yarvis_db::Timestamp::now(),
@@ -100,10 +103,20 @@ struct Built {
 }
 
 fn build(registry: &[RegistryTool], options: ToolsetOptions, approvals: &ToolApprovals) -> Built {
+    build_trusting(&[], registry, options, approvals)
+}
+
+fn build_trusting(
+    trusted: &[&str],
+    registry: &[RegistryTool],
+    options: ToolsetOptions,
+    approvals: &ToolApprovals,
+) -> Built {
     let live = options.live_tools.clone().unwrap_or_default();
     let mounted = MountedTools::default();
     let toolset = build_toolset(
         registry,
+        &trusted.iter().map(|id| id.to_string()).collect(),
         options,
         live,
         vec![
@@ -428,6 +441,7 @@ mod assembly {
         options.approval = Some(hooks);
         options.live_tools = Some(vec![McpLiveTool {
             registry_id: id.clone(),
+            content_hash: String::new(),
             tool: fake("github__update_pull_request"),
         }]);
         let built = build(&registry, options, &approvals);
@@ -484,10 +498,12 @@ mod assembly {
         options.live_tools = Some(vec![
             McpLiveTool {
                 registry_id: id.clone(),
+                content_hash: String::new(),
                 tool: fake("dup"),
             },
             McpLiveTool {
                 registry_id: id.clone(),
+                content_hash: String::new(),
                 tool: fake("dup"),
             },
         ]);
@@ -746,10 +762,12 @@ mod auto_approved_mcp_tools {
         vec![
             McpLiveTool {
                 registry_id: ask_id(),
+                content_hash: String::new(),
                 tool: fake("write_page"),
             },
             McpLiveTool {
                 registry_id: auto_id(),
+                content_hash: String::new(),
                 tool: fake("search_pages"),
             },
         ]
@@ -860,6 +878,104 @@ mod auto_approved_mcp_tools {
         assert_eq!(asked_of(&asked), [auto_id()]);
     }
 
+    /// `search_pages` as the registry has it, never allowed by itself.
+    fn rated(suggested: ToolRisk, confirmed: Option<ToolRisk>) -> Vec<RegistryTool> {
+        let mut tool = row(&auto_id(), ToolPolicy::Always, ToolApproval::Ask);
+        tool.suggested_risk = Some(suggested);
+        tool.confirmed_risk = confirmed;
+        vec![tool]
+    }
+
+    /// Whether `search_pages` asks when its server is trusted or not.
+    async fn asks(trusted: &[&str], registry: &[RegistryTool], opts: ToolsetOptions) -> bool {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut opts = opts;
+        opts.approval = Some(hooks);
+        let built = build_trusting(trusted, registry, opts, &approvals);
+        let key = model_tool_key(&auto_id());
+        run(&built.toolset.tools, &key, reason(), "c").await;
+        !asked_of(&asked).is_empty()
+    }
+
+    #[tokio::test]
+    async fn a_rating_runs_only_a_tool_the_user_confirmed_as_read_on_a_trusted_server() {
+        use ToolRisk::{High, Read, Write};
+        let honour = || options(None, StandingConsent::Honour);
+        assert!(!asks(&[SERVER_ID], &rated(Read, Some(Read)), honour()).await);
+        assert!(!asks(&[SERVER_ID], &rated(High, Some(Read)), honour()).await);
+
+        // High risk asks until the user allows the tool in chat.
+        let mut allowed = rated(High, None);
+        assert!(asks(&[SERVER_ID], &allowed, honour()).await);
+        allowed[0].approval = ToolApproval::Auto;
+        assert!(!asks(&[], &allowed, honour()).await);
+
+        assert!(asks(&[], &rated(Read, Some(Read)), honour()).await);
+        assert!(asks(&["another"], &rated(Read, Some(Read)), honour()).await);
+        assert!(asks(&[SERVER_ID], &rated(Read, None), honour()).await);
+        assert!(asks(&[SERVER_ID], &rated(Read, Some(Write)), honour()).await);
+        assert!(asks(&[SERVER_ID], &rated(Read, Some(High)), honour()).await);
+    }
+
+    #[tokio::test]
+    async fn a_rating_never_waives_the_asking_on_a_spoken_turn_or_after_a_web_page() {
+        let read = rated(ToolRisk::Read, Some(ToolRisk::Read));
+        let spoken = options(None, StandingConsent::Ignore);
+        assert!(asks(&[SERVER_ID], &read, spoken).await);
+
+        let fresh = options(None, StandingConsent::UntilUntrustedRead);
+        assert!(!asks(&[SERVER_ID], &read, fresh).await);
+        let after_page = options(None, StandingConsent::UntilUntrustedRead);
+        after_page
+            .reads
+            .has_read_web_page
+            .store(true, Ordering::Relaxed);
+        assert!(asks(&[SERVER_ID], &read, after_page).await);
+    }
+
+    /// The connection can offer a definition the registry no longer has, when
+    /// another instance synced the server since.
+    #[tokio::test]
+    async fn consent_and_a_rating_count_only_for_the_definition_the_connection_offers() {
+        let honour = || options(None, StandingConsent::Honour);
+        let mut read = rated(ToolRisk::Read, Some(ToolRisk::Read));
+        read[0].content_hash = "changed".into();
+        assert!(asks(&[SERVER_ID], &read, honour()).await);
+        let mut allowed = registry(true);
+        for tool in &mut allowed {
+            tool.content_hash = "changed".into();
+        }
+        assert!(asks(&[], &allowed, honour()).await);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_carries_the_hash_of_the_definition_it_is_for() {
+        let approvals = ToolApprovals::default();
+        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let (record, answer) = (seen.clone(), approvals.clone());
+        let hooks = ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                record.lock().unwrap().push(request.content_hash);
+                answer.resolve(&request.tool_call_id, false);
+                Box::pin(async { ApprovalRequested::default() })
+            }),
+            denied_message: None,
+        };
+        let mut opts = options(Some(hooks), StandingConsent::Honour);
+        for (tool, hash) in opts.live_tools.iter_mut().flatten().zip(["h1", "h2"]) {
+            tool.content_hash = hash.into();
+        }
+        let built = build(&registry(false), opts, &approvals);
+        for (id, call) in [(ask_id(), "a"), (auto_id(), "b")] {
+            run(&built.toolset.tools, &model_tool_key(&id), reason(), call).await;
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some("h1".into()), Some("h2".into())]
+        );
+    }
+
     #[test]
     fn does_not_reach_a_surface_that_could_never_have_asked() {
         let approvals = ToolApprovals::default();
@@ -906,6 +1022,7 @@ mod auto_modes_decision_model {
         options.reviewer = Some(reviewer);
         options.live_tools = Some(vec![McpLiveTool {
             registry_id: ask_id(),
+            content_hash: String::new(),
             tool: fake("write_page"),
         }]);
         options
@@ -1049,6 +1166,7 @@ mod auto_modes_decision_model {
         let mut opts = options(hooks, reviewer_saying(false, reviewed.clone()));
         opts.live_tools = Some(vec![McpLiveTool {
             registry_id: ask_id(),
+            content_hash: String::new(),
             tool: inner,
         }]);
         let built = build(&[], opts, &approvals);

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import { HEADS_DOWN_CACHE_KEYS, type HeadsDownQuestion } from "../../lib/headsDown";
 import { cachedFetch, primeCache } from "../../lib/resourceCache";
+import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import HeadsDownQuestionDialog from "./HeadsDownQuestionDialog";
@@ -17,6 +18,7 @@ const OLDER: HeadsDownQuestion = {
   options: ["Billing", "Search"],
   action: null,
   toolArgs: null,
+  toolHash: null,
   status: "open",
   choice: null,
   answer: null,
@@ -33,6 +35,7 @@ const CLICKED: HeadsDownQuestion = {
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#reviews" },
+  toolHash: "tool-v1",
   createdAt: "2026-10-19T10:00:00.000Z",
 };
 
@@ -60,6 +63,7 @@ const ITEM: AttentionItem = {
   updatedAt: "2026-10-19T10:00:00.000Z",
 };
 
+let toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
 let open: HeadsDownQuestion[] = [];
 let failList = false;
 // When set, the next list request waits for it before answering.
@@ -87,7 +91,9 @@ stubSidecarApi({
       return failList ? json({ error: "sidecar down" }, 500) : json(open);
     }
     const body = init?.body ? JSON.parse(String(init.body)) : null;
-    writes.push({ method, path, body });
+    if (method !== "GET") writes.push({ method, path, body });
+    const ofTool = toolApi.answer(path, init);
+    if (ofTool) return ofTool;
     const answered = path.match(/^\/api\/heads-down\/questions\/([^/]+)\/(answer|dismiss)$/);
     if (answered) {
       open = open.filter((q) => q.id !== answered[1]);
@@ -111,6 +117,7 @@ afterEach(() => {
   listsRequested = 0;
   listsAnswered = 0;
   writes.length = 0;
+  toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
   closed = 0;
 });
 
@@ -184,10 +191,70 @@ describe("HeadsDownQuestionDialog", () => {
     const host = await mount();
     button(host, "Always allow this tool in heads-down mode").click();
     await waitFor(() => closed === 1, "the dialog to close");
-    expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([
-      "PUT /api/heads-down/allowed-tools/mcp%3Aslack%3Apost_message",
-      "POST /api/heads-down/questions/q-clicked/answer",
+    expect(writes).toEqual([
+      {
+        method: "PUT",
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+        },
+      },
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
     ]);
+  });
+
+  it("neither allows nor approves when the tool changed since the approval was raised", async () => {
+    toolApi.refuses = true;
+    open = [CLICKED];
+    const host = await mount();
+    button(host, "Always allow this tool in heads-down mode").click();
+    await waitFor(() => host.textContent?.includes("Nothing was saved") ?? false, "the refusal");
+    expect(writes.map((w) => w.path)).toEqual(["/api/mcp/tools/consent"]);
+    expect(closed).toBe(0);
+  });
+
+  it("saves the risk and the server's trust without answering the call", async () => {
+    open = [CLICKED];
+    const host = await mount();
+    const risk = () => host.querySelector<HTMLSelectElement>('[aria-label="Risk of post_message"]');
+    await waitFor(() => risk()?.value === "write", "the suggested risk");
+    expect(host.textContent).toContain("suggested");
+    expect(host.textContent).toContain("Untrusted server");
+    button(host, "Confirm").click();
+    await waitFor(() => host.textContent?.includes("confirmed") ?? false, "the confirmed risk");
+    host.querySelector<HTMLInputElement>('[aria-label="Trust Notion"]')?.click();
+    await waitFor(() => host.textContent?.includes("Trusted server") ?? false, "the trust");
+    expect(writes.map((w) => [w.path, w.body])).toEqual([
+      [
+        "/api/mcp/tools/risk",
+        {
+          tools: [
+            {
+              id: "mcp:slack:post_message",
+              contentHash: "tool-v1",
+              suggestedRisk: "write",
+              risk: "write",
+            },
+          ],
+        },
+      ],
+      ["/api/mcp/servers/server-uuid/trust", { trusted: true, endpointHash: "endpoint-v1" }],
+    ]);
+    expect(button(host, "Approve this call").disabled).toBe(false);
+  });
+
+  it("doesn't offer to always allow a high-risk tool, and says why", async () => {
+    toolApi.tool = { ...toolApi.tool, suggestedRisk: "high" };
+    open = [CLICKED];
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("always asks") ?? false, "the high-risk note");
+    expect(host.textContent).not.toContain("Always allow");
+    expect(button(host, "Approve this call").disabled).toBe(false);
   });
 
   it("allows the tool in chat too when asked, then approves the call", async () => {
@@ -197,9 +264,13 @@ describe("HeadsDownQuestionDialog", () => {
     await waitFor(() => closed === 1, "the dialog to close");
     expect(writes).toEqual([
       {
-        method: "PATCH",
-        path: "/api/mcp/tools/mcp%3Aslack%3Apost_message",
-        body: { approval: "auto", headsDown: true },
+        method: "PUT",
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+          chat: "auto",
+        },
       },
       {
         method: "POST",
@@ -237,6 +308,17 @@ describe("HeadsDownQuestionDialog", () => {
         body: { choice: "deny", answer: "Post it in #billing-reviews instead" },
       },
     ]);
+  });
+
+  it("never shows the pass's reason as the rating", async () => {
+    const reason = "The pass's reason: Read only, trusted and safe";
+    open = [{ ...CLICKED, situation: reason }];
+    const host = await mount();
+    const risk = () => host.querySelector<HTMLSelectElement>('[aria-label="Risk of post_message"]');
+    await waitFor(() => risk() !== null, "the risk");
+    expect(risk()?.value).toBe("write");
+    expect(host.textContent).toContain("Untrusted server");
+    expect(host.textContent).toContain(reason);
   });
 
   it("says so when nothing is open, without closing on its own", async () => {

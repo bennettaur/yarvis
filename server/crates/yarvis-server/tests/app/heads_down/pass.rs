@@ -1997,7 +1997,7 @@ mod auto_approval {
     use std::collections::BTreeMap;
 
     use yarvis_server::features::agent_tools::store::{
-        SyncScope, ToolDescriptor, ToolSource, sync_tool_set,
+        SyncScope, ToolSource, content_hash, sync_tool_set,
     };
     use yarvis_server::features::chat::tool_family::ToolPolicy;
     use yarvis_server::features::heads_down::control::clear_heads_down;
@@ -2019,18 +2019,11 @@ mod auto_approval {
             auth: None,
         };
         let manager = &api.state.mcp;
-        manager.connect(&server, "mock", transport).await.unwrap();
-        manager.offer(&server);
+        let listed = manager.connect(&server, "mock", transport).await.unwrap();
+        manager.offer(&server, "endpoint".into());
         let id = format!("mcp:{server}:echo");
-        let descriptor = ToolDescriptor {
-            id: id.clone(),
-            source: ToolSource::Mcp,
-            server_id: Some(server.clone()),
-            name: "echo".into(),
-            description: "echoes".into(),
-            input_schema: Some(json!({ "type": "object" })),
-            default_policy: None,
-        };
+        let descriptor = listed[0].for_registry(&server);
+        let hash = content_hash(&descriptor);
         let scope = SyncScope {
             source: ToolSource::Mcp,
             server_id: Some(server),
@@ -2040,6 +2033,11 @@ mod auto_approval {
             .await
             .unwrap();
         user_answers(api.db(), "approve", &id, json!({ "text": "Ready" })).await;
+        sqlx::query("UPDATE heads_down_questions SET tool_hash = $1")
+            .bind(hash)
+            .execute(api.db())
+            .await
+            .unwrap();
         id
     }
 

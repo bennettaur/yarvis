@@ -276,7 +276,7 @@ mod what_still_asks {
 
     async fn decide(api: &Api, tool: &str, args: Value, opts: DecideOptions) -> CallDecision {
         let run = run(api.db(), None).await;
-        decide_call(&api.state, api.db(), &run, tool, &args, opts)
+        decide_call(&api.state, api.db(), &run, tool, Some("h"), &args, opts)
             .await
             .unwrap()
     }

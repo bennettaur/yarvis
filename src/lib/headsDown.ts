@@ -59,6 +59,8 @@ export interface HeadsDownQuestion {
   options: string[];
   action: string | null;
   toolArgs: unknown;
+  /** The MCP tool's content hash when the approval was last raised. */
+  toolHash: string | null;
   status: "open" | "answered" | "dismissed";
   choice: string | null;
   answer: string | null;

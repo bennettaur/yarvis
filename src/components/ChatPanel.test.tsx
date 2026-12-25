@@ -8,6 +8,7 @@ import { useChatThread } from "../lib/useChatThread";
 import { REASONING_HINT } from "../lib/useReasoningPreference";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../lib/voiceConfig";
 import { resetChatApi, stubChatApi } from "../test/chatApi";
+import { promptTool } from "../test/promptTool";
 import { mountForInteraction, textOf, waitFor } from "../test/render";
 import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ChatPanel from "./ChatPanel";
@@ -50,6 +51,9 @@ let scripted: unknown[] = [];
 let gates: Array<() => void> = [];
 /** Bodies of the tool settings the approval bar saved. */
 let toolSettings: unknown[] = [];
+/** The tool changed on its server since the prompt, so consent is refused. */
+let toolChanged = false;
+let answeredCalls: string[] = [];
 /** Bodies of every chat request, so a test can see what was re-sent. */
 let sent: Array<Record<string, unknown>> = [];
 /** What `/health` answers after a dropped stream, and how long it takes. */
@@ -97,8 +101,20 @@ stubSidecarApi({
     }
     if (path === "/api/chat/sessions") return json(sessions);
     if (path.endsWith("/messages")) return json([]);
-    if (path.startsWith("/api/mcp/tools/") && init?.method === "PATCH") {
-      toolSettings.push(JSON.parse(String(init.body)));
+    if (path.startsWith("/api/mcp/tools/mcp")) {
+      return json(promptTool("mcp:server-uuid:search_pages"));
+    }
+    if (path === "/api/mcp/tools/consent") {
+      toolSettings.push(JSON.parse(String(init?.body)));
+      const ids = ["mcp:server-uuid:search_pages"];
+      return json(
+        toolChanged
+          ? { updated: [], changed: ids, missing: [] }
+          : { updated: ids, changed: [], missing: [] },
+      );
+    }
+    if (path.startsWith("/api/chat/approvals/")) {
+      answeredCalls.push(path);
       return json({});
     }
     if (path === "/api/voice/config" && voiceConfig) return json(voiceConfig);
@@ -562,8 +578,8 @@ describe("ChatPanel", () => {
 
   it("saves the consent the button names, in chat or in both", async () => {
     for (const [name, saved] of [
-      ["Always allow in chat", { approval: "auto" }],
-      ["Always allow in chat and heads-down", { approval: "auto", headsDown: true }],
+      ["Always allow in chat", { chat: "auto" }],
+      ["Always allow in chat and heads-down", { chat: "auto", headsDown: true }],
     ] as const) {
       toolSettings = [];
       scripted = [
@@ -571,6 +587,7 @@ describe("ChatPanel", () => {
           type: "tool_approval_request",
           id: "call-1",
           toolId: "mcp:server-uuid:search_pages",
+          contentHash: "tool-v1",
           name: "search_pages",
           server: "Notion",
           args: {},
@@ -585,10 +602,44 @@ describe("ChatPanel", () => {
       await waitFor(() => find() !== undefined && !find()?.disabled);
       find()?.click();
       await waitFor(() => toolSettings.length === 1);
-      expect(toolSettings).toEqual([saved]);
+      expect(toolSettings).toEqual([
+        { tools: [{ id: "mcp:server-uuid:search_pages", contentHash: "tool-v1" }], ...saved },
+      ]);
+      await waitFor(() => answeredCalls.length === 1);
+      answeredCalls = [];
       mounted.unmount();
       unmount = null;
     }
+  });
+
+  it("leaves the call waiting when its tool changed since the prompt", async () => {
+    toolSettings = [];
+    answeredCalls = [];
+    toolChanged = true;
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "mcp:server-uuid:search_pages",
+        contentHash: "tool-v1",
+        name: "search_pages",
+        server: "Notion",
+        args: {},
+      },
+      { type: "hang" },
+    ];
+    const { host, unmount: end } = await mountForInteraction(createElement(ChatPanel));
+    unmount = end;
+    await say(host, "pull the notion doc");
+    const find = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Always allow in chat");
+    await waitFor(() => find() !== undefined);
+    find()?.click();
+    await waitFor(() => host.textContent?.includes("Nothing was saved") ?? false);
+    toolChanged = false;
+    expect(toolSettings).toHaveLength(1);
+    expect(answeredCalls).toEqual([]);
+    expect(find()).toBeDefined();
   });
 
   // The Omni Chat overlay covers this panel and carries an approval bar of its

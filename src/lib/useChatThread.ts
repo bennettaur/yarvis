@@ -16,7 +16,7 @@ import {
 } from "./chat";
 import type { ReasoningEffort } from "./effort";
 import { type DisplayError, formatError } from "./errors";
-import { setToolSettings } from "./mcp";
+import { setToolsConsent, toolChangedMessage } from "./mcp";
 import { explainStreamDrop, isConnectionDrop } from "./streamDrop";
 
 // Shared with ChatPanel so Omni Chat defaults to the same provider/model the
@@ -144,10 +144,16 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
     async (approval: PendingApproval, headsDownToo = false) => {
       if (approval.toolId?.startsWith("mcp:")) {
         try {
-          await setToolSettings(approval.toolId, {
-            approval: "auto",
-            ...(headsDownToo && { headsDown: true }),
-          });
+          const { updated } = await setToolsConsent(
+            [{ id: approval.toolId, contentHash: approval.contentHash ?? "" }],
+            { chat: "auto", ...(headsDownToo && { headsDown: true }) },
+          );
+          if (updated.length === 0) {
+            // The user decided about a tool that is no longer the same, so the
+            // call keeps waiting for them too.
+            setError({ message: toolChangedMessage(approval.name) });
+            return;
+          }
         } catch (e) {
           // The call still goes ahead — only the standing consent failed to
           // save. Say which half worked, or the user is left assuming they
@@ -435,6 +441,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
               {
                 id,
                 toolId: evt.toolId,
+                contentHash: evt.contentHash,
                 name: evt.name ?? id,
                 server: evt.server ?? "",
                 args: evt.args,
