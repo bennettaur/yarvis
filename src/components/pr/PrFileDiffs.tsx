@@ -3,7 +3,8 @@ import { buildFileTree, flattenFileTree } from "../../lib/fileTree";
 import { isMarkdownPath } from "../../lib/markdownFile";
 import { usePrDetail, usePrFileContent, usePrFileDiff, usePrFiles } from "../../lib/pr/cache";
 import { rowHtml } from "../../lib/pr/highlight";
-import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { PrFile, PrFileSet, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { Resource } from "../../lib/resourceCache";
 import { CodeText, rowClass } from "../diff/DiffRow";
 import { DiffPreviewToggle, MarkdownPreview } from "../diff/MarkdownPreview";
 import LoadingIndicator from "../LoadingIndicator";
@@ -408,7 +409,11 @@ function FileDiff({
     };
   }, [reveal]);
 
-  const { data: loaded, loading } = usePrFileDiff(prRef, file, headSha || null, open);
+  const {
+    data: loaded,
+    loading,
+    error: diffError,
+  } = usePrFileDiff(prRef, file, headSha || null, open);
   const patch = loaded?.patch ?? file.patch;
   const highlight = focusRange(focus);
   const fileThreads = useMemo(
@@ -549,6 +554,8 @@ function FileDiff({
               />
             )}
           </>
+        ) : diffError ? (
+          <p className="px-3 py-2 text-xs text-red-400">Could not load this diff: {diffError}</p>
         ) : (
           <p className="px-3 py-2 text-xs text-zinc-600">No textual diff (binary or too large).</p>
         ))}
@@ -559,12 +566,18 @@ function FileDiff({
 /** The changed files of a PR rendered as expandable, comment-able diffs. */
 export default function PrFileDiffs({
   prRef,
+  files,
   prUrl = "",
   viewed,
   onToggleViewed,
   focus = null,
 }: {
   prRef: PrRef;
+  /**
+   * The files as the host read them, for a host that reviews or merges at their
+   * commit. Read here when left out, but a remount could then show a newer push.
+   */
+  files?: Resource<PrFileSet>;
   /**
    * The PR's web URL, which the per-file provider links are derived from. Empty
    * where the host doesn't know it (an Omni widget names a PR by owner/repo/number
@@ -576,8 +589,9 @@ export default function PrFileDiffs({
   /** Where a guided review wants the reader looking, if one is running. */
   focus?: DiffFocus | null;
 }) {
-  const insights = usePrInsights(prRef);
-  const fileSet = usePrFiles(prRef);
+  const ownFiles = usePrFiles(files ? null : prRef);
+  const fileSet = files ?? ownFiles;
+  const insights = usePrInsights(prRef, fileSet.data);
   const { error, loading } = fileSet;
   const data = fileSet.data?.files;
   const detail = usePrDetail(prRef);

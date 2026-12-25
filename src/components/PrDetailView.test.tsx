@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { useRef } from "react";
 import { flushSync } from "react-dom";
 import { usePrDetail, usePrFiles } from "../lib/pr/cache";
@@ -36,6 +36,12 @@ let filesReads = 0;
 /** The commit each Azure patch was asked for at. */
 let patchRefs: (string | null)[] = [];
 let comments = 0;
+/** The commit each comment and question was sent with. */
+let commentHeads: (string | undefined)[] = [];
+let askHeads: (string | undefined)[] = [];
+const MOVED = "New commits were pushed since these lines were loaded.";
+/** Whether Azure's patches can't be read. */
+let patchFails = false;
 let viewedWrites: { path: string; viewed: boolean }[] = [];
 /** The commit each merge and review was sent with. */
 let sent: { action: string; headSha?: string }[] = [];
@@ -89,10 +95,12 @@ stubSidecarApi({
     }
     if (path.endsWith("/comments") && init?.method === "POST") {
       comments++;
+      commentHeads.push(JSON.parse(String(init.body)).headSha);
       return json({ ok: true, placement: "line" });
     }
     if (path.startsWith(`${AZURE_BASE}/file?`)) {
       patchRefs.push(new URLSearchParams(path.split("?")[1]).get("ref"));
+      if (patchFails) return json({ error: "no push at that commit" }, 502);
       return json({ filename: "a.ts", status: "modified", additions: 1, deletions: 1, patch });
     }
     if (path === `${BASE}/files` || path === `${AZURE_BASE}/files?withHead=true`) {
@@ -105,7 +113,7 @@ stubSidecarApi({
         status: "modified",
         additions: 1,
         deletions: 1,
-        patch,
+        patch: patchFails ? null : patch,
       }));
       if (oldServer) return json(files);
       return json({ headSha, files, incomplete: filesCutShort });
@@ -117,6 +125,10 @@ stubSidecarApi({
     }
     if (path.startsWith("/api/pr/stack")) return json({ stack: null });
     if (path.startsWith("/api/pr/insights")) return json({ insights: [] });
+    if (path === "/api/pr/insight") {
+      askHeads.push(JSON.parse(String(init?.body)).headSha);
+      return json({ error: MOVED }, 409);
+    }
     return json([]);
   },
   streamSSE: async function* () {},
@@ -140,6 +152,9 @@ beforeEach(() => {
   threads = [];
   patchRefs = [];
   comments = 0;
+  commentHeads = [];
+  askHeads = [];
+  patchFails = false;
   clearReplyDrafts();
   sent = [];
   detailReads = 0;
@@ -194,6 +209,13 @@ const openComposer = async () => {
   await waitFor(() => !!mounted?.host.querySelector("textarea"), "the composer");
   const box = mounted?.host.querySelector("textarea");
   if (!box) throw new Error("no composer");
+  return box;
+};
+const openAsk = async () => {
+  mounted?.host.querySelector<HTMLElement>('button[aria-label^="Ask about this line"]')?.click();
+  await waitFor(() => !!mounted?.host.querySelector("textarea"), "the question box");
+  const box = mounted?.host.querySelector("textarea");
+  if (!box) throw new Error("no question box");
   return box;
 };
 
@@ -336,13 +358,69 @@ describe("PrDetailView after a push", () => {
     expect(new Set(patchRefs)).toEqual(new Set([OLD]));
 
     patch = "@@ -1 +1 @@\n-old\n+second";
+    patchRefs = [];
     await clickButton("Load new commits");
     await waitFor(() => text().includes("second"), "the new patch");
-    expect(patchRefs).toContain(NEW);
+    expect(new Set(patchRefs)).toEqual(new Set([NEW]));
     await waitFor(() => !text().includes("New commits were pushed"), "the notice to go");
     await approve();
     await waitFor(() => sent.length === 3, "the third vote");
     expect(sent[2]?.headSha).toBe(NEW);
+  });
+
+  for (const prRef of [ref, azureRef]) {
+    it(`sends ${prRef.provider} comments and questions with the diff's commit`, async () => {
+      mounted = await mountView(prRef);
+      await waitFor(() => text().includes("first"), "the diff");
+      head = NEW;
+      await approve();
+      await waitFor(() => text().includes("New commits were pushed"), "the notice");
+
+      typeInto(await openComposer(), "why?");
+      await clickButton("Comment");
+      await waitFor(() => commentHeads.length === 1, "the comment");
+      expect(commentHeads).toEqual([OLD]);
+      await waitFor(() => !mounted?.host.querySelector("textarea"), "the composer to close");
+
+      const box = await openAsk();
+      typeInto(box, "what calls this?");
+      await clickButton("Ask");
+      await waitFor(() => text().includes(MOVED), "the refusal");
+      expect(askHeads).toEqual([OLD]);
+      expect(box.value).toBe("what calls this?");
+    });
+  }
+
+  it("keeps the diff on its commit when the file list is hidden and shown", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    head = NEW;
+    patch = "@@ -1 +1 @@\n-old\n+second";
+    // Old enough for the cache to read the files again for whatever mounts.
+    const realNow = Date.now;
+    const now = spyOn(Date, "now").mockImplementation(() => realNow() + 5 * 60_000);
+    try {
+      const toggle = (label: string) =>
+        mounted?.host.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
+      toggle("Collapse file list")?.click();
+      await waitFor(() => !!toggle("Show file list"), "the list to hide");
+      await approve();
+      toggle("Show file list")?.click();
+      await waitFor(() => !!toggle("Collapse file list"), "the list to show");
+      await approve();
+    } finally {
+      now.mockRestore();
+    }
+    expect(filesReads).toBe(1);
+    expect(text()).toContain("first");
+    expect(sent.map((s) => s.headSha)).toEqual([OLD, OLD]);
+  });
+
+  it("says why an Azure file's diff couldn't be read", async () => {
+    patchFails = true;
+    mounted = await mountView(azureRef);
+    await waitFor(() => text().includes("no push at that commit"), "the reason");
+    expect(text()).not.toContain("No textual diff");
   });
 });
 
@@ -364,6 +442,12 @@ describe("PrDetailView with a diff whose commit isn't known", () => {
       expect(box.value).toBe("half a thought");
       expect(sent).toEqual([]);
       expect(comments).toBe(0);
+      await clickButton("Cancel");
+
+      typeInto(await openAsk(), "what calls this?");
+      await clickButton("Ask");
+      await waitFor(() => text().includes("answer could land on the wrong line"), "the refusal");
+      expect(askHeads).toEqual([]);
       await clickButton("Cancel");
 
       filesUnpinned = false;
@@ -496,6 +580,25 @@ describe("PrDetailView refresh button", () => {
     expect(text()).toContain("first");
   });
 
+  it("keeps what an approval read back over a slower refresh", async () => {
+    mounted = await mountView(ref);
+    await waitFor(() => text().includes("first"), "the diff");
+    let release = () => {};
+    holdFiles = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const before = detailReads;
+    refresh();
+    await waitFor(() => detailReads > before, "the refresh's read");
+    author = "dana";
+    await approve();
+    await waitFor(() => text().includes("dana"), "the detail read after the approval");
+    patch = "@@ -1 +1 @@\n-old\n+second";
+    release();
+    await waitFor(() => text().includes("second"), "the refreshed diff");
+    expect(text()).toContain("dana");
+  });
+
   it("keeps the diff beside the reason when the files can't be read", async () => {
     mounted = await mountView(ref);
     await waitFor(() => text().includes("first"), "the diff");
@@ -528,7 +631,7 @@ describe("useLivePr", () => {
     const detailRes = usePrDetail(ref);
     const files = usePrFiles(ref);
     const viewedFiles = usePrViewedFiles(ref);
-    const { error, newCommits } = useLivePr(
+    const { error, newCommits, refresh } = useLivePr(
       ref,
       root,
       { detail: detailRes, files, reloadViewed: viewedFiles.reload },
@@ -538,6 +641,9 @@ describe("useLivePr", () => {
       <div ref={root}>
         <p>by {detailRes.data?.author}</p>
         <p>{error}</p>
+        <button type="button" onClick={refresh}>
+          Refresh
+        </button>
         {newCommits && (
           <PrNewCommits
             newCommits={newCommits}
@@ -581,6 +687,33 @@ describe("useLivePr", () => {
     await waitFor(() => text().includes("second"), "the new diff");
     await waitFor(() => text().includes("0 viewed"), "the viewed files to reload");
     expect(filesReads).toBe(2);
+  });
+
+  it("doesn't call the old commit new when a slow poll answers after a refresh", async () => {
+    mounted = await mountForInteraction(<Live />);
+    const hold = () => {
+      let release = () => {};
+      holdDetail = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    };
+    const releaseSlowPoll = hold();
+    await morePolls(1);
+    holdDetail = null;
+    head = NEW;
+    patch = "@@ -1 +1 @@\n-old\n+second";
+    await clickButton("Refresh");
+    await waitFor(() => text().includes("second"), "the new diff");
+
+    // The next poll starts once the slow one's answer has been dealt with, and
+    // is held so it can't put things right.
+    const releaseNextPoll = hold();
+    const reads = detailReads;
+    releaseSlowPoll();
+    await waitFor(() => detailReads > reads, "the next poll");
+    expect(text()).not.toContain("New commits were pushed");
+    releaseNextPoll();
   });
 
   it("keeps a failed load's reason on screen while later polls succeed", async () => {

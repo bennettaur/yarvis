@@ -112,8 +112,15 @@ export function usePrViewedFiles(ref: PrRef | null): {
   const mirror = useRef(viewed);
   mirror.current = viewed;
 
-  /** Bumped as each write starts and ends, so a reload can tell it overlapped one. */
-  const writes = useRef(0);
+  /** Lets a reload wait for the writes under way, and tell when another one started. */
+  const writes = useRef({ started: 0, running: new Set<Promise<unknown>>() });
+  const track = useCallback((write: Promise<unknown>) => {
+    const { running } = writes.current;
+    writes.current.started++;
+    running.add(write);
+    const done = () => running.delete(write);
+    write.then(done, done);
+  }, []);
 
   const apply = useCallback((next: Set<string>) => {
     mirror.current = next;
@@ -161,20 +168,19 @@ export function usePrViewedFiles(ref: PrRef | null): {
       if (nextViewed) next.add(path);
       else next.delete(path);
       apply(next);
-      writes.current++;
+      const write = setViewed(ref, path, nextViewed);
+      track(write);
       try {
-        await setViewed(ref, path, nextViewed);
+        await write;
       } catch (e) {
         const rolledBack = new Set(mirror.current);
         if (nextViewed) rolledBack.delete(path);
         else rolledBack.add(path);
         apply(rolledBack);
         setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        writes.current++;
       }
     },
-    [ref, apply],
+    [ref, apply, track],
   );
 
   // Advancing a guided-review step marks the files that step covered, which is
@@ -194,16 +200,16 @@ export function usePrViewedFiles(ref: PrRef | null): {
       for (const p of added) optimistic.add(p);
       apply(optimistic);
 
-      writes.current++;
-      const failed = await markManyViewed(ref, added);
-      writes.current++;
+      const write = markManyViewed(ref, added);
+      track(write);
+      const failed = await write;
       if (failed.length === 0) return;
       const rolledBack = new Set(mirror.current);
       for (const p of failed) rolledBack.delete(p);
       apply(rolledBack);
       setError(`Could not mark ${failed.length} file(s) viewed`);
     },
-    [ref, apply],
+    [ref, apply, track],
   );
 
   const refKeyNow = useRef(key);
@@ -215,10 +221,11 @@ export function usePrViewedFiles(ref: PrRef | null): {
       let seen: number;
       let next: Set<string>;
       do {
-        seen = writes.current;
+        await Promise.allSettled(writes.current.running);
+        seen = writes.current.started;
         next = await listViewed(ref);
         if (refKeyNow.current !== key) return;
-      } while (seen !== writes.current);
+      } while (seen !== writes.current.started);
       apply(next);
     } catch (e) {
       if (refKeyNow.current === key) setError(e instanceof Error ? e.message : String(e));

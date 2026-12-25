@@ -64,14 +64,19 @@ describe("PrReviewingList", () => {
           complete: [involvement(2, { merged: true }), involvement(3, { state: "closed" })],
         },
         ...hostProps,
+        open: { inProgress: false, complete: true },
       }),
     );
     expect(html).toContain("In progress");
     expect(html).toContain("(1)");
     expect(html).toContain("Complete");
     expect(html).toContain("(2)");
-    // `open` is only present on the In progress <details>.
-    expect(html.match(/<details open=""/g)?.length).toBe(1);
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const folds = [...host.querySelectorAll("details")].filter((d) =>
+      /In progress|Complete/.test(d.querySelector("summary")?.textContent?.trim() ?? ""),
+    );
+    expect(folds.map((d) => d.hasAttribute("open"))).toEqual([false, true]);
   });
 
   it("annotates rows with why they count as done, or what the user last said", async () => {

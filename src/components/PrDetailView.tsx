@@ -188,8 +188,9 @@ export default function PrDetailView({
   const prRef = pr.ref;
   const detailRes = usePrDetail(prRef);
   const { data: detail, loading, refreshing } = detailRes;
-  // The same request the diffs below render, so a merge is pinned to the
-  // commit on screen rather than to a detail that may have reloaded since.
+  // Handed to the file list and diffs below, so a review or merge is pinned to
+  // the commit on screen. Read there instead, showing or hiding the file list
+  // remounts them, and an old list would reload onto a newer push.
   const filesRes = usePrFiles(prRef);
   const fileSet = filesRes.data;
   // Null for a provider with no stacks (Azure), and a one-entry stack for a PR
@@ -386,6 +387,7 @@ export default function PrDetailView({
                 <div className="min-w-0 flex-1">
                   <PrFileDiffs
                     prRef={prRef}
+                    files={filesRes}
                     prUrl={pr.url}
                     viewed={viewedFiles.viewed}
                     onToggleViewed={viewedFiles.toggle}
@@ -403,6 +405,7 @@ export default function PrDetailView({
                   <div className="sticky top-0 max-h-[80vh] overflow-auto pr-2">
                     <PrFileList
                       prRef={prRef}
+                      files={filesRes}
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}
@@ -416,6 +419,7 @@ export default function PrDetailView({
                   <div className="min-w-0 pl-2">
                     <PrFileDiffs
                       prRef={prRef}
+                      files={filesRes}
                       prUrl={pr.url}
                       viewed={viewedFiles.viewed}
                       onToggleViewed={viewedFiles.toggle}

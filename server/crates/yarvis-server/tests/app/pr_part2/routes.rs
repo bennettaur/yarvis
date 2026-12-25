@@ -375,6 +375,35 @@ async fn answers_a_line_question_on_the_model_saved_for_it() {
 }
 
 #[tokio::test]
+async fn refuses_a_question_about_lines_read_at_another_commit() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    let mut pr = open_pr();
+    pr["headRefOid"] = json!(sha('b'));
+    answer_pr(&fake, pr);
+    let ask = |head: String| {
+        let mut body = ask_body();
+        body["headSha"] = json!(head);
+        body["provider"] = json!("anthropic");
+        api.call("POST", "/api/pr/insight", Some(body))
+    };
+    let (status, body) = ask(sha('a')).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        error_of(&body).contains("New commits were pushed"),
+        "{body}"
+    );
+
+    // At the PR's head it gets as far as the missing provider key.
+    let (status, body) = ask(sha('b')).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(error_of(&body).contains("Anthropic"), "{body}");
+
+    let (status, body) = ask("abc123".into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error_of(&body).contains("headSha"), "{body}");
+}
+
+#[tokio::test]
 async fn takes_a_report_item_to_follow_up_on_and_refuses_one_past_the_cap() {
     let api = keyed_api().await;
     let send = |about: String| {

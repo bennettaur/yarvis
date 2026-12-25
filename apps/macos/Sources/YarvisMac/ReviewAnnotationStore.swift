@@ -158,7 +158,7 @@ final class ReviewAnnotationStore {
         do {
             let created = try await context.client.askAboutLines(context.pr.ref, AskAboutLines(
                 path: target.path, startLine: target.startLine, endLine: target.endLine,
-                selection: target.selection, question: trimmed))
+                selection: target.selection, question: trimmed, headSha: context.pr.seen.headSha))
             context.pr.setInsights([created] + (context.pr.insights.value ?? []))
             if asking == target { asking = nil }
         } catch {

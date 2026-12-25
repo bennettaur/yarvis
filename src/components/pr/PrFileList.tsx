@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { buildFileTree, type FileTreeFile } from "../../lib/fileTree";
 import { usePrDetail, usePrFiles } from "../../lib/pr/cache";
-import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { PrFile, PrFileSet, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { Resource } from "../../lib/resourceCache";
 import FileTreeRows, { treeRowPaddingLeft } from "../files/FileTreeRows";
 import LoadingIndicator from "../LoadingIndicator";
 import CopyFileLinkButton from "./CopyFileLinkButton";
@@ -28,6 +29,7 @@ const STATUS_LETTER: Record<string, { letter: string; color: string }> = {
  */
 export default function PrFileList({
   prRef,
+  files,
   prUrl = "",
   onCollapse,
   viewed,
@@ -36,6 +38,8 @@ export default function PrFileList({
   onSelect,
 }: {
   prRef: PrRef;
+  /** The files as the host read them, so the list stays on the diffs' commit. Read here when left out. */
+  files?: Resource<PrFileSet>;
   /** The PR's web URL; empty drops the per-file links — see {@link CopyFileLinkButton}. */
   prUrl?: string;
   /** When set, renders a button in the header to collapse the whole panel. */
@@ -47,7 +51,8 @@ export default function PrFileList({
   selected?: string | null;
   onSelect?: (path: string) => void;
 }) {
-  const fileSet = usePrFiles(prRef);
+  const ownFiles = usePrFiles(files ? null : prRef);
+  const fileSet = files ?? ownFiles;
   const { error, loading } = fileSet;
   const data = fileSet.data?.files;
   // Review threads for the per-file comment counts. Beside the diffs this is

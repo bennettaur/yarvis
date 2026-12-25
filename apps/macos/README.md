@@ -269,8 +269,8 @@ Native:
   to go back. While the app is in front the open PR is read again every
   minute, so checks and reviews update. After a push the diff, and what
   you approve or merge, stays on the commit you are reading; a line under
-  the header says so and Load new commits brings the rest in, though not
-  over a comment you are writing. An Azure vote covers the whole PR, and
+  the header says so and Load new commits (or the refresh button) brings
+  the rest in, though not over a comment you are writing. An Azure vote covers the whole PR, and
   the line says so. When the diff's commit isn't known, Approve and
   comments wait for Reload the diff. A failed read has a Retry, and a view that couldn't be recorded
   in Activity says so. The provider, list and open PR come back after a

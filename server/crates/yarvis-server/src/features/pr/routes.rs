@@ -411,6 +411,10 @@ async fn ask_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json
     let end_line = required_int(&body, "endLine", 1)?;
     let selection = optional_text(&body, "selection", 0, 60_000)?.unwrap_or_default();
     let question = required_text(&body, "question", 1, 2000)?;
+    let viewed_head = optional_text(&body, "headSha", 1, 40)?;
+    if viewed_head.as_deref().is_some_and(|h| !is_commit_sha(h)) {
+        return Err(ApiError::bad_request("headSha must be a full commit sha"));
+    }
     // Model-written, so it is fenced downstream. Clipped rather than refused,
     // since its length is the model's.
     let about = optional_text(&body, "about", 0, 20_000)?.map(|about| {
@@ -434,6 +438,19 @@ async fn ask_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json
     };
 
     let source = source_for(&state, &pr).await?;
+    // The agent reads the newest commit and the answer is kept, and may be
+    // posted, on that commit's lines. Lines read at another one would be wrong.
+    if let Some(viewed_head) = viewed_head {
+        let detail = source
+            .detail()
+            .await
+            .map_err(|e| bad_gateway(redact_secrets(&e.to_string())))?;
+        if detail.head_sha != viewed_head {
+            return Err(ApiError::conflict(
+                "New commits were pushed since these lines were loaded. Copy your question, load the new commits, then ask it.",
+            ));
+        }
+    }
     let resolved = resolve_pr_run_model(
         &state,
         PrModelFeature::Ask,

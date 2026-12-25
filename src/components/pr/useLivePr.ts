@@ -107,14 +107,15 @@ export function useLivePr(
     setError(null);
     const next = detailRead.value;
     const { detail: now, diffHead: reading } = latest.current;
+    // A review, merge or load made meanwhile has a newer answer than this one, or asked for one.
+    if (now.data !== before.data || isBusy(now)) return;
     // Its checks and threads belong to commits the diff doesn't show.
     if (reading && now.data && next.headSha !== reading && next.headSha !== now.data.headSha) {
       setPushedHead(next.headSha);
       return;
     }
     setPushedHead(null);
-    // A review or merge made meanwhile already asked for a newer answer than this one.
-    if (now.data !== before.data || isBusy(now) || mustWait()) return;
+    if (mustWait()) return;
     primeCache<PrDetail>(prDetailKey(prRef), (current) => retain(current ?? undefined, next));
     if (stackRead.status === "fulfilled" && stackRead.value) {
       const stack = stackRead.value;
@@ -156,6 +157,7 @@ export function useLivePr(
     }
     setLoading(true);
     setLoadError(null);
+    const before = latest.current.detail;
     try {
       const [nextDetail, nextFiles] = await Promise.all([
         fetchPrDetail(prRef),
@@ -166,9 +168,17 @@ export function useLivePr(
         setLoadError(FINISH_COMMENT);
         return;
       }
-      primeCache(prDetailKey(prRef), nextDetail);
+      setError(null);
+      const { detail: now, diffHead: reading } = latest.current;
+      // An approval sent while this loaded isn't in `nextDetail`, so read it again.
+      if (now.data !== before.data || isBusy(now)) invalidate(prDetailKey(prRef));
+      else primeCache(prDetailKey(prRef), nextDetail);
       primeCache(prFilesKey(prRef), nextFiles);
-      invalidatePrefix(prFileDiffPrefix(prRef));
+      // Diffs are cached by commit, so a new commit's load on their own. Dropping
+      // the old ones too would read each open file again just to discard it.
+      if (!nextFiles.headSha || nextFiles.headSha === reading) {
+        invalidatePrefix(prFileDiffPrefix(prRef));
+      }
       invalidate(prStackKey(prRef));
       invalidate(prStatusKey(prRef));
     } catch (e) {

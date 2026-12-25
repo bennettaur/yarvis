@@ -153,10 +153,12 @@ added on and on a device with the `admin` scope.
 An open PR is read again every minute while the page is visible, so its checks,
 reviews and stack stay up to date. While you are writing a comment this waits,
 so the text isn't lost; it catches up within a minute of you finishing. The
-header's refresh button works then too, but leaves the diff as it is.
+header's refresh button works then too, but leaves the diff as it is. When you
+aren't writing, it reloads the diff as well, new commits included.
 
 When someone pushes, the diff stays on the commit you are reading, and so does
-anything you approve or merge. A line under the header says new commits were
+anything you approve or merge. A question about a line has to wait until the new
+commits are loaded. A line under the header says new commits were
 pushed; **Load new commits** brings in the diff, checks and viewed files. If the
 checks on screen are already for the new commits, that line says so. If a
 force-push removed the commit you are reading, GitHub refuses the review and
