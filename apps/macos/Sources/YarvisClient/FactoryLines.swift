@@ -85,3 +85,40 @@ public struct FactoryLine: Codable, Sendable, Equatable, Identifiable {
     /// The model server a `local` credential sends to, on loopback.
     public var localModelUrl: String?
 }
+
+/// The factory's lines as the settings store them. A line this app can't read
+/// is set aside, so it doesn't fail the read of every other setting.
+public struct FactoryLineList: Codable, Sendable, Equatable {
+    public var lines: [FactoryLine]
+    /// The lines this app can't read, as the server sent them. The
+    /// `set_factory_lines` command replaces the whole list, so a save that
+    /// leaves these out deletes them. Don't save while there are any.
+    public var unreadable: [JSONValue]
+
+    private struct Entry: Decodable {
+        var line: FactoryLine?
+        var raw: JSONValue
+
+        init(from decoder: Decoder) throws {
+            line = try? FactoryLine(from: decoder)
+            raw = try JSONValue(from: decoder)
+        }
+    }
+
+    public init(lines: [FactoryLine] = [], unreadable: [JSONValue] = []) {
+        self.lines = lines
+        self.unreadable = unreadable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let entries = try [Entry](from: decoder)
+        lines = entries.compactMap(\.line)
+        unreadable = entries.filter { $0.line == nil }.map(\.raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var list = encoder.unkeyedContainer()
+        for line in lines { try list.encode(line) }
+        for raw in unreadable { try list.encode(raw) }
+    }
+}

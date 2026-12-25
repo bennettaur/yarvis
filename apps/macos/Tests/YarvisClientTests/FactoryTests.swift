@@ -654,8 +654,23 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(ticket.title == "First" && ticket.scope == "All" && ticket.trackerUrl == "https://example.com/1")
     }
 
-    /// The core settings carry the lines, so one that didn't decode would take
-    /// every settings page down with it.
+    @Test func aLineThatCantBeReadIsSetAsideNotLost() throws {
+        let good = #"""
+        {"id":"main","name":"Main","priority":"normal","repos":["r"],"harness":"claude-code","merge":"auto",
+        "inFlight":{"limit":1,"mode":"hold"},"maxQuestionRounds":3,"onVague":"stop","gateA":"auto",
+        "criteriaReview":"on","criteriaReviewRounds":2,"fixRounds":2}
+        """#
+        let settings = try JSONDecoder().decode(CoreSettings.self, from: json(
+            #"{"agentName":"Claude","maxPtySessions":4,"factoryLines":[{"id":"new","gateA":{"mode":"x"}},\#(good)]}"#))
+        #expect(settings.agentName == "Claude" && settings.maxPtySessions == 4)
+        let list = try #require(settings.factoryLines)
+        #expect(list.lines.map(\.id) == ["main"])
+        let raw = JSONValue.object(["id": .string("new"), "gateA": .object(["mode": .string("x")])])
+        #expect(list.unreadable == [raw])
+        #expect(try JSONDecoder().decode(FactoryLineList.self, from: JSONEncoder().encode(list)) == list)
+        #expect(try JSONDecoder().decode(CoreSettings.self, from: json("{}")).factoryLines == nil)
+    }
+
     @Test func decodesTheLinesInSettings() throws {
         let settings = try JSONDecoder().decode(CoreSettings.self, from: json(#"""
         {"factoryInFlightWarning":3,"factoryLines":[
@@ -670,8 +685,9 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         "tracker":{"kind":"azureBoards","project":"P","itemType":"Task"},"confirmFed":true,
         "builderIsolation":"locked","containerCredential":"apiKey"}]}
         """#))
-        let lines = try #require(settings.factoryLines)
-        #expect(settings.factoryInFlightWarning == 3 && lines.map(\.merge) == ["auto", "ask"])
+        let list = try #require(settings.factoryLines)
+        let lines = list.lines
+        #expect(list.unreadable.isEmpty && settings.factoryInFlightWarning == 3 && lines.map(\.merge) == ["auto", "ask"])
         #expect(lines[0].gateB == nil && lines[0].tracker == nil && lines[0].breakdown == "whenTooBig")
         #expect(lines[1].gateB == "ask" && lines[1].finalCheck == "skip" && lines[1].gateC == "ask")
         #expect(lines[1].tracker == FactoryTracker(kind: "azureBoards", project: "P", itemType: "Task"))
