@@ -259,16 +259,30 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
     }
 
     @Test func aSaveKeepsWhatWasTypedWhileItRan() throws {
-        let sent = ScheduledJobInput(try status().job)
-        var saved = sent
-        saved.name = "Morning sweep, as the server stored it"
-        #expect(jobDraftAfterSave(sent, sent: sent, saved: saved) == saved)
+        let before = ScheduledJobInput(try status().job)
+        let saved = ScheduledJobInput(name: "saved", description: "saved", cron: "0 2 * * *", prompt: "saved",
+                                      enabled: before.enabled,
+                                      target: .claudeCode(cwd: "/saved", model: nil, permissionMode: nil))
+        #expect(keepJobEdits(before, before: before, saved: saved) == saved)
 
-        var typed = sent
-        typed.prompt += " again"
-        let kept = jobDraftAfterSave(typed, sent: sent, saved: saved)
-        #expect(kept == typed)
-        #expect(jobDraftIsDirty(kept, baseline: saved))
+        // Each field alone keeps its edit and takes the rest from the save.
+        let edits: [(inout ScheduledJobInput) -> Void] = [
+            { $0.name = "edited" },
+            { $0.description = "edited" },
+            { $0.cron = "0 1 * * *" },
+            { $0.prompt = "edited" },
+            { $0.enabled = !before.enabled },
+            { $0.target = .claudeCode(cwd: "/edited", model: nil, permissionMode: "plan") },
+        ]
+        for edit in edits {
+            var current = before
+            edit(&current)
+            var expected = saved
+            edit(&expected)
+            let kept = keepJobEdits(current, before: before, saved: saved)
+            #expect(kept == expected)
+            #expect(jobDraftIsDirty(kept, baseline: saved))
+        }
     }
 
     @Test func runNowWaitsForARunAlreadyGoing() throws {

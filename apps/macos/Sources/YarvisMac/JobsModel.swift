@@ -188,7 +188,7 @@ final class JobsModel {
                 Task { await loadRuns(saved.id) }
             }
             let input = ScheduledJobInput(saved)
-            self.draft = jobDraftAfterSave(self.draft, sent: draft, saved: input)
+            self.draft = self.draft.map { keepJobEdits($0, before: draft, saved: input) }
             baseline = input
             await reload()
         } catch {

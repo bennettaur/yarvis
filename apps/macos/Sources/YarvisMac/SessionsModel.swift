@@ -28,7 +28,8 @@ final class SessionsModel {
     private(set) var plans: [CcPlan] = []
     /// The open plan's text; nil shows the list.
     var planContent: String?
-    /// One per list, so a failed read hides only its own empty state.
+    /// One per list, so a failed read hides only its own empty state. Each
+    /// also holds a failure to open something from that list.
     private(set) var projectsError: String?
     private(set) var sessionsError: String?
     private(set) var plansError: String?
@@ -153,6 +154,7 @@ final class SessionsModel {
     func openTranscript(_ session: CcSession) async {
         guard let id = session.id else { return }
         let seq = latestProject
+        sessionsError = nil
         transcriptLoading = true
         do {
             let next = try await client.ccTranscript(projectDir: projectDir, sessionId: id)
@@ -164,6 +166,7 @@ final class SessionsModel {
     }
 
     func openPlan(_ plan: CcPlan) async {
+        plansError = nil
         planLoading = true
         do {
             planContent = try await client.ccPlan(name: plan.name)
