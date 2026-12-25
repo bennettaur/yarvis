@@ -10,7 +10,7 @@ const at = (hours: number) => new Date(NOW.getTime() + hours * 3_600_000).toISOS
 
 const job = (name: string, over: Partial<ScheduledJobStatus> = {}, enabled = true) =>
   ({
-    job: { id: name, name, description: null, enabled },
+    job: { id: name, name, description: null, enabled, target: { kind: "yarvis" } },
     nextRunAt: at(3),
     cronValid: true,
     lastRun: null,
@@ -67,6 +67,7 @@ const build = (over: Partial<Input>) =>
       maxRoutinesPerPass: 2,
       streams: [],
       tasks: [],
+      workspaceNames: new Map(),
       headsDown: headsDown(),
       ...over,
     },
@@ -85,9 +86,9 @@ describe("buildAutomations", () => {
     expect(rows.map((r) => [r.label, r.title])).toEqual([
       ["Chat task", "Check CI"],
       ["Routine", "inbox"],
-      ["Job", "sweep"],
+      ["Job, Yarvis", "sweep"],
       ["Watch", "Release is out"],
-      ["Job", "broken"],
+      ["Job, Yarvis", "broken"],
     ]);
     expect(rows[4]?.next).toBe("schedule not understood");
   });
@@ -96,7 +97,10 @@ describe("buildAutomations", () => {
     expect(nextOf({ routines: [routine({ nextPass: true })] })).toBe("tomorrow 12:00 AM");
     expect(nextOf({ streams: [watch()] })).toBe("tomorrow 12:00 AM");
     expect(nextOf({ streams: [watch({ wakeAt: at(4) })] })).toBe("after tomorrow 2:00 AM");
-    expect(nextOf({ tasks: [task({ wakesPass: true })] })).toBe("tomorrow 12:00 AM");
+    // The server brings the next pass forward to a wake-up, so the two agree.
+    const woken = headsDown({ nextPassAt: at(1) });
+    const wakeUp = task({ wakesPass: true });
+    expect(nextOf({ tasks: [wakeUp], headsDown: woken })).toBe("11:00 PM");
     // A chat task has its own runner, so heads down being off doesn't matter.
     expect(nextOf({ tasks: [task()], headsDown: headsDown({}, null) })).toBe("11:00 PM");
   });
@@ -128,7 +132,9 @@ describe("buildAutomations", () => {
     const next = (over: Partial<Routine>) => nextOf({ routines: [routine(over)] });
     expect(next({ heldBy: "working-hours" })).toBe("in working hours");
     expect(next({ heldBy: "night-shift" })).toBe("after night shift");
-    expect(next({ queued: true })).toContain("waiting for a free slot");
+    // Held now, but not due until later, when the hours may differ.
+    expect(next({ heldBy: "working-hours", dueAt: at(16) })).toBe("after tomorrow 2:00 PM");
+    expect(next({ queued: true })).toBe("after tomorrow 12:00 AM, waiting for a later pass");
     expect(next({ dueAt: at(4), workingHoursOnly: true })).toBe(
       "after tomorrow 2:00 AM, in working hours",
     );
@@ -137,6 +143,41 @@ describe("buildAutomations", () => {
     expect(build({ routines: [routine({ heldBy: "retry", dueAt: at(4) })] })[0]?.result?.text).toBe(
       "didn't finish",
     );
+  });
+
+  it("gives the next pass only the watches it has room for, longest waiting first", () => {
+    const streams = [1, 2, 3, 4, 5, 6].map((n) =>
+      watch({ id: `w${n}`, title: `watch ${n}`, wakeAt: at(-n), createdAt: at(-n) }),
+    );
+    // Neither takes a slot: one is paused, the other over before the pass.
+    streams.push(watch({ id: "p", title: "paused", pausedAt: at(-1) }));
+    streams.push(watch({ id: "e", title: "expired", expiresAt: at(1) }));
+    const next = new Map(build({ streams }).map((r) => [r.title, r.next]));
+    expect(next.get("watch 1")).toBe("after tomorrow 12:00 AM, waiting for a later pass");
+    for (const n of [2, 3, 4, 5, 6]) expect(next.get(`watch ${n}`)).toBe("tomorrow 12:00 AM");
+  });
+
+  it("says who turned a routine off", () => {
+    const off = (over: Partial<Routine>) =>
+      nextOf({ routines: [routine({ enabled: false, dueAt: null, switchedTo: null, ...over })] });
+    expect(off({ source: "user", switchedTo: false })).toBe("you turned it off");
+    expect(off({ source: "user" })).toBe("off in your file");
+    expect(off({ source: "builtin" })).toBe("ships turned off");
+  });
+
+  it("tells a Claude Code job from a Yarvis one", () => {
+    const claude = job("audit");
+    claude.job.target = { kind: "claude-code", cwd: "/tmp", model: null, permissionMode: null };
+    expect(build({ jobs: [claude] })[0]?.label).toBe("Job, Claude Code");
+  });
+
+  it("names the workspaces a finding mentions by id", () => {
+    const id = "11111111-1111-1111-1111-111111111111";
+    const rows = build({
+      streams: [watch({ waitingOn: `Still building ${id}` })],
+      workspaceNames: new Map([[id, "Billing"]]),
+    });
+    expect(rows[0]?.result?.text).toBe("Still building Billing");
   });
 
   it("says when a watch ends before it is checked again", () => {

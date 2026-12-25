@@ -1012,6 +1012,41 @@ mod routes {
     }
 
     #[tokio::test]
+    async fn show_a_wake_up_until_a_pass_finishes_with_it_and_cancel_it_meanwhile() {
+        let api = Api::new().await;
+        let db = api.db();
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        let wake = schedule(db, input).await;
+        let listed = || async { api.get(PATH).await.1["tasks"].as_array().unwrap().len() };
+        // The pass it was given to didn't finish.
+        claim_due_wakes(db, now).await.unwrap();
+        assert_eq!(listed().await, 1);
+        let (status, _) = api
+            .call("DELETE", &format!("{PATH}/{}", wake.id), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(claim_due_wakes(db, now).await.unwrap().is_empty());
+        assert_eq!(listed().await, 0);
+
+        let input = ScheduleTaskInput {
+            origin: ScheduledTaskOrigin::HeadsDown,
+            wakes_pass: true,
+            ..base(new_chat(db).await)
+        };
+        schedule(db, input).await;
+        for _ in 0..3 {
+            claim_due_wakes(db, now).await.unwrap();
+        }
+        // No later pass gets it, so it is no longer waiting.
+        assert_eq!(listed().await, 0);
+    }
+
+    #[tokio::test]
     async fn cancel_a_task_once_so_it_never_runs() {
         let api = Api::new().await;
         let db = api.db();

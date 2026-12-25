@@ -1,15 +1,14 @@
 import { useState } from "react";
-import { createQuickTask } from "../../lib/headsDown";
 
 const FIELD =
   "block w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm text-zinc-100";
 
 /** A condition to be told about once, saved the way Omni Chat saves one. */
 export default function WatchForm({
-  onCreated,
+  onSave,
   onCancel,
 }: {
-  onCreated: () => void;
+  onSave: (title: string, condition: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const [title, setTitle] = useState("");
@@ -21,14 +20,7 @@ export default function WatchForm({
     setBusy(true);
     setError(null);
     try {
-      await createQuickTask({
-        kind: "watch",
-        title: title.trim(),
-        focus: condition.trim(),
-        priority: "medium",
-        links: [],
-      });
-      onCreated();
+      await onSave(title.trim(), condition.trim());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);

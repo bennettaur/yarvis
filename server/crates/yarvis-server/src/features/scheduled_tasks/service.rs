@@ -211,19 +211,28 @@ pub async fn cancel_scheduled_task(db: &PgPool, session_id: Uuid, id: Uuid) -> s
 }
 
 /// Every chat's pending tasks and heads-down wake-ups, earliest due first, for
-/// the user's own list.
+/// the user's own list. A wake-up whose pass didn't finish is still waiting for
+/// the next one, until [`claim_due_wakes`] would no longer give it out.
 pub async fn list_all_pending_scheduled_tasks(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTask>> {
-    sqlx::query_as("SELECT * FROM chat_scheduled_tasks WHERE status = 'pending' ORDER BY due_at")
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT * FROM chat_scheduled_tasks
+         WHERE status = 'pending'
+            OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL AND wake_deliveries < $1)
+         ORDER BY due_at",
+    )
+    .bind(MAX_WAKE_DELIVERIES)
+    .fetch_all(db)
+    .await
 }
 
-/// Cancels a pending task from any chat, for the user's own route. Never for an
-/// agent tool, which goes through [`cancel_scheduled_task`].
+/// Cancels a task from any chat that is still waiting, for the user's own
+/// route. Never for an agent tool, which goes through [`cancel_scheduled_task`].
 pub async fn cancel_any_scheduled_task(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
     let done = sqlx::query(
         "UPDATE chat_scheduled_tasks SET status = 'cancelled'
-         WHERE id = $1 AND status = 'pending'",
+         WHERE id = $1
+           AND (status = 'pending'
+                OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL))",
     )
     .bind(id)
     .execute(db)

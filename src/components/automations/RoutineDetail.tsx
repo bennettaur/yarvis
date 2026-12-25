@@ -1,3 +1,4 @@
+import { routineOffReason } from "../../lib/automations";
 import type { Routine } from "../../lib/headsDown";
 import { everyLabel, formatRelativeTime } from "../../lib/time";
 
@@ -17,17 +18,14 @@ export default function RoutineDetail({ routine: r }: { routine: Routine }) {
       <p className="text-sm text-zinc-300">{r.description}</p>
       <p>
         {describeCadence(r)}
-        {r.enabled && !r.lastDoneAt && ", not done in the last 30 days"}
+        {r.lastDoneAt
+          ? `, done ${formatRelativeTime(r.lastDoneAt)}`
+          : r.enabled && ", not done in the last 30 days"}
+        {!r.enabled && `, ${routineOffReason(r)}`}
       </p>
       {r.heldBy === "retry" && (
         <p className="text-amber-300">
           Didn't finish last time; tries again {formatRelativeTime(r.dueAt)}.
-        </p>
-      )}
-      {!r.enabled && r.source === "builtin" && !r.enabledByDefault && (
-        <p>
-          Ships turned off. It may need setup or reach other people, so read what it does before you
-          turn it on.
         </p>
       )}
       {r.tools.length > 0 && (

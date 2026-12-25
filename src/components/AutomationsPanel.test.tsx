@@ -70,6 +70,11 @@ let noJobs = false;
 const running = new Set<string>();
 /** Set by a test that wants the next write to wait until it says so. */
 let saveGate: Promise<void> | null = null;
+/** The same for a write to anything but a job. */
+let formGate: Promise<void> | null = null;
+/** Set by a test that wants a chat task to have run already. */
+let taskGone = false;
+const WORKSPACE_ID = "33333333-3333-3333-3333-333333333333";
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -80,6 +85,12 @@ stubSidecarApi({
         status,
         headers: { "content-type": "application/json" },
       });
+    if (path === "/api/heads-down/stream") return passStream();
+    if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing" }]);
+    if (method === "DELETE" && path.startsWith("/api/scheduled-tasks/") && taskGone) {
+      return json({ error: "that task already ran or was cancelled" }, 404);
+    }
+    if (method !== "GET" && formGate && !path.startsWith("/api/jobs")) await formGate;
     const other = otherSource(method, path);
     if (other !== undefined && !(method !== "GET" && writeFailure)) {
       if (typeof init?.body === "string") sent.push(JSON.parse(init.body));
@@ -91,8 +102,7 @@ stubSidecarApi({
       if (writeFailure) return json({ error: writeFailure }, 409);
       if (method === "DELETE") return json({ deleted: true });
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      const id = path.split("/").pop();
-      const saved = id === PAUSED_JOB.id ? PAUSED_JOB : JOB;
+      const saved = path.includes(PAUSED_JOB.id) ? PAUSED_JOB : JOB;
       return json({ job: { ...saved, ...body } }, method === "POST" ? 201 : 200);
     }
     if (path.endsWith("/runs")) return json({ runs: path.includes(JOB.id) ? RUNS : [] });
@@ -139,6 +149,19 @@ stubSidecarApi({
   },
 });
 
+/** Sends an event down the open heads-down stream. */
+let sendPassEvent: (event: unknown) => void = () => {};
+const passStream = () =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        sendPassEvent = (event) =>
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+
 /** What the other sources answer; null makes that one fail. */
 const EMPTY_SOURCES = {
   routines: {
@@ -177,6 +200,8 @@ afterEach(() => {
   runOutcome = { ran: true, status: "ok", detail: "done" };
   runGate = null;
   saveGate = null;
+  formGate = null;
+  taskGone = false;
   running.clear();
   noJobs = false;
   sources = EMPTY_SOURCES;
@@ -1038,6 +1063,29 @@ describe("the other kinds of automation", () => {
           lastError: "no model",
           running: false,
           due: false,
+          nextRunAt: soon(3 * 24 * 60),
+        },
+        {
+          name: "scheduled-tasks",
+          description: "Runs chat tasks",
+          schedule: { kind: "interval", everyMs: 0 },
+          lastFinishedAt: soon(-1),
+          lastStatus: "ok",
+          lastError: null,
+          running: false,
+          due: true,
+          nextRunAt: soon(-1),
+        },
+        {
+          name: "daily-rollup",
+          description: "Sums up the day",
+          schedule: { kind: "daily", hour: 3 },
+          lastFinishedAt: null,
+          lastStatus: null,
+          lastError: null,
+          running: false,
+          due: true,
+          nextRunAt: null,
         },
       ],
     },
@@ -1070,15 +1118,20 @@ describe("the other kinds of automation", () => {
       ["**Check** CI", "Chat task"],
       ["triage", "Routine"],
       ["Release is out", "Watch"],
-      ["Morning sweep", "Job"],
+      ["Morning sweep", "Job, Yarvis"],
+      ["Repo audit", "Job, Claude Code"],
     ] as const) {
       expect(row(host, name).textContent).toContain(label);
     }
     expect(host.textContent).not.toContain("A ticket");
     expect(row(host, "Release is out").textContent).toContain("still v2.3.9");
     expect(host.textContent).toContain("Off (2)");
-    expect(host.textContent).toContain("Built-in jobs (1), 1 failed");
-    expect(host.textContent).toContain("every 5m");
+    expect(host.textContent).toContain("Built-in jobs (3), 1 failed");
+    const builtIn = [...host.querySelectorAll("details")].pop()?.textContent ?? "";
+    expect(builtIn).toMatch(/every 5m, next \w+, /);
+    expect(builtIn).toContain("every minuteok");
+    expect(builtIn).toContain("daily around 03:00, due now");
+    expect(builtIn).toContain("Sums up the day");
     expect(host.textContent).toContain("'every' is required");
     expect(host.textContent).not.toContain("Heads down is off");
   });
@@ -1135,8 +1188,10 @@ describe("the other kinds of automation", () => {
     expect(sent).toEqual([
       { enabled: false },
       { paused: true },
-      expect.objectContaining({ name: "Morning sweep", prompt: JOB.prompt, enabled: false }),
+      // Only the switch: the rest of the job here may be older than the server's.
+      { enabled: false },
     ]);
+    expect(requested).toContain(`PUT /api/jobs/agent-jobs/${JOB.id}/enabled`);
   });
 
   it("keeps the open job's other edits when its row is switched off", async () => {
@@ -1147,7 +1202,7 @@ describe("the other kinds of automation", () => {
     const before = listReads();
     labelled("Morning sweep is on").click();
     await waitFor(() => listReads() > before, "the switch");
-    expect(sent[0]).toMatchObject({ description: JOB.description, enabled: false });
+    expect(sent[0]).toEqual({ enabled: false });
     expect(field(host, "What this job is for")?.value).toBe("edited");
     button(host, "Save changes").click();
     await waitFor(() => listReads() > before + 1 && canSave(host), "the save");
@@ -1185,7 +1240,151 @@ describe("the other kinds of automation", () => {
     expect(host.textContent).toContain("every 3h until");
     expect(host.textContent).not.toContain("Read the channels.");
     row(host, "notes").click();
-    await waitFor(() => host.textContent?.includes("Ships turned off.") ?? false, "the shipped");
+    await waitFor(() => detail().includes("ships turned off"), "the shipped");
+  });
+
+  const detail = () => host.querySelector('section[aria-label="Details"]')?.textContent ?? "";
+
+  it("warns before turning on a routine that ships off, and shows what it does", async () => {
+    await open();
+    expect(host.textContent).toContain("need setup or reach other people");
+    expect(row(host, "notes").textContent).toContain("Sorts new issues");
+    unmount();
+    clearResourceCache();
+    const mine = { ...ROUTINE, enabled: false, switchedTo: false, lastDoneAt: soon(-180) };
+    await open({ routines: { ...ALL.routines, routines: [mine] } });
+    expect(host.textContent).not.toContain("need setup or reach other people");
+    expect(row(host, "triage").textContent).toContain("you turned it off");
+    expect(row(host, "triage").textContent).not.toContain("Sorts new issues");
+    row(host, "triage").click();
+    await waitFor(() => detail().includes("done 3 hours ago, you turned it off"), "the detail");
+  });
+
+  it("marks a watch done, and links the workspaces its last check names", async () => {
+    await open({ streams: [{ ...WATCH, waitingOn: `Waits for ${WORKSPACE_ID}` }] });
+    await waitFor(
+      () => row(host, "Release is out").textContent?.includes("Waits for Billing") ?? false,
+      "the name",
+    );
+    row(host, "Release is out").click();
+    await waitFor(() => detail().includes("Waits for Billing"), "the finding");
+    expect(host.querySelector(`[title="Open workspace ${WORKSPACE_ID}"]`)).not.toBeNull();
+    const before = reads("/api/work-streams");
+    labelled("Mark Release is out done").click();
+    await waitFor(() => reads("/api/work-streams") > before && detail() === "", "it to close");
+    expect(sent).toEqual([{ status: "done" }]);
+  });
+
+  it("asks before dropping a half-typed comment on a watch", async () => {
+    await open();
+    row(host, "Release is out").click();
+    await waitFor(() => detail().includes("Add a comment"), "the watch");
+    button(host, "Add a comment").click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the box");
+    type(host, "Ask Sam", "also check the tag");
+    await settle(20);
+    row(host, "triage").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+    dialogButton("Discard changes").click();
+    await waitFor(() => detail().includes("Read the channels."), "the routine");
+    // Dropped, so nothing is left to ask about.
+    row(host, "Release is out").click();
+    await waitFor(() => detail().includes("Add a comment"), "the watch again");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it("asks nothing about a comment on a watch a pass has closed", async () => {
+    await open();
+    row(host, "Release is out").click();
+    await waitFor(() => detail().includes("Add a comment"), "the watch");
+    button(host, "Add a comment").click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the box");
+    type(host, "Ask Sam", "also check the tag");
+    sources = { ...ALL, streams: [] };
+    sendPassEvent({ type: "changed" });
+    await waitFor(() => detail() === "", "the watch to go");
+    row(host, "triage").click();
+    await waitFor(() => detail().includes("Read the channels."), "the routine");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it("reads routines and watches again when a pass finishes", async () => {
+    await open();
+    const before = reads("/api/work-streams");
+    const routines = reads("/api/heads-down/routines");
+    sendPassEvent({ type: "pass-finished", passId: "p1", sleepMinutes: 5, nextPassAt: soon(5) });
+    await waitFor(() => reads("/api/work-streams") > before, "the watches");
+    await waitFor(() => reads("/api/heads-down/routines") > routines, "the routines");
+  });
+
+  it("reads the lists again when a time it shows passes", async () => {
+    await open({
+      tasks: { tasks: [{ ...TASK, dueAt: new Date(Date.now() + 700).toISOString() }] },
+    });
+    const before = [listReads(), reads("/api/scheduled-tasks")];
+    await waitFor(
+      () => listReads() > (before[0] ?? 0) && reads("/api/scheduled-tasks") > (before[1] ?? 0),
+      "the lists again",
+    );
+  });
+
+  it("reloads the list when a cancelled chat task had already run", async () => {
+    await open();
+    labelled("Cancel **Check** CI").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+    taskGone = true;
+    sources = { ...ALL, tasks: { tasks: [] } };
+    dialogButton("Cancel").click();
+    await waitFor(() => host.textContent?.includes("already ran") ?? false, "why it failed");
+    await waitFor(() => !host.querySelector('[aria-label="Cancel **Check** CI"]'), "it to go");
+  });
+
+  it("moves focus into what a row opens, and back to the row on close", async () => {
+    await open();
+    row(host, "triage").click();
+    await waitFor(
+      () => document.activeElement?.getAttribute("aria-label") === "Details",
+      "the pane to take focus",
+    );
+    button(host, "Close").focus();
+    button(host, "Close").click();
+    await waitFor(() => document.activeElement === row(host, "triage"), "the row to get it back");
+  });
+
+  it("leaves the editor the user moved to alone when an earlier form's save lands", async () => {
+    await open();
+    for (const fail of [false, true]) {
+      await openNew("Watch");
+      await waitFor(() => field(host, "Release 2.4 is out") !== null, "the watch form");
+      type(host, "Release 2.4 is out", "Deploy done");
+      type(host, "acme/web has", "acme/web deployed");
+      await waitFor(() => !button(host, "Start watching").disabled, "a complete watch");
+      const gate = Promise.withResolvers<void>();
+      formGate = gate.promise;
+      button(host, "Start watching").click();
+      row(host, "Morning sweep").click();
+      await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+      dialogButton("Discard changes").click();
+      await waitFor(() => field(host, "What this job is for") !== null, "the job");
+      type(host, "What this job is for", "edited");
+      const before = reads("/api/work-streams");
+      if (fail) sources = { ...sources, streams: null };
+      formGate = null;
+      writeFailure = fail ? "watch refused" : null;
+      gate.resolve();
+      if (fail) {
+        await waitFor(() => host.textContent?.includes("watch refused") ?? false, "the failure");
+      } else {
+        await waitFor(() => reads("/api/work-streams") > before, "the save");
+      }
+      await settle(20);
+      expect(field(host, "What this job is for")?.value).toBe("edited");
+      writeFailure = null;
+      row(host, "triage").click();
+      await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+      dialogButton("Discard changes").click();
+      await waitFor(() => detail().includes("Read the channels."), "the routine");
+    }
   });
 
   /** Opens New and picks a kind. */
@@ -1261,6 +1460,17 @@ describe("the other kinds of automation", () => {
     await waitFor(() => !button(host, "Reload files").disabled, "the button back");
     button(host, "Reload files").click();
     await waitFor(() => host.textContent?.includes("disk on fire") ?? false, "the failure");
+
+    // A reload that works clears the last one's error, and only one runs at a time.
+    sources = ALL;
+    const gate = Promise.withResolvers<void>();
+    formGate = gate.promise;
+    await waitFor(() => !button(host, "Reload files").disabled, "the button back");
+    button(host, "Reload files").click();
+    await waitFor(() => button(host, "Reload files").disabled, "the button to wait");
+    gate.resolve();
+    await waitFor(() => !button(host, "Reload files").disabled, "the end");
+    expect(host.textContent).not.toContain("disk on fire");
   });
 
   it("runs a built-in job", async () => {

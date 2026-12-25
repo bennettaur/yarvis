@@ -8,12 +8,16 @@ const RESULT_COLOR: Record<NonNullable<Row["result"]>["tone"], string> = {
   plain: "text-zinc-400",
 };
 
-/** One automation on one line: on or off, what it is, when it runs next and how it last went. */
+/**
+ * One automation on one line: on or off, what it is, when it runs next and how
+ * it last went. In a narrow list the last result goes first, then the kind, so
+ * the name and the next run stay readable.
+ */
 export default function AutomationRow({
   row,
   open,
-  compact,
   busy,
+  note,
   cancelLabel,
   onOpen,
   onToggle,
@@ -22,18 +26,17 @@ export default function AutomationRow({
 }: {
   row: Row;
   open: boolean;
-  /** Something is open beside the list, so there is only room for the name and the next run. */
-  compact: boolean;
   busy: boolean;
+  /** A line under the name, for a row the user should read before turning on. */
+  note?: string;
   /** What the ✕ does. Null when it can only be turned off. */
   cancelLabel: string | null;
-  onOpen: () => void;
+  onOpen: (e: MouseEvent<HTMLButtonElement>) => void;
   /** Absent when it can't be turned off, only cancelled. */
   onToggle?: () => void;
   onCancel: () => void;
   onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const extra = compact ? "hidden" : "";
   return (
     <li
       className={`flex items-center gap-3 px-3 text-sm ${open ? "bg-indigo-950/30" : "hover:bg-zinc-900"}`}
@@ -56,21 +59,21 @@ export default function AutomationRow({
         onContextMenu={onContextMenu}
         className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left"
       >
-        <span className="min-w-0 flex-1 truncate text-zinc-100" title={row.title}>
-          {row.title}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-zinc-100" title={row.title}>
+            {row.title}
+          </span>
+          {note && <span className="block text-xs text-zinc-500">{note}</span>}
         </span>
-        <span className={`w-20 shrink-0 text-xs text-zinc-500 ${extra}`}>{row.label}</span>
-        <span
-          className={`w-56 shrink-0 truncate text-xs text-zinc-300 ${extra}`}
-          title={row.result?.text}
-        >
+        <span className="hidden w-28 shrink-0 text-xs text-zinc-500 @2xl:block">{row.label}</span>
+        <span className="hidden w-48 shrink-0 truncate text-xs @4xl:block" title={row.result?.text}>
           {row.result && <span className={RESULT_COLOR[row.result.tone]}>{row.result.text}</span>}
         </span>
         <span
-          className={`shrink-0 truncate text-right text-xs text-zinc-300 ${compact ? "max-w-[50%]" : "w-64"}`}
-          title={row.on ? row.next : undefined}
+          className="max-w-[50%] shrink-0 truncate text-right text-xs text-zinc-300 @2xl:w-60"
+          title={row.next}
         >
-          {row.on && row.next}
+          {row.next}
         </span>
       </button>
       <span className="flex w-5 shrink-0 justify-center">

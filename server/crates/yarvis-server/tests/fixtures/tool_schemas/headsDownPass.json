@@ -93,7 +93,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "One line, shown on the Heads down page"
+          "description": "One line, shown on the Automations page"
         },
         "every": {
           "type": "string",

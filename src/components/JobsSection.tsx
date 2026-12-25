@@ -4,9 +4,10 @@ import { requestOpenPlace } from "../lib/nav";
 
 /**
  * The transcript digest's consent panel. Separate from the job list on the
- * Automations page because the decision it asks for is not "is this running" but "may this read my sessions
- * and send them to a provider" — the one place in the app where local files
- * leave the machine, so the switch and the directory list are both explicit.
+ * Automations page because the decision it asks for is not "is this running"
+ * but "may this read my sessions and send them to a provider" — the one place
+ * in the app where local files leave the machine, so the switch and the
+ * directory list are both explicit.
  */
 function DigestConsent({
   state,

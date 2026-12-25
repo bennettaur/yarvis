@@ -310,6 +310,7 @@ export interface WorkStream {
   expiresAt: string | null;
   /** Set when the stream ships one PR. */
   ship: WorkStreamShip | null;
+  createdAt: string;
   updatedAt: string;
   links: WorkStreamLink[];
 }

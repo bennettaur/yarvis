@@ -125,6 +125,11 @@ export const updateScheduledJob = async (
 ): Promise<ScheduledJob> =>
   (await request<{ job: ScheduledJob }>(`/api/jobs/agent-jobs/${id}`, "PUT", input)).job;
 
+/** Changes only the switch, so an old copy of the job here can't undo a newer edit. */
+export const setScheduledJobEnabled = async (id: string, enabled: boolean): Promise<ScheduledJob> =>
+  (await request<{ job: ScheduledJob }>(`/api/jobs/agent-jobs/${id}/enabled`, "PUT", { enabled }))
+    .job;
+
 export const deleteScheduledJob = (id: string): Promise<{ deleted: boolean }> =>
   request(`/api/jobs/agent-jobs/${id}`, "DELETE");
 

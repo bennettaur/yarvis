@@ -18,12 +18,15 @@ export default function StreamComments({
   armed,
   onChanged,
   onDetail,
+  onDraft,
 }: {
   stream: ListedWorkStream;
   armed: boolean;
   onChanged: () => void;
   /** Told what resizes this card beyond the stream itself: the open comment box, or an error. */
   onDetail: (id: string, detail: string | null) => void;
+  /** Told whether a comment is typed but not sent, for a host that can close the box. */
+  onDraft?: (typed: boolean) => void;
 }) {
   const [writing, setWriting] = useState(false);
   const [body, setBody] = useState("");
@@ -34,6 +37,12 @@ export default function StreamComments({
 
   const detail = writing || error ? JSON.stringify([writing, error]) : null;
   useLayoutEffect(() => onDetail(`comment:${stream.id}`, detail), [onDetail, stream.id, detail]);
+
+  const typed = body.trim() !== "";
+  useLayoutEffect(() => {
+    onDraft?.(typed);
+    return () => onDraft?.(false);
+  }, [onDraft, typed]);
 
   const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);

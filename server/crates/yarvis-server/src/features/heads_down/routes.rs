@@ -26,7 +26,7 @@ use super::config::{
 };
 use super::config::{is_night_shift, is_within_working_hours, routine_switch};
 use super::control::{
-    ControlError, NOT_RUNNING, clear_heads_down, parse_stop_time, pause_heads_down,
+    ControlError, NOT_RUNNING, clear_heads_down, next_pass_at, parse_stop_time, pause_heads_down,
     resume_heads_down, set_heads_down_stop_time, start_heads_down, stop_heads_down,
     wake_heads_down,
 };
@@ -132,23 +132,22 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         Some(run) => last_finished_pass(db, run.id).await?,
         None => None,
     };
-    let next_pass_at = run.as_ref().and_then(|run| {
-        let last = last.as_ref()?;
-        if run.paused_at.is_some() {
-            return None;
+    let slept = last
+        .as_ref()
+        .and_then(|last| Some((last.finished_at?.0, last.sleep_minutes?)));
+    let next_pass = match (&run, slept) {
+        (Some(run), Some((finished, sleep))) if run.paused_at.is_none() => {
+            let next = next_pass_at(db, &hd, finished, sleep.into()).await?;
+            // A pass due after the stop time never runs: the run stops first.
+            run.stop_at.is_none_or(|stop| next < stop.0).then_some(next)
         }
-        let next = last.finished_at?.0 + chrono::Duration::minutes(last.sleep_minutes?.into());
-        // A pass due after the stop time never runs: the run stops first.
-        match run.stop_at {
-            Some(stop) if stop.0 <= next => None,
-            _ => Some(next),
-        }
-    });
+        _ => None,
+    };
     let model = pass_model_choice(&state, &hd).await.ok().flatten();
     Ok(Json(json!({
         "run": run,
         "lastPass": last,
-        "nextPassAt": next_pass_at.map(yarvis_db::Timestamp),
+        "nextPassAt": next_pass.map(yarvis_db::Timestamp),
         "openQuestionCount": questions.len(),
         "passesToday": passes_today,
         "maxPassesPerDay": hd.max_passes_per_day,

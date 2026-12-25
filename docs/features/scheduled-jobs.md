@@ -6,7 +6,7 @@ The **Automations** tab lists everything that runs without you, soonest first:
 | --- | --- | --- | --- |
 | **Job** | Your own prompt on a cron schedule, covered on this page | Its checkbox | Delete |
 | **Routine** | Something [heads-down](heads-down.md#routines) passes keep doing, read from a file | Its checkbox | Delete, for your own files |
-| **Watch** | A [condition](heads-down.md#watches) heads down looks for and tells you about once | Its checkbox, which pauses it | Drop |
+| **Watch** | A [condition](heads-down.md#watches) heads down looks for and tells you about once | Its checkbox, which pauses it | Done, once you have your answer, or Drop |
 | **Chat task** | A prompt the assistant [scheduled for itself](assistant.md#scheduled-tasks) in a chat | | Cancel |
 | **Wake-up** | A reminder a heads-down pass left for a [later pass](heads-down.md#coming-back-later) | | Cancel |
 
@@ -14,7 +14,9 @@ Each row shows how it last went and when it runs next. Click one for its
 details, or use its ✕ to delete, drop or cancel it, which asks first. Routines,
 watches and wake-ups run only inside a heads-down pass, so theirs is the time
 of the next pass, or "after" the time they come due, and the row says why when
-no pass is coming. What is off is under **Off**, and
+no pass is coming. A pass checks at most five watches, so any past that say they
+wait for a later one. The page updates itself when a pass changes something or a
+time it shows passes. What is off is under **Off**, and
 [Yarvis's own jobs](#background-jobs-that-ship-with-the-app) are folded at the
 bottom. When one kind can't be loaded, the page says so and shows the rest.
 
@@ -107,7 +109,8 @@ These are code, not jobs you can edit. Most write memory and the activity
 log rather than output you read, and they are what lets the assistant answer
 "what did I do yesterday?". The scheduled-tasks job is the exception: it runs
 the tasks the assistant schedules for itself. Their status and a manual
-trigger are under **Built-in jobs** at the bottom of the Automations tab.
+trigger are under **Built-in jobs** at the bottom of the Automations tab, with
+when each next runs.
 
 | Job | When | What it does |
 | --- | --- | --- |

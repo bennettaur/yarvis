@@ -100,7 +100,7 @@ struct CreateRoutineInput {
     /// Lowercase letters, digits and hyphens
     #[schemars(regex(pattern = NAME_PATTERN))]
     name: String,
-    /// One line, shown on the Heads down page
+    /// One line, shown on the Automations page
     #[schemars(length(min = 1, max = 200))]
     description: String,
     /// How long between runs, such as 30m, 3h or 1d; at least 15m

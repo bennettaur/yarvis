@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { type JobStatus, listJobs, runJob } from "../../lib/agents";
+import { formatWhen } from "../../lib/automations";
 import { useCachedResource } from "../../lib/resourceCache";
 import { everyLabel, formatRelativeTime } from "../../lib/time";
 
@@ -9,7 +10,16 @@ const NO_JOBS: JobStatus[] = [];
 
 function describeSchedule(schedule: JobStatus["schedule"]): string {
   if (schedule.kind === "daily") return `daily around ${String(schedule.hour).padStart(2, "0")}:00`;
+  // The scheduler looks once a minute, so nothing runs more often than that.
+  if (schedule.everyMs <= 60_000) return "every minute";
   return `every ${everyLabel(schedule.everyMs / 60_000)}`;
+}
+
+/** When it next runs. Nothing for one that runs every minute, which is always about to. */
+function describeNext({ schedule, due, nextRunAt }: JobStatus): string {
+  if (schedule.kind === "interval" && schedule.everyMs <= 60_000) return "";
+  if (due) return ", due now";
+  return nextRunAt ? `, next ${formatWhen(nextRunAt)}` : "";
 }
 
 /** The jobs Yarvis ships as code, folded, since they need the user only when one fails. */
@@ -48,14 +58,14 @@ export default function BuiltInJobs() {
       <ul className="mt-2 divide-y divide-zinc-800 rounded-lg border border-zinc-800">
         {jobs.map((job) => (
           <li key={job.name} className="px-3 py-2 text-xs text-zinc-500">
-            <div className="flex items-center gap-3">
-              <span
-                className="min-w-0 flex-1 truncate font-mono text-sm text-zinc-200"
-                title={job.description}
-              >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="min-w-40 flex-1 truncate font-mono text-sm text-zinc-200">
                 {job.name}
               </span>
-              <span className="shrink-0">{describeSchedule(job.schedule)}</span>
+              <span className="shrink-0">
+                {describeSchedule(job.schedule)}
+                {describeNext(job)}
+              </span>
               <span
                 className={`w-40 shrink-0 truncate ${job.lastStatus === "error" ? "text-red-400" : ""}`}
               >
@@ -75,6 +85,7 @@ export default function BuiltInJobs() {
                 {busy === job.name ? "Running…" : "Run now"}
               </button>
             </div>
+            <p className="mt-1">{job.description}</p>
             {job.lastError && <p className="mt-1 break-words text-red-400">{job.lastError}</p>}
           </li>
         ))}

@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listSpecialists, type Specialist } from "../lib/agents";
-import { buildAutomations, needsPass, type AutomationRow as Row } from "../lib/automations";
 import {
+  buildAutomations,
+  needsPass,
+  type AutomationRow as Row,
+  shipsOff,
+} from "../lib/automations";
+import {
+  createQuickTask,
   createRoutine,
   deleteRoutine,
   getHeadsDownState,
@@ -30,15 +36,19 @@ import {
   type ScheduledJobInput,
   type ScheduledJobRun,
   type ScheduledJobStatus,
+  setScheduledJobEnabled,
   updateScheduledJob,
 } from "../lib/scheduledJobs";
 import { cancelScheduledTask, listScheduledTasks } from "../lib/scheduledTasks";
 import { searchMatches } from "../lib/searchMatch";
+import { useWorkspaceNames } from "../lib/workspaceMentions";
 import AutomationRow from "./automations/AutomationRow";
 import BuiltInJobs from "./automations/BuiltInJobs";
 import ChatTaskDetail from "./automations/ChatTaskDetail";
+import PassRefresh from "./automations/PassRefresh";
 import RoutineDetail from "./automations/RoutineDetail";
 import RoutineForm from "./automations/RoutineForm";
+import { useRefreshWhenDue } from "./automations/useRefreshWhenDue";
 import WatchDetail from "./automations/WatchDetail";
 import WatchForm from "./automations/WatchForm";
 import JobEditor from "./jobs/JobEditor";
@@ -153,6 +163,14 @@ export default function AutomationsPanel() {
   const [newKind, setNewKind] = useState<NewKind | null>(null);
   // Whether the open routine or watch form has been typed in.
   const formTouched = useRef(false);
+  const noteDraft = useCallback((typed: boolean) => {
+    formTouched.current = typed;
+  }, []);
+  const pane = useRef<HTMLElement>(null);
+  const newButton = useRef<HTMLButtonElement>(null);
+  // What opened the pane, which gets focus back when it closes. WebKit doesn't
+  // focus a pressed button, so the focused element isn't reliably it.
+  const opener = useRef<HTMLElement | null>(null);
   const [reloadingFiles, setReloadingFiles] = useState(false);
   // Rows whose switch is being saved.
   const [switching, setSwitching] = useState<ReadonlySet<string>>(new Set());
@@ -186,6 +204,18 @@ export default function AutomationsPanel() {
     return () => clearInterval(timer);
   }, [anyRunning, refreshJobs]);
 
+  const refreshRoutines = routinesRes.refresh;
+  const refreshStreams = streamsRes.refresh;
+  const refreshHeadsDown = headsDownRes.refresh;
+  const refreshTasks = tasksRes.refresh;
+  /** What a heads-down pass can change. */
+  const refreshPassLists = () => {
+    void refreshRoutines();
+    void refreshStreams();
+    void refreshHeadsDown();
+    void refreshTasks();
+  };
+
   const rows = buildAutomations({
     jobs,
     jobIsRunning: (status) => jobIsRunning(status, startedHere),
@@ -193,7 +223,12 @@ export default function AutomationsPanel() {
     maxRoutinesPerPass: routinesRes.data?.maxRoutinesPerPass ?? 0,
     streams: streamsRes.data ?? [],
     tasks: tasksRes.data ?? [],
+    workspaceNames: useWorkspaceNames(),
     headsDown: headsDownRes.data,
+  });
+  useRefreshWhenDue(rows, () => {
+    void refreshJobs();
+    refreshPassLists();
   });
   const visible = rows.filter(({ title, label, source }) =>
     searchMatches(query, [
@@ -269,11 +304,29 @@ export default function AutomationsPanel() {
     if (status) openEditor(to.id, jobInputFrom(status.job));
   };
 
+  /** Closes the editor a save was sent from, unless the user has moved on since. */
+  const closeIfStill = (generation: number) => {
+    if (generation === editorGeneration.current) closeEditor();
+  };
+
+  /** Saves a blank form and closes it. Once the user has moved on, a failure shows with the list. */
+  const saveForm = async (write: () => Promise<void>) => {
+    const generation = editorGeneration.current;
+    try {
+      await write();
+      closeIfStill(generation);
+    } catch (e) {
+      if (generation === editorGeneration.current) throw e;
+      setListError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   /** Opens a row or a blank form, first asking whether to drop unsaved edits. */
-  const requestSwitch = (to: EditorTarget) => {
+  const requestSwitch = (to: EditorTarget, from?: HTMLElement) => {
     if (to.kind === "job" && to.id === selectedId) return;
     if (to.kind === "row" && to.key === openKey) return;
     if (to.kind === "new" && to.what === newKind) return;
+    if (from) opener.current = from;
     if (formTouched.current || jobDraftIsDirty(draft, baseline.current)) setPendingSwitch(to);
     else switchTo(to);
   };
@@ -329,6 +382,7 @@ export default function AutomationsPanel() {
 
   /** The ✕ on a row, once confirmed. The row may or may not be the open one. */
   const cancelRow = async ({ key, source }: Row) => {
+    const generation = editorGeneration.current;
     if (source.kind === "job") {
       const { id } = source.status.job;
       await deleteScheduledJob(id);
@@ -338,23 +392,40 @@ export default function AutomationsPanel() {
     } else if (source.kind === "watch") {
       await updateWorkStream(source.stream.id, { status: "dropped" });
     } else {
-      await cancelScheduledTask(source.task.id);
+      try {
+        await cancelScheduledTask(source.task.id);
+      } catch (e) {
+        // It may have run since the list was read.
+        void tasksRes.refresh();
+        throw e;
+      }
     }
-    if (key === openKey) closeEditor();
+    if (key === openKey) closeIfStill(generation);
     setPendingCancel(null);
     if (source.kind === "job") await reloadJobs();
     if (source.kind === "watch") await streamsRes.refresh();
     if (source.kind === "task") await tasksRes.refresh();
   };
 
-  const toggleRow = async ({ key, source }: Row) => {
+  /** Holds a row's controls while something is saved for it, and says when that fails. */
+  const saveRow = async (key: string, write: () => Promise<void>) => {
     setSwitching((keys) => new Set(keys).add(key));
     setListError(null);
     try {
+      await write();
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSwitching((keys) => new Set([...keys].filter((other) => other !== key)));
+    }
+  };
+
+  const toggleRow = ({ key, source }: Row) =>
+    saveRow(key, async () => {
       if (source.kind === "job") {
         const { job } = source.status;
         const enabled = !job.enabled;
-        await updateScheduledJob(job.id, { ...jobInputFrom(job), enabled });
+        await setScheduledJobEnabled(job.id, enabled);
         // The open editor keeps its other edits, and its own save must not undo this.
         if (job.id === openId.current) {
           if (baseline.current) baseline.current = { ...baseline.current, enabled };
@@ -367,11 +438,15 @@ export default function AutomationsPanel() {
         await updateWorkStream(source.stream.id, { paused: source.stream.pausedAt === null });
         await streamsRes.refresh();
       }
-    } catch (e) {
-      setListError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSwitching((keys) => new Set([...keys].filter((other) => other !== key)));
-    }
+    });
+
+  const finishWatch = (key: string, id: string) => {
+    const generation = editorGeneration.current;
+    return saveRow(key, async () => {
+      await updateWorkStream(id, { status: "done" });
+      closeIfStill(generation);
+      await streamsRes.refresh();
+    });
   };
 
   const reloadRoutineFiles = async () => {
@@ -414,12 +489,24 @@ export default function AutomationsPanel() {
   };
 
   const paneOpen = draft !== null || newKind !== null || openRow !== undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: editorKey changes when the pane opens something else
+  useEffect(() => {
+    if (paneOpen) {
+      if (!pane.current?.contains(document.activeElement)) pane.current?.focus();
+      return;
+    }
+    // Focus the closed pane held falls to the body. Anywhere else, the user put it there.
+    if (!opener.current || document.activeElement !== document.body) return;
+    (opener.current.isConnected ? opener.current : newButton.current)?.focus();
+    opener.current = null;
+  }, [paneOpen, editorKey]);
+
   const cancelAction = pendingCancel && cancelActionOf(pendingCancel);
   const loading = lists.some((list) => list.loading);
   const waitsForHeadsDown = headsDownRes.data?.run === null && on.some(needsPass);
 
   const renderRows = (shown: Row[]) => (
-    <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/50">
+    <ul className="@container divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/50">
       {shown.map((row) => {
         const jobId = row.source.kind === "job" ? row.source.status.job.id : null;
         return (
@@ -427,11 +514,18 @@ export default function AutomationsPanel() {
             key={row.key}
             row={row}
             open={jobId ? jobId === selectedId : row.key === openKey}
-            compact={paneOpen}
             busy={switching.has(row.key)}
+            note={
+              row.source.kind === "routine" && shipsOff(row.source.routine)
+                ? row.source.routine.description
+                : undefined
+            }
             cancelLabel={cancelActionOf(row)?.label ?? null}
-            onOpen={() =>
-              requestSwitch(jobId ? { kind: "job", id: jobId } : { kind: "row", key: row.key })
+            onOpen={(e) =>
+              requestSwitch(
+                jobId ? { kind: "job", id: jobId } : { kind: "row", key: row.key },
+                e.currentTarget,
+              )
             }
             onToggle={row.source.kind === "task" ? undefined : () => void toggleRow(row)}
             onCancel={() => setPendingCancel(row)}
@@ -451,14 +545,16 @@ export default function AutomationsPanel() {
 
   return (
     <div className={paneOpen ? "grid gap-6 lg:grid-cols-2" : ""}>
+      <PassRefresh onChanged={refreshPassLists} />
       <section className="min-w-0 space-y-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-medium uppercase tracking-wide text-zinc-500">Automations</h2>
           <RefreshingIndicator active={lists.some((list) => list.refreshing)} />
           <button
+            ref={newButton}
             type="button"
             className="ml-auto rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
-            onClick={() => requestSwitch({ kind: "new", what: "job" })}
+            onClick={(e) => requestSwitch({ kind: "new", what: "job" }, e.currentTarget)}
           >
             New
           </button>
@@ -502,6 +598,12 @@ export default function AutomationsPanel() {
             <summary className="mb-2 cursor-pointer text-xs text-zinc-500">
               Off ({off.length})
             </summary>
+            {off.some((row) => row.source.kind === "routine" && shipsOff(row.source.routine)) ? (
+              <p className="mb-2 text-xs text-zinc-500">
+                Most shipped routines start off because they need setup or reach other people. Open
+                one to read what it needs before you turn it on.
+              </p>
+            ) : null}
             {renderRows(off)}
           </details>
         ) : null}
@@ -527,7 +629,12 @@ export default function AutomationsPanel() {
       </section>
 
       {paneOpen ? (
-        <section className="min-w-0 space-y-4 max-lg:order-first lg:sticky lg:top-0 lg:max-h-[calc(100vh-3rem)] lg:self-start lg:overflow-y-auto">
+        <section
+          ref={pane}
+          tabIndex={-1}
+          aria-label="Details"
+          className="min-w-0 space-y-4 outline-none max-lg:order-first lg:sticky lg:top-0 lg:max-h-[calc(100vh-3rem)] lg:self-start lg:overflow-y-auto"
+        >
           {newKind ? (
             <fieldset className="space-y-1 text-sm text-zinc-300">
               <legend className="sr-only">Kind</legend>
@@ -601,18 +708,25 @@ export default function AutomationsPanel() {
             >
               {newKind === "routine" ? (
                 <RoutineForm
-                  onSave={async (routine) => {
-                    primeRoutines(await createRoutine(routine));
-                    closeEditor();
-                  }}
+                  onSave={(routine) =>
+                    saveForm(async () => primeRoutines(await createRoutine(routine)))
+                  }
                   onCancel={closeEditor}
                 />
               ) : (
                 <WatchForm
-                  onCreated={() => {
-                    closeEditor();
-                    void streamsRes.refresh();
-                  }}
+                  onSave={(title, focus) =>
+                    saveForm(async () => {
+                      await createQuickTask({
+                        kind: "watch",
+                        title,
+                        focus,
+                        priority: "medium",
+                        links: [],
+                      });
+                      void streamsRes.refresh();
+                    })
+                  }
                   onCancel={closeEditor}
                 />
               )}
@@ -639,7 +753,13 @@ export default function AutomationsPanel() {
                 <WatchDetail
                   key={openRow.key}
                   stream={openRow.source.stream}
+                  busy={switching.has(openRow.key)}
+                  onDone={() => {
+                    if (openRow.source.kind === "watch")
+                      void finishWatch(openRow.key, openRow.source.stream.id);
+                  }}
                   onChanged={() => void streamsRes.refresh()}
+                  onDraft={noteDraft}
                 />
               ) : openRow.source.kind === "task" ? (
                 <ChatTaskDetail task={openRow.source.task} />
@@ -657,7 +777,7 @@ export default function AutomationsPanel() {
           opener={menu.opener}
           canRun={canRunNow(menu.id)}
           onRun={() => void runNow(menu.id)}
-          onEdit={() => requestSwitch({ kind: "job", id: menu.id })}
+          onEdit={() => requestSwitch({ kind: "job", id: menu.id }, menu.opener)}
           onDelete={() =>
             setPendingCancel(
               rows.find((r) => r.source.kind === "job" && r.source.status.job.id === menu.id) ??

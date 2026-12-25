@@ -499,12 +499,13 @@ Any other key, such as a misspelled `workinghours`, stops the file loading. A
 key you leave out takes its default above, not the shipped routine's value.
 
 A file whose `name` matches a shipped routine replaces it whole, so it needs
-every required field too. To turn review-prep on, press **Turn on**. To have
-the scout also watch repos, people or teams, copy the shipped file
+every required field too. To turn review-prep on, tick its checkbox in
+Automations. To have the scout also watch repos, people or teams, copy the
+shipped file
 (`server/crates/yarvis-server/src/features/heads_down/routines/review-prep.md` in the Yarvis repo) to
 `~/.yarvis/routines/review-prep.md` and add them under `config`, as in the
 example below. A copy that keeps the shipped `enabled: false` line still needs
-**Turn on**:
+its checkbox ticked:
 
 ```markdown
 ---
