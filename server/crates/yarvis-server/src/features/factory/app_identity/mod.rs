@@ -198,16 +198,16 @@ pub async fn engine_client(
     ))
 }
 
-/// Records on the run the identity its repo has, and returns it. Called when
+/// Records on the ticket the identity its repo has, and returns it. Called when
 /// the build starts, so the brief and every write after it agree even if the
 /// repo is switched mid-run.
-pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<GithubIdentity> {
+pub async fn snapshot_identity(db: &PgPool, ticket_id: Uuid) -> sqlx::Result<GithubIdentity> {
     let identity: Option<String> = sqlx::query_scalar(
-        "UPDATE factory_runs f SET github_identity = r.github_identity, updated_at = now()
-         FROM repos r WHERE f.id = $1 AND r.id = f.repo_id
-         RETURNING f.github_identity",
+        "UPDATE factory_tickets t SET github_identity = r.github_identity, updated_at = now()
+         FROM repos r WHERE t.id = $1 AND r.id = t.repo_id
+         RETURNING t.github_identity",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .fetch_optional(db)
     .await?;
     Ok(GithubIdentity::parse(identity.as_deref()))
@@ -248,12 +248,12 @@ pub async fn workspace_builder_kind(
     let (app, modes): (bool, Vec<String>) = sqlx::query_as(
         "SELECT
              EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
-               OR EXISTS (SELECT 1 FROM factory_runs
+               OR EXISTS (SELECT 1 FROM factory_tickets
                           WHERE workspace_id = $1 AND github_identity = 'app'),
              ARRAY(SELECT factory_builder_isolation FROM workspaces
                    WHERE id = $1 AND factory_builder_isolation IS NOT NULL
                    UNION
-                   SELECT builder_isolation FROM factory_runs
+                   SELECT builder_isolation FROM factory_tickets
                    WHERE workspace_id = $1 AND builder_isolation IS NOT NULL)",
     )
     .bind(workspace_id)
@@ -357,55 +357,63 @@ async fn locked_workspace(
     })
 }
 
-/// Claims `run_id` while it is in `status`, for at most `seconds`, so only
+/// Claims a ticket while it is in `status`, for at most `seconds`, so only
 /// one server publishes its build or moves its PR on at a time. The claim's
 /// expiry, or `None` when another holds it or the run is paused. Released by
-/// [`release_run`]; a claim that isn't lapses.
-pub(super) async fn claim_run(
+/// [`release_ticket`]; a claim that isn't lapses.
+pub async fn claim_ticket(
     db: &PgPool,
-    run_id: Uuid,
+    ticket_id: Uuid,
     status: &str,
     seconds: i32,
 ) -> sqlx::Result<Option<DateTime<Utc>>> {
+    // Locking the run makes a claim that waited on a cancel or a pause see it.
     sqlx::query_scalar(
-        "UPDATE factory_runs SET app_claimed_until = now() + make_interval(secs => $3)
-         WHERE id = $1 AND status = $2
-           AND (paused_at IS NULL OR status NOT IN ('queued', 'building'))
-           AND (app_claimed_until IS NULL OR app_claimed_until < now())
-         RETURNING app_claimed_until",
+        "WITH run AS MATERIALIZED (
+             SELECT id FROM factory_runs
+             WHERE id = (SELECT run_id FROM factory_tickets WHERE id = $1)
+               AND status IN ('building', 'pr_open')
+               AND paused_at IS NULL
+             FOR UPDATE)
+         UPDATE factory_tickets t SET app_claimed_until = now() + make_interval(secs => $3)
+         FROM run
+         WHERE t.id = $1 AND t.run_id = run.id AND t.status = $2
+           AND (t.app_claimed_until IS NULL OR t.app_claimed_until < now())
+         RETURNING t.app_claimed_until",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(status)
     .bind(f64::from(seconds))
     .fetch_optional(db)
     .await
 }
 
-/// Gives up a claim from [`claim_run`]. `until` is the claim's own expiry,
+/// Gives up a claim from [`claim_ticket`]. `until` is the claim's own expiry,
 /// so a holder that outlived its claim can't release the next holder's.
-pub(super) async fn release_run(db: &PgPool, run_id: Uuid, until: DateTime<Utc>) {
+pub(super) async fn release_ticket(db: &PgPool, ticket_id: Uuid, until: DateTime<Utc>) {
     let released = sqlx::query(
-        "UPDATE factory_runs SET app_claimed_until = NULL
+        "UPDATE factory_tickets SET app_claimed_until = NULL
          WHERE id = $1 AND app_claimed_until = $2",
     )
-    .bind(run_id)
+    .bind(ticket_id)
     .bind(until)
     .execute(db)
     .await;
     if let Err(e) = released {
-        tracing::warn!("[factory] couldn't release the claim on run {run_id}: {e}");
+        tracing::warn!("[factory] couldn't release the claim on ticket {ticket_id}: {e}");
     }
 }
 
-/// The app-identity run building in `workspace_id`: its id and its repo's
-/// owner and name.
-pub async fn workspace_build_run(
+/// The app-identity ticket built or reviewed in `workspace_id`: its id and its
+/// repo's owner and name.
+pub async fn workspace_build_ticket(
     db: &PgPool,
     workspace_id: Uuid,
 ) -> sqlx::Result<Option<(Uuid, String, String)>> {
     sqlx::query_as(
-        "SELECT f.id, r.owner, r.repo FROM factory_runs f JOIN repos r ON r.id = f.repo_id
-         WHERE f.workspace_id = $1 AND f.status = 'building' AND f.github_identity = 'app'
+        "SELECT t.id, r.owner, r.repo FROM factory_tickets t JOIN repos r ON r.id = t.repo_id
+         WHERE t.workspace_id = $1 AND t.github_identity = 'app'
+           AND t.status IN ('build', 'pr_review')
          LIMIT 1",
     )
     .bind(workspace_id)

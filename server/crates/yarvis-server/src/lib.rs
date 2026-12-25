@@ -112,6 +112,8 @@ pub struct AppState {
     pub log_tail: features::logs::LogTail,
     pub tool_approvals: features::mcp::approvals::ToolApprovals,
     pub mounted_tools: features::mcp::mounted_tools::MountedTools,
+    /// Chats with a turn running, which can't be deleted.
+    pub running_turns: features::chat::running::RunningTurns,
     pub mcp: features::mcp::McpManager,
     pub questions: features::questions::State,
     pub attention_permissions: features::attention::permissions::PendingPermissions,
@@ -128,12 +130,16 @@ pub struct AppState {
     pub keep_awake: features::keep_awake::State,
     pub artifacts: features::artifacts::ArtifactsHub,
     pub mcp_server: features::mcp_server::State,
+    pub offload: features::offload::State,
     pub telegram: features::telegram::State,
     /// The GitHub, Azure and Boards caches and HTTP clients.
     pub forge: features::github::State,
     pub memory: features::memory::State,
     pub agents: features::agents::State,
     pub help: features::help::State,
+    /// Where web searches go and how pages are fetched. A field so a test can
+    /// point both at a fake server.
+    pub web: features::web::State,
     /// The runner the factory's container runtime support starts programs with.
     pub factory_containers: features::factory::containers::State,
     /// The vendor roots a security key's attestation must chain to. A field so
@@ -209,6 +215,7 @@ impl AppState {
             log_tail: Default::default(),
             tool_approvals: Default::default(),
             mounted_tools: Default::default(),
+            running_turns: Default::default(),
             mcp: Default::default(),
             questions: Default::default(),
             attention_permissions: Default::default(),
@@ -224,11 +231,13 @@ impl AppState {
             keep_awake: Default::default(),
             artifacts: Default::default(),
             mcp_server: Default::default(),
+            offload: Default::default(),
             telegram: Default::default(),
             forge: features::github::State::new(endpoints.github.clone()),
             memory: Default::default(),
             agents: Default::default(),
             help: Default::default(),
+            web: Default::default(),
             factory_containers: Default::default(),
             security_key_roots: Arc::new(security_keys::webauthn::AttestationRoots::pinned()),
         }

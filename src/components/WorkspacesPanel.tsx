@@ -67,6 +67,7 @@ import WorkspaceFileDiff from "./workspaces/WorkspaceFileDiff";
 import WorkspaceNameHeading from "./workspaces/WorkspaceNameHeading";
 import WorkspacePrBadges from "./workspaces/WorkspacePrBadges";
 import WorkspacePrStatus, { DetectPrsButton } from "./workspaces/WorkspacePrStatus";
+import WorkspaceSessions from "./workspaces/WorkspaceSessions";
 import WorkspaceSetupLog from "./workspaces/WorkspaceSetupLog";
 import WorkspaceViewRecorder from "./workspaces/WorkspaceViewRecorder";
 
@@ -1361,6 +1362,7 @@ function WorkspaceDetailView({
             </button>
           )}
         </div>
+        {provisioned && <WorkspaceSessions workspaceId={detail.id} />}
         <div className="mt-2 flex flex-wrap gap-2">
           {detail.repos.map((wr) => (
             <div

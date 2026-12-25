@@ -176,6 +176,7 @@ describe("classify", () => {
     for (const path of [
       ".github/workflows/ci.yml",
       ".github/dependabot.yml",
+      "scripts/affected-server-tests.ts",
       "lefthook.yml",
       "mise.toml",
       "vite.config.ts",

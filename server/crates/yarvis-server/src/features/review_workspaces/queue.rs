@@ -39,12 +39,18 @@ pub fn verification_preset(name: &str) -> Option<Vec<ReportSection>> {
     match name {
         // What the PR does, what it is made of, and how risky it is.
         "quick" => Some(vec![Summary, ChangeMap, Risk]),
-        // Whether it is safe to merge: claims, risk, malicious intent and tests.
-        "security" => Some(vec![Claims, Risk, Malice, Tests]),
-        // Every check but the flow diagram.
+        // Whether it is safe to merge: claims, risk, malicious intent, security and tests.
+        "security" => Some(vec![Claims, Risk, Malice, Security, Tests]),
+        // What runs when nothing is picked and the repo has no checks of its own set.
         "standard" => Some(default_sections()),
-        // Every section, the flow diagram included.
-        "full" => Some(REPORT_SECTIONS.to_vec()),
+        // Every section that can start together, the flow diagram included. The
+        // second opinion judges the others' results, so it can't be one of them.
+        "full" => Some(
+            REPORT_SECTIONS
+                .into_iter()
+                .filter(|s| *s != SecondOpinion)
+                .collect(),
+        ),
         _ => None,
     }
 }

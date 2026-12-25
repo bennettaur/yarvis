@@ -46,7 +46,7 @@ result (bugs); complexity,
 over-abstraction and duplicating an existing helper (complexity); code
 comments (comments); logging, and a failure nobody can see because it was
 caught with no log or result (observability); input reaching a query, shell,
-file path or HTML (risk). Also not quality: formatting and lint the tools
+file path or HTML (security). Also not quality: formatting and lint the tools
 enforce, personal preference, and code the PR didn't touch.
 
 ## Output rules
@@ -59,9 +59,8 @@ enforce, personal preference, and code the PR didn't touch.
   cause one later, or misleads a reader into one; `low` a clearer name or a
   plainer expression. Drop anything smaller.
 - At most 5 findings, most severe first. No praise, no restating the change.
-- If nothing qualifies, return `{"status":"pass","findings":[]}`. Passing is
-  the expected answer for most PRs; an invented finding costs the reviewer
-  time.
+- If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
+  finding costs the reviewer time.
 
 Reply with one JSON object and nothing else:
 

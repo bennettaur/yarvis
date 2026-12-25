@@ -8,9 +8,9 @@ This folder is the source. yarvis-server embeds every file listed in
 private temp directory for each run, removed when the run ends.
 
 The verification report has one run per section (summary, change map,
-claims, risk, malicious intent, bugs, tests, complexity, performance,
-comments, observability, quality, improvements, approach, the flow diagram,
-and the repo's own and the user's playbook verification), so each can be
+claims, risk, malicious intent, security, bugs, tests, complexity, performance,
+comments, observability, quality, improvements, the second opinion,
+approach, the flow diagram, and the repo's own and the user's playbook verification), so each can be
 re-run on its own, and `server/crates/yarvis-server/src/features/review_workspaces/checklist.rs` puts the report
 together from each section's newest answer. A run starts from
 `server/crates/yarvis-server/src/features/review_workspaces/verification.rs`, which writes the PR's context,
@@ -19,7 +19,8 @@ an `index.md` of every changed file and one numbered patch per file
 run may read, marks bulk to skim, and splits the rest into reading groups no
 bigger than one agent can hold. Each section's agent then runs as the main
 thread of its own process (`--agent yarvis-review:<agent>`), once per reading
-group for risk and the checks. The server checks each answer, asks a failed
+group for risk and the checks (the repo and playbook checks and the second
+opinion run once over the whole PR). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
 (`combine_section_answers`). Once the run answers it adds which changed files
 no agent read (`review_workspaces/coverage.rs`, from the run's Read calls).
@@ -30,6 +31,11 @@ playbook check, the user's `verify` playbook as `playbook.md`.
 For the malicious-intent check it also writes `tripwires.md`, what
 `review_workspaces/tripwires.rs`'s fixed rules found in the diff, and adds that
 list to the check's answer itself, so the agent can't drop one.
+For the second opinion it writes the other checks' findings at the same head as
+`findings.md` and leaves out `pr.md`
+(`review_workspaces/verification/second_opinion.rs`). The agent answers by the
+ids in that file, and `checklist.rs` puts each verdict on the finding it
+judged.
 Duplicate findings across sections are removed when `checklist.rs` puts the
 report together, among results for the same head.
 

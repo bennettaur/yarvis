@@ -80,6 +80,7 @@ async fn reports_what_is_configured_without_any_secret_value() {
             "jira_api_token": "jira-SENTINEL",
             "google_client_secret": "GOCSPX-SENTINEL",
             "telegram_bot_token": "bot-SENTINEL",
+            "parallel_api_key": "par-SENTINEL",
         }),
     )
     .await;
@@ -93,6 +94,7 @@ async fn reports_what_is_configured_without_any_secret_value() {
         "jira",
         "googleCalendarClient",
         "telegram",
+        "webSearch",
     ] {
         assert_eq!(result[key], true, "{key}");
     }

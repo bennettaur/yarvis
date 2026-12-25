@@ -525,7 +525,7 @@ pub fn start(state: &AppState) {
 /// workspace's own items count: heads-down mode's questions go to the bell
 /// too, and a pass asking one mustn't wake the loop it is part of.
 async fn wake_on_attention(state: AppState, heads_down: HeadsDownLoop) {
-    let mut items = state.attention.subscribe(&state.db_notify, &state.db).await;
+    let mut items = state.attention.subscribe(&state).await;
     loop {
         let frame = match items.recv().await {
             Ok(HubMessage::Frame(frame)) => frame,

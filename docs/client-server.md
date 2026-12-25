@@ -952,13 +952,14 @@ Features:
   `GET` and `chat` for everything else. Routes that change what the server or
   its agents may do (MCP servers, custom providers, model choices, the
   features' settings sections, the GitHub sign-in, standing tool consent, job
-  and specialist definitions, registered repos) need `admin`, and so does
+  and specialist definitions, answers to Yarvis's suggestions, registered
+  repos) need `admin`, and so does
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
-  approvals, permission prompts and agent questions need `approve`.
+  approvals, permission prompts and agent questions need `approve`, and so
+  does merging a PR past its branch rules (`POST .../merge-bypass`).
   Saving a file into a worktree, or filling or removing its env file, needs
-  `terminal`; every other workspace
-  route, starting a workspace or an agent run included, is `chat`. Rules are
+  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

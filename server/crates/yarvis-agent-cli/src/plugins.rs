@@ -48,12 +48,16 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 17] = [
+const REVIEW_AGENTS: [(&str, &str); 19] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
     ("claims-verifier", review_file!("agents/claims-verifier.md")),
     ("intent-reviewer", review_file!("agents/intent-reviewer.md")),
+    (
+        "security-reviewer",
+        review_file!("agents/security-reviewer.md"),
+    ),
     ("bug-hunter", review_file!("agents/bug-hunter.md")),
     ("test-reviewer", review_file!("agents/test-reviewer.md")),
     (
@@ -80,6 +84,7 @@ const REVIEW_AGENTS: [(&str, &str); 17] = [
         "improvement-reviewer",
         review_file!("agents/improvement-reviewer.md"),
     ),
+    ("second-opinion", review_file!("agents/second-opinion.md")),
     (
         "approach-reviewer",
         review_file!("agents/approach-reviewer.md"),
@@ -248,12 +253,13 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 17] = [
+    const SECTION_AGENTS: [&str; 19] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
         "yarvis-review:claims-verifier",
         "yarvis-review:risk-reviewer",
         "yarvis-review:intent-reviewer",
+        "yarvis-review:security-reviewer",
         "yarvis-review:test-reviewer",
         "yarvis-review:complexity-reviewer",
         "yarvis-review:performance-reviewer",
@@ -262,6 +268,7 @@ mod tests {
         "yarvis-review:quality-reviewer",
         "yarvis-review:bug-hunter",
         "yarvis-review:improvement-reviewer",
+        "yarvis-review:second-opinion",
         "yarvis-review:approach-reviewer",
         "yarvis-review:flow-diagram",
         "yarvis-review:repo-verifier",
@@ -325,7 +332,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 18);
+        assert_eq!(agents, 20);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));

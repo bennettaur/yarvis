@@ -36,9 +36,9 @@ Status of the build against the original vision. The full V1 plan lives at
   windows into `activity-summary` memories, an overnight rollup into a
   `day-summary`. Memory is typed by `kind`, and a fact that changed is superseded
   rather than contradicted. Projects hold status, weekly focus and tracked
-  tickets with priorities; the assistant keeps its own todo list beside them,
-  with a progress log and `blocked`/`wont_do` outcomes (Memory → Projects /
-  Agent todos). Planning reads all of it: `suggest_next_work` ranks dangling work
+  tickets with priorities; the assistant's own todos are tasks it
+  owns on the shared list, with a progress log and `blocked`/`wont_do` outcomes
+  (Memory → Projects, Tasks → Yarvis). Planning reads all of it: `suggest_next_work` ranks dangling work
   (own PRs, reviews requested, reviews started and unfinished, live workspaces,
   overdue tasks), promotes a review when the week has been light on reviewing,
   and forgets nothing the user turned down; `work_summary` assembles the material

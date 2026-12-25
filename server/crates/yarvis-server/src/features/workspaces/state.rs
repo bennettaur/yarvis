@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_git::GitRunner;
 
 use super::service::{ArchiveHandle, IssueCloser, ProvisionRun, SessionStarter};
+use super::ticket_draft::TicketFilings;
 use crate::features::lib::keyed_lock::KeyedLock;
 
 #[derive(Clone)]
@@ -34,6 +35,10 @@ struct Inner {
     /// The `op` program env templates are filled with; `None` is the
     /// installed one.
     op_bin: Option<PathBuf>,
+    ticket_filings: TicketFilings,
+    /// Held while a teardown is started, by workspace id, so two requests
+    /// can't both find none running.
+    archive_starts: KeyedLock,
 }
 
 impl Default for State {
@@ -81,6 +86,8 @@ impl State {
                 provisioning: Mutex::default(),
                 archivals: Mutex::default(),
                 op_bin,
+                ticket_filings: TicketFilings::default(),
+                archive_starts: KeyedLock::new(),
             }),
         }
     }
@@ -169,6 +176,10 @@ impl State {
         &self.inner.repo_locks
     }
 
+    pub(crate) fn ticket_filings(&self) -> &TicketFilings {
+        &self.inner.ticket_filings
+    }
+
     pub(crate) fn provisioning(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<Uuid, Arc<ProvisionRun>>> {
@@ -181,6 +192,10 @@ impl State {
     /// Whether a provisioning run is in flight for the workspace.
     pub fn is_provisioning(&self, workspace_id: Uuid) -> bool {
         self.provisioning().contains_key(&workspace_id)
+    }
+
+    pub(crate) fn archive_starts(&self) -> &KeyedLock {
+        &self.inner.archive_starts
     }
 
     pub(crate) fn archivals(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, ArchiveHandle>> {

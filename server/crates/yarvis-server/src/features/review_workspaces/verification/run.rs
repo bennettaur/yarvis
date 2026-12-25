@@ -1,7 +1,7 @@
 //! Starting a review PR's report sections: one fan-out run per section, each
 //! with a context folder of its own that goes when the run ends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -17,8 +17,8 @@ use yarvis_agent_cli::plugins::PluginName;
 
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    AfterAnswer, FanOutBackend, FanOutRunOptions, OutputSpec, RunActivity, RunDeps,
-    start_claude_fan_out_run,
+    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, RunActivity, RunDeps,
+    RunPart, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -31,11 +31,13 @@ use crate::features::pr::types::{PrDetail, PrRef};
 use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
 };
+use crate::features::review_workspaces::checklist::first_pass_at_head;
 use crate::features::review_workspaces::coverage::{
-    LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage,
+    LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
 use crate::features::review_workspaces::patch_files::{
-    PatchIndexEntry, PatchRead, PatchSource, PatchText, WriteOptions, write_patch_files,
+    GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
+    group_file, write_patch_files,
 };
 use crate::features::review_workspaces::repo_commands::{
     CommandRequest, CommandsRun, run_repo_commands,
@@ -56,9 +58,10 @@ use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 use super::answer::MAX_REPO_COMMANDS;
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
-    ReportAudit, ReportLimits, check_section_answer, combine_section_answers, parse_report,
-    report_schema, section_answer_schema, with_command_results,
+    ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
+    is_grouped, parse_report, report_schema, section_answer_schema, with_command_results,
 };
+use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
     REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection, VERIFICATION_RUN_KIND,
     normalize_sections, repo_section_refusal, repo_verification_settings, run_sections,
@@ -190,8 +193,10 @@ pub struct StartVerificationOptions {
     /// Tickets the reviewer named for the change map and claims, as keys or links.
     pub named_tickets: Vec<String>,
     /// A model or effort for every section this call starts, over the user's settings.
+    /// The second opinion keeps its own.
     pub choice: RunChoice,
     /// The harness every section this call starts runs with, over the user's setting.
+    /// The second opinion keeps its own.
     pub harness: Option<String>,
 }
 
@@ -236,7 +241,7 @@ async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(Repor
     Ok(running)
 }
 
-/// The harness every section a call starts runs with.
+/// A harness a section runs with.
 #[derive(Clone)]
 struct RunHarness {
     id: String,
@@ -316,6 +321,45 @@ fn harness_model(
         })
 }
 
+/// The harness and first-pass findings the second opinion runs with.
+struct SecondOpinionInputs {
+    harness: RunHarness,
+    first_pass: FirstPass,
+}
+
+/// What a second opinion needs to start, or why it can't: it has to be turned
+/// on, and every check it judges has to be finished, with at least one result
+/// at `head_sha`. `judged_running` says whether such a check is running or starting.
+async fn second_opinion_inputs(
+    db: &PgPool,
+    deps: &dyn VerificationDeps,
+    settings: &VerificationRunConfig,
+    (ref_key, head_sha): (&str, &str),
+    judged_running: bool,
+) -> ReviewResult<SecondOpinionInputs> {
+    if !settings.second_opinion.enabled {
+        return Err(ReviewWorkspaceError::conflict(
+            "the second opinion is off; turn it on under Settings → PR review",
+        ));
+    }
+    if judged_running {
+        return Err(ReviewWorkspaceError::conflict(
+            "the second opinion judges the other checks' findings; run it once they have finished",
+        ));
+    }
+    let first_pass = first_pass_at_head(db, ref_key, head_sha)
+        .await?
+        .ok_or_else(|| {
+            ReviewWorkspaceError::conflict(
+                "there is nothing for a second opinion to judge; run the other checks on this commit first",
+            )
+        })?;
+    Ok(SecondOpinionInputs {
+        harness: harness_run(deps, second_opinion::harness_id(settings)).await?,
+        first_pass,
+    })
+}
+
 /// The PR's tickets for the sections that read them. A failure is noted, not
 /// thrown: the description is still worth checking without them. Without the
 /// PR's details, whether it comes from a fork is unknown, so it is treated as
@@ -388,6 +432,8 @@ struct RunInputs<'a> {
     review_deps: &'a dyn ReviewDeps,
     choice: RunChoice,
     harness: RunHarness,
+    /// Set only when the second opinion is starting.
+    second_opinion: Option<SecondOpinionInputs>,
     pr: ReviewWorkspacePr,
     head_sha: String,
     sources: Vec<PatchSource>,
@@ -450,15 +496,50 @@ pub async fn start_verification(
         }
     }
 
-    if !to_start.is_empty() {
-        // First, so a harness that can't run fails before the provider reads.
-        let settings = deps
-            .settings()
+    let settings = if to_start.is_empty() {
+        None
+    } else {
+        Some(
+            deps.settings()
+                .await
+                .map_err(ReviewWorkspaceError::internal)?,
+        )
+    };
+    let mut second_opinion = None;
+    if let Some(settings) = &settings
+        && to_start.contains(&ReportSection::SecondOpinion)
+    {
+        let judged_running = running
+            .iter()
+            .map(|(s, _)| s)
+            .chain(&to_start)
+            .any(|s| second_opinion::is_judged(*s));
+        match second_opinion_inputs(db, deps, settings, (&pr.ref_key, &head_sha), judged_running)
             .await
-            .map_err(ReviewWorkspaceError::internal)?;
-        // The run's pick wins over Settings.
-        let harness_id = options.harness.as_deref().or(settings.harness.as_deref());
-        let harness = harness_run(deps, harness_id).await?;
+        {
+            Ok(inputs) => second_opinion = Some(inputs),
+            Err(e) => {
+                to_start.retain(|s| *s != ReportSection::SecondOpinion);
+                failed.push(FailedCheck {
+                    section: ReportSection::SecondOpinion,
+                    error: safe_message(&e),
+                });
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+
+    if let Some(settings) = settings.filter(|_| !to_start.is_empty()) {
+        // First, so a harness that can't run fails before the provider reads.
+        let harness = match &second_opinion {
+            // Alone, it doesn't need the checks' harness, which may not be able to run.
+            Some(second) if to_start == [ReportSection::SecondOpinion] => second.harness.clone(),
+            _ => {
+                // The run's pick wins over Settings.
+                let harness_id = options.harness.as_deref().or(settings.harness.as_deref());
+                harness_run(deps, harness_id).await?
+            }
+        };
         let (sources, detail) = tokio::join!(
             review_patch_sources(
                 state,
@@ -485,6 +566,7 @@ pub async fn start_verification(
             review_deps,
             choice: options.choice,
             harness,
+            second_opinion,
             pr: pr.clone(),
             head_sha,
             // Each run writes its own copy of the patches, so each diff is read once.
@@ -574,6 +656,54 @@ async fn write_instructions(
     Ok((task.join("\n"), Some(recorded)))
 }
 
+/// Asks a check's process that skipped some of its patches for another pass
+/// over just those. Agents are told to open every patch and often don't, and a
+/// check that passes on files it never opened reads as a clean one.
+fn unread_follow_up(
+    agent: &'static str,
+    task: &str,
+    groups: Vec<ReadingGroup>,
+    index: Vec<PatchIndexEntry>,
+    cwd: String,
+    context_dir: String,
+) -> FollowUp {
+    let task = task.to_string();
+    Arc::new(move |part, pass, reads| {
+        let at = Where {
+            cwd: &cwd,
+            context_dir: &context_dir,
+        };
+        let group = groups.get(part)?;
+        let items = unread_items(&group.items, &index, reads, at);
+        if items.is_empty() {
+            return None;
+        }
+        // Named apart from the numbered groups, so what an agent does only for
+        // GROUP=1 isn't done twice.
+        let name = format!("{}-unread-{}", part + 1, pass + 1);
+        let paths: BTreeSet<&str> = items.iter().map(|i| i.path.as_str()).collect();
+        let (left, total) = (paths.len(), group.items.len());
+        let file = Path::new(&context_dir).join(format!("groups/{name}.md"));
+        let unread = ReadingGroup { items, bytes: 0 };
+        if let Err(e) = std::fs::write(&file, group_file(&unread, &name)) {
+            tracing::error!("[verification] could not write a follow-up group: {e}");
+            return None;
+        }
+        Some(RunPart {
+            description: format!("group {}, {left} of {total} patches unread", part + 1),
+            agent: agent.into(),
+            prompt: format!(
+                "{task}\nGROUP={name}\nAn earlier pass of this check answered for the rest of \
+                 group {n}. It never opened these patches, or stopped partway through them. Open \
+                 every one, then answer for these only. They belong to group {n} in index.md, so \
+                 where your instructions say which group owns a change, these are yours.",
+                n = part + 1
+            ),
+            fallback: None,
+        })
+    })
+}
+
 /// Shared between the run's callbacks and the task that tidies up once it ends.
 #[derive(Default)]
 struct RunRecord {
@@ -588,9 +718,13 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         pr,
         head_sha,
         settings,
-        harness,
         ..
     } = inputs;
+    let second_opinion = inputs
+        .second_opinion
+        .as_ref()
+        .filter(|_| section == ReportSection::SecondOpinion);
+    let harness = second_opinion.map_or(&inputs.harness, |s| &s.harness);
     let sections = vec![section];
     let run = section_run_choice(section, settings, inputs.choice);
     let model = harness_model(harness, settings, run.model)?;
@@ -675,6 +809,9 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     } else {
         None
     };
+    if let Some(second) = second_opinion {
+        write_file(FINDINGS_FILE, &second.first_pass.findings_file())?;
+    }
     let task = match &followed {
         Some((lines, _)) => format!("{}\n{lines}", material.task),
         None => material.task.clone(),
@@ -706,6 +843,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let cwd = pr.worktree_path.clone();
         let context_str = context_str.clone();
         let record = record.clone();
+        // Every patch a check's processes were given between them.
+        let given: Option<Vec<GroupItem>> = is_grouped(section).then(|| {
+            let groups = material.groups.iter();
+            groups.flat_map(|g| g.items.clone()).collect()
+        });
         let read: Vec<Value> = tickets
             .map(|t| {
                 t.tickets
@@ -720,6 +862,13 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let notes = tickets.map(|t| t.notes.clone()).unwrap_or_default();
         let tripped = tripped.clone();
         let instructions = followed.as_ref().and_then(|(_, i)| i.clone());
+        let judged = second_opinion.map(|s| {
+            let ran_on = RanOn {
+                harness: harness.id.clone(),
+                model: model.clone(),
+            };
+            (s.first_pass.clone(), ran_on)
+        });
         let lanes: std::collections::HashSet<String> = sections
             .iter()
             .map(|s| s.agent())
@@ -742,6 +891,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 )
             });
             record.lock().expect("run record lock").volumes = counted.volumes;
+            if let Some(given) = &given {
+                let at = Where {
+                    cwd: &cwd,
+                    context_dir: &context_str,
+                };
+                let unread: BTreeSet<String> =
+                    unread_items(given, &index, &activity.answered_reads, at)
+                        .into_iter()
+                        .map(|i| i.path)
+                        .collect();
+                report.insert(UNREAD_KEY.into(), json!(unread));
+            }
             // What the claims were checked against is the server's record, not the agent's.
             if let Some(Value::Object(claims)) = report.get_mut("claims") {
                 if let Some(Value::Array(items)) = claims.get_mut("items") {
@@ -767,6 +928,13 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 *requested.lock().expect("requested lock") =
                     serde_json::from_value(asked).unwrap_or_default();
                 repo.insert("instructions".into(), instructions);
+            }
+            if let (Some(Value::Object(second)), Some((first_pass, ran_on))) =
+                (report.get_mut(section.as_str()), &judged)
+            {
+                first_pass.resolve(second, ran_on, |path, line| {
+                    second_opinion::line_exists(Path::new(&cwd), path, line)
+                });
             }
             report.insert(
                 "coverage".into(),
@@ -818,7 +986,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         "binaryFiles": index.iter().filter(|e| e.binary).count(),
         "truncatedFiles": index.iter().filter(|e| e.truncated).count(),
         "patchBytes": index.iter().map(|e| e.bytes).sum::<usize>(),
-        "readingGroups": material.groups,
+        "readingGroups": material.groups.len(),
         "detailLoaded": inputs.detail.is_some(),
         "sections": sections,
         "model": model,
@@ -850,8 +1018,18 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             max_turns: Some(MAX_TURNS),
             ..RunPolicy::default()
         },
-        parts: section_parts(section, &task, material.groups),
+        parts: section_parts(section, &task, material.groups.len()),
         part_schema,
+        follow_up: is_grouped(section).then(|| {
+            unread_follow_up(
+                section.agent(),
+                &task,
+                material.groups.clone(),
+                index.clone(),
+                pr.worktree_path.clone(),
+                context_str.clone(),
+            )
+        }),
         combine: Box::new(move |answers, fell_back| {
             Ok(combine_section_answers(section, &answers, &fell_back))
         }),

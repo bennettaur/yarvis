@@ -1,11 +1,13 @@
 use std::sync::{Arc, Mutex};
 
 use super::security_log::{SecurityEvent, SecurityEventType, SecurityLog};
+use super::tailscale::Tailscale;
 
-/// The security log the bot writes and `/security-events` reads.
 #[derive(Clone, Default)]
 pub struct State {
+    /// Written by the bot, read by `/security-events`.
     security_log: Arc<Mutex<SecurityLog>>,
+    pub tailscale: Tailscale,
 }
 
 impl State {

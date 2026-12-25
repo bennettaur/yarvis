@@ -23,6 +23,35 @@ public struct ChatConfig: Codable, Sendable, Equatable {
     public static let defaultOutputCap = 8000
 }
 
+/// How Yarvis runs the tasks Claude Code sessions offload to it.
+public struct OffloadConfig: Codable, Sendable, Equatable {
+    /// Tasks running at once, across every app instance sharing the database.
+    public var maxConcurrent: Int
+    public var timeoutMinutes: Int
+    /// The complexity tier whose model the Yarvis agent uses: low, medium or max.
+    public var yarvisTier: String
+    /// The agent harness, by id, that runs coding tasks; nil for the built-in agent.
+    public var harness: String?
+
+    public init(maxConcurrent: Int, timeoutMinutes: Int, yarvisTier: String, harness: String? = nil) {
+        self.maxConcurrent = maxConcurrent
+        self.timeoutMinutes = timeoutMinutes
+        self.yarvisTier = yarvisTier
+        self.harness = harness
+    }
+}
+
+/// A harness an offloaded coding task can run on.
+public struct OffloadHarness: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var name: String
+    /// claude-code or opencode.
+    public var kind: String
+
+    /// The id of the built-in agent, which a config with no harness runs.
+    public static let builtinID = "claude"
+}
+
 /// A whole number typed into a Settings field. The field holds text until
 /// Save, so Save sends what is on screen; the server checks the range.
 public enum SettingsNumber {
@@ -62,6 +91,37 @@ public struct SpecialistCatalog: Codable, Sendable, Equatable {
     public var problems: [Problem]
     /// Where user definitions are read from.
     public var userDir: String
+}
+
+/// Something Yarvis suggested would help it, waiting for an answer or kept as an idea.
+public struct ImprovementSuggestion: Codable, Sendable, Equatable, Identifiable {
+    /// The whole file accepting a specialist writes, and where.
+    public struct File: Codable, Sendable, Equatable {
+        public var path: String
+        public var content: String
+    }
+
+    public var id: String
+    /// `specialist`, `improvement` or `tool`.
+    public var kind: String
+    public var title: String
+    public var reason: String
+    /// The chat behind it had read text other people wrote.
+    public var fromOutsideContent: Bool
+    /// `chat` or `heads-down`.
+    public var suggestedBy: String
+    /// `pending` or `accepted`.
+    public var status: String
+    /// Only for a specialist.
+    public var file: File?
+
+    public var kindLabel: String {
+        switch kind {
+        case "specialist": return "new specialist"
+        case "tool": return "missing tool"
+        default: return kind
+        }
+    }
 }
 
 public struct JobStatus: Codable, Sendable, Equatable, Identifiable {
@@ -150,6 +210,22 @@ extension YarvisClient {
             "PATCH", Self.sidecar("/api/complexity-models"), body: .object([tier: selection.json])))
     }
 
+    // MARK: Offloaded tasks
+
+    public func offloadConfig() async throws -> OffloadConfig {
+        try await get(OffloadConfig.self, Self.sidecar("/api/offload/config"))
+    }
+
+    public func offloadHarnesses() async throws -> [OffloadHarness] {
+        struct List: Decodable { var harnesses: [OffloadHarness] }
+        return try await get(List.self, Self.sidecar("/api/offload/harnesses")).harnesses
+    }
+
+    public func saveOffloadConfig(_ config: OffloadConfig) async throws -> OffloadConfig {
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(config))
+        return try Self.decode(OffloadConfig.self, await send("PUT", Self.sidecar("/api/offload/config"), body: body))
+    }
+
     // MARK: Specialists
 
     public func specialists() async throws -> SpecialistCatalog {
@@ -159,6 +235,23 @@ extension YarvisClient {
     /// Re-reads the definition files.
     public func reloadSpecialists() async throws -> SpecialistCatalog {
         try await post(SpecialistCatalog.self, Self.sidecar("/api/specialists/reload"))
+    }
+
+    // MARK: Suggestions
+
+    public func improvements() async throws -> [ImprovementSuggestion] {
+        struct List: Decodable { var suggestions: [ImprovementSuggestion] }
+        return try await get(List.self, Self.sidecar("/api/improvements")).suggestions
+    }
+
+    /// Sends back the file that was on screen; the server saves nothing else.
+    public func acceptImprovement(_ suggestion: ImprovementSuggestion) async throws {
+        _ = try await send("POST", Self.sidecar("/api/improvements/\(suggestion.id)/accept"),
+                           body: .object(["file": suggestion.file.map { .string($0.content) } ?? .null]))
+    }
+
+    public func dismissImprovement(id: String) async throws {
+        _ = try await send("POST", Self.sidecar("/api/improvements/\(id)/dismiss"))
     }
 
     // MARK: Background jobs

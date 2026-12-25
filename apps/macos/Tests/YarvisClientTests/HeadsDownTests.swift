@@ -40,6 +40,43 @@ private var utc: Calendar {
         #expect(passes.first?.sleepMinutes == 12)
     }
 
+    @Test func theConversationDecodesAndLeavesOutTheLivePassesSavedReply() throws {
+        let c = try JSONDecoder().decode(HeadsDownConversation.self, from: json(#"""
+        {"run":{"id":"r","focus":null,"status":"active","startedAt":"x","stoppedAt":null,"pausedAt":null,"stopAt":null},
+         "truncated":false,"entries":[
+          {"type":"user-message","message":{"id":"m","body":"Did PR 12 merge?","createdAt":"x","seenAt":null}},
+          {"type":"yarvis-message","message":{"id":"a","passId":"p","content":"Yes.","createdAt":"x","callCount":2,"failedCallCount":1,"noResultCallCount":0}},
+          {"type":"question","question":{"id":"q","kind":"question","streamId":null,"question":"Which repo?",
+            "situation":null,"options":[],"action":null,"toolArgs":null,"status":"answered","choice":"api",
+            "answer":"the new one","answeredBy":"user","createdAt":"x","answeredAt":"y"}},
+          {"type":"pass-end","pass":{"id":"p","runId":"r","startedAt":"x","finishedAt":"y"}},
+          {"type":"user-message","message":{"id":"n","body":"Ask Sam","createdAt":"x","seenAt":null,"streamId":"s","streamTitle":"Ship billing"}},
+          {"type":"something-new"}]}
+        """#))
+        #expect(c.entries.prefix(5).map(\.id) == ["m", "a", "q", "p", "n"])
+        #expect(Set(c.entries.map(\.id)).count == 6)
+        #expect(c.entries(besideLivePass: "p").count == 5)
+        #expect(c.entries(besideLivePass: "other") == c.entries)
+        guard case .yarvisMessage(let message) = c.entries[1], case .question(let question) = c.entries[2] else {
+            Issue.record("got \(c.entries)")
+            return
+        }
+        #expect(describeCalls(message) == "2 tool calls · 1 failed")
+        #expect(describeQuestionAnswer(question) == "You answered: api (the new one)")
+        let authors = c.entries.compactMap { entry in
+            if case .userMessage(let message) = entry { messageAuthor(message) } else { nil }
+        }
+        #expect(authors == ["You", "You on Ship billing"])
+        var unsettled = question
+        unsettled.status = "open"
+        #expect(describeQuestionAnswer(unsettled) == "Waiting for your answer under Needs you")
+        unsettled.status = "dismissed"
+        #expect(describeQuestionAnswer(unsettled) == "Dismissed")
+        #expect(headsDownReplyHint(c).hasPrefix("The next pass reads this."))
+        let off = HeadsDownConversation(run: nil, entries: [], truncated: false)
+        #expect(headsDownReplyHint(off).hasPrefix("Heads-down mode is off"))
+    }
+
     @Test func aQuestionWithNullArgsHasNone() throws {
         let q = try JSONDecoder().decode(HeadsDownQuestion.self, from: json(#"""
         {"id":"q","kind":"approval","streamId":null,"question":"Run it?","situation":null,"options":[],
@@ -65,6 +102,19 @@ private var utc: Calendar {
         let refs = streams[0].links.map(\.ref)
         #expect(refs == [.ticket(key: "AB-1", url: "https://j/AB-1"), .workspace(id: "W"),
                          .pr(url: "https://gh/pr/1"), .other(kind: "slack")])
+    }
+
+    @Test func streamCommentsDecodeAndSayWhetherTheyWereRead() throws {
+        let streams = try JSONDecoder().decode([WorkStream].self, from: json(#"""
+        [{"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","links":[],
+          "comments":[{"id":"a","body":"Ask Sam","createdAt":"x","seenAt":null,"streamId":"s"},
+                      {"id":"b","body":"Not Alex","createdAt":"x","seenAt":"y","streamId":"s"}]},
+         {"id":"old","title":"t","status":"active","priority":"high","updatedAt":"x","links":[]}]
+        """#))
+        let comments = try #require(streams[0].comments)
+        #expect(comments.map { commentReadState($0, streamPaused: false) } == ["not read yet", "read"])
+        #expect(comments.map { commentReadState($0, streamPaused: true) } == ["waits until you resume this", "read"])
+        #expect(streams[1].comments == nil)
     }
 
     @Test func streamEventsDecodeTheirInnerPassEvent() throws {
@@ -765,6 +815,8 @@ private var utc: Calendar {
         _ = try await c.headsDownPassMessages(id: "p")
         _ = try await c.headsDownMessages()
         try await c.sendHeadsDownMessage("hi")
+        try await c.addWorkStreamComment(streamId: "s", "Ask Sam")
+        try await c.deleteWorkStreamComment(id: "m")
         _ = try await c.headsDownQuestions()
         _ = try await c.headsDownAutoApprovals()
         try await c.answerHeadsDownQuestion(id: "q", choice: "approve")
@@ -780,9 +832,18 @@ private var utc: Calendar {
             "GET \(hd)/allowed-tools", "PUT \(hd)/allowed-tools/t", "GET \(hd)/routines", "POST \(hd)/routines/reload",
             "POST \(hd)/routines", "PUT \(hd)/routines/a/enabled", "DELETE \(hd)/routines/a",
             "GET \(hd)/passes", "GET \(hd)/passes/p", "GET \(hd)/messages", "POST \(hd)/messages",
+            "POST \(hd)/messages", "DELETE \(hd)/messages/m",
             "GET \(hd)/questions", "GET \(hd)/auto-approvals", "POST \(hd)/questions/q/answer",
             "POST \(hd)/questions/q/dismiss", "GET /api/sidecar/api/work-streams", "PATCH /api/sidecar/api/work-streams/s",
         ])
+    }
+
+    @Test func aCommentNamesItsStream() async throws {
+        let (c, id) = client()
+        try await c.addWorkStreamComment(streamId: "s", "Ask Sam")
+        let body = try #require(StubProtocol.recorded(id).first?.1)
+        #expect(try JSONDecoder().decode(JSONValue.self, from: body)
+            == .object(["body": .string("Ask Sam"), "streamId": .string("s")]))
     }
 
     @Test func aLoadKeepsWhatItReadWhenOneListFails() async throws {

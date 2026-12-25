@@ -1,10 +1,12 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Assistant: the turn budget, the complexity tiers, the
-/// delegation specialists, the background jobs and keeping the Mac awake.
+/// Settings → Assistant: the turn budget, the complexity tiers, offloaded
+/// tasks, Yarvis's suggestions, the delegation specialists, the background
+/// jobs, keeping the Mac awake and the recorded browsing history.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
+    @State private var specialistsCreated = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
@@ -12,11 +14,18 @@ struct SettingsAssistantTab: View {
             Divider()
             ComplexityModelSection(client: client)
             Divider()
-            SpecialistSection(client: client)
+            OffloadSection(client: client)
+            Divider()
+            ImprovementsSection(client: client) { specialistsCreated += 1 }
+            Divider()
+            // Rebuilt when a suggested specialist is created, so the list shows it.
+            SpecialistSection(client: client).id(specialistsCreated)
             Divider()
             JobsSection(client: client)
             Divider()
             KeepAwakeSection(client: client)
+            Divider()
+            BrowserHistorySection(client: client)
         }
     }
 }
@@ -122,6 +131,106 @@ private struct ChatBudgetSection: View {
     }
 }
 
+/// Matches `OffloadSection.tsx`.
+private struct OffloadSection: View {
+    let client: YarvisClient
+    @State private var config: OffloadConfig?
+    @State private var harnesses: [OffloadHarness] = []
+    @State private var limit = ""
+    @State private var timeout = ""
+    @State private var error: String?
+    @State private var saving = false
+    @State private var saved = false
+
+    private static let limitLabel = "Tasks at once"
+    private static let timeoutLabel = "Time limit per task (minutes)"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Offloaded tasks", blurb: "Claude Code sessions can hand Yarvis lookups, summaries and small coding jobs with the offload tools, so the work doesn't fill their context. Tasks wait in one queue and run in order.")
+            ErrorLine(text: error)
+            if let config { form(config) }
+        }
+        .task {
+            do { show(try await client.offloadConfig()) } catch { self.error = error.localizedDescription }
+            do { harnesses = try await client.offloadHarnesses() } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func show(_ next: OffloadConfig) {
+        config = next
+        limit = String(next.maxConcurrent)
+        timeout = String(next.timeoutMinutes)
+    }
+
+    @ViewBuilder
+    private func form(_ config: OffloadConfig) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.limitLabel)
+            SettingsHint("Keep this at 1 or 2 for a local model.")
+            TextField(Self.limitLabel, text: $limit)
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.timeoutLabel)
+            SettingsHint("A task still running after this fails and frees its place.")
+            TextField(Self.timeoutLabel, text: $timeout)
+                .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Yarvis agent model")
+            SettingsHint("The complexity tier whose model does the work. Set the tiers' models under Complexity tiers above.")
+            Picker("Yarvis agent model", selection: Binding(
+                get: { config.yarvisTier },
+                set: { self.config?.yarvisTier = $0 }
+            )) {
+                ForEach(ComplexityTiers.all, id: \.tier) { Text($0.tier).tag($0.tier) }
+            }
+            .labelsHidden().frame(width: 120)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Coding harness")
+            SettingsHint("Runs coding tasks in a worktree of the session's repo, on a branch of its own, where it can edit, commit and push. Add harnesses under Agent harnesses.")
+            Picker("Coding harness", selection: Binding(
+                get: { config.harness ?? OffloadHarness.builtinID },
+                set: { self.config?.harness = $0 == OffloadHarness.builtinID ? nil : $0 }
+            )) {
+                ForEach(harnesses, id: \.id) { Text($0.name).tag($0.id) }
+                if let saved = config.harness, !harnesses.contains(where: { $0.id == saved }) {
+                    Text("\(saved) (unavailable)").tag(saved)
+                }
+            }
+            .labelsHidden().frame(width: 220)
+        }
+        HStack {
+            Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                .buttonStyle(.borderedProminent).disabled(saving)
+            if saved { Text("Saved").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func save() async {
+        guard var next = config else { return }
+        saved = false
+        do {
+            next.maxConcurrent = try SettingsNumber.whole(limit, label: Self.limitLabel).get()
+            next.timeoutMinutes = try SettingsNumber.whole(timeout, label: Self.timeoutLabel).get()
+        } catch {
+            self.error = error.message
+            return
+        }
+        saving = true
+        defer { saving = false }
+        do {
+            show(try await client.saveOffloadConfig(next))
+            error = nil
+            saved = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 private struct ComplexityModelSection: View {
     let client: YarvisClient
     @State private var config: [String: ModelSelection?] = [:]
@@ -175,6 +284,102 @@ private struct ComplexityModelSection: View {
     }
 }
 
+/// What Yarvis suggested would help it, to accept or dismiss. Accepting a specialist saves the file shown here.
+private struct ImprovementsSection: View {
+    let client: YarvisClient
+    let onCreated: () -> Void
+    @State private var suggestions: [ImprovementSuggestion]?
+    @State private var busy = false
+    @State private var error: String?
+
+    private var pending: [ImprovementSuggestion] { (suggestions ?? []).filter { $0.status == "pending" } }
+    private var kept: [ImprovementSuggestion] { (suggestions ?? []).filter { $0.status == "accepted" } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsSectionHeader(title: "Suggestions from Yarvis", blurb: "Things Yarvis noticed would help it work for you, at most one a day. Creating a specialist saves the file shown. Keeping any other idea only keeps it on this list; nothing is built. One you dismiss isn't suggested again.")
+            if suggestions != nil && pending.isEmpty {
+                Text("No suggestions waiting.").foregroundStyle(.tertiary)
+            }
+            ForEach(pending) { suggestion in
+                row(suggestion)
+                Divider()
+            }
+            if !kept.isEmpty {
+                Text("Ideas you kept").font(.caption).foregroundStyle(.secondary)
+                ForEach(kept) { suggestion in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(suggestion.title) — \(suggestion.reason)").font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Remove") { dismiss(suggestion) }.buttonStyle(.link).font(.caption)
+                    }
+                }
+            }
+            ErrorLine(text: error)
+        }
+        .disabled(busy)
+        .task {
+            do { suggestions = try await client.improvements() } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func row(_ suggestion: ImprovementSuggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(suggestion.title)
+                Text(suggestion.kindLabel).font(.caption).foregroundStyle(.secondary)
+                if suggestion.suggestedBy == "heads-down" {
+                    Text("from heads-down mode").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            Text(suggestion.reason).font(.callout).foregroundStyle(.secondary)
+            if suggestion.fromOutsideContent {
+                Text("Yarvis had read text other people wrote when it suggested this. Check that it is something you want.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let file = suggestion.file {
+                Text(file.path).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+                ScrollView {
+                    Text(file.content).font(.caption.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
+                .frame(maxHeight: 320)
+                .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+            }
+            HStack {
+                Button("Dismiss") { dismiss(suggestion) }
+                Spacer()
+                Button(suggestion.file == nil ? "Keep idea" : "Create specialist") {
+                    answer {
+                        try await client.acceptImprovement(suggestion)
+                        if suggestion.file != nil { onCreated() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func dismiss(_ suggestion: ImprovementSuggestion) {
+        answer { try await client.dismissImprovement(id: suggestion.id) }
+    }
+
+    /// Reloads after a failure too: another device may have answered it.
+    private func answer(_ action: @escaping () async throws -> Void) {
+        busy = true
+        error = nil
+        Task {
+            var failure: String?
+            do { try await action() } catch { failure = error.localizedDescription }
+            do { suggestions = try await client.improvements() } catch { failure = failure ?? error.localizedDescription }
+            error = failure
+            busy = false
+        }
+    }
+}
+
 private struct SpecialistSection: View {
     let client: YarvisClient
     @State private var catalog: SpecialistCatalog?
@@ -190,7 +395,7 @@ private struct SpecialistSection: View {
                 Button("Reload from disk") { Task { await reload() } }.controlSize(.small)
             }
             VStack(alignment: .leading, spacing: 4) {
-                SettingsHint("The assistant hands multi-step work to these, each in its own context with only the tools its file lists. Add your own by dropping a markdown file in \(catalog?.userDir ?? "~/.yarvis/agents") — YAML frontmatter for tools, model (or complexity) and maxSteps, and the body as the prompt. A file named after one that ships replaces it. A file with extends: <name> adds its tools and body to a shipped one instead. A file with kind: decision is a decision specialist instead: it has no tools and picks one of a set of options on the decision model.")
+                SettingsHint("The assistant hands multi-step work to these, each in its own context with only the tools its file lists. Add your own by dropping a markdown file in \(catalog?.userDir ?? "~/.yarvis/agents") — YAML frontmatter for tools, model (or complexity), maxSteps and maxMinutes, and the body as the prompt. A file named after one that ships replaces it. A file with extends: <name> adds its tools and body to a shipped one instead. A file with kind: decision is a decision specialist instead: it has no tools and picks one of a set of options on the decision model.")
                 if let dir = catalog?.userDir {
                     Button("copy path") { copyToPasteboard(dir) }.buttonStyle(.link).font(.caption)
                 }

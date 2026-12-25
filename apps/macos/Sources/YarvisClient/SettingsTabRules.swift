@@ -47,6 +47,8 @@ public enum CredentialsRules {
                    help: "Create at id.atlassian.com under Security → API tokens."),
         SecretMeta(key: "google_client_secret", label: "Google client secret", placeholder: "GOCSPX-...",
                    help: "OAuth client secret paired with the Google client id, set below under Settings."),
+        SecretMeta(key: "parallel_api_key", label: "Parallel API key", placeholder: "Parallel API key",
+                   help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
         SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
                    help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
     ]
@@ -426,6 +428,7 @@ public enum ReposRules {
         ("claims", "Claims"),
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
+        ("security", "Security"),
         ("bugs", "Bugs"),
         ("tests", "Test quality"),
         ("complexity", "Complexity"),

@@ -42,6 +42,7 @@ export default function AttentionToasts({
   barOpen,
   covered,
   opensItself,
+  shownOnPage,
   onOpen,
   durationMs = TOAST_MS,
   armingMs = AUTO_OPEN_ARMING_MS,
@@ -52,6 +53,8 @@ export default function AttentionToasts({
   covered: boolean;
   /** Whether the item's answer dialog opens without a click, so a toast would repeat it. */
   opensItself: (item: AttentionItem) => boolean;
+  /** Whether the open page already shows the item to be answered. */
+  shownOnPage?: (item: AttentionItem) => boolean;
   onOpen: (item: AttentionItem) => void;
   durationMs?: number;
   /** How long a toast ignores clicks after it appears. */
@@ -66,13 +69,13 @@ export default function AttentionToasts({
       return;
     }
     return onAttentionArrived((item) => {
-      if (opensItself(item) || !wantsToast(getViewedScope(), item)) return;
+      if (opensItself(item) || shownOnPage?.(item) || !wantsToast(getViewedScope(), item)) return;
       const pending = new Set(getAttentionSnapshot().map((i) => i.id));
       setIds((prev) =>
         [...prev.filter((id) => id !== item.id && pending.has(id)), item.id].slice(-MAX_TOASTS),
       );
     });
-  }, [barOpen, opensItself]);
+  }, [barOpen, opensItself, shownOnPage]);
 
   // Stable, so a re-render doesn't restart a toast's countdown.
   const hide = useCallback(
@@ -83,7 +86,7 @@ export default function AttentionToasts({
     ? []
     : ids
         .map((id) => items.find((item) => item.id === id))
-        .filter((item): item is AttentionItem => item !== undefined);
+        .filter((item): item is AttentionItem => item !== undefined && !shownOnPage?.(item));
 
   // Removing or adding a toast moves the others, so all of them ignore clicks
   // again: the second half of a double click must not land on the next one.

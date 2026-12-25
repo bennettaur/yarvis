@@ -11,6 +11,37 @@ import type { RunChoice } from "../pr/models";
 
 export type Severity = "high" | "medium" | "low";
 
+/**
+ * What the second opinion made of another check's finding. It only adds to
+ * the finding: a disagreement never lowers or hides one.
+ */
+export interface FindingOpinion {
+  verdict: "agree" | "disagree" | "unsure";
+  reason: string;
+  /** The code that backs the verdict. */
+  path?: string;
+  line?: number;
+  /** Set when the check that found it ran on the second opinion's model. */
+  sameModel?: true;
+}
+
+/** Mirrors what the server's `verification/second_opinion.rs` adds to the check. */
+export interface SecondOpinionCheck extends VerificationCheck {
+  /** Findings it was given and didn't answer on. */
+  unjudged: number;
+  ranOn: { harness: string; model: string };
+  /** The checks it judged that ran on its own model. */
+  sameModelSections: ReportSection[];
+  /** `outdated` counts verdicts on checks that have run again since. */
+  tally: { agree: number; disagree: number; unsure: number; outdated: number };
+}
+
+export const OPINION_LABEL: Record<FindingOpinion["verdict"], string> = {
+  agree: "Second opinion agrees",
+  disagree: "Second opinion disagrees",
+  unsure: "Second opinion is unsure",
+};
+
 export interface VerificationFinding {
   title: string;
   detail: string;
@@ -19,6 +50,8 @@ export interface VerificationFinding {
   line?: number;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
+  /** Absent when no second opinion judged it. */
+  secondOpinion?: FindingOpinion;
 }
 
 /** One check's verdict; `pass` exactly when it has no findings. */
@@ -75,6 +108,8 @@ export interface VerificationConcern {
   line?: number;
   /** The other lists that reported the same problem; see `findingListLabel`. */
   alsoIn?: string[];
+  /** Absent when no second opinion judged it. */
+  secondOpinion?: FindingOpinion;
 }
 
 /**
@@ -302,6 +337,7 @@ export interface VerificationReport {
     tripwires?: VerificationTripwire[];
     tripwiresOmitted?: number;
   };
+  security?: VerificationCheck;
   tests?: VerificationCheck;
   complexity?: VerificationCheck;
   performance?: VerificationCheck;
@@ -310,6 +346,7 @@ export interface VerificationReport {
   quality?: VerificationCheck;
   bugs?: VerificationCheck;
   improvements?: VerificationCheck;
+  secondOpinion?: SecondOpinionCheck;
   repoVerify?: InstructedCheck & { instructions?: RepoInstructions; commands?: RepoCommand[] };
   playbookVerify?: InstructedCheck;
   approach?: VerificationApproach;
@@ -342,6 +379,7 @@ export interface VerificationTripwire {
 /** The checks shown as one row each, in the order the report lists them. */
 export const VERIFICATION_CHECKS = [
   "malice",
+  "security",
   "bugs",
   "tests",
   "complexity",
@@ -352,12 +390,14 @@ export const VERIFICATION_CHECKS = [
   "repoVerify",
   "playbookVerify",
   "improvements",
+  "secondOpinion",
 ] as const;
 export type VerificationCheckKey = (typeof VERIFICATION_CHECKS)[number];
 
 /** What each check is called, in the report, on the diff and in drafted comments. */
 export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   malice: "Malicious intent",
+  security: "Security",
   tests: "Test quality",
   complexity: "Complexity",
   performance: "Performance",
@@ -366,6 +406,7 @@ export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   quality: "Code quality",
   bugs: "Bugs",
   improvements: "Improvements",
+  secondOpinion: "Second opinion",
   repoVerify: "Repo verification",
   playbookVerify: "Playbook verification",
 };
@@ -382,6 +423,30 @@ export function findingListLabel(key: string | undefined): string | undefined {
   return (VERIFICATION_CHECKS as readonly string[]).includes(key)
     ? CHECK_LABEL[key as VerificationCheckKey]
     : undefined;
+}
+
+/** Says the second opinion runs on the model of the checks named, or null when it shares none. */
+export function sameModelWarning(sections: readonly ReportSection[]): string | null {
+  if (sections.length === 0) return null;
+  const labels = sections.map((s) => SECTION_LABEL[s]).join(", ");
+  return `Same model as ${labels}, so it may share their blind spots.`;
+}
+
+/** What the second opinion made of the other checks' findings, and what it ran on, a sentence each. */
+export function secondOpinionSummary(second: SecondOpinionCheck): string[] {
+  const { tally, unjudged, ranOn, sameModelSections } = second;
+  const lines = [
+    `Ran on ${ranOn.model} with the ${ranOn.harness} harness. Of the other checks' findings, it agrees with ${tally.agree}, disagrees with ${tally.disagree} and is unsure about ${tally.unsure}.`,
+  ];
+  const sameModel = sameModelWarning(sameModelSections);
+  if (sameModel) lines.push(sameModel);
+  if (unjudged > 0) lines.push(`It gave no verdict on ${unjudged} it was given.`);
+  if (tally.outdated > 0) {
+    lines.push(
+      `${tally.outdated} of its verdicts are about results that have been replaced since. Run it again to judge the new ones.`,
+    );
+  }
+  return lines;
 }
 
 /** The other sections that reported a problem, by name, or "" when none did. */
@@ -423,10 +488,11 @@ export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookV
 
 /**
  * What runs when no sections are picked, for a repo with no checks of its own
- * picked: everything but the diagram and the repo's own checks.
+ * picked: everything but the diagram, the second opinion, which judges the
+ * others once they have finished, and the repo's own checks.
  */
 export const DEFAULT_SECTIONS: readonly ReportSection[] = REPORT_SECTIONS.filter(
-  (s) => s !== "flow" && !REPO_SECTIONS.includes(s),
+  (s) => s !== "flow" && s !== "secondOpinion" && !REPO_SECTIONS.includes(s),
 );
 
 /**
@@ -471,6 +537,8 @@ export interface ChecklistRun {
   costUsd: number | null;
   startedAt: string;
   finishedAt: string | null;
+  /** Why its answer covers only part of the change, on a result where it does. */
+  incomplete?: string;
 }
 
 export type ChecklistThemeId = "understand" | "correctness" | "risk" | "maintainability" | "repo";

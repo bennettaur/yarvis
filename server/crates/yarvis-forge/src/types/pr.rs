@@ -420,6 +420,9 @@ pub struct PrDetail {
     pub can_enable_auto_merge: bool,
     /// Viewer may cancel an already-armed auto-merge.
     pub can_disable_auto_merge: bool,
+    /// Branch rules block the merge and the provider says the viewer may merge past them. GitHub only.
+    #[serde(default)]
+    pub can_bypass_rules: bool,
     pub checks: Vec<CheckItem>,
     /// True when the provider refused to show some of this PR's checks to the configured token.
     #[serde(default, skip_serializing_if = "Option::is_none")]

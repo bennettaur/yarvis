@@ -9,6 +9,53 @@ import { type ReactNode, useCallback, useRef, useState } from "react";
 export type SplitOrientation = "horizontal" | "vertical";
 
 /**
+ * The seam between two panes. It holds the pointer while dragged, so the drag
+ * keeps tracking even as the pointer passes over a child that would otherwise
+ * swallow the events (an xterm canvas, an iframe).
+ */
+export function SplitDivider({
+  orientation,
+  onDrag,
+  style,
+}: {
+  orientation: SplitOrientation;
+  onDrag: (e: React.PointerEvent) => void;
+  style?: React.CSSProperties;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const horizontal = orientation === "horizontal";
+  return (
+    <div
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) onDrag(e);
+      }}
+      onPointerUp={(e) => {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+        setDragging(false);
+      }}
+      onPointerCancel={() => setDragging(false)}
+      aria-hidden="true"
+      style={style}
+      className={`group relative shrink-0 ${
+        horizontal ? "w-px cursor-col-resize" : "h-px cursor-row-resize"
+      } ${dragging ? "bg-indigo-500" : "bg-zinc-800 hover:bg-zinc-600"}`}
+    >
+      {/* Invisible hit area wider than the 1px seam so the divider is easy to grab. */}
+      <div
+        className={`absolute ${
+          horizontal ? "inset-y-0 -left-1 -right-1" : "inset-x-0 -top-1 -bottom-1"
+        }`}
+      />
+    </div>
+  );
+}
+
+/**
  * Two panes separated by a draggable divider. Controlled: the caller owns
  * `ratio` (the fraction of the main axis given to the first pane, 0–1) and
  * persists it however it likes via `onRatioChange`. The second pane always
@@ -17,10 +64,6 @@ export type SplitOrientation = "horizontal" | "vertical";
  * With `second` null the first pane fills the container on its own. It stays
  * the same element either way, so opening a second pane beside it doesn't
  * remount it (a chat keeps its scroll position and focus).
- *
- * Dragging uses pointer capture on the divider, so the drag keeps tracking even
- * as the pointer passes over a child that would otherwise swallow the events
- * (an xterm canvas, an iframe) — no global listeners or overlay needed.
  */
 export default function SplitPane({
   orientation,
@@ -42,14 +85,13 @@ export default function SplitPane({
   className?: string;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [dragging, setDragging] = useState(false);
   const horizontal = orientation === "horizontal";
   const hasSecond = second !== null && second !== undefined && second !== false;
 
-  const onPointerMove = useCallback(
+  const onDrag = useCallback(
     (e: React.PointerEvent) => {
       const el = containerRef.current;
-      if (!el || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
+      if (!el) return;
       const rect = el.getBoundingClientRect();
       const raw = horizontal
         ? (e.clientX - rect.left) / rect.width
@@ -73,32 +115,7 @@ export default function SplitPane({
       >
         {first}
       </div>
-      {hasSecond && (
-        <div
-          onPointerDown={(e) => {
-            e.preventDefault();
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setDragging(true);
-          }}
-          onPointerMove={onPointerMove}
-          onPointerUp={(e) => {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-            setDragging(false);
-          }}
-          onPointerCancel={() => setDragging(false)}
-          aria-hidden="true"
-          className={`group relative shrink-0 ${
-            horizontal ? "w-px cursor-col-resize" : "h-px cursor-row-resize"
-          } ${dragging ? "bg-indigo-500" : "bg-zinc-800 hover:bg-zinc-600"}`}
-        >
-          {/* Invisible hit area wider than the 1px seam so the divider is easy to grab. */}
-          <div
-            className={`absolute ${
-              horizontal ? "inset-y-0 -left-1 -right-1" : "inset-x-0 -top-1 -bottom-1"
-            }`}
-          />
-        </div>
-      )}
+      {hasSecond && <SplitDivider orientation={orientation} onDrag={onDrag} />}
       {hasSecond && <div className="min-h-0 min-w-0 flex-1">{second}</div>}
     </div>
   );

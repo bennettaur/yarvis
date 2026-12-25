@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import YarvisClient
 
 struct WorkspaceDetailView: View {
@@ -72,6 +73,7 @@ private struct WorkspaceHeader: View {
             if let error = model.agentError {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            WorkspaceSessions(sessions: model.page?.liveSessions ?? [])
             FlowLayout(spacing: 8) {
                 if model.showsHarnessPicker {
                     Picker("Agent harness", selection: Binding(
@@ -647,34 +649,129 @@ private struct ArchivedView: View {
     }
 }
 
+/// Marks a drag as a workspace tab, so an editor doesn't take it as text and a
+/// terminal doesn't take it as a file.
+private let workspaceTabType = UTType(exportedAs: "dev.yarvis.workspace-tab")
+
+/// The workspace's tabs, one showing or two at once. The bodies are siblings
+/// placed by frame, so changing sides doesn't rebuild a tab's view.
 private struct WorkspaceMainTabs: View {
     @Bindable var model: WorkspaceDetailModel
+    @State private var dragged: WorkspaceTab?
+    @State private var hint: CGRect?
+    /// The ratio while the divider is dragged; saved when the drag ends.
+    @State private var dragRatio: Double?
+    private static let stripHeight: CGFloat = 32
 
     var body: some View {
-        VStack(spacing: 0) {
+        GeometryReader { geo in
+            let tabs = model.tabs
+            let frames = SplitTabsFrames(size: geo.size, strip: Self.stripHeight, direction: tabs.direction,
+                                         ratio: dragRatio ?? tabs.ratio)
+            ZStack(alignment: .topLeading) {
+                ForEach(tabs.sides, id: \.self) { side in
+                    strip(side).place(in: frames.strips[side])
+                }
+                ForEach(tabs.sides.map { (side: $0, tab: tabs.shown(on: $0)) }, id: \.tab) { shown in
+                    content(shown.tab)
+                        .environment(\.sideInUse, shown.side == tabs.focusedSide)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(ClickReporter { model.focusSide(shown.side) })
+                        .clipped()
+                        .place(in: frames.bodies[shown.side])
+                }
+                if let divider = frames.divider, let direction = tabs.direction {
+                    dividerView(direction, size: geo.size).place(in: divider)
+                }
+                if let hint {
+                    Rectangle().fill(Color.accentColor.opacity(0.15))
+                        .border(Color.accentColor.opacity(0.6), width: 2)
+                        .allowsHitTesting(false)
+                        .place(in: hint)
+                }
+            }
+            .coordinateSpace(name: "workspaceTabs")
+            .onDrop(of: [workspaceTabType], delegate: TabDrop(model: model, frames: frames, dragged: $dragged, hint: $hint))
+        }
+    }
+
+    private func strip(_ side: TabSide) -> some View {
+        let shown = model.tabs.shown(on: side)
+        let focused = model.tabs.direction != nil && model.tabs.focusedSide == side
+        return HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(model.tabs) { tab in
+                    ForEach(model.tabs.tabs(on: side)) { tab in
                         HStack(spacing: 4) {
-                            Button(model.tabTitle(tab)) { model.select(tab) }
-                                .buttonStyle(.borderless)
-                                .fontWeight(model.selectedTab == tab ? .semibold : .regular)
+                            // Not a button, which would keep a drag from starting on the title.
+                            Text(model.tabTitle(tab))
+                                .fontWeight(shown == tab ? .semibold : .regular)
+                                .accessibilityAddTraits(shown == tab ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction { model.select(tab) }
                             if tab != .terminals {
                                 RemoveButton(label: "Close \(model.tabTitle(tab))") { model.closeTab(tab) }
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(model.selectedTab == tab ? Color.secondary.opacity(0.15) : .clear,
+                        .background(shown == tab ? Color.secondary.opacity(0.15) : .clear,
                                     in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.select(tab) }
+                        .onDrag {
+                            dragged = tab
+                            let item = NSItemProvider()
+                            item.registerDataRepresentation(for: workspaceTabType, visibility: .ownProcess) { done in
+                                done(Data(), nil)
+                                return nil
+                            }
+                            return item
+                        }
                     }
                 }
                 .padding(4)
             }
-            Divider()
-            content(model.selectedTab)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if side == .first {
+                Button("Side by side") { model.moveSelectedTabToOtherSide() }
+                    .controlSize(.small)
+                    .keyboardShortcut("\\", modifiers: .command)
+                    .disabled(model.tabs.tabs.count < 2)
+                    .help("Move the tab to the other side (⌘\\)")
+                    .padding(.trailing, 6)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(focused ? Color.accentColor : Color(nsColor: .separatorColor)).frame(height: 1)
+        }
+    }
+
+    private func dividerView(_ direction: SplitDirection, size: CGSize) -> some View {
+        let vertical = direction == .vertical
+        return Rectangle().fill(Color(nsColor: .separatorColor))
+            .overlay {
+                Color.clear
+                    .frame(width: vertical ? 8 : nil, height: vertical ? nil : 8)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside {
+                            (vertical ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
+                        } else {
+                            NSCursor.pop()
+                        }
+                    }
+                    .gesture(DragGesture(coordinateSpace: .named("workspaceTabs"))
+                        .onChanged { drag in
+                            let ratio = vertical ? drag.location.x / max(size.width, 1)
+                                : drag.location.y / max(size.height, 1)
+                            let range = SplitTabs<WorkspaceTab>.ratioRange
+                            dragRatio = min(max(ratio, range.lowerBound), range.upperBound)
+                        }
+                        .onEnded { _ in
+                            if let dragRatio { model.setTabRatio(dragRatio) }
+                            dragRatio = nil
+                        })
+            }
     }
 
     @ViewBuilder private func content(_ tab: WorkspaceTab) -> some View {
@@ -715,6 +812,84 @@ private struct WorkspaceMainTabs: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    func place(in rect: CGRect?) -> some View {
+        let rect = rect ?? .zero
+        return frame(width: rect.width, height: rect.height).offset(x: rect.minX, y: rect.minY)
+    }
+}
+
+/// Splits the view, or moves a tab to the other side, where a dragged tab lands.
+private struct TabDrop: DropDelegate {
+    let model: WorkspaceDetailModel
+    let frames: SplitTabsFrames
+    @Binding var dragged: WorkspaceTab?
+    @Binding var hint: CGRect?
+
+    private func landing(_ info: DropInfo) -> (side: TabSide, direction: SplitDirection, area: CGRect)? {
+        // A lone tab has nothing to split from.
+        guard let dragged, model.tabs.tabs.contains(dragged), model.tabs.tabs.count > 1 else { return nil }
+        return frames.landing(at: info.location, from: model.tabs.side(of: dragged),
+                              stacked: NSEvent.modifierFlags.contains(.option))
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let area = landing(info)?.area
+        if hint != area { hint = area }
+        // Copy, because holding Option rules out a move.
+        return DropProposal(operation: area == nil ? .cancel : .copy)
+    }
+
+    func dropExited(info: DropInfo) { hint = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let to = landing(info)
+        let tab = dragged
+        hint = nil
+        dragged = nil
+        guard let to, let tab else { return false }
+        model.moveTab(tab, to: to.side, to.direction)
+        return true
+    }
+}
+
+/// Reports a click anywhere in its area, including one an AppKit terminal or
+/// editor in front of it handles.
+private struct ClickReporter: NSViewRepresentable {
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> ReporterView { ReporterView() }
+
+    func updateNSView(_ view: ReporterView, context: Context) { view.onClick = onClick }
+
+    final class ReporterView: NSView {
+        var onClick: (() -> Void)?
+        // Read in deinit, which isn't on the main actor; only the main actor writes it.
+        nonisolated(unsafe) private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                // AppKit calls local monitors on the main thread.
+                nonisolated(unsafe) let click = event
+                MainActor.assumeIsolated {
+                    guard let self, click.window === self.window,
+                          self.bounds.contains(self.convert(click.locationInWindow, from: nil)) else { return }
+                    self.onClick?()
+                }
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
     }
 }

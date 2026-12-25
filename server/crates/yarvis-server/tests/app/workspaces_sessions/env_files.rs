@@ -500,6 +500,27 @@ async fn archiving_removes_the_file_even_when_the_worktree_has_to_stay() {
 }
 
 #[tokio::test]
+async fn archiving_removes_the_file_even_when_an_offloaded_task_cannot_be_stopped() {
+    let f = Fixture::new().await;
+    assert_eq!(f.env("POST").await.0, StatusCode::OK);
+    // Stopping the workspace's tasks fails without their table.
+    sqlx::query("ALTER TABLE offload_tasks RENAME TO offload_tasks_away")
+        .execute(f.c.api.db())
+        .await
+        .unwrap();
+    let result = service::archive_workspace(&f.c.api.state, f.ws, ArchiveWorkspaceInput::default())
+        .await
+        .unwrap();
+    assert!(
+        format!("{:?}", result.errors).contains("offloaded tasks"),
+        "{:?}",
+        result.errors
+    );
+    assert!(f.file("f").exists(), "the worktree stays");
+    assert!(!f.file(".env").exists());
+}
+
+#[tokio::test]
 async fn fills_plain_values_beside_references() {
     let f = Fixture::new().await;
     let template =

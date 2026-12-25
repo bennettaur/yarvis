@@ -5,6 +5,7 @@ import {
   createSession,
   getMessages,
   listProviders,
+  onSessionDeleted,
   type PendingApproval,
   type ProviderId,
   type ProviderInfo,
@@ -192,6 +193,24 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       }
     },
     [abandonTurn],
+  );
+
+  // The chat on screen can be deleted from the Chat tab's history while this
+  // surface (Omni Chat, a Chat widget) still shows it. It becomes a new chat.
+  useEffect(
+    () =>
+      onSessionDeleted((id) => {
+        if (sessionStorageKey && localStorage.getItem(sessionStorageKey) === id) {
+          localStorage.removeItem(sessionStorageKey);
+        }
+        if (currentSession.current !== id) return;
+        abandonTurn();
+        // Drops a load of its messages still on the way.
+        loadSeq.current++;
+        setSessionId(null);
+        setMessages([]);
+      }),
+    [abandonTurn, sessionStorageKey],
   );
 
   // Read through refs so a provider reload keeps the thread's own pick without

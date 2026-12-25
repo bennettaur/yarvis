@@ -33,12 +33,8 @@ async fn task(api: &Api, title: &str, due: &str) {
     create_task(
         api.db(),
         NewTask {
-            title: title.into(),
-            scope: TaskScope::Daily,
             target_date: Some(due.parse::<NaiveDate>().unwrap()),
-            notes: None,
-            source_session_id: None,
-            project_id: None,
+            ..NewTask::new(title, TaskScope::Daily)
         },
     )
     .await
@@ -527,14 +523,7 @@ async fn gathers_the_weeks_activity_verdicts_and_finished_tasks() {
         };
         record_event(api.db(), &event).await.unwrap();
     }
-    let new = NewTask {
-        title: "ship the migration".into(),
-        scope: TaskScope::Weekly,
-        target_date: None,
-        notes: None,
-        source_session_id: None,
-        project_id: None,
-    };
+    let new = NewTask::new("ship the migration", TaskScope::Weekly);
     let task = create_task(api.db(), new).await.unwrap();
     complete_task(api.db(), task.id).await.unwrap();
 

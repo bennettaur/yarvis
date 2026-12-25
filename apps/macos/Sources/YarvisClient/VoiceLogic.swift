@@ -83,9 +83,12 @@ public struct SpeechServerCheck: Sendable {
     public var offersUseForVoice: Bool { !failed && status?.isUsable == true }
 }
 
-/// True while the server starts or a model downloads, so the page polls.
+/// True while the server starts or a model downloads, so the page polls. A
+/// running server that starts automatically counts too, since it can crash and
+/// restart while the page is open.
 public func speechServerIsChanging(_ status: SpeechServerStatus?, _ models: [LocalModelStatus]) -> Bool {
-    status?.state == .starting || models.contains { $0.state == .downloading }
+    status?.state == .starting || (status?.state == .running && status?.autoStart == true)
+        || models.contains { $0.state == .downloading }
 }
 
 /// The port field keeps digits only.

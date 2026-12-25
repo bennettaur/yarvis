@@ -408,6 +408,39 @@ fn track_archive(
     handle
 }
 
+/// Starts a workspace's teardown, or joins the one running. Returns the
+/// workspace as it was before only when this call started it.
+///
+/// One that already saved why it was refused is waited out first, so a retry
+/// made on seeing that error starts instead of joining the refused attempt.
+async fn start_or_join_archive(
+    state: &AppState,
+    id: Uuid,
+    input: ArchiveWorkspaceInput,
+) -> WorkspaceResult<(ArchiveHandle, Option<WorkspaceDetail>)> {
+    let db = state.db.pool()?;
+    let _starting = state
+        .workspaces
+        .archive_starts()
+        .lock(&id.to_string())
+        .await;
+    let running = state.workspaces.archivals().get(&id).cloned();
+    if let Some(running) = running {
+        let refused: Option<bool> =
+            sqlx::query_scalar("SELECT error IS NOT NULL FROM workspaces WHERE id = $1")
+                .bind(id)
+                .fetch_optional(db)
+                .await?;
+        if refused != Some(true) {
+            return Ok((running, None));
+        }
+        let _ = running.await;
+    }
+    let detail = begin_archive(db, id, &input).await?;
+    let handle = track_archive(state, detail.clone(), input);
+    Ok((handle, Some(detail)))
+}
+
 /// Tears down a workspace's worktrees, its landed branches and its folder, and
 /// marks it archived. Idempotent and safe to retry after a partial failure: a
 /// repo whose worktree won't remove (uncommitted changes without `force`)
@@ -417,14 +450,7 @@ pub async fn archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let in_flight = state.workspaces.archivals().get(&id).cloned();
-    let handle = match in_flight {
-        Some(handle) => handle,
-        None => {
-            let detail = begin_archive(state.db.pool()?, id, &input).await?;
-            track_archive(state, detail, input)
-        }
-    };
+    let (handle, _) = start_or_join_archive(state, id, input).await?;
     handle.await.map_err(WorkspaceError::Invalid)
 }
 
@@ -436,10 +462,7 @@ pub async fn start_archive_workspace(
     id: Uuid,
     input: ArchiveWorkspaceInput,
 ) -> WorkspaceResult<ArchiveResult> {
-    let running = state.workspaces.archivals().contains_key(&id);
-    if !running {
-        let detail = begin_archive(state.db.pool()?, id, &input).await?;
-        let handle = track_archive(state, detail.clone(), input);
+    if let (handle, Some(detail)) = start_or_join_archive(state, id, input).await? {
         let state = state.clone();
         tokio::spawn(async move {
             if let Err(message) = handle.await {
@@ -609,6 +632,23 @@ async fn delete_landed_extra_branches(
     Ok(())
 }
 
+/// Removes the env files Yarvis filled in, before anything that can stop the
+/// archive. A failure is logged, not returned: the worktree's removal takes
+/// the file with it, and the row stays when it doesn't, so the workspace still
+/// offers to remove it.
+async fn remove_env_files(state: &AppState, db: &PgPool, detail: &WorkspaceDetail) {
+    for wr in &detail.repos {
+        let _lock = state
+            .workspaces
+            .repo_locks()
+            .lock(&wr.repo_id.to_string())
+            .await;
+        if let Err(e) = remove_env_file_for_archive(db, wr.id, &wr.worktree_path).await {
+            tracing::warn!("[workspaces] couldn't remove the env file before archive: {e}");
+        }
+    }
+}
+
 /// Removes one repo's extra and own worktrees, under its repo lock.
 async fn tear_down_repo(
     state: &AppState,
@@ -619,14 +659,6 @@ async fn tear_down_repo(
     let ws = &state.workspaces;
     let git = ws.git();
     let _lock = ws.repo_locks().lock(&wr.repo_id.to_string()).await;
-    // First, so the secrets go even when a dirty worktree stops the teardown.
-    // Logged, not returned: the worktree's removal takes the file with it, and
-    // the row stays when it doesn't, so the workspace still offers to remove it.
-    if let Ok(db) = state.db.pool()
-        && let Err(e) = remove_env_file_for_archive(db, wr.id, &wr.worktree_path).await
-    {
-        tracing::warn!("[workspaces] couldn't remove the env file before archive: {e}");
-    }
     let clone = Path::new(&wr.repo.primary_clone_path);
     let root = Path::new(&detail.root_path);
     let opts = RemoveWorktree {
@@ -699,6 +731,10 @@ async fn remove_worktrees_and_finish(
     end_workspace_agent_sessions(db, id, ARCHIVED_END_REASON, None).await?;
     // So the agent isn't holding the worktree while it is removed.
     stop_claude_session(state, id).await;
+    remove_env_files(state, db, detail).await;
+    let tasks_stopped = crate::features::offload::harness::stop_workspace_tasks(state, id)
+        .await
+        .map_err(|e| format!("couldn't stop its offloaded tasks, so its worktrees stay: {e}"));
 
     shaping::keep_doc(db, detail)
         .await
@@ -717,6 +753,8 @@ async fn remove_worktrees_and_finish(
         // container, so there is nothing to tear down but the row.
         let torn_down = if detail.code_in_container {
             Ok(())
+        } else if let Err(e) = &tasks_stopped {
+            Err(e.clone())
         } else {
             tear_down_repo(state, detail, wr, input.force).await
         };
@@ -799,7 +837,8 @@ async fn remove_worktrees_and_finish(
     // partial archive stays reopenable.
     let completed_tasks = if fully_removed {
         sqlx::query(
-            "UPDATE tasks SET status = 'done', completed_at = now()
+            "UPDATE tasks
+             SET status = 'done', stage = NULL, completed_at = now(), updated_at = now()
              WHERE workspace_id = $1 AND status = 'open'",
         )
         .bind(id)

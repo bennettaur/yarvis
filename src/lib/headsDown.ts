@@ -73,6 +73,8 @@ export interface HeadsDownMessage {
   body: string;
   createdAt: string;
   seenAt: string | null;
+  /** The work stream it was left on; null when it is for the whole run. */
+  streamId: string | null;
 }
 
 export interface WorkingHours {
@@ -281,6 +283,8 @@ export interface WorkStreamShip {
   stages: Partial<Record<ShipStage, { status: "done" | "skipped" | "failed"; at: string }>>;
   monitorUntil?: string;
   log: { at: string; stage: ShipStage; text: string }[];
+  /** The last review check before the merge, for this head commit; a push needs a new one. */
+  reviewGate?: { result: "met" | "overridden"; headSha: string; at: string; note: string };
   /** The user's go-ahead to ship the PR at this head commit; a push ends it. */
   safeToShip?: { headSha: string; at: string };
 }
@@ -308,6 +312,11 @@ export interface WorkStream {
   links: WorkStreamLink[];
 }
 
+/** A stream as the page lists it, with what the user said about it, newest first. */
+export interface ListedWorkStream extends WorkStream {
+  comments: HeadsDownMessage[];
+}
+
 /** A pass's transcript row: the prompt it started from, or what it did and said. */
 export interface PassMessage {
   id: string;
@@ -315,6 +324,43 @@ export interface PassMessage {
   content: string;
   toolCalls: ToolActivity[] | null;
   createdAt: string;
+}
+
+/**
+ * What Yarvis said in a pass. Its tool calls are only counted: `getPass` has
+ * them, under the message with this id.
+ */
+export interface YarvisMessage {
+  id: string;
+  passId: string;
+  /** Empty when the pass only called tools. */
+  content: string;
+  createdAt: string;
+  callCount: number;
+  failedCallCount: number;
+  /** Calls whose result never came back, so they may have gone through. */
+  noResultCallCount: number;
+}
+
+/** What the user said, with the title of the work stream a comment was left on. */
+export interface ConversationUserMessage extends HeadsDownMessage {
+  streamTitle: string | null;
+}
+
+export type ConversationEntry =
+  | { type: "user-message"; message: ConversationUserMessage }
+  | { type: "yarvis-message"; message: YarvisMessage }
+  | { type: "question"; question: HeadsDownQuestion }
+  | { type: "pass-end"; pass: HeadsDownPass };
+
+/** What was said across a run's passes; mirrors the server's `heads_down/conversation.rs`. */
+export interface HeadsDownConversation {
+  /** The run going now, or the last one. Null before the first run. */
+  run: HeadsDownRun | null;
+  /** Oldest first. */
+  entries: ConversationEntry[];
+  /** The run has more passes than are listed, so its start is left out. */
+  truncated: boolean;
 }
 
 /** One live update from a pass in flight; mirrors the chat stream's events. */
@@ -361,6 +407,7 @@ export const HEADS_DOWN_CACHE_KEYS = {
   questions: `${HEADS_DOWN_CACHE_PREFIX}questions`,
   streams: `${HEADS_DOWN_CACHE_PREFIX}streams`,
   passes: `${HEADS_DOWN_CACHE_PREFIX}passes`,
+  conversation: `${HEADS_DOWN_CACHE_PREFIX}conversation`,
   messages: `${HEADS_DOWN_CACHE_PREFIX}messages`,
   config: `${HEADS_DOWN_CACHE_PREFIX}config`,
   allowedTools: `${HEADS_DOWN_CACHE_PREFIX}allowed-tools`,
@@ -518,10 +565,21 @@ export const listPasses = () => request<HeadsDownPass[]>("/api/heads-down/passes
 export const getPass = (id: string) =>
   request<{ pass: HeadsDownPass; messages: PassMessage[] }>(`/api/heads-down/passes/${id}`);
 
+export const getHeadsDownConversation = () =>
+  request<HeadsDownConversation>("/api/heads-down/conversation");
+
 export const listHeadsDownMessages = () => request<HeadsDownMessage[]>("/api/heads-down/messages");
 
 export const sendHeadsDownMessage = (body: string) =>
   request<HeadsDownMessage>("/api/heads-down/messages", "POST", { body });
+
+/** Tells heads-down mode something about one work stream only. */
+export const addStreamComment = (streamId: string, body: string) =>
+  request<HeadsDownMessage>("/api/heads-down/messages", "POST", { body, streamId });
+
+/** The server refuses it once a pass has read the comment. */
+export const deleteStreamComment = (id: string) =>
+  request<{ deleted: boolean }>(`/api/heads-down/messages/${id}`, "DELETE");
 
 export const listOpenQuestions = () => request<HeadsDownQuestion[]>("/api/heads-down/questions");
 
@@ -540,7 +598,7 @@ export const answerQuestion = (id: string, input: { choice?: string; answer?: st
 export const dismissQuestion = (id: string) =>
   request<{ dismissed: boolean }>(`/api/heads-down/questions/${id}/dismiss`, "POST");
 
-export const listWorkStreams = () => request<WorkStream[]>("/api/work-streams");
+export const listWorkStreams = () => request<ListedWorkStream[]>("/api/work-streams");
 
 export type QuickTaskKind = "general" | "ship" | "watch";
 

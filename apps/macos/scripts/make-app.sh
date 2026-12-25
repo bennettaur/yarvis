@@ -47,6 +47,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <!-- Plain http is allowed only to a server on this Mac; the app refuses it elsewhere. -->
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <!-- What a workspace tab is dragged as. -->
+  <key>UTExportedTypeDeclarations</key>
+  <array><dict>
+    <key>UTTypeIdentifier</key><string>dev.yarvis.workspace-tab</string>
+    <key>UTTypeDescription</key><string>Yarvis workspace tab</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+  </dict></array>
 </dict>
 </plist>
 PLIST

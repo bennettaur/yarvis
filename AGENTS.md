@@ -45,9 +45,9 @@ the design):
   belong there, as another narrow method — not as a route that writes to
   a PTY. `harness_run_env` is the one method that hands a secret back to the
   feature code: one Claude Code, OpenCode or Pi harness's kind, program and
-  environment, its secret variables included, for a verification run. The
-  harness is the one the user set in Settings or picked for a run on the
-  Verification tab; the assistant's tools take none, though the runs it
+  environment, its secret variables included, for a verification run or an
+  offloaded coding task. The harness is the one the user set in Settings or
+  picked for a run on the Verification tab; the assistant's tools take none, though the runs it
   starts use the Settings one. The values go only into the run's
   environment, never a log or a row, and a harness setting a variable that
   would move what the run may not read (`HOME`, `CLAUDE_CONFIG_DIR`, the
@@ -108,8 +108,15 @@ bun run demo                      # screenshots + video of the real UI in
                                   #   Chromium, Rust core mocked; see
                                   #   demo/README.md
 
-bun run test                      # frontend tests (src/, happy-dom) + the
-                                  #   dev-script tests (scripts/)
+bun run test:affected             # the tests your change can reach, in every
+                                  #   suite it touches: frontend, server,
+                                  #   src-tauri and the Mac app. Use this while
+                                  #   working and before a PR. Name a suite to
+                                  #   run one (`server`); `--all` runs every
+                                  #   test in them. The server's need
+                                  #   TEST_DATABASE_URL and cargo-nextest
+bun run test                      # every frontend test (src/, happy-dom) +
+                                  #   the dev-script tests (scripts/)
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -138,15 +145,19 @@ CI (`.github/workflows/ci.yml`) runs all of the above (frontend tests, the
 server tests and the e2e against a `pgvector/pgvector:pg16`
 service container, the frontend
 and `video/` typechecks, biome, `bun audit --prod`, `cargo fmt --check`,
-`cargo clippy`, `cargo test`, `cargo audit`). On a pull request the frontend
-job runs only the tests a change can reach
-(`scripts/affected-tests.ts`; `bun run test:affected` does the same
+`cargo clippy`, `cargo test`, `cargo audit`). On a pull request
+or a push to main the frontend and server jobs run only the tests a change can
+reach (`scripts/affected-tests.ts`; `bun run test:affected` does the same
 locally), and the Rust and native
 app jobs run only when their own folder (`src-tauri/`, `server/`,
-`apps/macos/`, `apps/android/`) changed; pushes to main run
-everything, and `nightly.yml` builds both apps. A file that tests read from
-disk rather than import is invisible to that selection. Add it to the suite's
-`fullRunOn` list in `scripts/affected-tests.ts`. Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
+`apps/macos/`, `apps/android/`) changed. A nightly run of the same workflow
+runs everything. A file that frontend tests read from
+disk rather than import is invisible to that selection. Add the test to
+`alwaysRun` in `scripts/affected-tests.ts`, or the file to `fullRunOn` if it
+affects every test. A server test module in
+`tests/app` is selected by its name, so name a new one after its feature
+(`factory_steps`); `scripts/affected-server-tests.test.ts` fails otherwise.
+Every job in it runs on a read-only `GITHUB_TOKEN` — ci.yml
 sets that default itself, so a job that needs to write back to GitHub has to
 say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
@@ -181,15 +192,17 @@ PR you opened from this workspace, carry it that far without waiting to be
 asked. On anyone else's PR, run `/verify-pr` only when asked; it posts a
 report there and leaves the fixes to the author.
 
-1. Before pushing, run the checks for what you touched: `bun run check` and
-   `bun run typecheck`, and the frontend tests (`bun run test`) and/or the
-   server's `cargo test` (which needs `TEST_DATABASE_URL`; see Commands).
+1. Before pushing, run the checks for what you touched: `bun run check`,
+   `bun run typecheck` and `bun run test:affected` (its server tests need
+   `TEST_DATABASE_URL`; see Commands). Leave the full suites to CI's nightly
+   run. It doesn't cover `apps/android`: run the Gradle command in its README.
 2. Push and open the PR, then wait for CI with `gh pr checks <N> --watch`.
 3. If a check fails, read the failure before changing anything:
    `gh run view <run-id> --log-failed`. Then work out whose failure it is:
    - Caused by the PR: fix it, push, and go back to step 2.
    - A test unrelated to the PR's change: check whether it also fails on
-     `main` (`gh run list --workflow ci.yml --branch main`) and run that file
+     `main` (`gh run list --workflow ci.yml --branch main --event schedule`,
+     since only the nightly runs every test) and run that file
      locally, both on its own and in the file order the CI log shows. A test
      that passes locally but fails on CI is usually a stub leaking from an
      earlier file or a fixed delay (see the testing conventions below). Fix it in
@@ -406,7 +419,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   server owns the speech server process (`voice/server.rs`). Only one can
   listen on a port, so only the instance that started it may stop it; who
   started it is recorded per instance beside `settings.json`, with the
-  process's start time so a reused pid isn't adopted. Continuous mode's turn
+  process's start time so a reused pid isn't adopted. Starting it unasked and
+  restarting it after a crash is `voice/autostart.rs`'s supervisor, on the
+  instance with background workers, and it never undoes the user's Stop.
+  Continuous mode's turn
   detector (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
   in a Python script embedded in the server
   (`server/crates/yarvis-server/assets/voice/turn_server.py`) and run with
@@ -419,7 +435,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   saved voice's clip is sent as a file path only to a provider on loopback;
   anywhere else gets the audio, since the path names the user's home folder.
 - Outbound calls to a URL the server doesn't fully trust — speech providers,
-  Ollama decision calls, URL ingest, `read_web_page` — go through `yarvis-llm`,
+  Ollama decision calls, web search, URL ingest, `read_web_page` — go through `yarvis-llm`,
   never a bare HTTP client. Both paths re-run the SSRF guard on every redirect
   hop rather than only the first, since following a redirect unchecked would
   hand a custom provider's own auth headers to whatever host it named.
@@ -429,8 +445,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   address connected to; checking first and resolving again leaves a
   DNS-rebinding host room to answer differently. A redirect to another origin
   keeps only headers that say nothing about who is asking. A call that carries
-  a provider's credentials or a private body (speech providers, Ollama and the
-  decision model's review, which carries the conversation) goes through
+  a provider's credentials or a private body (speech providers, web search,
+  Ollama and the decision model's review, which carries the conversation) goes through
   `guarded.rs` instead. It refuses a redirect to another origin, since a
   redirect replays the body and every custom header, and holds each hop to the
   same static check the provider's base URL got when saved rather than a
@@ -467,7 +483,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `YARVIS_MCP_TOKEN`, so it must be one that token is meant to grant — the
   endpoint deliberately sits outside the device-token wall, on the session
   listener (`src/session_listener.rs`) like attention-ingest.
-  It grants the memory tools and, for a session whose `.mcp.json` names its
+  It grants the memory tools, the user's own tasks and, for a session whose `.mcp.json` names its
   workspace, listing and resolving that workspace's review comments and
   `link_pull_request`. The header is not a boundary, so `add_worktree` also
   needs one of that workspace's terminals' session tokens (`question_origin`).
@@ -498,12 +514,35 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  Any caller also gets the `offload_*` tools (`features/offload/`), which
+  queue a task for the `offload-agent` specialist, a read-only delegated run,
+  and hand its answer back fenced. A task is scoped to the workspace the
+  header names, which is convenience, not a boundary: the agent reads every
+  workspace and memory, so the bare MCP token now reaches those reads too.
+  Since the token's holder writes the task, a run refuses an `offload-agent`
+  file with an `unattended` grant. A `harness` task instead runs the
+  Settings harness headless (`offload/harness.rs`), with the user's own
+  config and every tool allowed, like the session that sent it. That is
+  deliberate: what keeps it from the session's work is the worktree, added
+  through `add_extra_worktree` (so only a proven terminal can queue one, and
+  never an app or locked builder's) on a branch no other live task holds. The
+  one thing it is refused is merging a PR past branch rules
+  (`REFUSED_COMMANDS`, added to the user's config as Claude Code deny rules
+  and OpenCode policies). That is a guard on what a task does by itself, not
+  a boundary, since it has the user's GitHub login. The
+  harness's process is recorded on the task's row, and a later task on the
+  branch, an archive and the sweep after a crash all see it ended before they
+  touch the worktree. The queue is one table for the whole
+  database, claimed under an advisory lock so instances share
+  `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
+  carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While its run is in flight, step or no step,
-  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
-  asks from the terminals of the run's workspaces, and on a repo not known to
-  be private `recall` and `list_memories` go too, since a ticket can be
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
+  blocking asks and the offload tools from the terminals of the run's
+  workspaces, and on a repo not known to be private `recall`,
+  `list_memories` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -538,7 +577,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it. On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
-  the builder's commits as the bot, read from a bare repo it keeps per run
+  the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
   every object is hashed again, or for a container run from the snapshot
   repo and the builder's checked bundle, as below), the same reviewer
@@ -617,10 +656,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   run first (`keep_doc`), and an error there stops the archive. The run ends
   once the folder is gone.
   Accepting its plan (`shaping/plan.rs`) is the only way from there into a
-  build: the page sends back a hash of the files it showed, and each repo gets
-  a run with `criteria_accepted` set. Refine and the checker still run on it,
+  build: the page sends back a hash of the files it showed, and the plan gets
+  one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
+  run owns the planning, gate A, pausing and cancelling. Everything about one
+  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  and merge, and the steps, requests and events that name it. `FactoryRun` is
+  a run seen from one of its tickets, so code past gate A takes a ticket id
+  (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
+  columns. A build session is bound to its ticket's repo, and an approval to
+  its ticket's published commit. A planner reads every repo of its run, so its
+  run counts as private only when they all are. Containers, quarantine repos
+  and private refs are named by `FactoryRun::build_key`, which is the run's id
+  for its first ticket.
   The container runtime (`factory/containers/`) starts every program,
   `container` included, through `ContainerRunner`, as argv and never a
   shell line. It builds the base image (`base.Containerfile`, embedded,
@@ -651,7 +701,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`,
+  Each ticket built that way gets its own container (`containers/builder.rs`,
   started by `containers/launch.rs`), with `--network none` and an init
   that reaps. Its idle process runs as root, by absolute path with only
   the system folders in `PATH` (the image's `PATH` is the same; the
@@ -677,7 +727,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   recovery already under way starts no session, and its Start hands the
   run back to the keep-alive's recovery (`launch::user_stopped` and
   `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
-  only the instance that started it (`factory_runs.builder_instance`)
+  only the instance that started it (`factory_tickets.builder_instance`)
   restarts a stopped container, a dead bridge or session, or recreates a
   missing container from the last published commit, at most three times
   an hour.
@@ -690,8 +740,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
   `..` tree entries as errors, and `git fsck --strict` after it.
   Treat everything a container prints, its exit status included, as the
-  builder's word. The factory's tick removes a container once its run
-  ends, its workspace is archived or it belongs to no run
+  builder's word. The factory's tick removes a container once its ticket
+  ends, its workspace is archived or it belongs to no ticket
   (`containers/reconcile.rs`), after copying its transcripts out of a
   running one into a capped archive that is never unpacked. It touches
   only containers labelled with this database's id (a database restored
@@ -893,7 +943,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   consent from its own answers. The precedent is read from the approval rows
   the page writes, not from decision memory: a chat turn and a pass's own
   `ask_user` question can both add decision memories, and neither is the user
-  approving a tool.
+  approving a tool. The user's work stream comments can only take such an
+  approval back (`heads_down/comment_veto.rs`): they are checked only
+  after the review approved. Once any pass has been shown a comment, the
+  review must also approve seeing only the call and the user's request, not the
+  conversation, since anything a pass wrote or read back can repeat one. When
+  the call's stream can't be told, any comment on a live stream leaves the call
+  to the user.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.
@@ -1301,12 +1357,19 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     rule as auto mode: a failed or unsure decision model means the old
     behavior, never a guessed answer. `run_specialist_definition` refuses one, so
     it can't be delegated to or scheduled. A task specialist with `unattended`
-    grants is kept out of both shipped uses: the picker never offers it and
+    grants is kept out of delegation's two uses: the picker never offers it and
     complexity routing never changes its model, because the task text it is
     judged on can be shaped by what other people wrote. The picker only
     suggests: `delegate` with no name returns the pick and runs nothing, so a
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
+    A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
+    every answer in `decision_records`, acted on or not. Attention triage
+    (`attention/triage.rs`) can only set an item's `quiet` flag, and
+    `may_triage` lists what it may judge by source and kind. An app item
+    (`System`) is judged only as `Completed`, so never raise one that needs
+    the user under that kind. Memory decisions
+    (`memory/auto.rs`) only add or supersede, never delete.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an
@@ -1317,6 +1380,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     checked-out repo. A definition is a system prompt plus a tool list, so a repo
     that could contribute one could hand the agent instructions and the means to
     act on them.
+  - The chat can create one with `create_specialist` (`features/improvements/`),
+    which always asks, since the approval is the only check on a prompt every
+    later run follows. `write_specialist_file` (`agents/create.rs`) refuses a
+    name in the catalogue or on disk, writes with `O_EXCL | O_NOFOLLOW`, checks
+    the file reads back as given, and takes no key but name, description and
+    tools, so it can't grant `unattended` or extend anything. A tool the
+    turn couldn't pass on, or one that needs a grant, refuses the call. So
+    does a chat that read other people's text when the model doesn't declare
+    it: `has_read_outside_content` counts any tool outside `OWN_FAMILIES`, on
+    earlier turns too. A pass gets only `suggest_improvement`, which
+    saves a row for the user to accept in Settings; the accept route takes the
+    file the page showed and saves only that. A specialist gets neither.
   - Splitting the document is ours; parsing the frontmatter is the
     `serde_yaml_ng` crate's. A hand-rolled subset went in first and quietly turned every
     description containing a comma into a list — an agent file is user-facing
@@ -1331,11 +1406,29 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     itself. A tool that writes where other people can see it sits between those
     two cases: available, but only to a definition that also names it under
     `unattended:`, which Settings flags on the row as "acts unattended".
-    Two shipped definitions have a grant, each because the action is the job:
-    `project-manager` files tickets, and `merge-reviewer` posts a signed
-    approval a repo's CI can merge on. The second is narrowed again at the
+    Three shipped definitions have a grant, each because the action is the job:
+    `project-manager` files tickets, `deep-researcher` searches and reads the
+    web (next bullet), and `merge-reviewer` posts a signed
+    approval a repo's CI can merge on. The last is narrowed again at the
     tool: `post_merge_review` re-reads the PR and its report itself, and posts
     only for a current report whose verdict asked for an agent.
+  - A specialist granted `web_search` is a research run (`does_research` in
+    `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
+    since nobody approves its calls: caps on searches, pages and browser
+    reads, and it may fetch only a URL it was given, found or read. Browser
+    tools are left out unless the user approved `delegate` with
+    `browser: true` for that run.
+    `delegate` also asks when the task holds a link the user didn't type, since
+    the chat model writes the task and the run would fetch it. Any browser
+    tool sets a flag before it runs that refuses every later search,
+    and in a research run every fetch. A chat keeps that flag for good, read
+    back from its stored tool calls and side-panel messages, because replies
+    written from a page stay in the chat. An artifact written after a read
+    carries it in `from_browser`, and reading one sets the flag again.
+    Something new that sends model-written text out checks the same flag. The
+    app, not the model, saves the report (`agents/research.rs`), dropping links
+    the run never saw. A new search provider is another
+    `SearchProvider` in `features/web/search/`.
 - Heads-down routines (`features/heads_down/routines.rs`) follow the same
   files-not-rows shape: shipped ones in `heads_down/routines/`, embedded, and
   `~/.yarvis/routines/*.md` beside them, winning on a name. The body goes into
@@ -1413,11 +1506,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     nothing rewrites rows on a timer, and only an explicit confirmation resets
     it. Being retrieved does not count, since every top-k hit would reinforce
     itself.
-- The user's `tasks` and the assistant's `agent_todos` are different tables on
-  purpose: one is what the user intends to do, the other is what the assistant
-  has taken on. The todo tools are deliberately absent from the MCP endpoint — a
-  Claude Code session reads and writes memory, but editing the in-app agent's
-  plan would be one agent rewriting another's.
+- `tasks` holds one list, and `owner` splits it: what the user intends to do,
+  and what the assistant has taken on (its todos, which `features/todos.rs`
+  reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task
+  down. `TaskFilter` shows the user's unless asked for Yarvis's, so the
+  assistant's bookkeeping stays out of the user's plan, recaps and rollover; a
+  query straight on `tasks` has to filter on `owner` itself. Nothing reads the
+  `agent_todos` table; migration 0164 copied its rows into `tasks`. `project_items`
+  stay apart because they are pointers to tickets kept elsewhere.
+- Over the MCP endpoint a coding session reaches only the user's tasks
+  (`features/tasks/agents.rs`). Yarvis's are deliberately left out, and
+  asking for one by id gets the same answer as an id that doesn't exist: editing
+  the in-app agent's plan would be one agent rewriting another's. There is no delete tool, and only a task an agent reported can be
+  reworded or reopened. Text an agent wrote reaches a model through
+  `Task::model_title` or a fence of its own, and stays out of event payloads and
+  workspace names (`workspace_name`), which are shown unfenced.
 - Anything that acts on the user's behalf outside this machine is narrowed at the
   tool layer, not just at the scope. Google's `calendar.events` scope permits
   update and delete; the client has no method for either and no tool exposes one,
@@ -1428,11 +1531,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   connect *out*, so the direction is reversed: a native-messaging host
   (`yarvis-server browser-host`, `features/browser/host/`) long-polls the
   server's `/browser/next` on the session listener and posts
-  answers to `/browser/result`, behind a scoped token like attention-ingest and
+  answers to `/browser/result` and viewed pages to `/browser/history`, behind a scoped token like attention-ingest and
   `/mcp`. The token and the (per-launch) port reach the host through one file per
   instance in `~/.yarvis/browser/instances/`, and the host polls every live
-  instance — nothing about the browser is singular to the machine, so this is
-  deliberately not behind `instance.rs`. Each Chrome profile polls under an id
+  instance — driving the browser isn't singular to the machine, so this is
+  deliberately not behind `instance.rs`. Viewed pages are the exception: they go
+  only to the instance named `main`. Only `search_browsing_history` may read them
+  (`browser/history.rs`); keep them out of `events`, the MCP endpoint, model calls
+  in jobs, and logs. Each Chrome profile polls under an id
   and a name the user sets in the extension's popup, and every tool takes that
   name as `profile`. Everything a page says is third-party text — a Slack DM is prime
   injection material — so `browser/tools.rs` fences it with a per-request nonce.
@@ -1478,7 +1584,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   URL a way out, so two approvals hang off it, both decided at call time by
   the tool's `Confirm::When` condition (`chat/tool_family.rs`): a URL the user didn't
   type in the conversation (`web/provenance.rs`) asks before it is fetched, and
-  once a turn has read a page the destructive set and auto-approved MCP tools ask
+  once a turn has read a page (or the browsing history) the destructive set and auto-approved MCP tools ask
   for the rest of it, as on a spoken turn. A surface with no approval channel
   gets those calls refused (`wrap_tool_with_conditional_approval`), and an unattended
   run needs an explicit grant in `agents/run.rs` to have the tool at all.
