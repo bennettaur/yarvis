@@ -166,7 +166,7 @@ class HeadsDownSettingsViewModel(
         _state.update { it.copy(actionError = null) }
         viewModelScope.launch {
             reportFailure {
-                api.setHeadsDownToolAllowed(tool.id, false)
+                api.stopAllowingHeadsDownTool(tool.id)
                 loadTools()
             }
         }

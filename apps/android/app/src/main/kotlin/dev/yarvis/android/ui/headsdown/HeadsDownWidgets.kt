@@ -35,10 +35,8 @@ import com.mikepenz.markdown.m3.Markdown
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import java.time.LocalTime
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-internal val Amber = Color(0xFFC08A00)
 internal val Emerald = Color(0xFF10B981)
 internal val Sky = Color(0xFF0EA5E9)
 internal val Violet = Color(0xFF8B5CF6)
@@ -57,7 +55,6 @@ internal class WorkspaceLinks(
 internal fun MentionText(
     text: String,
     links: WorkspaceLinks,
-    modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
     color: Color = Color.Unspecified,
 ) {
@@ -74,7 +71,7 @@ internal fun MentionText(
             }
         }
     }
-    Text(shown, modifier = modifier, style = style, color = color)
+    Text(shown, style = style, color = color)
 }
 
 /**
@@ -100,11 +97,8 @@ internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
     ) { Markdown(content = linked, referenceLinkHandler = references) }
 }
 
-private val PrettyJson = Json { prettyPrint = true }
-
-/** A tool call's arguments, as indented JSON. */
 @Composable
-internal fun ArgumentsBlock(args: JsonElement) = CodeBlock(remember(args) { PrettyJson.encodeToString(JsonElement.serializer(), args) })
+internal fun ArgumentsBlock(args: JsonElement) = CodeBlock(remember(args) { argumentsText(args) })
 
 /** Shows all of [text], wrapped, since the user may be approving it. */
 @Composable

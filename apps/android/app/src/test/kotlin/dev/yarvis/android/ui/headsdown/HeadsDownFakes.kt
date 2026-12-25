@@ -17,6 +17,7 @@ import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.KeepAwakeConfig
 import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
+import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
@@ -56,11 +57,17 @@ class FakeHeadsDownApi : HeadsDownApi {
     /** Thrown by every change until cleared. */
     var actionError: Exception? = null
 
+    /** Thrown when a question is answered, and by nothing else. */
+    var answerError: Exception? = null
+
     /** Thrown when a tool is allowed, for a second step that fails alone. */
     var allowToolError: Exception? = null
 
     /** The tool changed since the user was asked, so allowing it allows nothing. */
     var toolChanged = false
+
+    /** The MCP tools the server lists, by id. */
+    var ratedTools = mapOf("mcp:slack:send" to RatedTool("h1", suggestedRisk = "write"))
 
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
@@ -75,6 +82,7 @@ class FakeHeadsDownApi : HeadsDownApi {
     var status = HeadsDownStatus(run = run())
     var questions = listOf<HeadsDownQuestion>()
     var streams = listOf<WorkStream>()
+    var autoApprovals = listOf<HeadsDownQuestion>()
 
     /** The head commit of every stream's PR. */
     var head = "abc1234def"
@@ -117,14 +125,17 @@ class FakeHeadsDownApi : HeadsDownApi {
         statusGate?.await()
         return read(value)
     }
-    override suspend fun startHeadsDown(focus: String, stopAt: String?) = change("start:$focus:${stopAt != null}")
+    override suspend fun startHeadsDown(focus: String, stopAt: String?) = change("start:$focus:$stopAt")
     override suspend fun controlHeadsDown(control: HeadsDownControl) = change(control.path)
-    override suspend fun setHeadsDownStopAt(stopAt: String?) = change("stop-at:${stopAt != null}")
+    override suspend fun setHeadsDownStopAt(stopAt: String?) = change("stop-at:$stopAt")
     override fun headsDownStream(): Flow<HeadsDownStreamEvent> =
         Channel<HeadsDownStreamEvent>(Channel.UNLIMITED).also { connections += it }.consumeAsFlow()
     override suspend fun headsDownQuestions() = read(questions)
-    override suspend fun headsDownAutoApprovals(): List<HeadsDownQuestion> = side(emptyList())
-    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) = change("answer:$id:${answer.choice}:${answer.answer}")
+    override suspend fun headsDownAutoApprovals() = side(autoApprovals)
+    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) {
+        answerError?.let { throw it }
+        change("answer:$id:${answer.choice}:${answer.answer}")
+    }
     override suspend fun dismissHeadsDown(id: String) = change("dismiss:$id")
     override suspend fun workStreams() = read(streams)
     override suspend fun setWorkStreamStatus(id: String, status: String) = change("stream:$id:$status")
@@ -179,10 +190,11 @@ class FakeHeadsDownApi : HeadsDownApi {
         return (if (sendAlwaysOn) config else config.copy(alwaysOn = this.config.alwaysOn)).also { this.config = it }
     }
     override suspend fun headsDownAllowedTools() = side(tools)
-    override suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean) {
-        change("tool:$id:$allowed")
-        if (!allowed) tools = tools.filterNot { it.id == id }
+    override suspend fun stopAllowingHeadsDownTool(id: String) {
+        change("stop-allowing:$id")
+        tools = tools.filterNot { it.id == id }
     }
+    override suspend fun mcpTool(id: String): RatedTool? = side(ratedTools[id])
     override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean {
         allowToolError?.let { throw it }
         change("allow:${tool.id}@${tool.contentHash}")

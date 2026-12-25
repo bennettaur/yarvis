@@ -16,6 +16,7 @@ import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
@@ -59,6 +60,8 @@ data class HeadsDownPage(
     val tab: HeadsDownTab = HeadsDownTab.Overview,
     val status: HeadsDownStatus? = null,
     val questions: List<HeadsDownQuestion> = emptyList(),
+    /** The tools whose approvals can't offer to allow them. One that hasn't been read yet isn't here. */
+    val alwaysAsking: Set<SeenTool> = emptySet(),
     val streams: List<WorkStream>? = null,
     val passes: List<HeadsDownPass>? = null,
     val messages: List<HeadsDownMessage> = emptyList(),
@@ -149,6 +152,8 @@ class HeadsDownViewModel(
     suspend fun follow() {
         var wait = FIRST_RETRY_MS
         while (true) {
+            // What was missed would leave a gap in the pass's text, so only what comes next is shown.
+            _live.update { live -> live?.let { LivePass(it.passId) } }
             refresh()
             try {
                 api.headsDownStream().collect { event ->
@@ -196,21 +201,37 @@ class HeadsDownViewModel(
         }
         if (_state.value.tab == HeadsDownTab.Conversation) launch { loadConversation() }
 
+        val statusRead = async { load(api::headsDownStatus) { copy(status = it) } }
+        val passesRead = async { load(api::headsDownPasses) { copy(passes = it) } }
         val errors = listOf(
-            async { load(api::headsDownStatus) { copy(status = it) } },
-            async { load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) } },
+            statusRead,
+            passesRead,
+            async {
+                load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) }
+                    .also { launch { loadToolRatings() } }
+            },
             async { load(api::workStreams) { copy(streams = it) } },
-            async { load(api::headsDownPasses) { copy(passes = it) } },
             async { load(api::headsDownMessages) { copy(messages = it) } },
         ).awaitAll()
         _state.update { page ->
             page.copy(refreshing = false, loadError = errors.firstNotNullOfOrNull { it }?.let { "Couldn't load heads-down mode: $it" })
         }
         val page = _state.value
-        val status = page.status.takeIf { errors[0] == null }
-        val passes = page.passes.takeIf { errors[3] == null }
+        val status = page.status.takeIf { statusRead.await() == null }
+        val passes = page.passes.takeIf { passesRead.await() == null }
         // Only a pass that was live before the read: one that started since isn't in these lists yet.
         _live.update { if (it != null && it.passId == passAtStart && passIsOver(it.passId, status, passes)) null else it }
+    }
+
+    /** A tool that can't be read keeps its last answer. The server still asks for a high-risk one whatever is allowed. */
+    private suspend fun loadToolRatings() = coroutineScope {
+        for (tool in _state.value.questions.mapNotNull(::allowableTool).toSet()) {
+            launch {
+                load({ api.mcpTool(tool.id) }) { listed ->
+                    copy(alwaysAsking = if (alwaysAsks(tool, listed)) alwaysAsking + tool else alwaysAsking - tool)
+                }
+            }
+        }
     }
 
     private suspend fun loadConversation() {
@@ -255,7 +276,10 @@ class HeadsDownViewModel(
 
     fun setDraft(key: String, text: String) = _state.update { it.copy(drafts = it.drafts + (key to text)) }
 
+    /** Drops what was typed under [key], and its error. */
     fun dropDraft(key: String) = _state.update { it.copy(drafts = it.drafts - key, actionErrors = it.actionErrors - key) }
+
+    fun clearError(key: String) = _state.update { it.copy(actionErrors = it.actionErrors - key) }
 
     // ---- the run ----
 
@@ -304,7 +328,7 @@ class HeadsDownViewModel(
     fun allowTool(question: HeadsDownQuestion) {
         val tool = allowableTool(question) ?: return
         act(ActionKey.question(question.id)) {
-            dropDraft(ActionKey.ALLOW_TOOL)
+            clearError(ActionKey.ALLOW_TOOL)
             api.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
             settle(question)
             val why = try {

@@ -5,6 +5,7 @@ import dev.yarvis.android.api.AttentionNavTarget
 import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.HeadsDownRun
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
 import java.time.Instant
@@ -60,10 +61,14 @@ fun questionCardContent(question: HeadsDownQuestion, review: MergeReview?, works
  */
 data class CardsShown(
     val questions: List<Pair<HeadsDownQuestion, MergeReview?>>,
+    /** Decides whether a card has its always allow button. */
+    val alwaysAsking: Set<SeenTool>,
     val merges: List<ShownMerge>,
     val statusLoaded: Boolean,
     /** Its focus, pause and stop time set the header's height. */
     val run: HeadsDownRun?,
+    /** What the header says happens next, which can wrap to a second line. */
+    val nextPass: String?,
     val model: HeadsDownPassModel?,
     val loadError: String?,
     val actionErrors: Map<String, String>,
@@ -77,11 +82,14 @@ fun cardsShown(
     questions: List<HeadsDownQuestion>,
     reviews: Map<String, MergeReview>,
     alerts: List<Pair<AttentionItem, MergeAnnouncement>>,
+    working: Boolean,
 ) = CardsShown(
     questions = questions.map { it to reviews[it.id] },
+    alwaysAsking = page.alwaysAsking,
     merges = alerts.map { (item, merge) -> ShownMerge(item.id, merge, item.target) },
     statusLoaded = page.status != null,
     run = page.status?.run,
+    nextPass = page.status?.let { status -> status.run?.let { nextPassLine(status, it, working) } },
     model = page.status?.model,
     loadError = page.loadError,
     actionErrors = page.actionErrors,

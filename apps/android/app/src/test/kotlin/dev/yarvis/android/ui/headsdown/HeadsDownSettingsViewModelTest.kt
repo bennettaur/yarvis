@@ -151,7 +151,7 @@ class HeadsDownSettingsViewModelTest {
         vm.saveKeepAwake(KeepAwakeConfig(keepDisplayOn = true, duringHeadsDown = true))
         advanceUntilIdle()
 
-        assertEquals(listOf("tool:mcp:slack:send:false", "keep-awake:true:true"), api.calls)
+        assertEquals(listOf("stop-allowing:mcp:slack:send", "keep-awake:true:true"), api.calls)
         assertTrue(vm.state.value.allowedTools.isEmpty())
         assertTrue(vm.state.value.keepAwake!!.keepDisplayOn)
     }

@@ -35,13 +35,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,29 +95,38 @@ fun HeadsDownScreen(
 
     val showsMerge = alerts.isNotEmpty() || questions.any { it.id in reviews }
     val armingMs = if (showsMerge) MERGE_ARMING_MS else QUESTION_ARMING_MS
-    val cards = remember(page, questions, reviews, alerts) { cardsShown(page, questions, reviews, alerts) }
-    val armed = rememberArmed(cards, armingMs)
-    val streamsArmed = rememberArmed(remember(cards, page) { streamsShown(cards, page) }, armingMs)
+    val cards = remember(page, questions, reviews, alerts, working) { cardsShown(page, questions, reviews, alerts, working) }
+    // An approval banner above the page moves every card when it comes or goes.
+    var pageTop by remember { mutableFloatStateOf(0f) }
+    val armed = rememberArmed(cards to pageTop, armingMs)
+    val streamsArmed = rememberArmed(remember(cards, page) { streamsShown(cards, page) } to pageTop, armingMs)
     val listState = rememberLazyListState()
     val tabsIndex = 1 + (if (questions.isEmpty()) 0 else 1 + questions.size) + alerts.size
+    // Both saved, so turning the phone doesn't scroll away from what the user was reading.
+    var scrolledTab by rememberSaveable { mutableStateOf(page.tab) }
+    var scrolledToEnd by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(page.tab) {
-        if (listState.firstVisibleItemIndex > tabsIndex) listState.scrollToItem(tabsIndex)
+        if (scrolledTab != page.tab) {
+            scrolledTab = page.tab
+            if (listState.firstVisibleItemIndex > tabsIndex) listState.scrollToItem(tabsIndex)
+        }
         if (page.tab == HeadsDownTab.Settings) settings.refresh()
     }
     val conversationLoaded = page.conversation != null
     LaunchedEffect(conversationLoaded) {
         // The newest messages, and the reply box, are at the end.
-        if (conversationLoaded) listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        if (conversationLoaded && !scrolledToEnd) listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        scrolledToEnd = conversationLoaded
     }
 
     page.headToMark?.let { SafeToShipDialog(it, viewModel) }
 
-    Column(modifier.fillMaxSize().imePadding()) {
+    Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         ErrorText(page.loadError, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         page.actionErrors[ActionKey.ALLOW_TOOL]?.let { error ->
             Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ErrorText(error, Modifier.weight(1f))
-                TextButton(onClick = { viewModel.dropDraft(ActionKey.ALLOW_TOOL) }) { Text("Dismiss") }
+                TextButton(onClick = { viewModel.clearError(ActionKey.ALLOW_TOOL) }) { Text("Dismiss") }
             }
         }
         PullToRefreshBox(
@@ -282,7 +295,7 @@ private fun Dot(color: Color) = Surface(color = color, shape = CircleShape, modi
 /** When the run stops on its own, and a way to set, change or clear it. */
 @Composable
 private fun StopTime(stopAt: String?, busy: Boolean, onSet: (LocalTime?) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Note(if (stopAt != null) "Stops at ${dateAndTime(stopAt)}" else "Runs until you stop it", Modifier.weight(1f, fill = false))
         TextButton(enabled = !busy, onClick = { picking = true }) { Text(if (stopAt != null) "Change" else "Set stop time") }
@@ -294,7 +307,7 @@ private fun StopTime(stopAt: String?, busy: Boolean, onSet: (LocalTime?) -> Unit
 @Composable
 private fun StartForm(page: HeadsDownPage, viewModel: HeadsDownViewModel) {
     val busy = ActionKey.RUN in page.busy
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
     Text(
         "Heads-down mode keeps your work streams moving while you focus elsewhere. It starts work on tickets, " +
             "chases CI and reviews, and asks you only what it has to.",
@@ -322,7 +335,7 @@ private fun StartForm(page: HeadsDownPage, viewModel: HeadsDownViewModel) {
 /** Starts heads-down mode over by dropping its work streams and messages, once the user confirms. */
 @Composable
 private fun ClearButton(busy: Boolean, onClear: () -> Unit) {
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by rememberSaveable { mutableStateOf(false) }
     OutlinedButton(enabled = !busy, onClick = { confirming = true }) { Text("Clear old work") }
     if (confirming) {
         ConfirmDialog("Drop all open work streams, messages and questions?", "Yes, clear", onClear, onDismiss = { confirming = false })

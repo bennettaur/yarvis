@@ -25,6 +25,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yarvis.android.api.HeadsDownConfig
+import dev.yarvis.android.ui.Amber
 import java.time.LocalTime
 
 private const val DAY_MINUTES = 24 * 60
@@ -178,7 +180,7 @@ private fun PaceFields(draft: HeadsDownConfig, viewModel: HeadsDownSettingsViewM
 /** Keeps the last number in [range]. Anything else shows as an error, holds Save back, and goes back to it when the field loses focus. */
 @Composable
 private fun NumberField(label: String, value: Int, range: IntRange, viewModel: HeadsDownSettingsViewModel, onChange: (Int) -> Unit) {
-    var text by remember(value) { mutableStateOf("$value") }
+    var text by rememberSaveable(value) { mutableStateOf("$value") }
     val invalid = parseInRange(text, range) == null
     DisposableEffect(invalid) {
         viewModel.setFieldInvalid(label, invalid)
@@ -264,7 +266,7 @@ private fun TimeRange(start: String, end: String, onStart: (String) -> Unit, onE
 
 @Composable
 private fun TimeButton(title: String, value: String, onPick: (String) -> Unit) {
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
     OutlinedButton(onClick = { picking = true }) { Text(value) }
     if (picking) {
         TimeDialog(title, parseHhmm(value) ?: LocalTime.MIDNIGHT, onPick = { onPick(hhmm(it)) }, onDismiss = { picking = false })
@@ -287,7 +289,9 @@ private fun AllowedTools(state: HeadsDownSettingsState, viewModel: HeadsDownSett
         }
         Note(
             "Auto-approval from the Tool manager is for chats you're watching, so it doesn't apply here, and a tool that changes " +
-                "has to be allowed again. Every other MCP tool waits for your approval.",
+                "has to be allowed again. A high-risk tool (one that deletes, deploys, merges, runs commands or messages people) " +
+                "always asks, even when it is listed here. A tool you confirmed as read on a server you trust runs without being " +
+                "listed. Every other MCP tool waits for your approval.",
         )
     }
 }

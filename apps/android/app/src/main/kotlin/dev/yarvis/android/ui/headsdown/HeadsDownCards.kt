@@ -22,6 +22,7 @@ import dev.yarvis.android.api.AttentionItem
 import dev.yarvis.android.api.AttentionNavTarget
 import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownQuestion
+import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.tasks.Chip
 import dev.yarvis.android.ui.workspaces.openUrl
 
@@ -49,7 +50,7 @@ internal fun QuestionCard(
             CardContent(content, links)
             when {
                 review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, content.canApprove, viewModel)
-                question.kind == "approval" -> ApprovalActions(question, draft, onDraft, enabled, viewModel)
+                question.kind == "approval" -> ApprovalActions(question, allowableTool(question).let { it != null && it !in page.alwaysAsking }, draft, onDraft, enabled, viewModel)
                 else -> QuestionActions(question, draft, onDraft, enabled, viewModel)
             }
             ErrorText(page.actionErrors[key])
@@ -108,6 +109,7 @@ private fun CardContent(content: QuestionCardContent, links: WorkspaceLinks) {
 @Composable
 private fun ApprovalActions(
     question: HeadsDownQuestion,
+    canAllow: Boolean,
     draft: String,
     onDraft: (String) -> Unit,
     enabled: Boolean,
@@ -117,7 +119,7 @@ private fun ApprovalActions(
         OutlinedButton(enabled = enabled, onClick = { viewModel.answer(question, denial(draft)) }) {
             Text(if (draft.isBlank()) "Deny" else "Deny with directions")
         }
-        if (allowableTool(question) != null) {
+        if (canAllow) {
             OutlinedButton(enabled = enabled, onClick = { viewModel.allowTool(question) }) {
                 Text("Always allow this tool in heads-down mode")
             }

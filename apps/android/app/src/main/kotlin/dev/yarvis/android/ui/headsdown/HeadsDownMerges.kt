@@ -16,7 +16,6 @@ data class MergeAnnouncement(
     val repo: String = "",
     /** Null when a workspace's session was told to merge, and the PR isn't known. */
     val number: Int? = null,
-    val workspaceId: String? = null,
     val title: String? = null,
     /** The pass's own judgment: "low", "medium", "high", or "unknown" when it merged without announcing it first. */
     val risk: String,

@@ -87,7 +87,7 @@ class HeadsDownClientTest {
         val question = client.headsDownQuestions().single()
         client.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
         client.dismissHeadsDown("a/b")
-        client.setHeadsDownToolAllowed("mcp:slack:send", false)
+        client.stopAllowingHeadsDownTool("mcp:slack:send")
 
         assertEquals(listOf("approve", "deny"), question.options)
         assertEquals("h1", question.toolHash)
@@ -113,6 +113,36 @@ class HeadsDownClientTest {
         val allow = server.next()
         assertEquals("PUT /api/sidecar/api/mcp/tools/consent", allow.line)
         assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"headsDown":true}""", allow.text)
+    }
+
+    @Test
+    fun `a tool's rating is read by id, and one that is gone reads as null`() = runTest {
+        server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high","server":null}"""))
+        server.enqueue(json(404, """{"error":"not found"}"""))
+
+        assertEquals("high", client.mcpTool("mcp:slack:send")!!.risk)
+        assertNull(client.mcpTool("mcp:slack:gone"))
+        assertEquals("GET /api/sidecar/api/mcp/tools/mcp%3Aslack%3Asend", server.next().line)
+    }
+
+    @Test
+    fun `the page's other lists decode from their routes`() = runTest {
+        server.enqueue(json(200, """[{"id":"h1","kind":"approval","question":"Send it?","options":[],"action":"mcp:slack:send","status":"answered","createdAt":""}]"""))
+        server.enqueue(json(200, """[{"id":"p1","startedAt":"","finishedAt":null}]"""))
+        server.enqueue(json(200, """[{"id":"m1","body":"Hi","createdAt":"","seenAt":null}]"""))
+        server.enqueue(json(200, """[{"id":"mcp:slack:send","name":"send"}]"""))
+        server.enqueue(json(200, """{"keepDisplayOn":true,"duringHeadsDown":false}"""))
+
+        assertEquals("h1", client.headsDownAutoApprovals().single().id)
+        assertEquals("p1", client.headsDownPasses().single().id)
+        assertEquals("Hi", client.headsDownMessages().single().body)
+        assertEquals("send", client.headsDownAllowedTools().single().name)
+        assertTrue(client.keepAwakeConfig().keepDisplayOn)
+
+        assertEquals(
+            listOf("GET $root/auto-approvals", "GET $root/passes", "GET $root/messages", "GET $root/allowed-tools", "GET /api/sidecar/api/keep-awake/config"),
+            List(5) { server.next().line },
+        )
     }
 
     @Test

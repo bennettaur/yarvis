@@ -1,6 +1,8 @@
 package dev.yarvis.android.ui.headsdown
 
+import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownStatus
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.YarvisJson
 import dev.yarvis.android.item
 import java.time.Instant
@@ -67,8 +69,12 @@ class QuestionCardsTest {
     fun `anything that changes or moves a card counts as a change, and typing doesn't`() {
         val merge = item("a1", 1) to MergeAnnouncement("acme/api", 7, risk = "low")
         val page = HeadsDownPage(status = HeadsDownStatus(run = run()), questions = listOf(approval), streams = listOf(stream("s1"), stream("s2")))
-        fun shown(page: HeadsDownPage, review: MergeReview? = this.review, merge: MergeAnnouncement = MergeAnnouncement("acme/api", 7, risk = "low")) =
-            cardsShown(page, page.questions, listOfNotNull(review).associateBy { it.questionId }, listOf(item("a1", 1) to merge))
+        fun shown(
+            page: HeadsDownPage,
+            review: MergeReview? = this.review,
+            merge: MergeAnnouncement = MergeAnnouncement("acme/api", 7, risk = "low"),
+            working: Boolean = false,
+        ) = cardsShown(page, page.questions, listOfNotNull(review).associateBy { it.questionId }, listOf(item("a1", 1) to merge), working)
         val before = shown(page)
 
         val changes = mapOf(
@@ -79,6 +85,10 @@ class QuestionCardsTest {
             "no status" to shown(page.copy(status = null)),
             "stopped" to shown(page.copy(status = HeadsDownStatus(run = null))),
             "paused" to shown(page.copy(status = HeadsDownStatus(run = run(pausedAt = "x")))),
+            "tool found to be high risk" to shown(page.copy(alwaysAsking = setOf(SeenTool("mcp:slack:send", "h1")))),
+            "pass started" to shown(page, working = true),
+            "daily limit reached" to shown(page.copy(status = HeadsDownStatus(run = run(), passesToday = 2, maxPassesPerDay = 2))),
+            "another model" to shown(page.copy(status = HeadsDownStatus(run = run(), model = HeadsDownPassModel("anthropic", "opus", "saved")))),
             "load error" to shown(page.copy(loadError = "timeout")),
             "card error" to shown(page.copy(actionErrors = mapOf(ActionKey.question("q1") to "timeout"))),
             "names loaded" to shown(page.copy(workspaceNames = names)),
@@ -91,7 +101,7 @@ class QuestionCardsTest {
     fun `streams that swap places or move down count as a change`() {
         val page = HeadsDownPage(streams = listOf(stream("s1"), stream("s2")))
         val now = Instant.parse("2026-12-20T12:00:00Z")
-        fun shown(page: HeadsDownPage, at: Instant = now) = streamsShown(cardsShown(page, page.questions, emptyMap(), emptyList()), page, at)
+        fun shown(page: HeadsDownPage, at: Instant = now) = streamsShown(cardsShown(page, page.questions, emptyMap(), emptyList(), working = false), page, at)
         fun commenting(text: String) = page.copy(drafts = mapOf(ActionKey.comment("s1") to text))
         val asleep = page.copy(streams = listOf(stream("s1").copy(wakeAt = "2026-12-20T13:00:00Z")))
 

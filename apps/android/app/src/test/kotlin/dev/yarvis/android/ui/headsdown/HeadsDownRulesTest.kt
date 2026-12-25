@@ -10,6 +10,7 @@ import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.NewHeadsDownRoutine
+import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewBacklogItem
 import dev.yarvis.android.api.ReviewSlot
 import dev.yarvis.android.api.ReviewStream
@@ -24,6 +25,8 @@ import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -103,6 +106,24 @@ class HeadsDownRulesTest {
         assertNull(allowableTool(approval.copy(toolHash = null)))
         assertNull(allowableTool(approval.copy(action = "merge_pr")))
         assertNull(allowableTool(approval.copy(kind = "question")))
+    }
+
+    @Test
+    fun `allowing a tool does nothing when it is high risk, changed or gone`() {
+        val tool = SeenTool("mcp:slack:send", "h1")
+        assertFalse(alwaysAsks(tool, RatedTool("h1")))
+        assertFalse(alwaysAsks(tool, RatedTool("h1", suggestedRisk = "high", confirmedRisk = "write")))
+        assertTrue(alwaysAsks(tool, RatedTool("h1", suggestedRisk = "high")))
+        assertTrue(alwaysAsks(tool, RatedTool("h1", suggestedRisk = "read", confirmedRisk = "high")))
+        assertTrue(alwaysAsks(tool, RatedTool("h2")))
+        assertTrue(alwaysAsks(tool, null))
+    }
+
+    @Test
+    fun `a call's arguments show their invisible characters as escapes`() {
+        val shown = argumentsText(JsonObject(mapOf("to" to JsonPrimitive("a\u202eb"))))
+        assertTrue(shown, "a\\u202eb" in shown)
+        assertFalse('\u202e' in shown)
     }
 
     @Test
@@ -198,6 +219,8 @@ class HeadsDownRulesTest {
         assertEquals("ticket: ABC-1 · In progress", label(WorkStreamLinkRef("ticket", key = "ABC-1"), state = "In progress"))
         assertEquals("pr: Fix it", label(WorkStreamLinkRef("pr", url = "https://x"), title = "Fix it"))
         assertEquals("workspace: api", label(WorkStreamLinkRef("workspace", workspaceId = "W1")))
+        assertEquals("workspace: api", label(WorkStreamLinkRef("workspace", workspaceId = "W1"), title = "billing"))
+        assertEquals("workspace: billing", label(WorkStreamLinkRef("workspace", workspaceId = "w2"), title = "billing"))
         assertEquals("workspace", label(WorkStreamLinkRef("workspace", workspaceId = "w2")))
         assertEquals("review request, sent 14:00: #dev", label(WorkStreamLinkRef("review-request", conversation = "#dev", sentAt = "14:00")))
     }

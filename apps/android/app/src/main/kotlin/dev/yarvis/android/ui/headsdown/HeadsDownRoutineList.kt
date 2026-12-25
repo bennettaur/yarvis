@@ -23,12 +23,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.yarvis.android.api.HeadsDownRoutine
+import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.tasks.Chip
 
 /** The routines passes take on: which ones the next pass runs, why the rest wait, and a way to turn one on or off or add one. */
@@ -127,7 +129,7 @@ private fun RoutineCard(routine: HeadsDownRoutine, page: HeadsDownPage, viewMode
 
 @Composable
 private fun RoutineDetails(routine: HeadsDownRoutine, busy: Boolean, viewModel: HeadsDownViewModel) {
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (routine.enabled) {
             Note(routine.lastDoneAt?.let { "Last done ${relativeToNow(it)}" } ?: "Not done in the last 30 days")

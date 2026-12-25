@@ -5,16 +5,23 @@ import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownControl
+import dev.yarvis.android.api.HeadsDownMessage
 import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.PassMessage
+import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReauthCancelledException
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
+import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.ui.workspaces.summary
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
@@ -40,9 +47,9 @@ class HeadsDownViewModelTest {
     private val api = FakeHeadsDownApi()
     private val attentionApi = FakeAttentionApi()
 
-    private fun TestScope.viewModel(): HeadsDownViewModel {
+    private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, workspaces = { emptyList() })
+        return HeadsDownViewModel(api, repository, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -67,6 +74,24 @@ class HeadsDownViewModelTest {
         api.readError = null
         loaded(vm)
         assertNull(vm.state.value.loadError)
+    }
+
+    @Test
+    fun `workspaces are named by lowercase id, and keep their names when a read fails`() = runTest {
+        val listed = summary("W1", name = "api")
+        var error: Exception? = null
+        val vm = loaded(viewModel { error?.let { throw it } ?: listOf(listed) })
+        assertEquals(mapOf("w1" to "api"), vm.state.value.workspaceNames)
+
+        error = IOException("timeout")
+        loaded(vm)
+        assertEquals(mapOf("w1" to "api"), vm.state.value.workspaceNames)
+    }
+
+    @Test
+    fun `calls it approved on its own reach the page`() = runTest {
+        api.autoApprovals = listOf(question("q9", kind = "approval", status = "answered"))
+        assertEquals(listOf("q9"), loaded().state.value.autoApprovals.map { it.id })
     }
 
     @Test
@@ -104,10 +129,23 @@ class HeadsDownViewModelTest {
         vm.start()
         advanceUntilIdle()
 
-        assertEquals(listOf("start:Ship the billing PR:true"), api.calls)
+        val (focus, stopAt) = api.calls.single().removePrefix("start:").split(":", limit = 2)
+        assertEquals("Ship the billing PR", focus)
+        assertEquals(LocalTime.of(17, 0), localTime(stopAt))
         assertNull(vm.state.value.drafts[ActionKey.RUN])
         assertNull(vm.state.value.startStopTime)
     }
+
+    @Test
+    fun `a running run's stop time is the time picked`() = runTest {
+        val vm = loaded()
+        vm.setStopTime(LocalTime.of(17, 0))
+        advanceUntilIdle()
+
+        assertEquals(LocalTime.of(17, 0), localTime(api.calls.single().removePrefix("stop-at:")))
+    }
+
+    private fun localTime(iso: String): LocalTime = Instant.parse(iso).atZone(ZoneId.systemDefault()).toLocalTime()
 
     @Test
     fun `a failed start keeps what was typed and says why`() = runTest {
@@ -137,7 +175,7 @@ class HeadsDownViewModelTest {
         vm.control(HeadsDownControl.Stop)
         advanceUntilIdle()
 
-        assertEquals(listOf("pause", "stop-at:false", "stop"), api.calls)
+        assertEquals(listOf("pause", "stop-at:null", "stop"), api.calls)
         assertTrue(vm.state.value.busy.isEmpty())
     }
 
@@ -210,15 +248,29 @@ class HeadsDownViewModelTest {
     }
 
     @Test
+    fun `a high-risk tool can't be allowed, even once a later read fails`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+        assertTrue(vm.state.value.alwaysAsking.isEmpty())
+
+        api.ratedTools = mapOf("mcp:slack:send" to RatedTool("h1", suggestedRisk = "high"))
+        loaded(vm)
+        assertEquals(setOf(SeenTool("mcp:slack:send", "h1")), vm.state.value.alwaysAsking)
+
+        api.sideError = IOException("timeout")
+        loaded(vm)
+        assertEquals(setOf(SeenTool("mcp:slack:send", "h1")), vm.state.value.alwaysAsking)
+    }
+
+    @Test
     fun `always allow whose answer is refused allows nothing`() = runTest {
         api.questions = listOf(toolApproval("q1"))
         val vm = loaded()
         for (refusal in listOf(IOException("already answered"), ReauthCancelledException())) {
-            api.actionError = refusal
+            api.answerError = refusal
             vm.allowTool(api.questions.single())
             advanceUntilIdle()
         }
-        api.actionError = null
 
         assertTrue(api.calls.isEmpty())
         assertEquals(listOf("q1"), vm.state.value.questions.map { it.id })
@@ -256,7 +308,7 @@ class HeadsDownViewModelTest {
             mapOf(ActionKey.ALLOW_TOOL to "The call was approved, but mcp:slack:send still asks each time: timeout"),
             vm.state.value.actionErrors,
         )
-        vm.dropDraft(ActionKey.ALLOW_TOOL)
+        vm.clearError(ActionKey.ALLOW_TOOL)
         assertTrue(vm.state.value.actionErrors.isEmpty())
     }
 
@@ -327,8 +379,13 @@ class HeadsDownViewModelTest {
         vm.send(ActionKey.comment("s1"), s1)
         vm.send(ActionKey.MESSAGE)
         advanceUntilIdle()
+        vm.deleteComment(s1, HeadsDownMessage("c1", "Ask Sam", createdAt = ""))
+        advanceUntilIdle()
 
-        assertEquals(listOf("stream:s1:paused=true", "stream:s1:done", "stream:s1:unmark", "send:Ask Sam:s1"), api.calls)
+        assertEquals(
+            listOf("stream:s1:paused=true", "stream:s1:done", "stream:s1:unmark", "send:Ask Sam:s1", "delete-message:c1"),
+            api.calls,
+        )
         assertFalse(ActionKey.comment("s1") in vm.state.value.drafts)
     }
 
@@ -506,6 +563,20 @@ class HeadsDownViewModelTest {
 
         assertEquals(2, api.connections.size)
         assertNull(vm.live.value)
+    }
+
+    @Test
+    fun `a reconnect drops the live pass's text, which may have a gap`() = runTest {
+        val vm = viewModel()
+        backgroundScope.launch(main.dispatcher) { vm.follow() }
+        runCurrent()
+        api.connections.single().send(HeadsDownStreamEvent("pass-started", "p1"))
+        api.connections.single().send(HeadsDownStreamEvent("pass-event", "p1", ChatEvent("delta", text = "Look")))
+        api.connections.single().close(IOException("dropped"))
+        advanceTimeBy(1_100)
+        runCurrent()
+
+        assertEquals(LivePass("p1"), vm.live.value)
     }
 
     @Test

@@ -456,11 +456,17 @@ class YarvisClient(
     override suspend fun headsDownAllowedTools(): List<AllowedTool> =
         rest.get("$HEADS_DOWN/allowed-tools", ListSerializer(AllowedTool.serializer()))
 
-    override suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean) {
-        val body = buildJsonObject { put("allowed", allowed) }
+    override suspend fun stopAllowingHeadsDownTool(id: String) {
+        val body = buildJsonObject { put("allowed", false) }
         withFreshAuth {
             rest.put("$HEADS_DOWN/allowed-tools/${encode(id)}", body, JsonObject.serializer(), Unit.serializer())
         }
+    }
+
+    override suspend fun mcpTool(id: String): RatedTool? = try {
+        rest.get("$SIDECAR/mcp/tools/${encode(id)}", RatedTool.serializer())
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
     }
 
     override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean = withFreshAuth {

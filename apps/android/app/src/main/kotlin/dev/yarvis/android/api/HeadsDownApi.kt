@@ -78,7 +78,10 @@ interface HeadsDownApi {
 
     /** The MCP tools heads-down mode may call without asking. */
     suspend fun headsDownAllowedTools(): List<AllowedTool>
-    suspend fun setHeadsDownToolAllowed(id: String, allowed: Boolean)
+    suspend fun stopAllowingHeadsDownTool(id: String)
+
+    /** An MCP tool as its server has it now. Null when it is gone. */
+    suspend fun mcpTool(id: String): RatedTool?
 
     /** Lets heads-down mode call [tool] without asking. False when it changed since, or is gone, so nothing was allowed. */
     suspend fun allowHeadsDownTool(tool: SeenTool): Boolean
@@ -119,7 +122,7 @@ data class HeadsDownStatus(
 /** A call that failed, or with [noResult] one whose result never came back. */
 @Serializable
 data class FailedCall(
-    val name: String,
+    val name: String? = null,
     val server: String? = null,
     val error: String? = null,
     val noResult: Boolean = false,
@@ -384,6 +387,12 @@ data class AllowedTool(val id: String, val name: String)
 @Serializable
 data class SeenTool(val id: String, val contentHash: String)
 
+/** A tool's rating. The user's confirmed one outranks the suggested one. */
+@Serializable
+data class RatedTool(val contentHash: String, val suggestedRisk: String? = null, val confirmedRisk: String? = null) {
+    val risk: String? get() = confirmedRisk ?: suggestedRisk
+}
+
 @Serializable
 internal data class ToolConsent(val tools: List<SeenTool>, val headsDown: Boolean)
 
@@ -391,7 +400,7 @@ internal data class ToolConsent(val tools: List<SeenTool>, val headsDown: Boolea
 @Serializable
 internal data class ToolConsentOutcome(val updated: List<String>)
 
-/** How the server keeps its Mac awake(server /api/keep-awake/config). */
+/** How the server keeps its Mac awake (server /api/keep-awake/config). */
 @Serializable
 data class KeepAwakeConfig(val keepDisplayOn: Boolean, val duringHeadsDown: Boolean)
 

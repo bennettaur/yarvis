@@ -14,6 +14,7 @@ import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.NewHeadsDownRoutine
+import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
@@ -29,6 +30,7 @@ import java.time.format.DateTimeParseException
 import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -142,6 +144,13 @@ fun modelLine(model: HeadsDownPassModel?): String {
 // ---- questions ----
 
 /**
+ * Whether allowing [tool] would do nothing: a high-risk one always asks, and
+ * one that changed or is gone isn't the one the user was asked about.
+ */
+fun alwaysAsks(tool: SeenTool, listed: RatedTool?): Boolean =
+    listed == null || listed.contentHash != tool.contentHash || listed.risk == "high"
+
+/**
  * The tool an approval could allow from now on. Only an MCP tool can be
  * allowed, and only when it is known which definition the user is asked about.
  */
@@ -149,6 +158,18 @@ fun allowableTool(question: HeadsDownQuestion): SeenTool? {
     val id = question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") } ?: return null
     return question.toolHash?.let { SeenTool(id, it) }
 }
+
+private val PrettyJson = Json { prettyPrint = true }
+private val INVISIBLE = Regex("\\p{Cf}")
+
+/**
+ * A call's arguments as indented JSON. Invisible characters, such as ones that
+ * reverse the text, show as their escapes, so the user sees what would be sent.
+ */
+fun argumentsText(args: JsonElement): String =
+    PrettyJson.encodeToString(JsonElement.serializer(), args).replace(INVISIBLE) { match ->
+        match.value.map { "\\u%04x".format(it.code) }.joinToString("")
+    }
 
 /** A denial, with the user's directions for the next pass when they gave any. */
 fun denial(directions: String): HeadsDownAnswer = HeadsDownAnswer(choice = "deny", answer = directions.trim().ifEmpty { null })
@@ -197,7 +218,7 @@ fun describeCalls(message: ConversationMessage): String =
 
 /** A failed call's server, name and why. */
 fun describeFailedCall(call: FailedCall): String {
-    val name = (call.server?.let { "$it/" } ?: "") + call.name
+    val name = (call.server?.let { "$it/" } ?: "") + (call.name ?: "tool")
     return when {
         call.noResult -> "$name: no result"
         !call.error.isNullOrEmpty() -> "$name: ${call.error}"
@@ -303,16 +324,16 @@ fun isShipping(stream: WorkStream): Boolean =
     stream.ship != null && stream.ship.stage != "done" && stream.status !in setOf("done", "dropped")
 
 /**
- * A link's one-line label: what it is and what was last seen of it. A
- * workspace with no title of its own goes by its current name.
+ * A link's one-line label: what it is and what was last seen of it. A pass
+ * writes the title, so a workspace the user has goes by its real name instead.
  */
 fun linkLabel(link: WorkStreamLink, workspaceNames: Map<String, String>, time: (String) -> String = ::dateAndTime): String {
     val ref = link.ref
     val kind = if (ref.kind == "review-request" && ref.sentAt != null) "review request, sent ${time(ref.sentAt)}" else ref.kind
-    val name = link.title?.ifEmpty { null } ?: when (ref.kind) {
+    val workspaceName = if (ref.kind == "workspace") workspaceNames[ref.workspaceId?.lowercase()] else null
+    val name = workspaceName ?: link.title?.ifEmpty { null } ?: when (ref.kind) {
         "ticket" -> ref.key
         "pr" -> ref.url
-        "workspace" -> workspaceNames[ref.workspaceId?.lowercase()]
         else -> ref.conversation
     }
     return (if (name.isNullOrEmpty()) kind else "$kind: $name") + (link.state?.ifEmpty { null }?.let { " · $it" } ?: "")

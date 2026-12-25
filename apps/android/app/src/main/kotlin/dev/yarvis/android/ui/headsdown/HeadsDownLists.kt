@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import dev.yarvis.android.api.ConversationEntry
 import dev.yarvis.android.api.ConversationMessage
@@ -38,6 +37,7 @@ import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamLink
 import dev.yarvis.android.api.WorkStreamShip
+import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.chat.ToolActivityList
 import dev.yarvis.android.ui.tasks.Chip
 import dev.yarvis.android.ui.workspaces.openUrl
@@ -112,7 +112,9 @@ private fun ShipStages(ship: WorkStreamShip) {
 
 @Composable
 private fun SafeToShipRow(stream: WorkStream, enabled: Boolean, viewModel: HeadsDownViewModel) {
-    val safe = stream.ship?.safeToShip
+    val ship = stream.ship ?: return
+    val safe = ship.safeToShip
+    Note("${ship.repo}#${ship.number}")
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (safe != null) {
             Chip("Safe to ship at ${safe.headSha.take(7)}", Emerald)
