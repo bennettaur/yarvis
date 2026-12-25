@@ -936,7 +936,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hash). Never give an agent tool, the MCP endpoint, or the routes that add and
   edit servers a way to do either. Trust is void once the server's address or
   command changes. A tool rated `high`, suggested or confirmed, always asks in
-  heads-down mode, and auto mode there never reviews one; the exception is the
+  heads-down mode, and auto mode there never approves one; the exception is the
   merge of a PR the user marked safe to ship.
   A spoken turn ignores standing consent and ratings alike and asks for every MCP
   tool. A resync that finds a tool's description, schema or annotations changed
@@ -959,8 +959,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   gate in front of the same prompt, and it can only say yes: the decision model
   reviews an MCP call against the chat, and anything short of a clear approval —
   a refusal, an error, a timeout — raises the prompt as before. It follows
-  standing consent's limits (off on a spoken turn) and never reviews a built-in,
-  since the built-ins that ask are the ones whose answer must come from the user.
+  standing consent's limits (it approves nothing on a spoken turn) and never
+  approves a built-in, since the built-ins that ask are the ones whose answer must
+  come from the user. The review runs for every call that asks, on trial as well as
+  on, and the prompt shows its verdict (`decision_review`); whether an approval
+  counts is `ToolCallReviewer::may_approve`, never the verdict alone. A surface
+  that shows approvals shows the verdict too. A change to the review's prompt or
+  cut-off is checked with the evals (`chat/tool_review_evals.json`), run from
+  Settings against the saved decision model; a new way to fool it gets a case.
   Every call that goes through approval also carries a required `callReason`
   (`mcp/call_reason.rs`), added to the tool's schema and stripped before the tool
   runs. The approval bar shows it and the reviewer weighs it, both as the
@@ -968,7 +974,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   user asking.
 
   Heads-down mode has its own version (`heads_down/auto_approve.rs`), switched on
-  separately, because nobody is watching a pass: it reviews an MCP call only
+  separately, because nobody is watching a pass: it approves an MCP call only
   when the user's own answers to approvals of that tool already say yes (this
   exact call, or their last few answers all approvals), judges it against the
   user's words for the run rather than the pass's app-written prompt, and

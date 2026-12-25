@@ -19,6 +19,9 @@
 //!
 //! Only MCP tools, as with chat auto mode: a built-in that asks is one whose
 //! answer must come from the user.
+//!
+//! The review itself runs for every call about to be queued, on trial as well
+//! as on, so the question can show the user what the model made of it.
 
 use std::sync::Arc;
 
@@ -28,15 +31,15 @@ use serde_json::Value;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::ModelSelection;
-use yarvis_llm::decision::{DecisionModelConfig, resolve_decision_model};
+use yarvis_llm::decision::{DecisionMode, DecisionModelConfig, resolve_decision_model};
 use yarvis_llm::types::Message;
 
 use super::comment_veto::{CommentsForCall, comments_for_call, comments_object};
 use super::service::hash_args;
 use crate::AppState;
-use crate::features::chat::tool_review::{ToolReviewOutcome, review_tool_call};
+use crate::features::chat::tool_review::review_tool_call;
 use crate::features::llm::{get_decision_model_config, provider_context};
-use crate::features::mcp::chat_tools::ReviewCall;
+use crate::features::mcp::chat_tools::{ReviewCall, ReviewDecision, ToolReviewOutcome};
 
 /// The question an approval asks.
 pub fn approval_question(tool: &str) -> String {
@@ -178,7 +181,7 @@ impl ReviewDeps for LlmReviewDeps {
         match provider_context(&self.0.secrets, &self.0.settings).await {
             Ok(ctx) => review_tool_call(&ctx, selection, call, user_request, cancel).await,
             Err(_) => ToolReviewOutcome {
-                approved: false,
+                decision: ReviewDecision::NoAnswer,
                 reason: "the review failed".into(),
             },
         }
@@ -202,7 +205,8 @@ impl ReviewDeps for LlmReviewDeps {
 #[derive(Clone)]
 pub struct PassReviewContext {
     pub db: PgPool,
-    /// The run's focus and the user's messages, which is what the user asked for.
+    /// The run's focus and the user's messages, which is what the user asked
+    /// for. Empty when they said nothing, and then no call can be approved.
     pub user_request: String,
     /// A pass was once shown a stream comment, which mustn't help approve a
     /// call, so what this one read or wrote may repeat it.
@@ -233,40 +237,61 @@ impl AutoApproveCall {
     }
 }
 
-/// The decision model's reason when it may approve this call, or `None` when
-/// the user must be asked: auto approval off, no usable decision model, no
-/// precedent, a call to the same tool already waiting for the user, anything
-/// short of a clear yes, or a comment that may object.
-pub async fn auto_approve_reason(
+/// What the review of one call came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassReview {
+    /// The call may run without the user.
+    pub approved: bool,
+    /// The verdict to show the user. `None` when the model wasn't asked: the
+    /// setting is off, or there is no usable decision model.
+    pub outcome: Option<ToolReviewOutcome>,
+}
+
+/// Reviews a call about to be queued for the user. It is approved only when
+/// `may_auto_approve` holds, the setting is on rather than on trial, the tool is
+/// an MCP one with a precedent and no other call waiting, and the verdict is a
+/// clear yes no comment may object to.
+pub async fn review_pass_call(
     ctx: &PassReviewContext,
     call: &AutoApproveCall,
-) -> sqlx::Result<Option<String>> {
-    if !call.tool.starts_with("mcp:") {
-        return Ok(None);
-    }
+    may_auto_approve: bool,
+) -> sqlx::Result<PassReview> {
     let settings = ctx.deps.settings().await;
-    if !settings.auto_approve_heads_down {
-        return Ok(None);
+    if settings.auto_approve_heads_down == DecisionMode::Off {
+        return Ok(PassReview::default());
     }
     let Some(selection) = ctx.deps.resolve_model(settings.model.as_ref()).await else {
-        return Ok(None);
+        return Ok(PassReview::default());
     };
-    // Precedent first: it is a local query, and without it there is nothing to ask the model.
-    if !user_approved_before(
-        &ctx.db,
-        &call.tool,
-        call.content_hash.as_deref(),
-        &call.args,
-    )
-    .await?
-    {
-        return Ok(None);
-    }
-    // The user's messages are part of what the review judges, so a "yes" sent
-    // while a call to this tool waits for them would act as their approval.
-    if has_open_approval(&ctx.db, &call.tool).await? {
-        return Ok(None);
-    }
+    // The open-approval check comes before the review: the user's messages are
+    // part of what the review judges, so a "yes" sent while a call to this tool
+    // waits for them would act as their approval.
+    let eligible = may_auto_approve
+        && settings.auto_approve_heads_down == DecisionMode::On
+        && !ctx.user_request.is_empty()
+        && call.tool.starts_with("mcp:")
+        && user_approved_before(
+            &ctx.db,
+            &call.tool,
+            call.content_hash.as_deref(),
+            &call.args,
+        )
+        .await?
+        && !has_open_approval(&ctx.db, &call.tool).await?;
+    let outcome = review_with_comments(ctx, &selection, call).await?;
+    Ok(PassReview {
+        approved: eligible && outcome.approves(),
+        outcome: Some(outcome),
+    })
+}
+
+/// The model's verdict on the call, which the user's stream comments can turn
+/// from an approval into asking them.
+async fn review_with_comments(
+    ctx: &PassReviewContext,
+    selection: &ModelSelection,
+    call: &AutoApproveCall,
+) -> sqlx::Result<ToolReviewOutcome> {
     let review = ReviewCall {
         id: call.tool.clone(),
         description: call.description.clone(),
@@ -284,34 +309,45 @@ pub async fn auto_approve_reason(
         let outcome = ctx
             .deps
             .review(
-                &selection,
+                selection,
                 &request_only,
                 &ctx.user_request,
                 ctx.cancel.clone(),
             )
             .await;
-        if !outcome.approved {
-            return Ok(None);
+        if !outcome.approves() {
+            return Ok(outcome);
         }
     }
     let outcome = ctx
         .deps
-        .review(&selection, &review, &ctx.user_request, ctx.cancel.clone())
+        .review(selection, &review, &ctx.user_request, ctx.cancel.clone())
         .await;
-    if !outcome.approved {
-        return Ok(None);
+    if !outcome.approves() {
+        return Ok(outcome);
     }
+    let ask = |reason: &str| ToolReviewOutcome {
+        decision: ReviewDecision::Ask,
+        reason: reason.into(),
+    };
     let found = comments_for_call(&ctx.db, &call.tool, &call.args).await?;
-    let allowed = match &found {
-        CommentsForCall::None => true,
-        CommentsForCall::UnknownStream => false,
+    Ok(match &found {
+        CommentsForCall::None => outcome,
+        CommentsForCall::UnknownStream => {
+            ask("you left comments on work streams, and this call may be about one of them")
+        }
         CommentsForCall::OnItsStream(comments) => {
-            !ctx.deps
-                .comments_object(&selection, &review, comments, ctx.cancel.clone())
+            let objects = ctx
+                .deps
+                .comments_object(selection, &review, comments, ctx.cancel.clone())
                 .await
                 // One left while the check ran hasn't been checked.
-                && comments_for_call(&ctx.db, &call.tool, &call.args).await? == found
+                || comments_for_call(&ctx.db, &call.tool, &call.args).await? != found;
+            if objects {
+                ask("a comment you left on its work stream may object")
+            } else {
+                outcome
+            }
         }
-    };
-    Ok(allowed.then_some(outcome.reason))
+    })
 }

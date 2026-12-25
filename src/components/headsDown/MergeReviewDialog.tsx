@@ -8,6 +8,7 @@ import {
   type PrFeedback,
 } from "../../lib/headsDown";
 import { AUTO_OPEN_ARMING_MS, useArmed, useFocusOnShow } from "../../lib/useArmed";
+import DecisionReviewNote from "../DecisionReviewNote";
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has
@@ -129,6 +130,7 @@ export default function MergeReviewDialog({
           {review.prs.map((pr) => (
             <PrFeedbackView key={`${pr.repo}#${pr.number}`} pr={pr} />
           ))}
+          <DecisionReviewNote review={review.decisionReview} />
           <textarea
             value={directions}
             onChange={(e) => setDirections(e.target.value)}

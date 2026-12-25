@@ -168,6 +168,25 @@ describe("ToolApprovalBar", () => {
     expect(textOf(html)).toContain("roadmap");
   });
 
+  it("shows the decision model's verdict, and nothing when it wasn't asked", async () => {
+    const shown = async (decisionReview?: PendingApproval["decisionReview"]) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar approvals={[approval({ decisionReview })]} onRespond={() => {}} />,
+        ),
+      );
+    expect(await shown({ decision: "approve", reason: "only searches" })).toContain(
+      "The decision model would approve this: only searches",
+    );
+    expect(await shown({ decision: "ask", reason: "posts in public" })).toContain(
+      "The decision model would leave this to you: posts in public",
+    );
+    expect(await shown({ decision: "no-answer", reason: "the review failed" })).toContain(
+      "The decision model gave no answer: the review failed",
+    );
+    expect(await shown()).not.toContain("decision model");
+  });
+
   it("shows the front of the queue and how many are behind it", async () => {
     const html = await renderToHtml(
       <ToolApprovalBar

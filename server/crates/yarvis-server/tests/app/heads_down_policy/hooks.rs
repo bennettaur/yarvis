@@ -73,6 +73,7 @@ async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
             description: None,
             content_hash: Some(hash.into()),
             messages: Arc::default(),
+            decision_review: None,
         })
         .await;
         let open: Vec<(Uuid, Option<String>)> =

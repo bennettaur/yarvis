@@ -385,6 +385,7 @@ private fun HeadsDownForm(question: HeadsDownQuestion, busy: Boolean, viewModel:
         question.situation?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Text(question.question, style = MaterialTheme.typography.bodyLarge)
         question.action?.let { Text(it, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+        question.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
         if (question.options.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 question.options.forEach { option ->

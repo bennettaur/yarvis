@@ -176,8 +176,9 @@ pub struct AgentTurnParams {
     /// Retries of a model call that failed transiently. `None` keeps the
     /// default.
     pub max_retries: Option<u32>,
-    /// The providers as the caller resolved the model from them. Auto mode's
-    /// reviewer needs it; without it, every call that asks goes to the user.
+    /// The providers as the caller resolved the model from them. The decision
+    /// model's review needs it; without it, every call that asks goes to the
+    /// user with no verdict.
     pub provider_ctx: Option<Arc<ProviderContext>>,
 }
 
@@ -525,7 +526,7 @@ impl TurnPolicy {
 
     /// Auto mode judges a call against what the user typed. A pass's message
     /// is the app's, and an unreviewed turn asks every time.
-    fn may_review(self) -> bool {
+    fn may_auto_approve(self) -> bool {
         !self.unreviewed && !self.unattended
     }
 
@@ -776,12 +777,16 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let typed_now = (source != Some(MessageSource::Meeting)).then_some(message.as_str());
     let user_urls = urls_in(typed_messages(&history).chain(typed_now));
 
-    let reviewer = if approval.is_some() && policy.may_review() {
+    // A heads-down pass's approval hooks run their own review.
+    let reviewer = if approval.is_some() && !policy.unattended {
         match provider_ctx {
             Some(ctx) => match get_decision_model_config(&state.settings).await {
-                Ok(config) => {
-                    create_tool_call_reviewer(ctx, &config, recent_user_request(&history, &message))
-                }
+                Ok(config) => create_tool_call_reviewer(
+                    ctx,
+                    &config,
+                    recent_user_request(&history, typed_now),
+                    policy.may_auto_approve(),
+                ),
                 Err(error) => {
                     tracing::warn!("[chat] decision model settings unreadable: {error}");
                     None
@@ -1045,7 +1050,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     .await;
     // Typed turns only: speech can be misheard, and other turns carry words
     // that aren't the user's.
-    if policy.may_review() {
+    if policy.may_auto_approve() {
         tokio::spawn(consider_turn(FinishedTurn {
             state,
             model,
@@ -1234,7 +1239,7 @@ mod tests {
         ] {
             let policy = TurnPolicy::for_source(Some(source));
             assert!(policy.unreviewed, "{source:?}");
-            assert!(!policy.may_review(), "{source:?}");
+            assert!(!policy.may_auto_approve(), "{source:?}");
             assert_eq!(
                 policy.standing_consent(),
                 StandingConsent::Ignore,
@@ -1243,7 +1248,7 @@ mod tests {
         }
         let typed = TurnPolicy::for_source(None);
         assert!(!typed.unreviewed);
-        assert!(typed.may_review());
+        assert!(typed.may_auto_approve());
         assert_eq!(
             typed.standing_consent(),
             StandingConsent::UntilUntrustedRead
@@ -1255,7 +1260,7 @@ mod tests {
         let pass = TurnPolicy::for_source(Some(MessageSource::HeadsDown));
         assert!(pass.unattended && pass.started_remotely);
         assert!(!pass.at_the_app());
-        assert!(!pass.may_review());
+        assert!(!pass.may_auto_approve());
         assert_eq!(pass.standing_consent(), StandingConsent::Ignore);
         let telegram = TurnPolicy::for_source(Some(MessageSource::Telegram));
         assert!(telegram.started_remotely && !telegram.unattended);

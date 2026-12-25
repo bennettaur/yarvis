@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch, streamSSE } from "./api";
 import type { ToolActivity } from "./chat";
+import type { DecisionReview } from "./decisionModel";
 
 /**
  * Client for heads-down mode (`/api/heads-down`) and the work streams it
@@ -61,6 +62,8 @@ export interface HeadsDownQuestion {
   toolArgs: unknown;
   /** The definition of the MCP tool the approval is for. Null when there was none to record. */
   toolHash: string | null;
+  /** The decision model's verdict on an approval's call, when it was asked. */
+  decisionReview?: DecisionReview | null;
   status: "open" | "answered" | "dismissed";
   choice: string | null;
   answer: string | null;
@@ -192,6 +195,7 @@ export interface MergeReview {
    * merges, so the modal shows it.
    */
   instruction?: string;
+  decisionReview?: DecisionReview;
 }
 
 /** The held merge an attention item asks about, if it is one. */

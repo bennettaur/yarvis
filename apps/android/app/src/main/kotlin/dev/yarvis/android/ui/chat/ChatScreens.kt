@@ -412,6 +412,7 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 style = MaterialTheme.typography.titleSmall,
             )
             approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
+            approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
             if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
                 Text(
                     "This chat has read text other people wrote. Check that this is something you want.",

@@ -9,6 +9,7 @@ import {
 import { effectiveRisk, setToolsConsent, toolChangedMessage } from "../../lib/mcp";
 import { usePromptTool } from "../../lib/usePromptTool";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
+import DecisionReviewNote from "../DecisionReviewNote";
 import PromptToolTags from "../PromptToolTags";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 
@@ -116,6 +117,7 @@ export default function QuestionCard({
         </pre>
       )}
       <PromptToolTags prompt={prompt} />
+      <DecisionReviewNote review={question.decisionReview} />
 
       <div className="mt-3 flex flex-wrap gap-2">
         {isApproval ? (

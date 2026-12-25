@@ -3,7 +3,7 @@
 use yarvis_llm::types::AssistantPart;
 use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::heads_down::auto_approve::{
-    AutoApproveCall, LlmReviewDeps, auto_approve_reason, user_approved_before,
+    AutoApproveCall, LlmReviewDeps, PassReview, review_pass_call, user_approved_before,
 };
 use yarvis_server::features::heads_down::service::{
     Answerer, add_stream_comment, claim_stream_comments, last_user_activity_at,
@@ -43,10 +43,29 @@ fn call(tool: &str, args: Value) -> AutoApproveCall {
     }
 }
 
-async fn reason(api: &Api, deps: FakeDeps, tool: &str, args: Value) -> Option<String> {
-    auto_approve_reason(&review_context(api.db(), deps), &call(tool, args))
+async fn review(api: &Api, deps: FakeDeps, tool: &str, args: Value) -> PassReview {
+    review_pass_call(&review_context(api.db(), deps), &call(tool, args), true)
         .await
         .unwrap()
+}
+
+/// The reason of a call the review lets run without the user.
+fn approval_reason(review: PassReview) -> Option<String> {
+    review
+        .outcome
+        .filter(|_| review.approved)
+        .map(|outcome| outcome.reason)
+}
+
+async fn reason(api: &Api, deps: FakeDeps, tool: &str, args: Value) -> Option<String> {
+    approval_reason(review(api, deps, tool, args).await)
+}
+
+fn verdict(decision: ReviewDecision, reason: &str) -> Option<ToolReviewOutcome> {
+    Some(ToolReviewOutcome {
+        decision,
+        reason: reason.into(),
+    })
 }
 
 mod user_approved_before {
@@ -204,7 +223,7 @@ mod user_approved_before {
     }
 }
 
-mod auto_approve_reason {
+mod review_pass_call {
     use super::*;
 
     #[tokio::test]
@@ -227,11 +246,36 @@ mod auto_approve_reason {
     }
 
     #[tokio::test]
-    async fn doesnt_ask_the_decision_model_without_a_precedent() {
+    async fn only_shows_an_approval_that_may_not_count() {
         let api = Api::new().await;
-        let deps = FakeDeps::new(true);
-        assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
-        assert!(deps.calls().is_empty());
+        let shown = PassReview {
+            approved: false,
+            outcome: verdict(
+                ReviewDecision::Approve,
+                "posts the review request asked for",
+            ),
+        };
+        let without_precedent = review(&api, FakeDeps::new(true), TOOL, args()).await;
+        assert_eq!(without_precedent, shown);
+
+        user_answers(api.db(), "approve", TOOL, args()).await;
+        let trial = FakeDeps {
+            mode: DecisionMode::Trial,
+            ..FakeDeps::new(true)
+        };
+        assert_eq!(review(&api, trial, TOOL, args()).await, shown);
+
+        let nothing_said = PassReviewContext {
+            user_request: String::new(),
+            ..review_context(api.db(), FakeDeps::new(true))
+        };
+        for (ctx, may_auto_approve) in [
+            (nothing_said, true),
+            (review_context(api.db(), FakeDeps::new(true)), false),
+        ] {
+            let found = super::review_pass_call(&ctx, &call(TOOL, args()), may_auto_approve).await;
+            assert_eq!(found.unwrap(), shown);
+        }
     }
 
     #[tokio::test]
@@ -253,7 +297,6 @@ mod auto_approve_reason {
         // The same call again, and one that words the post differently.
         assert_eq!(reason(&api, deps.clone(), TOOL, args()).await, None);
         assert_eq!(reason(&api, deps.clone(), TOOL, for_pr(12)).await, None);
-        assert!(deps.calls().is_empty());
 
         answer(api.db(), waiting.id, "approve").await;
         assert!(reason(&api, deps, TOOL, for_pr(12)).await.is_some());
@@ -287,10 +330,14 @@ mod auto_approve_reason {
         let api = Api::new().await;
         user_answers(api.db(), "approve", TOOL, args()).await;
         let off = FakeDeps {
-            enabled: false,
+            mode: DecisionMode::Off,
             ..FakeDeps::new(true)
         };
-        assert_eq!(reason(&api, off, TOOL, args()).await, None);
+        assert_eq!(
+            review(&api, off.clone(), TOOL, args()).await,
+            PassReview::default()
+        );
+        assert!(off.calls().is_empty());
     }
 }
 
@@ -330,10 +377,8 @@ mod stream_comments {
         add_stream_comment(api.db(), stream, "yes, go ahead")
             .await
             .unwrap();
-        // With no precedent, the model isn't even asked.
         let deps = FakeDeps::new(true);
         assert_eq!(reason(&api, deps.clone(), PR_TOOL, pr_args(12)).await, None);
-        assert!(deps.calls().is_empty());
 
         let deps = FakeDeps::new(false);
         assert_eq!(pr_call(&api, &deps).await, None);
@@ -351,6 +396,15 @@ mod stream_comments {
         claim_stream_comments(api.db(), 20).await.unwrap();
         let deps = objecting();
         assert_eq!(pr_call(&api, &deps).await, None);
+        // What the user is shown says why, not that the model approves.
+        let shown = review(&api, objecting(), PR_TOOL, pr_args(12)).await;
+        assert_eq!(
+            shown.outcome,
+            verdict(
+                ReviewDecision::Ask,
+                "a comment you left on its work stream may object"
+            )
+        );
         assert_eq!(
             deps.checked_comments(),
             [["don't post about this", "ask Sam first"]]
@@ -460,7 +514,7 @@ mod stream_comments {
             messages: conversation(),
             ..call(TOOL, args())
         };
-        auto_approve_reason(&ctx, &call).await.unwrap()
+        approval_reason(review_pass_call(&ctx, &call, true).await.unwrap())
     }
 
     #[tokio::test]
@@ -615,8 +669,33 @@ mod in_a_pass {
             hooks.request(&id, TOOL, for_pr(10 + i as i64)).await;
             assert!(!approved(&api, &id).await, "{rating:?}");
         }
-        assert!(deps.calls().is_empty());
         assert!(list_auto_approvals(api.db(), 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_verdict_with_a_question_and_reviews_a_waiting_call_once() {
+        let api = Api::new().await;
+        let run = run(api.db(), Some("Ship the billing PR")).await;
+        let deps = FakeDeps {
+            mode: DecisionMode::Trial,
+            ..FakeDeps::new(true)
+        };
+        let hooks = Hooks::new(&api, &run, with_review(&api, deps.clone()));
+        let builtin = "archive_workspace";
+        for id in ["first", "again"] {
+            hooks
+                .request(id, builtin, json!({ "workspaceId": "w1" }))
+                .await;
+            assert!(!approved(&api, id).await);
+        }
+        assert_eq!(deps.calls(), [builtin]);
+
+        let (_, questions) = api.get("/api/heads-down/questions").await;
+        assert_eq!(questions.as_array().unwrap().len(), 1);
+        assert_eq!(
+            questions[0]["decisionReview"],
+            json!({ "decision": "approve", "reason": "posts the review request asked for" })
+        );
     }
 
     #[tokio::test]
@@ -687,7 +766,8 @@ mod in_a_pass {
         );
         outside.request("auto-m2", merge, pr_args(13)).await;
         assert!(!approved(&api, "auto-m2").await);
-        assert_eq!(deps.calls(), vec![merge.to_string()]);
+        // The held merge was reviewed too, only so the user sees the verdict.
+        assert_eq!(deps.calls(), vec![merge.to_string(); 2]);
     }
 
     #[tokio::test]
@@ -706,22 +786,26 @@ mod in_a_pass {
             hooks.request(&id, tool, json!({ "id": 9 })).await;
             assert!(!approved(&api, &id).await, "{tool}");
         }
-        assert!(deps.calls().is_empty());
         assert!(list_auto_approvals(api.db(), 10).await.unwrap().is_empty());
-        let mut open: Vec<String> =
-            sqlx::query_scalar("SELECT action FROM heads_down_questions WHERE status = 'open'")
-                .fetch_all(api.db())
-                .await
-                .unwrap();
-        open.sort();
-        assert_eq!(open, tools.map(String::from).to_vec());
+        // Reviewed all the same, so each question shows what the model said.
+        let open: Vec<(String, String)> = sqlx::query_as(
+            "SELECT action, decision_review->>'decision' FROM heads_down_questions \
+             WHERE status = 'open' ORDER BY action",
+        )
+        .fetch_all(api.db())
+        .await
+        .unwrap();
+        assert_eq!(
+            open,
+            tools.map(|t| (t.to_string(), "approve".into())).to_vec()
+        );
 
         // The same review approves a call that neither reverts nor deploys.
         rate_write(api.db(), TOOL).await;
         user_approves_others(api.db()).await;
         hooks.request("never-control", TOOL, args()).await;
         assert!(approved(&api, "never-control").await);
-        assert_eq!(deps.calls(), vec![TOOL.to_string()]);
+        assert_eq!(deps.calls(), [tools[0], tools[1], TOOL]);
     }
 
     #[tokio::test]

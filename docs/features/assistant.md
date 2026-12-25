@@ -1017,6 +1017,8 @@ only make a tool ask more often.
 
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
+[Auto mode](mcp.md#trying-auto-mode-first) has the same three settings, and shows
+its answer on the approval prompt instead.
 
 - **Keep unimportant notifications quiet.** `attention-triage` judges a new item
   in the [attention bar](workspaces.md#the-attention-bell). One that can wait

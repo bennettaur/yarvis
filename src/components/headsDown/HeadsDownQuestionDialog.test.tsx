@@ -36,6 +36,7 @@ const CLICKED: HeadsDownQuestion = {
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#reviews" },
   toolHash: "tool-v1",
+  decisionReview: { decision: "ask", reason: "posts where others can see it" },
   createdAt: "2026-10-19T10:00:00.000Z",
 };
 
@@ -165,6 +166,9 @@ describe("HeadsDownQuestionDialog", () => {
     open = [NEWEST, CLICKED, OLDER];
     const host = await mount();
 
+    expect(host.textContent).toContain(
+      "The decision model would leave this to you: posts where others can see it",
+    );
     button(host, "Approve this call").click();
     await waitFor(() => host.textContent?.includes(OLDER.question) ?? false, "the oldest question");
     expect(writes).toEqual([

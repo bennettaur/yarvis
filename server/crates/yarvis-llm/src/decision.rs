@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -31,22 +31,47 @@ use crate::types::{JsonSchemaFormat, Message};
 pub enum DecisionMode {
     #[default]
     Off,
-    /// Asks and records the answer, but does nothing with it.
+    /// Asks and shows or records the answer, but does nothing with it.
     Trial,
     On,
+}
+
+/// Reads a mode saved while the setting was a checkbox: `true` is `On`.
+fn mode_or_flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecisionMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Mode(DecisionMode),
+        Flag(bool),
+    }
+    Ok(match Saved::deserialize(deserializer)? {
+        Saved::Mode(mode) => mode,
+        Saved::Flag(true) => DecisionMode::On,
+        Saved::Flag(false) => DecisionMode::Off,
+    })
+}
+
+fn some_mode_or_flag<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DecisionMode>, D::Error> {
+    mode_or_flag(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DecisionModelConfig {
     pub model: Option<ModelSelection>,
-    /// Let the decision model approve an MCP tool call before the user is asked.
-    pub auto_approve_tools: bool,
+    /// Let the decision model approve an MCP tool call before the user is
+    /// asked. On trial or on, its verdict is shown with every approval in chat.
+    #[serde(deserialize_with = "mode_or_flag")]
+    pub auto_approve_tools: DecisionMode,
     /// Let it approve an MCP tool call a heads-down pass would otherwise queue
     /// for the user, when the user has approved that tool in related
     /// situations before. Separate from `auto_approve_tools`: nobody is
-    /// watching a pass.
-    pub auto_approve_heads_down: bool,
+    /// watching a pass. On trial or on, its verdict is shown with every
+    /// approval a pass queues.
+    #[serde(deserialize_with = "mode_or_flag")]
+    pub auto_approve_heads_down: DecisionMode,
     /// Let it pick the complexity tier for a delegated run whose specialist
     /// names no model or tier of its own.
     pub route_complexity: bool,
@@ -66,8 +91,10 @@ pub struct DecisionModelConfig {
 pub struct DecisionModelConfigPatch {
     #[serde(default, deserialize_with = "present")]
     pub model: Option<Option<ModelSelection>>,
-    pub auto_approve_tools: Option<bool>,
-    pub auto_approve_heads_down: Option<bool>,
+    #[serde(default, deserialize_with = "some_mode_or_flag")]
+    pub auto_approve_tools: Option<DecisionMode>,
+    #[serde(default, deserialize_with = "some_mode_or_flag")]
+    pub auto_approve_heads_down: Option<DecisionMode>,
     pub route_complexity: Option<bool>,
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
@@ -80,11 +107,6 @@ impl DecisionModelConfig {
             self.model = model;
         }
         let flags = [
-            (&mut self.auto_approve_tools, patch.auto_approve_tools),
-            (
-                &mut self.auto_approve_heads_down,
-                patch.auto_approve_heads_down,
-            ),
             (&mut self.route_complexity, patch.route_complexity),
             (&mut self.pick_specialists, patch.pick_specialists),
         ];
@@ -93,11 +115,19 @@ impl DecisionModelConfig {
                 *field = value;
             }
         }
-        if let Some(mode) = patch.triage_attention {
-            self.triage_attention = mode;
-        }
-        if let Some(mode) = patch.decide_memory {
-            self.decide_memory = mode;
+        let modes = [
+            (&mut self.auto_approve_tools, patch.auto_approve_tools),
+            (
+                &mut self.auto_approve_heads_down,
+                patch.auto_approve_heads_down,
+            ),
+            (&mut self.triage_attention, patch.triage_attention),
+            (&mut self.decide_memory, patch.decide_memory),
+        ];
+        for (field, value) in modes {
+            if let Some(value) = value {
+                *field = value;
+            }
         }
         self
     }

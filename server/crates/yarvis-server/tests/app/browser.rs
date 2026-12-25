@@ -440,6 +440,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
 
@@ -495,6 +496,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         for (message, source) in [
@@ -562,6 +564,7 @@ mod browser_chat_turn {
                 }),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;
@@ -647,6 +650,7 @@ mod browser_chat_turn {
                 on_request: Arc::new(|_| Box::pin(async { ApprovalRequested::default() })),
                 denied_message: None,
             },
+            provider_ctx: None,
             cancel: CancellationToken::new(),
         };
         let events: Vec<PanelEvent> = start_turn(&api.state, turn).collect().await;

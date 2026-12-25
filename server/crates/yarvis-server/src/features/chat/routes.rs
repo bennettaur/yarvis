@@ -333,6 +333,9 @@ fn approval_frame(request: &ApprovalRequest, names: &HashMap<String, String>) ->
     if let Some(reason) = &request.reason {
         frame["reason"] = json!(reason);
     }
+    if let Some(review) = &request.decision_review {
+        frame["decisionReview"] = json!(review);
+    }
     frame
 }
 
@@ -531,6 +534,7 @@ mod tests {
             description: None,
             content_hash: id.starts_with("mcp:").then(|| "h1".to_string()),
             messages: Arc::new(Vec::new()),
+            decision_review: None,
         }
     }
 

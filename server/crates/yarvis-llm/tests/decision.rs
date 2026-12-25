@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use yarvis_llm::catalog::ModelCapability::{Chat, Decision};
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::{
-    DecisionModelConfig, DecisionModelConfigPatch, DecisionRequest, SystemOneDecision, decide,
-    resolve_decision_model,
+    DecisionMode, DecisionModelConfig, DecisionModelConfigPatch, DecisionRequest,
+    SystemOneDecision, decide, resolve_decision_model,
 };
 use yarvis_llm::error::{LlmError, TransportKind};
 use yarvis_llm::http::{HttpClient, default_http_client};
@@ -97,7 +97,7 @@ async fn provider(
 fn is_off_with_no_model_before_anything_is_saved() {
     let config: DecisionModelConfig = serde_json::from_str("{}").unwrap();
     assert_eq!(config, DecisionModelConfig::default());
-    assert!(config.model.is_none() && !config.auto_approve_tools);
+    assert!(config.model.is_none() && config.auto_approve_tools == DecisionMode::Off);
 }
 
 #[test]
@@ -108,15 +108,15 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
                 .unwrap(),
         )
         .apply(DecisionModelConfigPatch {
-            auto_approve_tools: Some(true),
+            auto_approve_tools: Some(DecisionMode::On),
             ..Default::default()
         });
     assert_eq!(
         serde_json::to_value(&saved).unwrap(),
         json!({
             "model": {"provider": "custom:abc", "model": "jev"},
-            "autoApproveTools": true,
-            "autoApproveHeadsDown": false,
+            "autoApproveTools": "on",
+            "autoApproveHeadsDown": "off",
             "routeComplexity": false,
             "pickSpecialists": false,
             "triageAttention": "off",
@@ -125,7 +125,22 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
     );
     let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());
     assert!(cleared.model.is_none());
-    assert!(cleared.auto_approve_tools);
+    assert_eq!(cleared.auto_approve_tools, DecisionMode::On);
+}
+
+#[test]
+fn reads_auto_mode_as_saved_and_sent_while_it_was_a_checkbox() {
+    let saved: DecisionModelConfig =
+        serde_json::from_value(json!({"autoApproveTools": true, "autoApproveHeadsDown": false}))
+            .unwrap();
+    assert_eq!(saved.auto_approve_tools, DecisionMode::On);
+    assert_eq!(saved.auto_approve_heads_down, DecisionMode::Off);
+    let patched = saved.apply(
+        serde_json::from_value(json!({"autoApproveTools": false, "autoApproveHeadsDown": "trial"}))
+            .unwrap(),
+    );
+    assert_eq!(patched.auto_approve_tools, DecisionMode::Off);
+    assert_eq!(patched.auto_approve_heads_down, DecisionMode::Trial);
 }
 
 #[test]

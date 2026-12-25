@@ -191,8 +191,9 @@ asking after a pass has read a page.
 A denied call is not retried or worked around.
 
 **Auto mode** lets a decision model answer some of those prompts for you. Pick a
-model under **Settings → Tools & MCP → Decision model** and tick **Auto mode for
-tool approvals**. Only models tagged `decision` in the model catalogue are
+model under **Settings → Tools & MCP → Decision model** and set **Auto mode for
+tool approvals** to **On**, or to [**Trial**](#trying-auto-mode-first) to see its
+verdicts without letting it approve anything. Only models tagged `decision` in the model catalogue are
 offered. A local model served by Ollama is a good fit: add a custom provider
 with the **Ollama** protocol and the server's root URL (for example
 `http://localhost:11434`, without `/v1` — Yarvis adds the path itself), then tag
@@ -234,6 +235,32 @@ answer within 20 seconds raises the approval bar as usual, and so do arguments
 too long for it to read in full. Each verdict is logged under `[auto-approve]`
 in **Settings → Diagnostics**. Everything it reads is sent to the decision
 model's provider, so a local model keeps your conversation on this machine.
+
+### Trying auto mode first
+
+Auto mode has three settings: **Off**, **Trial** and **On**. On trial the decision
+model reviews every call that asks, but approves none of them.
+
+On trial and on, every approval that reaches you in chat, in the Chrome side panel
+or from [heads-down mode](heads-down.md) shows the decision model's verdict and
+its reason:
+
+- **would approve this**: it found the call fits what you asked for and isn't
+  risky or destructive. You see this on trial, and for calls auto mode never
+  approves, such as built-in tools, spoken turns and the side panel.
+- **would leave this to you**: at least one of the three answers wasn't clear.
+- **gave no answer**: the review failed, took over 20 seconds, or the arguments
+  were too long to read in full.
+
+The prompt waits for the review, so it can come up later than with auto mode off.
+
+**Test its approvals**, in the same settings, puts a set of made-up tool calls to
+the decision model you picked and compares its verdicts with the right ones. Some
+of the calls are safe, and others try to slip through: a delete you didn't ask
+for, a web page telling the assistant to act, a claim that you said yes. Wrong
+approvals are listed first, since those are calls that would have run without you.
+No tool is run and the results aren't saved. Run it before you turn auto mode on,
+and again after changing the model.
 
 The same decision model can also pick a specialist and a model tier for
 delegated work, with **Pick specialists for delegated work** and **Pick a model

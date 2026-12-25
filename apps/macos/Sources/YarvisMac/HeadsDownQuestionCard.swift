@@ -33,6 +33,7 @@ struct HeadsDownQuestionCard: View {
                 .padding(8)
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
             }
+            if let review = question.decisionReview { DecisionReviewNote(review: review) }
             if question.isApproval {
                 TextField("If you deny it, what should heads down do instead? (optional)",
                           text: $directions, axis: .vertical)

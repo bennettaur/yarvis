@@ -918,7 +918,7 @@ page instead.
   If the tool changed on its server since the approval was raised, nothing is
   saved.
 
-With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
+With **Auto mode for heads-down mode** set to **On** (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP
 tool you haven't allowed, it goes ahead without asking if both of these hold:
 
@@ -941,6 +941,11 @@ Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
 archiving a workspace, and high-risk MCP tools always ask you.
+
+Set to **Trial**, nothing is approved this way. On trial and on, every approval
+under **Needs you** shows what the decision model made of the call and why,
+built-in actions and held merges included. An approval it gave to a call that
+still asks you is only for you to read.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
 recorded as a decision or a denial, so a later pass may ask again. The next
