@@ -11,6 +11,7 @@ pub mod created_issues;
 pub mod criteria_review;
 pub mod engine;
 pub mod feeder;
+pub mod follow_up;
 mod forge;
 pub mod gh_read;
 pub mod integration;

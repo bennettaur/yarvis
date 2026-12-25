@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::feeder::feed_skips;
+use super::follow_up::report_problem;
 use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
 use super::queue::{
@@ -44,6 +45,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/runs/{id}/tickets/{ticket}/retry",
             post(retry_ticket_route),
+        )
+        .route(
+            "/runs/{id}/tickets/{ticket}/problem",
+            post(report_problem_route),
         )
         .route("/runs/{id}/pause", post(pause_route))
         .route("/runs/{id}/resume", post(resume_route))
@@ -183,6 +188,27 @@ async fn retry_ticket_route(
     }
     let new = retry_ticket(&state, ticket).await.map_err(queue_error)?;
     Ok(Json(json!({ "ticketId": new })).into_response())
+}
+
+#[derive(Deserialize)]
+struct ProblemBody {
+    title: String,
+    #[serde(default)]
+    details: String,
+}
+
+/// Queues a run to fix a problem with what a ticket delivered.
+async fn report_problem_route(
+    State(state): State<AppState>,
+    Path((id, ticket)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let (id, ticket) = (run_id(&id)?, run_id(&ticket)?);
+    let input: ProblemBody = json_body(&body)?;
+    let run = report_problem(&state, id, ticket, &input.title, &input.details)
+        .await
+        .map_err(queue_error)?;
+    Ok(Json(json!({ "run": run })).into_response())
 }
 
 #[derive(Deserialize)]

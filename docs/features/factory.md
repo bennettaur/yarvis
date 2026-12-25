@@ -1498,6 +1498,8 @@ Click a card to open the run's page. It shows:
   **Cancel**, while the run can still take them;
 - **Tell the run something**, a box for a note to the run (see
   [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
+- **Report a problem**, once something has merged (see
+  [Reporting a problem](#reporting-a-problem));
 - the requests waiting on you, answered there as on the Factory page;
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
@@ -1563,6 +1565,22 @@ If no such step comes, say because the PR passes review and ships, the note
 is never delivered. The run's page marks a note as "not delivered yet" until
 a session has it, or with several builders at work, until they all do. The note box doesn't ask you to confirm, since you typed
 the note yourself.
+
+## Reporting a problem
+
+When work the factory merged turns out to have a bug, open its run's page and
+use **Report a problem**. Say what's wrong in a line, add details if you have
+them, and press **Queue a fix**. With several tickets, pick the one it is about
+from those that have merged. A PR you took over isn't offered, since Yarvis
+can't tell whether it merged: queue a description instead.
+
+That queues a new run in the same repo, on the same line. Its ticket holds your
+report, the earlier PR and the criteria that work had to meet, so the planner
+knows what the fix must keep. The timelines of both runs mention the other. It is
+refused if the run had no line, or its line was deleted or no longer builds in
+that repo.
+
+To change work that is still going, leave the run a note instead.
 
 ## Asking the assistant
 

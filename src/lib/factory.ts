@@ -534,6 +534,20 @@ export async function tellFactoryRun(id: string, text: string): Promise<{ delive
   return { delivered };
 }
 
+/** Queues a run to fix a problem with the work of a ticket that merged. */
+export async function reportFactoryProblem(
+  runId: string,
+  ticketId: string,
+  input: { title: string; details: string },
+): Promise<FactoryRun> {
+  const { run } = await request<{ run: FactoryRun }>(
+    `/api/factory/runs/${encodeURIComponent(runId)}/tickets/${encodeURIComponent(ticketId)}/problem`,
+    "POST",
+    input,
+  );
+  return run;
+}
+
 export async function getFactoryConfig(): Promise<FactoryConfig> {
   return request<FactoryConfig>("/api/factory/config");
 }
