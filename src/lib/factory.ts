@@ -450,6 +450,7 @@ export const FACTORY_CACHE_KEYS = {
   /** The core settings, for the lines and the warning threshold. Settings'
    *  Factory lines section invalidates it on save. */
   settings: "factory:settings",
+  timing: "factory:timing",
   /** What the lines' feeders last passed over. */
   feedSkips: "factory:feed-skips",
   /** One run's page. */
@@ -464,6 +465,51 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
   });
   await ensureOk(res, `${method} ${path}`);
   return res.json() as Promise<T>;
+}
+
+/** How long one line's work took in one stage, over the last 30 days. */
+export interface StageTime {
+  lineId: string;
+  lineName: string | null;
+  stage: TimedStage;
+  /** How many times work left the stage. */
+  stays: number;
+  medianSeconds: number;
+  longestSeconds: number;
+}
+
+/** `shipping` runs from the last PR review to the merge. `your_answer` is
+ *  every request, from asking to the answer, so it overlaps the others. */
+export type TimedStage =
+  | "refine"
+  | "criteria_review"
+  | "gate_a"
+  | "breakdown"
+  | "breakdown_review"
+  | "gate_b"
+  | "build"
+  | "pr_review"
+  | "shipping"
+  | "integration"
+  | "gate_c"
+  | "your_answer";
+
+/** Live work that has been in its stage longer than any before it. */
+export interface SlowStay {
+  runId: string;
+  ticketId: string | null;
+  stage: TimedStage;
+  since: string;
+  longestSeconds: number;
+}
+
+export interface FactoryTiming {
+  stages: StageTime[];
+  slow: SlowStay[];
+}
+
+export async function getFactoryTiming(): Promise<FactoryTiming> {
+  return request<FactoryTiming>("/api/factory/timing");
 }
 
 export async function listFactoryRuns(): Promise<FactoryRun[]> {

@@ -41,7 +41,7 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["review", "generation"]
+          "enum": ["review", "generation", "factory"]
         },
         "report": {
           "type": "object",
@@ -64,7 +64,9 @@
                       "review-scout prompt",
                       "verification layer",
                       "repo AGENTS.md",
-                      "Claude instructions"
+                      "Claude instructions",
+                      "repo playbook",
+                      "factory line"
                     ]
                   },
                   "change": {

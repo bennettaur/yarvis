@@ -17,6 +17,7 @@ use yarvis_server::features::factory::queue::{
     QueueDescription, QueueError, QueueTicket, queue_description, queue_ticket,
 };
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
+use yarvis_server::features::factory::retro::gather_retro;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
 use yarvis_server::features::factory::turn_end::on_turn_end;
@@ -1392,6 +1393,162 @@ async fn a_problem_with_merged_work_is_queued_with_what_the_work_was() {
             (id, "Ticket 7 (acme/widget#41)".to_string()),
         ]
     );
+}
+
+/// A step of `run_id` that started `ago` minutes ago and took `took` minutes,
+/// or is still running.
+async fn timed_step(api: &Api, run_id: Uuid, kind: &str, ago: i32, took: Option<i32>) {
+    sqlx::query(
+        "INSERT INTO factory_steps (run_id, ticket_id, kind, status, created_at, finished_at)
+         SELECT $1, CASE WHEN $2 IN ('build', 'pr_review') THEN t.id END, $2,
+                (CASE WHEN $4::int IS NULL THEN 'running' ELSE 'done' END)::factory_step_status,
+                now() - make_interval(mins => $3), now() - make_interval(mins => $3 - $4)
+         FROM factory_tickets t WHERE t.run_id = $1",
+    )
+    .bind(run_id)
+    .bind(kind)
+    .bind(ago)
+    .bind(took)
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn timing_sums_up_each_stage_and_flags_what_outlasts_every_stay_before_it() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    let past = queue(&api, repo, 1).await;
+    for took in [10, 20, 30, 40] {
+        timed_step(&api, past.id, "refine", 600, Some(took)).await;
+    }
+    timed_step(&api, past.id, "pr_review", 300, Some(60)).await;
+    sqlx::query(
+        "WITH ended AS (UPDATE factory_runs SET status = 'merged', finished_at = now()
+                        WHERE id = $1)
+         UPDATE factory_tickets SET status = 'merged', status_changed_at = now() WHERE run_id = $1",
+    )
+    .bind(past.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    let live = queue(&api, repo, 2).await;
+    sqlx::query("UPDATE factory_runs SET status = 'building', stage = 'refine' WHERE id = $1")
+        .bind(live.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+    timed_step(&api, live.id, "refine", 50, None).await;
+
+    let (_, timing) = api.call("GET", "/api/factory/timing", None).await;
+    assert_eq!(timing["slow"], json!([]), "four stays say too little");
+    let stages: Vec<_> = timing["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["stage"].as_str().unwrap(),
+                s["stays"].as_i64().unwrap(),
+                s["medianSeconds"].as_f64().unwrap().round(),
+                s["longestSeconds"].as_f64().unwrap().round(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            ("shipping", 1, 14400.0, 14400.0),
+            ("pr_review", 1, 3600.0, 3600.0),
+            ("refine", 4, 1500.0, 2400.0),
+        ]
+    );
+
+    timed_step(&api, past.id, "refine", 600, Some(45)).await;
+    let (_, timing) = api.call("GET", "/api/factory/timing", None).await;
+    let slow = timing["slow"].as_array().unwrap();
+    assert_eq!(slow.len(), 1, "{slow:?}");
+    assert_eq!(slow[0]["runId"], json!(live.id));
+    assert_eq!(slow[0]["stage"], "refine");
+
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/pause", live.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, timing) = api.call("GET", "/api/factory/timing", None).await;
+    assert_eq!(timing["slow"], json!([]), "a paused run isn't slow");
+}
+
+#[tokio::test]
+async fn the_retro_gathers_what_needed_correcting() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 7).await;
+    timed_step(&api, queued.id, "pr_review", 30, Some(5)).await;
+    sqlx::query("UPDATE factory_tickets SET pr_number = 41 WHERE run_id = $1")
+        .bind(queued.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO factory_requests (run_id, kind, title, purpose, status, choice, answer, answered_at)
+         VALUES ($1, 'escalation', 'Gate A', 'gate_a', 'answered', 'Send back', 'Cover the empty list', now()),
+                ($1, 'escalation', 'Gate A', 'gate_a', 'answered', 'Approve', NULL, now())",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO factory_pr_reviews
+             (run_id, step_id, ticket_id, round, pr_number, criteria, verdict, findings, finished_at)
+         SELECT $1, s.id, s.ticket_id, r.round, 41, '[]', r.verdict, r.findings, now()
+         FROM factory_steps s, (VALUES (1, 'fix', '[{\"detail\": \"No test for retries\"}]'::jsonb),
+                                       (2, 'pass', '[]'::jsonb)) r (round, verdict, findings)
+         WHERE s.run_id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO factory_events (run_id, kind, detail, created_at)
+         VALUES ($1, 'user_note', 'Use the v2 API', now()),
+                ($1, 'user_note', 'An old note', now() - interval '20 days'),
+                ($1, 'building', 'not a correction', now())",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+
+    let retro = gather_retro(api.db(), 7).await.unwrap();
+    let mut found: Vec<(&str, Option<&str>, &str)> = retro
+        .corrections
+        .iter()
+        .map(|c| (c.kind.as_str(), c.pr.as_deref(), c.detail.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (
+                "pr_sent_back",
+                Some("acme/widget#41"),
+                "[{\"detail\": \"No test for retries\"}]"
+            ),
+            ("user_answer", None, "Send back: Cover the empty list"),
+            ("user_note", None, "Use the v2 API"),
+        ]
+    );
+    assert!(!retro.truncated);
 }
 
 #[tokio::test]

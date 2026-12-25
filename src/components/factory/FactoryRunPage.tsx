@@ -34,7 +34,14 @@ import { useCachedResource } from "../../lib/resourceCache";
 import type { BuilderIsolation } from "../../lib/settings";
 import { formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText, STATUS_CLASS, statusLabel, ticketClass, ticketLabel } from "./board";
+import {
+  errorText,
+  formatDuration,
+  STATUS_CLASS,
+  statusLabel,
+  ticketClass,
+  ticketLabel,
+} from "./board";
 import { RequestCard } from "./FactoryRequests";
 
 /** Steps finish on the server's minute tick, so the page re-reads on its own. */
@@ -263,14 +270,6 @@ function prReviewOutcome(review: PrReview): string {
 
 /** What the PR reviewer said each time, labelled as its words. Failed
  *  attempts show only that they failed. */
-/** A duration as the metrics block shows it: "42s", "7m", "2h 5m". */
-function formatDuration(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
 /** The ended run's numbers. "Not recorded" stands for a null: no transcript
  *  was found, or the number doesn't apply to this run. */
 function RunMetricsBlock({ metrics }: { metrics: FactoryRunMetrics }) {

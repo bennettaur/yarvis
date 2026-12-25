@@ -11,6 +11,7 @@ import {
   type FactoryRunMetrics,
   type FactoryStep,
   type FactoryTicket,
+  type FactoryTiming,
   NOTE_SAVED,
   type PrReview,
 } from "../../lib/factory";
@@ -164,6 +165,7 @@ stubCore({
   }) as never,
 });
 let shapingRuns: ShapingRun[] = [];
+let timing: FactoryTiming = { stages: [], slow: [] };
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -198,6 +200,7 @@ stubSidecarApi({
       return json({ ok: true, run: run({}) });
     }
     if (path === "/api/factory/requests") return json({ requests });
+    if (path === "/api/factory/timing") return json(timing);
     if (path === "/api/factory/feed-skips") {
       feedSkipReads += 1;
       return json({ skips: feedSkips });
@@ -246,6 +249,7 @@ afterAll(() => {
 beforeEach(() => {
   clearResourceCache();
   shapingRuns = [];
+  timing = { stages: [], slow: [] };
   config = { paused: false, buildTimeoutMinutes: 120 };
   configSaves.length = 0;
   configSaveFails = false;
@@ -1650,6 +1654,60 @@ describe("FactoryPanel", () => {
     keep?.click();
     await waitFor(() => host.textContent?.includes("409") ?? false, "the error");
     expect(host.textContent).toContain("Waiting on you (1)");
+    unmount();
+  });
+});
+
+describe("FactoryPanel timing", () => {
+  it("flags the slow run's card, and shows where each line's time goes", async () => {
+    runs = [
+      run({ id: "f1", status: "building", stage: "build", sourceTitle: "Slow one" }),
+      run({ id: "f2", status: "building", stage: "build", sourceTitle: "Quick one" }),
+    ];
+    timing = {
+      stages: [
+        {
+          lineId: "main",
+          lineName: "Main",
+          stage: "shipping",
+          stays: 6,
+          medianSeconds: 7500,
+          longestSeconds: 90000,
+        },
+        {
+          lineId: "main",
+          lineName: "Main",
+          stage: "build",
+          stays: 7,
+          medianSeconds: 600,
+          longestSeconds: 1800,
+        },
+      ],
+      slow: [
+        {
+          runId: "f1",
+          ticketId: "t1",
+          stage: "build",
+          since: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+          longestSeconds: 1800,
+        },
+      ],
+    };
+    const { host, unmount } = await mountForInteraction(
+      <FactoryPanel onOpenWorkspace={() => {}} onOpenHeadsDown={() => {}} />,
+    );
+    await waitFor(() => host.textContent?.includes("Where time goes") ?? false, "the times");
+    const card = (title: string) =>
+      [...host.querySelectorAll("li")].find((li) => li.textContent?.includes(title))?.textContent;
+    expect(card("Slow one")).toContain(
+      "Slower than usual: Building for 2h 0m, longest before was 30m",
+    );
+    expect(card("Quick one")).not.toContain("Slower than usual");
+    const rows = [...(labelled(host, "Times on Main")?.querySelectorAll("tbody tr") ?? [])];
+    expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual([
+      ["Shipping", "2h 5m", "25h 0m", "6"],
+      ["Building", "10m", "30m", "7"],
+    ]);
     unmount();
   });
 });

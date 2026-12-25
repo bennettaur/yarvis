@@ -121,7 +121,7 @@ lists what carries over and what doesn't.
 | **Request** | Something waiting on a person: a run gate, a question, an escalation. | New table, raised into the bell |
 | **Run gate** | A point where a run waits for approval of its plan: A (criteria), B (tickets and checks), C (sign-off after all tickets merge). | Requests |
 | **Conductor turn** (dropped) | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
-| **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
+| **Retro** | A weekly heads-down routine that reads what runs needed correcting on and suggests playbook, line or instruction changes. | A shipped routine |
 
 ## Shaping
 
@@ -363,8 +363,7 @@ shipped on its own. A plan has one live run at a time.
  └──────────────────────────────────────────────────────────────────────┘
   ▼
  Integration check ................. checker                   (multi-ticket runs)
- Run gate C ........................ you, or skipped per line
- Retro ─► Done
+ Run gate C ........................ you, or skipped per line ─► Done
 ```
 
 Run gates B and C still happen when breakdown is skipped, unless the line sets
@@ -667,7 +666,6 @@ them.
     breakdown: skip          # run | skip (refine can still force it)
     envCheck: run
     integration: skip
-    retro: run
   runGates:                  # ask: waits for you; auto: goes on after its
     A: auto                  #   review; skip: not used on this line
     B: auto
@@ -927,15 +925,17 @@ answers. These features aim at that wait:
   working day. A separate factory-wide **Getting reviews** setting was cut: it
   would be a second place for the same instructions, and the two could disagree.
 - **Flag stalls.** A run or ticket that has sat in one stage longer than usual
-  for that stage gets flagged on the board, with what it waits on. A conductor
-  turn tries to unstick it before it reaches you.
+  for that stage gets flagged on the board, with what it waits on. Longer than
+  usual means longer than every stay there on that line in the last 30 days.
 - **Track time per stage.** Each stage's time is recorded, so the board can show
   where each line's work waits longest. For most lines that will be review,
   which tells you whether to change the review playbook or the line's gates.
-- **Learn from corrections.** Gate edits, rejected findings and reviewer comments
-  are recorded as corrections. The retro proposes playbook and skill changes
-  from them, as suggestions you apply, like the review-reflection routine does
-  today.
+- **Learn from corrections.** Gate answers, notes, reported problems and the
+  checkers' findings are already stored with their runs. The retro suggests
+  playbook, line and instruction changes from them, which you apply, like the
+  review-reflection routine does. It runs once a week over every run rather than
+  at the end of each: one run's corrections are rarely a pattern, and a model
+  run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in
   the bell: what merged, what moved, what's waiting on you and what's waiting on
   others.

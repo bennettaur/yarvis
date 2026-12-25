@@ -25,6 +25,7 @@ use super::requests::{
     open_requests, run_requests,
 };
 use super::store::{Direction, get_run_detail, get_ticket_run, list_events, list_runs, move_run};
+use super::timing::{slow_stays, stage_times};
 use crate::AppState;
 use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
@@ -53,6 +54,7 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/pause", post(pause_route))
         .route("/runs/{id}/resume", post(resume_route))
         .route("/runs/{id}/notes", post(note_route))
+        .route("/timing", get(timing_route))
         .route("/requests", get(requests_route))
         .route("/feed-skips", get(feed_skips_route))
         .route("/github-user-id", get(github_user_id_route))
@@ -67,6 +69,13 @@ fn run_id(raw: &str) -> ApiResult<Uuid> {
 async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
     let runs = list_runs(state.db.pool()?, FINISHED_SHOWN).await?;
     Ok(Json(json!({ "runs": runs })).into_response())
+}
+
+/// How long each line's work takes in each stage, and what is slower now.
+async fn timing_route(State(state): State<AppState>) -> ApiResult<Response> {
+    let db = state.db.pool()?;
+    let (stages, slow) = tokio::try_join!(stage_times(db), slow_stays(db))?;
+    Ok(Json(json!({ "stages": stages, "slow": slow })).into_response())
 }
 
 #[derive(Deserialize)]
