@@ -246,6 +246,10 @@ private func methods(_ id: String) -> [String?] { StubProtocol.recorded(id).map 
             return
         }
         await #expect(throws: YarvisError.badResponse) { try await accept(c, .drop) }
+        let (gateway, _) = client(504, #"{"error":"gateway timeout"}"#)
+        #expect(try await accept(gateway) == .unconfirmed(error: "gateway timeout"))
+        let (failing, _) = try flowClient(list: (200, [draft("a", status: "accepted")]), post: (500, #"{"error":"db"}"#))
+        #expect(try await post(failing) == .unconfirmed(error: "db"))
         let (refusing, _) = client(409, #"{"error":"draft already posted"}"#)
         await #expect(throws: YarvisError.http(status: 409, error: "draft already posted", detail: nil)) {
             try await accept(refusing)

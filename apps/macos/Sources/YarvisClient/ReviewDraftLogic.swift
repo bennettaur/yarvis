@@ -157,10 +157,14 @@ public enum DraftPostOutcome: Sendable, Equatable {
 }
 
 /// Whether a request that ended in `error` may still have been carried out:
-/// the connection failed, or the answer couldn't be read.
+/// the connection failed, the answer couldn't be read, or the server or a
+/// proxy in front of it failed, perhaps after the work was done.
 private func mayHaveLanded(_ error: any Error) -> Bool {
-    guard let error = error as? YarvisError else { return true }
-    return error == .badResponse
+    switch error as? YarvisError {
+    case nil, .badResponse: true
+    case .http(let status, _, _): status >= 500
+    case .unauthorized, .reauthRequired, .invalidURL: false
+    }
 }
 
 extension YarvisClient {
