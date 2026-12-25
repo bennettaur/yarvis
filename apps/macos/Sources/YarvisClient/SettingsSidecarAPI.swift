@@ -483,8 +483,17 @@ public struct RepoInput: Sendable, Equatable {
     public var envTemplate: String?
     public var envPath: String?
     public var envTtlMinutes: Int?
+    /// Nil when adding a repo, like `protectedPaths`.
+    public var factory: RepoFactoryInput?
+    /// JSON keys an update leaves out, since the user didn't change them. The
+    /// server keeps a field that isn't sent.
+    var unchanged: Set<String> = []
+    /// Keys of the playbooks an update changes. The rest are the server's own.
+    var editedPlaybooks: Set<String> = []
 
-    var json: JSONValue {
+    var json: JSONValue { .object(allFields.filter { !unchanged.contains($0.key) }) }
+
+    var allFields: [String: JSONValue] {
         var o: [String: JSONValue] = [
             "cloneUrl": .string(cloneUrl),
             "setupScript": optionalString(setupScript),
@@ -499,8 +508,21 @@ public struct RepoInput: Sendable, Equatable {
         ]
         if let name { o["name"] = .string(name) }
         if let protectedPaths { o["protectedPaths"] = .array(protectedPaths.map(JSONValue.string)) }
-        return .object(o)
+        if let factory {
+            o["githubIdentity"] = .string(factory.githubIdentity)
+            o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
+            o["containerBuilds"] = .bool(factory.containerBuilds)
+        }
+        return o
     }
+}
+
+/// How the factory builds in a repo.
+public struct RepoFactoryInput: Sendable, Equatable {
+    public var githubIdentity: String
+    /// Nil for no floor.
+    public var minBuilderIsolation: String?
+    public var containerBuilds: Bool
 }
 
 /// Something to point out about an env template, such as a plain value that

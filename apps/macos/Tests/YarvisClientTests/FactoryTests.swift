@@ -68,7 +68,7 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         let expected: [(FactoryRequestPurpose, String)] = [
             (.question, "Question"), (.blocked, "Blocked"), (.unreported, "No report"), (.gate, "Gate A"),
             (.gateB, "Gate B"), (.gateC, "Gate C"),
-            (.vagueRefine, "Vague ticket"), (.reviewFailed, "Plan check failed"),
+            (.vagueRefine, "Vague ticket"), (.reviewFailed, "Plan check failed"), (.publishFailed, "Publish failed"),
             (.prReviewUnresolved, "PR review"), (.prReviewFailed, "PR review failed"),
             (.shipStalled, "Ship stream stalled"), (.prClosed, "PR closed"), (.streamDropped, "Ship stream gone"),
             (.prHeadChanged, "PR changed"), (.fedConfirm, "Start fed ticket"), (.approvePr, "Approve the PR"),

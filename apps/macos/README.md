@@ -492,8 +492,8 @@ Native:
   before Devices:
   - Credentials: the secret store (Keychain or 1Password, or the one
     server.toml pins), the built-in secrets with Sign in with GitHub, the
-    database URL (read-only), and the Azure DevOps, JIRA and Google
-    settings.
+    database URL (read-only), and the Azure DevOps, JIRA, Google and
+    factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
     providers with their API key and header values.
@@ -503,13 +503,17 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    protected paths, playbooks, verification checks, and Require a signed
-    approval on a repo that builds as the yarvis GitHub App), the workspace
-    agent with its harnesses and
-    their secrets, allowed slash commands, channel messaging, the
-    terminal session limit, and disk space (free space per volume, the
+    protected paths, playbooks, verification checks, who the factory builds
+    as and how isolated its builders are, and Require a signed approval on a
+    repo that builds as the yarvis GitHub App), the workspace agent with its
+    harnesses and their secrets, allowed slash commands, channel messaging,
+    the factory's lines with their feeders and warning threshold, container
+    builders, the terminal session limit, and disk space (free space per volume, the
     warning and pause thresholds, the shared Cargo build folder, and
-    cleaning the build folders of archived or merged workspaces).
+    cleaning the build folders of archived or merged workspaces). Lines are
+    saved as a whole list, so the app refuses to save them while it can't
+    read one or when they changed elsewhere. Exporting and importing the
+    factory's settings as a file is still only in the web UI.
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
