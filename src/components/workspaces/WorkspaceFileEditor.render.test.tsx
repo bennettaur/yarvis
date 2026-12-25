@@ -24,14 +24,22 @@ let file: WorkspaceFile = fileOf("src/a.ts", "const a = 1;\n", HASH_A);
 /** Served instead of `file` for the paths listed here, so a test can flip a tab
  *  between two real files. */
 let filesByPath: Record<string, WorkspaceFile> = {};
+/** Served to reads that name a second worktree. */
+let worktreeFile: WorkspaceFile | null = null;
 let saved: { path: string; content: string; expectedHash: string }[] = [];
 /** Set to have the next save be refused the way a concurrent write is. */
 let conflictOnSave = false;
 let loadError: string | null = null;
 
 stubWorkspacesApi({
-  workspaceRepoFile: async (_workspaceId: string, _repoId: string, path: string) => {
+  workspaceRepoFile: async (
+    _workspaceId: string,
+    _repoId: string,
+    path: string,
+    worktree?: string,
+  ) => {
     if (loadError) throw new Error(loadError);
+    if (worktree && worktreeFile) return worktreeFile;
     return filesByPath[path] ?? file;
   },
   saveWorkspaceRepoFile: async (
@@ -80,6 +88,7 @@ beforeEach(() => {
   editorProps = null;
   saved = [];
   filesByPath = {};
+  worktreeFile = null;
   conflictOnSave = false;
   loadError = null;
   file = fileOf("src/a.ts", "const a = 1;\n", HASH_A);
@@ -247,6 +256,30 @@ describe("WorkspaceFileEditor", () => {
     await settle();
 
     expect(saved).toEqual([{ path: "src/b.ts", content: "B EDITED\n", expectedHash: HASH_B }]);
+  });
+
+  it("overwrites a file in a second worktree against that worktree's copy", async () => {
+    worktreeFile = fileOf("src/a.ts", "WORKTREE\n", HASH_B);
+    setDraft(draftKey("ws-1", "wr-1", "src/a.ts", "/ws/second"), {
+      text: "MINE\n",
+      baseHash: HASH_A,
+    });
+    const mounted = await mountForInteraction(
+      <WorkspaceFileEditor
+        workspaceId="ws-1"
+        repoId="wr-1"
+        path="src/a.ts"
+        worktree="/ws/second"
+      />,
+    );
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    await waitFor(() => button(host, "Overwrite with mine") !== undefined, "the conflict to show");
+
+    button(host, "Overwrite with mine")?.click();
+    await waitFor(() => saved.length === 1, "the save");
+
+    expect(saved[0]?.expectedHash).toBe(HASH_B);
   });
 
   it("keeps a save from running twice against the same base hash", async () => {
