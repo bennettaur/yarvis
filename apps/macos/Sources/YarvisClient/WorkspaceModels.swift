@@ -21,6 +21,8 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    /// Files and folders whose change sends a factory PR to the user.
+    public var protectedPaths: [String]?
     /// `KEY=op://vault/item/field` and `KEY=value` lines, made into an env file on request.
     public var envTemplate: String?
     /// Where the filled file goes in a worktree; nil for `.env`.

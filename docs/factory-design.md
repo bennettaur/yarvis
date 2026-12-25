@@ -508,6 +508,13 @@ The builder's harness comes from the line.
   Its evidence is the checker's own claim, recorded by code. It is not proof,
   and it's labelled that way where gates use it.
 
+  **Not built.** A second unattended session that needs a browser, a deployed
+  copy of the change and test accounts has too many ways to fail that say
+  nothing about the change, and each would stop a run. Instead the builder gets
+  the **Test environment** playbook, tries the change there, and reports what
+  it did and saw for each criterion. Heads-down still runs **Test in staging**
+  before a PR merges.
+
 ### How a session reports back
 
 Today an instruction to a session is confirmed as delivered, never as done. The
@@ -592,9 +599,9 @@ New keys:
 | `buildAndTest` | How to build, lint and run tests locally, beyond the setup script. Which commands are slow or flaky. |
 | `testEnvironment` | What to test against and how. For example: "Use Playwright against https://staging.example.com. Create a test user with the `test-users` MCP tool. Seed data with `bin/seed`." |
 | `tooling` | Tools and what each is for: CLIs, internal dashboards, and MCP servers by name. MCP servers named here are the ones factory sessions may get (see [Credentials and tools per role](#credentials-and-tools-per-role)). |
-| `deployStaging`, `deployProduction` | An optional split of `deploy` when the two differ. |
 
-Each key is plain text, up to 4000 characters, as today.
+Each key is plain text, up to 4000 characters, as today. `deploy` stays one key:
+a repo whose staging and production deploys differ says so in it.
 
 ### Repo gates
 

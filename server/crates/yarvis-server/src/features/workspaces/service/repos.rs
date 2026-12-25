@@ -56,7 +56,32 @@ pub struct UpdateRepoInput {
     pub github_identity: Option<GithubIdentity>,
     pub min_builder_isolation: Option<Option<BuilderIsolation>>,
     pub container_builds: Option<bool>,
+    /// Already normalized (`normalize_protected_paths`); replaces the list.
+    pub protected_paths: Option<Vec<String>>,
     pub env: EnvSettings,
+}
+
+/// The paths as the review compares them: from the repo's root, with no
+/// leading `./` or `/` and no trailing `/`. Blank lines are dropped.
+pub fn normalize_protected_paths(paths: &[String]) -> Result<Vec<String>, String> {
+    let mut kept: Vec<String> = Vec::new();
+    for path in paths {
+        let path = path.trim();
+        let path = path.strip_prefix("./").unwrap_or(path).trim_matches('/');
+        if path.chars().any(char::is_control) {
+            return Err("protectedPaths: a path can't hold control characters".into());
+        }
+        // A pattern would match nothing, and the user would think it did.
+        if path.contains('*') {
+            return Err(format!(
+                "protectedPaths: \"{path}\" has a wildcard; name a file or a folder"
+            ));
+        }
+        if !path.is_empty() && !kept.iter().any(|k| k == path) {
+            kept.push(path.to_string());
+        }
+    }
+    Ok(kept)
 }
 
 fn json_or_null<T: serde::Serialize>(value: Option<&T>) -> Option<Value> {
@@ -215,6 +240,9 @@ pub async fn update_repo(
         query
             .push(", container_builds = ")
             .push_bind(container_builds);
+    }
+    if let Some(paths) = patch.protected_paths {
+        query.push(", protected_paths = ").push_bind(paths);
     }
     if let Some(template) = patch.env.template {
         query.push(", env_template = ").push_bind(template);

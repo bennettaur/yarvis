@@ -548,14 +548,16 @@ workspace for the build, the same way **Start work** does on an issue. The
 ticket's text and the criteria reach the builder fenced, as the requirements
 for the change, so neither can change how the build runs. The brief says
 whether you approved the criteria or the line let them through. The repo's
-**Build and test** and **Tooling** [playbook](workspaces.md#repo-playbooks)
-text goes in too, under headings of its own and unfenced: you wrote it in
+**Build and test**, **Tooling** and **Test environment**
+[playbook](workspaces.md#repo-playbooks) text goes in too, under headings of its own and unfenced: you wrote it in
 Settings, so the session follows it as your own instructions. The session is
 told to:
 
 1. read the acceptance criteria and satisfy each one;
 2. make the change, with tests;
-3. run the repo's checks;
+3. run the repo's checks, then try the change in the test environment if the
+   repo has that playbook, and say in its report what it did and saw for each
+   criterion;
 4. commit, push and open a **draft** pull request that closes the issue (or says it
    is part of it, when the work was split) and lists each criterion with how the change meets it;
 5. link the PR to the workspace with `link_pull_request`;
@@ -651,6 +653,7 @@ cut short.
   - a submodule bump;
   - a file whose diff git shows as binary, unless it is a known binary type
     (images, fonts, archives, audio and video, compiled objects);
+  - a file or folder under **Protected paths** in the repo's settings;
   - a diff too big for the reviewer to see whole;
   - on a run that builds as you, a credential in the PR's title, description
     or added lines, found by the same check the engine runs before it
@@ -1650,9 +1653,6 @@ The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
 - feeding tickets in from a tracker other than GitHub;
-- checking the change in a test environment. There is no test environment
-  playbook setting yet, so the PR reviewer reads the code and the diff and
-  runs nothing;
 - merging on repos that build with your login, and the line settings that
   go with it. You mark those factory PRs ready and merge them as you would
   any other.

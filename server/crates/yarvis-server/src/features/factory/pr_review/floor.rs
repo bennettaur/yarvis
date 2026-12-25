@@ -454,14 +454,23 @@ fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
     kinds
 }
 
-/// What the app flags in a PR's head: the changes, the paths whose diff git
-/// shows as binary, paths in the tree that differ only in case, and whether
-/// the diff the reviewer got was cut short.
+/// What the app flags in a PR's head: the changes, the repo's protected paths,
+/// the paths whose diff git shows as binary, paths in the tree that differ only
+/// in case, and whether the diff the reviewer got was cut short.
 pub struct FloorInput<'a> {
     pub changes: &'a [Change],
+    pub protected: &'a [String],
     pub binary: &'a [String],
     pub case_clashes: &'a [String],
     pub diff_truncated: bool,
+}
+
+/// Whether `path` is the protected file, or inside the protected folder.
+/// Case is ignored, since on a Mac both names are the same file.
+fn protects(protected: &str, path: &str) -> bool {
+    let (protected, path) = (protected.to_lowercase(), path.to_lowercase());
+    path.strip_prefix(&protected)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Up to `PATHS_SHOWN` of `paths`, then a count of the rest.
@@ -492,6 +501,23 @@ pub fn app_flag(input: &FloorInput<'_>) -> Option<String> {
             parts.push(format!("{} ({})", kind.label(), listed(&paths)));
         }
     }
+    let protected: Vec<String> = input
+        .changes
+        .iter()
+        .filter(|c| {
+            input
+                .protected
+                .iter()
+                .any(|p| protects(p, &c.old) || protects(p, &c.new))
+        })
+        .map(|c| one_line(&c.new.escape_debug().to_string(), MAX_PATH_CHARS))
+        .collect();
+    if !protected.is_empty() {
+        parts.push(format!(
+            "paths you protect in this repo's settings ({})",
+            listed(&protected)
+        ));
+    }
     if !input.case_clashes.is_empty() {
         let clashes: Vec<String> = input
             .case_clashes
@@ -520,6 +546,7 @@ mod tests {
     fn flag_of(changes: &[Change], binary: &[String], diff_truncated: bool) -> Option<String> {
         app_flag(&FloorInput {
             changes,
+            protected: &[],
             binary,
             case_clashes: &[],
             diff_truncated,
@@ -549,6 +576,32 @@ mod tests {
 
     fn flag(lines: &[&str]) -> Option<String> {
         flag_of(&raw(lines), &[], false)
+    }
+
+    #[test]
+    fn a_protected_path_needs_a_person() {
+        let protected = ["src/billing".to_string(), "schema.sql".to_string()];
+        let flag = |line: &str| {
+            app_flag(&FloorInput {
+                changes: &raw(&[line]),
+                protected: &protected,
+                binary: &[],
+                case_clashes: &[],
+                diff_truncated: false,
+            })
+        };
+        for touched in [
+            "M\tsrc/billing/refund.rs",
+            "M\tSchema.sql",
+            // Moving a file out changes the folder too.
+            "R100\tsrc/billing/refund.rs\tsrc/refund.rs",
+        ] {
+            let reason = flag(touched).unwrap_or_else(|| panic!("{touched} passed"));
+            assert!(reason.contains("paths you protect"), "{reason}");
+        }
+        for other in ["M\tsrc/billing_page.rs", "M\tdocs/schema.sql"] {
+            assert_eq!(flag(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -695,6 +748,7 @@ mod tests {
         assert!(case_clashes(["src/a.rs", "src/b.rs", "docs/a.md"]).is_empty());
         let flag = app_flag(&FloorInput {
             changes: &[],
+            protected: &[],
             binary: &[],
             case_clashes: &["A and a".into()],
             diff_truncated: false,

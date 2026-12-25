@@ -69,6 +69,8 @@ pub struct Checkout<'a> {
     pub repo: &'a Path,
     pub remote_url: &'a str,
     pub target_branch: &'a str,
+    /// The repo's `protected_paths`.
+    pub protected_paths: &'a [String],
     pub clone: &'a Path,
     pub worktree: &'a Path,
     /// The build workspace's `code_in_container`, read from the database:
@@ -383,6 +385,7 @@ pub async fn take(
         diff_truncated,
         app_flag: app_flag(&FloorInput {
             changes: &changes,
+            protected: checkout.protected_paths,
             binary: &binary,
             case_clashes: &case_clashes,
             diff_truncated,

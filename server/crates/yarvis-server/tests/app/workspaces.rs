@@ -256,6 +256,41 @@ async fn saves_a_tracker_given_when_the_repo_is_created() {
 }
 
 #[tokio::test]
+async fn saves_keeps_and_clears_a_repos_protected_paths() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    assert_eq!(repo["protectedPaths"], json!([]));
+    let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
+
+    let (status, saved) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [" ./src/billing/ ", "", "/db/schema.sql", "src/billing"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["protectedPaths"],
+        json!(["src/billing", "db/schema.sql"])
+    );
+
+    let (_, kept) = api
+        .call("PATCH", &path, Some(json!({ "name": "Widget" })))
+        .await;
+    assert_eq!(kept["protectedPaths"], saved["protectedPaths"]);
+
+    let (status, _) = api
+        .call(
+            "PATCH",
+            &path,
+            Some(json!({ "protectedPaths": ["src/*.rs"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, cleared) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [] })))
+        .await;
+    assert_eq!(cleared["protectedPaths"], json!([]));
+}
+
+#[tokio::test]
 async fn saves_keeps_and_clears_a_repos_tracker() {
     let (api, _root) = api().await;
     let repo = widget(&api).await;
