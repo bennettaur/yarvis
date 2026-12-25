@@ -115,11 +115,14 @@ public final class YarvisClient: Sendable {
         return req
     }
 
-    /// Sends a request and returns the body of a 2xx answer.
+    /// Sends a request and returns the body of a 2xx answer. `timeout` is in
+    /// seconds; nil keeps the default of 60.
     @discardableResult
-    func send(_ method: String, _ path: String, body: JSONValue? = nil) async throws -> Data {
-        let (data, res) = try await session.data(for: request(method, path, body: body),
-                                                 delegate: SameOriginRedirects(origin: baseURL))
+    func send(_ method: String, _ path: String, body: JSONValue? = nil,
+              timeout: TimeInterval? = nil) async throws -> Data {
+        var req = try request(method, path, body: body)
+        if let timeout { req.timeoutInterval = timeout }
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
         try checkAuthed(data, res)
         return data
     }

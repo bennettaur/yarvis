@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StatusDot } from "./Dashboard";
+import { StatusDot } from "./StatusDot";
 
 describe("StatusDot", () => {
   test("names its state for hover and screen readers when given a label", () => {

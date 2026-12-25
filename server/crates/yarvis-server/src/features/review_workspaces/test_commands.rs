@@ -1,14 +1,17 @@
-//! The test commands mutation testing may run, and how many tests each one
-//! reports.
+//! The commands mutation testing and repo verification may run, and how many
+//! tests each one reports.
 //!
-//! The planning run proposes a command per group of test files; the server
-//! runs it only when it starts with one of the runners below. The allowlist is
-//! about what the *planner* can make the server start, not about the PR's
-//! code: every runner here runs code from the PR (a test file, a
-//! `package.json` script), which the user consented to and the sandbox
-//! contains. What it rules out is a model choosing some other program, loading
-//! code from somewhere the PR didn't put it (any flag beyond a short list per
-//! runner), or fetching a package (`npx` of something not installed).
+//! An agent proposes the commands; the server runs one only when it starts
+//! with a prefix below. The allowlist is about what the *agent* can make the
+//! server start, not about the PR's code: every command here runs code from
+//! the PR (a test file, a `package.json` script, a build script), which the
+//! sandbox contains. What it rules out is a model choosing some other program,
+//! loading code from somewhere the PR didn't put it (any flag beyond a short
+//! list per runner), writing fixes over the code, or fetching a package (`npx`
+//! of something not installed).
+//!
+//! Mutation testing scores tests, so it gets test runners only. Repo
+//! verification also gets linters, type checkers, format checks and builds.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +35,22 @@ enum Family {
     /// `npm test` and the like run a script whose runner we can't know, so
     /// their output is read by trying each family's summary in turn.
     Script,
+    Nextest,
+    SwiftTest,
+    Gradle,
+    /// A package script that checks or builds rather than testing.
+    CheckScript,
+    Tsc,
+    Biome,
+    Eslint,
+    Prettier,
+    RuffCheck,
+    RuffFormat,
+    CargoBuild,
+    Clippy,
+    CargoFmt,
+    GoBuild,
+    SwiftBuild,
 }
 
 /// Runner prefixes and which output they print.
@@ -67,9 +86,164 @@ const RUNNERS: &[(&[&str], Family)] = &[
     (&["dotnet", "test"], Family::Dotnet),
 ];
 
-/// The runner prefixes, for the planning prompt.
-pub fn test_runner_prefixes() -> Vec<String> {
-    RUNNERS.iter().map(|(prefix, _)| prefix.join(" ")).collect()
+/// Prefixes only repo verification may run, beside the Node tools and package
+/// scripts [`REPO_RUNNERS`] adds.
+const REPO_ONLY: &[(&[&str], Family)] = &[
+    (&["cargo", "nextest", "run"], Family::Nextest),
+    (&["swift", "test"], Family::SwiftTest),
+    (&["./gradlew", "test"], Family::Gradle),
+    (&["ruff", "check"], Family::RuffCheck),
+    (&["uv", "run", "ruff", "check"], Family::RuffCheck),
+    (&["poetry", "run", "ruff", "check"], Family::RuffCheck),
+    (&["python", "-m", "ruff", "check"], Family::RuffCheck),
+    (&["python3", "-m", "ruff", "check"], Family::RuffCheck),
+    (&["ruff", "format"], Family::RuffFormat),
+    (&["uv", "run", "ruff", "format"], Family::RuffFormat),
+    (&["poetry", "run", "ruff", "format"], Family::RuffFormat),
+    (&["python", "-m", "ruff", "format"], Family::RuffFormat),
+    (&["python3", "-m", "ruff", "format"], Family::RuffFormat),
+    (&["cargo", "clippy"], Family::Clippy),
+    (&["cargo", "fmt"], Family::CargoFmt),
+    (&["cargo", "build"], Family::CargoBuild),
+    (&["cargo", "check"], Family::CargoBuild),
+    (&["go", "build"], Family::GoBuild),
+    (&["go", "vet"], Family::GoBuild),
+    (&["swift", "build"], Family::SwiftBuild),
+];
+
+const NODE_TOOLS: &[(&[&str], Family)] = &[
+    (&["tsc"], Family::Tsc),
+    (&["biome", "check"], Family::Biome),
+    (&["biome", "lint"], Family::Biome),
+    (&["biome", "format"], Family::Biome),
+    (&["eslint"], Family::Eslint),
+    (&["prettier"], Family::Prettier),
+];
+const NODE_LAUNCHERS: &[&[&str]] = &[
+    &[],
+    &["bunx"],
+    &["npx"],
+    &["pnpm"],
+    &["pnpm", "exec"],
+    &["yarn"],
+];
+const SCRIPT_LAUNCHERS: &[&[&str]] = &[
+    &["bun", "run"],
+    &["npm", "run"],
+    &["pnpm"],
+    &["pnpm", "run"],
+    &["yarn"],
+    &["yarn", "run"],
+];
+const CHECK_SCRIPTS: &[&str] = &["typecheck", "lint", "check", "build"];
+
+type Runner = (Vec<&'static str>, Family);
+
+/// Everything repo verification may run: mutation testing's runners first.
+static REPO_RUNNERS: LazyLock<Vec<Runner>> = LazyLock::new(|| {
+    let mut out: Vec<Runner> = RUNNERS
+        .iter()
+        .chain(REPO_ONLY)
+        .map(|(prefix, family)| (prefix.to_vec(), *family))
+        .collect();
+    for launcher in NODE_LAUNCHERS {
+        for (tool, family) in NODE_TOOLS {
+            out.push(([*launcher, *tool].concat(), *family));
+        }
+    }
+    for launcher in SCRIPT_LAUNCHERS {
+        for script in CHECK_SCRIPTS {
+            // Yarn 1's own `yarn check` compares node_modules with the
+            // lockfile and never runs the script.
+            if *launcher == ["yarn"] && *script == "check" {
+                continue;
+            }
+            out.push(([*launcher, &[*script]].concat(), Family::CheckScript));
+        }
+    }
+    out
+});
+
+/// Which commands an agent's plan may name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowedCommands {
+    /// Mutation testing's: runners that can report how many tests ran.
+    TestRunners,
+    /// Repo verification's: test runners, linters, type checkers, format
+    /// checks and builds.
+    RepoChecks,
+}
+
+impl AllowedCommands {
+    /// The prefixes, for the agent's prompt, each with the flag it needs.
+    pub fn prefixes(self) -> Vec<String> {
+        match self {
+            Self::TestRunners => RUNNERS.iter().map(|(p, _)| p.join(" ")).collect(),
+            Self::RepoChecks => REPO_RUNNERS
+                .iter()
+                .map(|(prefix, family)| {
+                    let needs = required_flags(*family).first();
+                    let words: Vec<&str> = prefix.iter().chain(needs).copied().collect();
+                    words.join(" ")
+                })
+                .collect(),
+        }
+    }
+
+    /// The longest prefix `argv` starts with, so `bun run test` isn't read as
+    /// `bun …`.
+    fn runner_of(self, argv: &[String]) -> Option<(usize, Family)> {
+        let runners = match self {
+            Self::TestRunners => &REPO_RUNNERS[..RUNNERS.len()],
+            Self::RepoChecks => &REPO_RUNNERS[..],
+        };
+        runners
+            .iter()
+            .filter(|(prefix, _)| {
+                prefix.len() <= argv.len() && prefix.iter().zip(argv).all(|(p, a)| p == a)
+            })
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map(|(prefix, family)| (prefix.len(), *family))
+    }
+
+    /// Why `argv` may not run, or `None` when it may. Beyond the prefix, each
+    /// argument must be a plain relative path, flag or filter: nothing
+    /// absolute or home-relative, no `..`, no control characters. No shell
+    /// ever sees it.
+    pub fn problem(self, argv: &[String]) -> Option<String> {
+        if argv.is_empty() {
+            return Some("the command is empty".into());
+        }
+        if argv.len() > MAX_ARGS {
+            return Some(format!("the command has more than {MAX_ARGS} arguments"));
+        }
+        let Some((prefix_length, family)) = self.runner_of(argv) else {
+            let shown: Vec<&str> = argv.iter().take(3).map(String::as_str).collect();
+            let what = match self {
+                Self::TestRunners => "test runner",
+                Self::RepoChecks => "command",
+            };
+            return Some(format!("`{}` is not an allowed {what}", shown.join(" ")));
+        };
+        for arg in argv {
+            if arg.is_empty() || arg.encode_utf16().count() > MAX_ARG_CHARS {
+                return Some("an argument is empty or too long".into());
+            }
+            if arg.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+                return Some("an argument contains a control character".into());
+            }
+            // A flag's value counts as a path too: `--config=../x`.
+            for part in arg.split('=') {
+                if part.starts_with('/') || part.starts_with('~') {
+                    return Some(format!("`{arg}` names a path outside the copy"));
+                }
+                if part.split(['\\', '/']).any(|segment| segment == "..") {
+                    return Some(format!("`{arg}` climbs out of the copy"));
+                }
+            }
+        }
+        flag_problem(family, argv, prefix_length)
+    }
 }
 
 const MAX_ARGS: usize = 40;
@@ -283,6 +457,167 @@ const DOTNET_FLAGS: FlagSet = &[
     ("nologo", Flag),
 ];
 const SCRIPT_BEFORE_FLAGS: FlagSet = &[("s", Flag), ("silent", Flag)];
+/// Shared by the cargo commands only repo verification runs. A crate in a
+/// subfolder needs `--manifest-path`, since commands start at the repo's root.
+const CARGO_REPO_FLAGS: FlagSet = &[
+    ("manifest-path", Value),
+    ("examples", Flag),
+    ("benches", Flag),
+    ("all-targets", Flag),
+    ("all", Flag),
+    ("v", Flag),
+    ("verbose", Flag),
+    ("exclude", Value),
+];
+const NEXTEST_FLAGS: FlagSet = &[
+    ("fail-fast", Flag),
+    ("no-capture", Flag),
+    ("E", Value),
+    ("filterset", Value),
+    ("filter-expr", Value),
+    ("retries", Value),
+    ("test-threads", Value),
+    (
+        "run-ignored",
+        OneOf(&["default", "ignored-only", "only", "all"]),
+    ),
+];
+const CARGO_BUILD_FLAGS: FlagSet = &[("keep-going", Flag)];
+const CLIPPY_FLAGS: FlagSet = &[("no-deps", Flag), ("keep-going", Flag)];
+/// What follows `cargo clippy --`: lint levels.
+const CLIPPY_LINT_FLAGS: FlagSet = &[
+    ("D", Value),
+    ("deny", Value),
+    ("W", Value),
+    ("warn", Value),
+    ("A", Value),
+    ("allow", Value),
+    ("F", Value),
+    ("forbid", Value),
+];
+const CARGO_FMT_FLAGS: FlagSet = &[
+    ("check", Flag),
+    ("all", Flag),
+    ("manifest-path", Value),
+    ("p", Value),
+    ("package", Value),
+    ("q", Flag),
+    ("quiet", Flag),
+    ("v", Flag),
+    ("verbose", Flag),
+];
+const RUSTFMT_FLAGS: FlagSet = &[("check", Flag), ("l", Flag)];
+const GO_BUILD_FLAGS: FlagSet = &[
+    ("v", Flag),
+    ("race", Flag),
+    ("tags", Value),
+    ("p", Value),
+    ("mod", OneOf(&["readonly", "vendor"])),
+];
+const SWIFT_NO_SANDBOX: &str = "disable-sandbox";
+const SWIFT_CONFIGURATIONS: &[&str] = &["debug", "release"];
+const SWIFT_FLAGS: FlagSet = &[
+    ("package-path", Value),
+    ("c", OneOf(SWIFT_CONFIGURATIONS)),
+    ("configuration", OneOf(SWIFT_CONFIGURATIONS)),
+    ("target", Value),
+    ("product", Value),
+    ("j", Value),
+    ("jobs", Value),
+    ("v", Flag),
+    ("verbose", Flag),
+    ("q", Flag),
+    ("quiet", Flag),
+    ("build-tests", Flag),
+    (SWIFT_NO_SANDBOX, Flag),
+];
+const SWIFT_TEST_FLAGS: FlagSet = &[
+    ("filter", Value),
+    ("skip", Value),
+    ("parallel", Flag),
+    ("no-parallel", Flag),
+    ("num-workers", Value),
+];
+const GRADLE_FLAGS: FlagSet = &[
+    ("tests", Value),
+    ("offline", Flag),
+    ("no-daemon", Flag),
+    ("continue", Flag),
+    ("parallel", Flag),
+    ("no-parallel", Flag),
+    ("no-build-cache", Flag),
+    ("stacktrace", Flag),
+    ("s", Flag),
+    ("info", Flag),
+    ("i", Flag),
+    ("quiet", Flag),
+    ("q", Flag),
+    ("console", OneOf(&["plain"])),
+];
+const TSC_FLAGS: FlagSet = &[
+    ("noEmit", Flag),
+    ("p", Value),
+    ("project", Value),
+    ("pretty", Flag),
+    ("skipLibCheck", Flag),
+    ("strict", Flag),
+];
+const BIOME_FLAGS: FlagSet = &[
+    ("diagnostic-level", OneOf(&["info", "warn", "error"])),
+    ("max-diagnostics", Value),
+    ("error-on-warnings", Flag),
+    ("no-errors-on-unmatched", Flag),
+    ("colors", OneOf(&["off", "force"])),
+    ("verbose", Flag),
+];
+/// ESLint's own formats: any other value is a module it loads.
+const ESLINT_FORMATS: &[&str] = &["stylish", "json", "html"];
+const ESLINT_FLAGS: FlagSet = &[
+    ("ext", Value),
+    ("max-warnings", Value),
+    ("quiet", Flag),
+    ("no-color", Flag),
+    ("no-error-on-unmatched-pattern", Flag),
+    ("report-unused-disable-directives", Flag),
+    ("f", OneOf(ESLINT_FORMATS)),
+    ("format", OneOf(ESLINT_FORMATS)),
+];
+const PRETTIER_FLAGS: FlagSet = &[
+    ("check", Flag),
+    ("c", Flag),
+    ("ignore-unknown", Flag),
+    ("u", Flag),
+    ("no-error-on-unmatched-pattern", Flag),
+    (
+        "log-level",
+        OneOf(&["error", "warn", "log", "debug", "silent"]),
+    ),
+];
+const RUFF_FLAGS: FlagSet = &[
+    ("q", Flag),
+    ("quiet", Flag),
+    ("v", Flag),
+    ("verbose", Flag),
+    ("n", Flag),
+    ("no-cache", Flag),
+    ("preview", Flag),
+    ("exclude", Value),
+    ("extend-exclude", Value),
+    ("line-length", Value),
+    ("target-version", Value),
+];
+const RUFF_CHECK_FLAGS: FlagSet = &[
+    ("select", Value),
+    ("extend-select", Value),
+    ("ignore", Value),
+    ("no-fix", Flag),
+    ("statistics", Flag),
+    (
+        "output-format",
+        OneOf(&["concise", "full", "grouped", "json", "github"]),
+    ),
+];
+const RUFF_FORMAT_FLAGS: FlagSet = &[("check", Flag), ("diff", Flag)];
 
 type Flags = HashMap<&'static str, Spec>;
 
@@ -317,8 +652,86 @@ static FLAGS: LazyLock<HashMap<Family, (Flags, Flags)>> = LazyLock::new(|| {
         (Family::Rspec, (flags(&[RSPEC_FLAGS]), none())),
         (Family::Mix, (flags(&[MIX_FLAGS]), none())),
         (Family::Dotnet, (flags(&[DOTNET_FLAGS]), none())),
+        (
+            Family::Nextest,
+            (
+                flags(&[CARGO_FLAGS, CARGO_REPO_FLAGS, NEXTEST_FLAGS]),
+                flags(&[CARGO_BINARY_FLAGS]),
+            ),
+        ),
+        (
+            Family::SwiftTest,
+            (flags(&[SWIFT_FLAGS, SWIFT_TEST_FLAGS]), none()),
+        ),
+        (Family::Gradle, (flags(&[GRADLE_FLAGS]), none())),
+        // The script's tool is unknown, so a flag passed on to it could be
+        // that tool's `--fix`.
+        (Family::CheckScript, (flags(&[SCRIPT_BEFORE_FLAGS]), none())),
+        (Family::Tsc, (flags(&[TSC_FLAGS]), none())),
+        (Family::Biome, (flags(&[BIOME_FLAGS]), none())),
+        (Family::Eslint, (flags(&[ESLINT_FLAGS]), none())),
+        (Family::Prettier, (flags(&[PRETTIER_FLAGS]), none())),
+        (
+            Family::RuffCheck,
+            (flags(&[RUFF_FLAGS, RUFF_CHECK_FLAGS]), none()),
+        ),
+        (
+            Family::RuffFormat,
+            (flags(&[RUFF_FLAGS, RUFF_FORMAT_FLAGS]), none()),
+        ),
+        (
+            Family::CargoBuild,
+            (
+                flags(&[CARGO_FLAGS, CARGO_REPO_FLAGS, CARGO_BUILD_FLAGS]),
+                none(),
+            ),
+        ),
+        (
+            Family::Clippy,
+            (
+                flags(&[CARGO_FLAGS, CARGO_REPO_FLAGS, CLIPPY_FLAGS]),
+                flags(&[CLIPPY_LINT_FLAGS]),
+            ),
+        ),
+        (
+            Family::CargoFmt,
+            (flags(&[CARGO_FMT_FLAGS]), flags(&[RUSTFMT_FLAGS])),
+        ),
+        (Family::GoBuild, (flags(&[GO_BUILD_FLAGS]), none())),
+        (Family::SwiftBuild, (flags(&[SWIFT_FLAGS]), none())),
     ])
 });
+
+/// Flags a tool must be given one of, because without it the tool writes
+/// files.
+fn required_flags(family: Family) -> &'static [&'static str] {
+    match family {
+        Family::Tsc => &["--noEmit"],
+        Family::Prettier => &["--check", "-c"],
+        Family::RuffFormat => &["--check", "--diff"],
+        Family::CargoFmt => &["--check"],
+        _ => &[],
+    }
+}
+
+/// Why an argument that isn't a flag isn't allowed. Most are paths and
+/// filters, checked elsewhere; these tools read some as something more.
+fn positional_problem(family: Family, arg: &str) -> Option<String> {
+    let refused = match family {
+        // Another task could publish or install.
+        Family::Gradle => arg != "test" && !arg.ends_with(":test"),
+        // `@file` reads more flags from a file, and `--noEmit false`
+        // and `--noEmit null` emit.
+        Family::Tsc => {
+            arg.starts_with('@')
+                || ["true", "false", "null"].contains(&arg.to_ascii_lowercase().as_str())
+        }
+        // The script's tool could read it as a subcommand.
+        Family::CheckScript => true,
+        _ => false,
+    };
+    refused.then(|| format!("`{arg}` isn't an allowed argument for this command"))
+}
 
 /// Launchers that would fetch a package that isn't installed; run only from
 /// node_modules/.bin.
@@ -343,15 +756,41 @@ fn takes_next(spec: Spec) -> bool {
     matches!(spec, Value | OneOf(_))
 }
 
+/// The argument at `i` as the value of the flag before it. Many parsers read
+/// one that looks like a flag as a flag, so it is never taken as a value.
+fn next_value(args: &[String], i: usize) -> Option<&str> {
+    args.get(i)
+        .map(String::as_str)
+        .filter(|value| !value.starts_with('-'))
+}
+
+/// Tools that read more flags from a file given as `@file`. Clippy passes its
+/// arguments to rustc, which does.
+const READS_FLAG_FILES: [Family; 5] = [
+    Family::Clippy,
+    Family::RuffCheck,
+    Family::RuffFormat,
+    Family::Pytest,
+    Family::Dotnet,
+];
+
 /// Why the arguments after the runner prefix aren't allowed, or `None`.
 /// Arguments not starting with `-` are positional (test paths, filters) and
-/// checked as paths elsewhere; every flag must be on the runner's list, with
+/// mostly checked as paths elsewhere; every flag must be on the runner's list, with
 /// a value where it takes one. Bundled short flags (`-qx`, `-kfee`) are split
 /// letter by letter.
 fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option<String> {
     let args = &argv[prefix_length..];
+    if READS_FLAG_FILES.contains(&family)
+        && let Some(file) = args.iter().find(|arg| arg.starts_with('@'))
+    {
+        return Some(format!(
+            "`{file}` isn't an allowed argument for this command"
+        ));
+    }
     let (before, after) = &FLAGS[&family];
     let mut allowed = before;
+    let mut given: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -361,9 +800,13 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             continue;
         }
         if !arg.starts_with('-') || arg == "-" {
+            if let Some(problem) = positional_problem(family, arg) {
+                return Some(problem);
+            }
             continue;
         }
-        if arg.starts_with("--") || family == Family::Go {
+        given.push(arg);
+        if arg.starts_with("--") || matches!(family, Family::Go | Family::GoBuild) {
             let (name_part, inline) = match arg.find('=') {
                 Some(eq) => (&arg[..eq], Some(&arg[eq + 1..])),
                 None => (arg, None),
@@ -374,7 +817,7 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             };
             let mut value = inline;
             if value.is_none() && takes_next(spec) {
-                value = args.get(i).map(String::as_str);
+                value = next_value(args, i);
                 i += 1;
             }
             if let Some(problem) = check_value(arg, spec, value) {
@@ -395,7 +838,7 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             let rest = rest.strip_prefix('=').unwrap_or(rest);
             let mut value = (!rest.is_empty()).then_some(rest);
             if value.is_none() && takes_next(spec) {
-                value = args.get(i).map(String::as_str);
+                value = next_value(args, i);
                 i += 1;
             }
             if let Some(problem) = check_value(arg, spec, value) {
@@ -404,77 +847,66 @@ fn flag_problem(family: Family, argv: &[String], prefix_length: usize) -> Option
             break;
         }
     }
+    let required = required_flags(family);
+    if !required.is_empty() && !given.iter().any(|arg| required.contains(arg)) {
+        return Some(format!(
+            "`{}` needs `{}`, since it writes files without it",
+            argv[..prefix_length].join(" "),
+            required[0]
+        ));
+    }
     None
 }
 
-/// The longest runner prefix `argv` starts with, so `bun run test` isn't read
-/// as `bun …`.
-fn runner_of(argv: &[String]) -> Option<(usize, Family)> {
-    RUNNERS
-        .iter()
-        .filter(|(prefix, _)| {
-            prefix.len() <= argv.len() && prefix.iter().zip(argv).all(|(p, a)| p == a)
-        })
-        .max_by_key(|(prefix, _)| prefix.len())
-        .map(|(prefix, family)| (prefix.len(), *family))
+/// Why [`resolve_test_command`] won't start a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unresolved {
+    NotInstalled(String),
+    Refused(String),
 }
 
-/// Why `argv` may not run, or `None` when it may. Beyond the runner prefix,
-/// each argument must be a plain relative path, flag or filter: nothing
-/// absolute or home-relative, no `..`, no control characters. No shell ever
-/// sees it.
-pub fn test_command_problem(argv: &[String]) -> Option<String> {
-    if argv.is_empty() {
-        return Some("the command is empty".into());
-    }
-    if argv.len() > MAX_ARGS {
-        return Some(format!("the command has more than {MAX_ARGS} arguments"));
-    }
-    let Some((prefix_length, family)) = runner_of(argv) else {
-        let shown: Vec<&str> = argv.iter().take(3).map(String::as_str).collect();
-        return Some(format!(
-            "`{}` is not an allowed test runner",
-            shown.join(" ")
-        ));
-    };
-    for arg in argv {
-        if arg.is_empty() || arg.encode_utf16().count() > MAX_ARG_CHARS {
-            return Some("an argument is empty or too long".into());
-        }
-        if arg.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
-            return Some("an argument contains a control character".into());
-        }
-        // A flag's value counts as a path too: `--config=../x`.
-        for part in arg.split('=') {
-            if part.starts_with('/') || part.starts_with('~') {
-                return Some(format!("`{arg}` names a path outside the copy"));
+/// The argv to start once [`AllowedCommands::problem`] has passed it, or why
+/// it can't run. `npx`/`bunx` would download a package that isn't installed,
+/// so they are replaced by the copy's own `node_modules/.bin/<tool>`, which
+/// must exist and stay inside the copy. SwiftPM wraps its compiles in a
+/// sandbox of its own, which can't be applied inside this one, so it is told
+/// not to. Ruff is told not to fix files, which a repo's config can turn on.
+pub fn resolve_test_command(argv: &[String], copy_root: &Path) -> Result<Vec<String>, Unresolved> {
+    let added = AllowedCommands::RepoChecks
+        .runner_of(argv)
+        .and_then(|(prefix_length, family)| match family {
+            Family::SwiftBuild | Family::SwiftTest => {
+                Some((prefix_length, format!("--{SWIFT_NO_SANDBOX}")))
             }
-            if part.split(['\\', '/']).any(|segment| segment == "..") {
-                return Some(format!("`{arg}` climbs out of the copy"));
-            }
+            Family::RuffCheck => Some((prefix_length, "--no-fix".into())),
+            _ => None,
+        });
+    if let Some((prefix_length, flag)) = added {
+        let mut resolved = argv.to_vec();
+        if !resolved.contains(&flag) {
+            resolved.insert(prefix_length, flag);
         }
+        return Ok(resolved);
     }
-    flag_problem(family, argv, prefix_length)
-}
-
-/// The argv to start once [`test_command_problem`] has passed it, or why it
-/// can't run. `npx`/`bunx` would download a package that isn't installed, so
-/// they are replaced by the copy's own `node_modules/.bin/<tool>`, which must
-/// exist and stay inside the copy.
-pub fn resolve_test_command(argv: &[String], copy_root: &Path) -> Result<Vec<String>, String> {
     let (Some(launcher), Some(tool)) = (argv.first(), argv.get(1)) else {
         return Ok(argv.to_vec());
     };
     if !PACKAGE_LAUNCHERS.contains(&launcher.as_str()) {
         return Ok(argv.to_vec());
     }
-    let missing = || format!("{tool} isn't installed in the copy (no node_modules/.bin/{tool})");
+    let missing = || {
+        Unresolved::NotInstalled(format!(
+            "{tool} isn't installed in the copy (no node_modules/.bin/{tool})"
+        ))
+    };
     let root = std::fs::canonicalize(copy_root).map_err(|_| missing())?;
     let bin: PathBuf = root.join("node_modules").join(".bin").join(tool);
     std::fs::symlink_metadata(&bin).map_err(|_| missing())?;
     let target = std::fs::canonicalize(&bin).map_err(|_| missing())?;
     if !target.starts_with(&root) {
-        return Err(format!("node_modules/.bin/{tool} leads outside the copy"));
+        return Err(Unresolved::Refused(format!(
+            "node_modules/.bin/{tool} leads outside the copy"
+        )));
     }
     let mut resolved = vec![bin.to_string_lossy().into_owned()];
     resolved.extend(argv[2..].iter().cloned());
@@ -525,6 +957,14 @@ struct Patterns {
     rspec: Regex,
     mix: Regex,
     dotnet: Regex,
+    nextest: Regex,
+    nextest_failed: Regex,
+    xctest: Regex,
+    swift_testing: Regex,
+    swift_testing_issues: Regex,
+    gradle: Regex,
+    gradle_ran: Regex,
+    gradle_no_source: Regex,
 }
 
 static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
@@ -548,6 +988,14 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     rspec: re(r"([0-9]+) examples?, ([0-9]+) failures?"),
     mix: re(r"([0-9]+) tests?, ([0-9]+) failures?"),
     dotnet: re(r"Failed:\s+([0-9]+),\s+Passed:\s+([0-9]+),.*?Total:\s+([0-9]+)"),
+    nextest: re(r"(?m)^\s*Summary \[[^\]]*\]\s+([0-9]+)(?:/[0-9]+)? tests? run:(.*)$"),
+    nextest_failed: re(r"([0-9]+) (?:exec failed|failed|timed out)"),
+    xctest: re(r"Executed ([0-9]+) tests?, with (?:[0-9]+ tests? skipped and )?([0-9]+) failures?"),
+    swift_testing: re(r"Test run with ([0-9]+) tests?"),
+    swift_testing_issues: re(r"Test run with .* with ([0-9]+) issues?"),
+    gradle: re(r"([0-9]+) tests? completed, ([0-9]+) failed"),
+    gradle_ran: re(r"(?m)^> Task :(?:\S+:)?test(?: FAILED| UP-TO-DATE| FROM-CACHE)?\s*$"),
+    gradle_no_source: re(r"(?m)^> Task :(?:\S+:)?test NO-SOURCE\s*$"),
 });
 
 fn parse_family(family: Family, output: &str) -> Option<TestCounts> {
@@ -622,7 +1070,55 @@ fn parse_family(family: Family, output: &str) -> Option<TestCounts> {
         Family::Dotnet => sum_counts(&p.dotnet, output, |c| {
             Some((c[3].parse().ok()?, c[1].parse().ok()?))
         }),
-        Family::Script => None,
+        Family::Nextest => {
+            let line = last(output, &p.nextest)?;
+            Some(TestCounts {
+                total: line[1].parse().ok()?,
+                failed: p
+                    .nextest_failed
+                    .captures_iter(&line[2])
+                    .filter_map(|c| c[1].parse::<u64>().ok())
+                    .sum(),
+            })
+        }
+        Family::SwiftTest => {
+            // XCTest and Swift Testing each print a summary, one of them
+            // usually of no tests.
+            let xctest = last(output, &p.xctest);
+            let testing = last(output, &p.swift_testing);
+            if xctest.is_none() && testing.is_none() {
+                return None;
+            }
+            let issues = last(output, &p.swift_testing_issues);
+            Some(TestCounts {
+                total: num(&xctest, 1).unwrap_or(0) + num(&testing, 1).unwrap_or(0),
+                failed: num(&xctest, 2).unwrap_or(0) + num(&issues, 1).unwrap_or(0),
+            })
+        }
+        // Gradle prints counts only when a test fails.
+        Family::Gradle => sum_counts(&p.gradle, output, |c| {
+            Some((c[1].parse().ok()?, c[2].parse().ok()?))
+        })
+        .or_else(|| {
+            let nothing_ran = p.gradle_no_source.is_match(output) && !p.gradle_ran.is_match(output);
+            nothing_ran.then_some(TestCounts {
+                total: 0,
+                failed: 0,
+            })
+        }),
+        Family::Script
+        | Family::CheckScript
+        | Family::Tsc
+        | Family::Biome
+        | Family::Eslint
+        | Family::Prettier
+        | Family::RuffCheck
+        | Family::RuffFormat
+        | Family::CargoBuild
+        | Family::Clippy
+        | Family::CargoFmt
+        | Family::GoBuild
+        | Family::SwiftBuild => None,
     }
 }
 
@@ -663,9 +1159,10 @@ const PARSED_FAMILIES: [Family; 11] = [
     Family::Dotnet,
 ];
 
-/// How many tests a run reported, or `None` when its output doesn't say.
+/// How many tests a run reported, or `None` when its output doesn't say or
+/// the command isn't a test runner.
 pub fn parse_test_counts(argv: &[String], output: &str) -> Option<TestCounts> {
-    let (_, family) = runner_of(argv)?;
+    let (_, family) = AllowedCommands::RepoChecks.runner_of(argv)?;
     if family != Family::Script {
         return parse_family(family, output);
     }
@@ -699,7 +1196,11 @@ mod tests {
             &["npm", "test", "--", "--runInBand"],
             &["cargo", "test", "discount"],
         ] {
-            assert_eq!(test_command_problem(&argv(a)), None, "{a:?}");
+            assert_eq!(
+                AllowedCommands::TestRunners.problem(&argv(a)),
+                None,
+                "{a:?}"
+            );
         }
     }
 
@@ -725,7 +1226,9 @@ mod tests {
             (many, "more than 40"),
         ];
         for (a, problem) in refused {
-            let got = test_command_problem(&argv(&a)).unwrap_or_default();
+            let got = AllowedCommands::TestRunners
+                .problem(&argv(&a))
+                .unwrap_or_default();
             assert!(got.contains(problem), "{a:?}: {got}");
         }
     }
@@ -775,7 +1278,9 @@ mod tests {
             &["bun", "test", "--bail=2", "--coverage"],
         ];
         for a in refused {
-            let got = test_command_problem(&argv(a)).unwrap_or_default();
+            let got = AllowedCommands::TestRunners
+                .problem(&argv(a))
+                .unwrap_or_default();
             assert!(got.contains("isn't an allowed flag"), "{a:?}: {got}");
         }
     }
@@ -816,24 +1321,31 @@ mod tests {
             &["npx", "jest", "-t", "fee", "--runInBand"],
             &["bun", "test", "-t", "fee"],
         ] {
-            assert_eq!(test_command_problem(&argv(a)), None, "{a:?}");
+            assert_eq!(
+                AllowedCommands::TestRunners.problem(&argv(a)),
+                None,
+                "{a:?}"
+            );
         }
     }
 
     #[test]
     fn needs_a_value_where_a_flag_takes_one_and_refuses_one_where_it_doesnt() {
         assert!(
-            test_command_problem(&argv(&["pytest", "-k"]))
+            AllowedCommands::TestRunners
+                .problem(&argv(&["pytest", "-k"]))
                 .unwrap()
                 .contains("needs a value")
         );
         assert!(
-            test_command_problem(&argv(&["go", "test", "-v=true"]))
+            AllowedCommands::TestRunners
+                .problem(&argv(&["go", "test", "-v=true"]))
                 .unwrap()
                 .contains("isn't an allowed flag")
         );
         assert!(
-            test_command_problem(&argv(&["npx", "jest", "--ci=false"]))
+            AllowedCommands::TestRunners
+                .problem(&argv(&["npx", "jest", "--ci=false"]))
                 .unwrap()
                 .contains("isn't an allowed flag")
         );
@@ -874,16 +1386,14 @@ mod tests {
     #[test]
     fn refuses_a_tool_that_isnt_installed_or_whose_link_leaves_the_copy() {
         let copy = copy_with_bins();
-        assert!(
-            resolve_test_command(&argv(&["npx", "jest"]), copy.path())
-                .unwrap_err()
-                .contains("isn't installed")
-        );
-        assert!(
-            resolve_test_command(&argv(&["bunx", "escape"]), copy.path())
-                .unwrap_err()
-                .contains("outside the copy")
-        );
+        assert!(matches!(
+            resolve_test_command(&argv(&["npx", "jest"]), copy.path()),
+            Err(Unresolved::NotInstalled(why)) if why.contains("isn't installed")
+        ));
+        assert!(matches!(
+            resolve_test_command(&argv(&["bunx", "escape"]), copy.path()),
+            Err(Unresolved::Refused(why)) if why.contains("outside the copy")
+        ));
     }
 
     #[test]
@@ -979,8 +1489,303 @@ mod tests {
 
     #[test]
     fn lists_the_runner_prefixes() {
-        let prefixes = test_runner_prefixes();
+        let prefixes = AllowedCommands::TestRunners.prefixes();
         assert!(prefixes.contains(&"python3 -m pytest".to_string()));
         assert_eq!(prefixes.len(), RUNNERS.len());
+        let repo = AllowedCommands::RepoChecks.prefixes();
+        assert!(repo.starts_with(&prefixes));
+        for shown in ["npx tsc --noEmit", "cargo fmt --check", "bun run lint"] {
+            assert!(repo.contains(&shown.to_string()), "{shown}");
+        }
+    }
+
+    fn repo_problem(parts: &[&str]) -> String {
+        AllowedCommands::RepoChecks
+            .problem(&argv(parts))
+            .unwrap_or_default()
+    }
+
+    const REPO_COMMANDS: &[&[&str]] = &[
+        &["tsc", "--noEmit"],
+        &["npx", "tsc", "--noEmit", "-p", "tsconfig.app.json"],
+        &["bunx", "biome", "check", "."],
+        &["pnpm", "exec", "biome", "lint", "--error-on-warnings"],
+        &["yarn", "biome", "format", "src"],
+        &["pnpm", "eslint", ".", "--max-warnings", "0"],
+        &["npx", "eslint", "--format=stylish", "src"],
+        &["ruff", "check", "--select", "E,F", "src"],
+        &["uv", "run", "ruff", "check", "--no-fix"],
+        &["cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
+        &["cargo", "clippy", "--manifest-path", "server/Cargo.toml"],
+        &["cargo", "fmt", "--check"],
+        &["cargo", "fmt", "--all", "--", "--check"],
+        &["npx", "prettier", "--check", "."],
+        &["prettier", "-c", "src"],
+        &["ruff", "format", "--check", "."],
+        &["ruff", "format", "--diff"],
+        &["cargo", "build", "--locked", "-p", "core"],
+        &["cargo", "check", "--workspace"],
+        &["go", "build", "./..."],
+        &["go", "vet", "-tags", "integration", "./..."],
+        &["swift", "build", "-c", "release"],
+        &[
+            "cargo",
+            "nextest",
+            "run",
+            "--no-fail-fast",
+            "-E",
+            "test(fee)",
+        ],
+        &["swift", "test", "--package-path", "apps/macos"],
+        &["./gradlew", "test", "--no-daemon", "--tests", "FeeTest"],
+        &["./gradlew", "test", ":core:test"],
+        &["bun", "run", "typecheck"],
+        &["npm", "run", "lint"],
+        &["pnpm", "run", "check"],
+        &["pnpm", "build"],
+        &["yarn", "typecheck"],
+        &["yarn", "run", "check"],
+    ];
+
+    #[test]
+    fn only_repo_verification_may_run_checks_and_builds() {
+        for a in REPO_COMMANDS {
+            assert_eq!(repo_problem(a), "", "{a:?}");
+            let refused = AllowedCommands::TestRunners
+                .problem(&argv(a))
+                .unwrap_or_default();
+            assert!(
+                refused.contains("not an allowed test runner"),
+                "{a:?}: {refused}"
+            );
+        }
+        assert_eq!(repo_problem(&["npx", "vitest", "run"]), "");
+    }
+
+    #[test]
+    fn mutation_testings_list_holds_only_test_runners() {
+        let runners = [
+            "test", "--test", "vitest", "jest", "mocha", "pytest", "rspec",
+        ];
+        for (prefix, _) in RUNNERS {
+            assert!(runners.contains(prefix.last().unwrap()), "{prefix:?}");
+        }
+        assert_eq!(RUNNERS.len(), 29);
+    }
+
+    #[test]
+    fn repo_checks_never_fix_write_or_load_code_and_config() {
+        let flags: &[&[&str]] = &[
+            &["npx", "tsc", "--noEmit", "--outDir", "x"],
+            &["npx", "tsc", "--noEmit", "--watch"],
+            &["npx", "biome", "check", "--write"],
+            &["npx", "biome", "check", "--fix"],
+            &["npx", "biome", "lint", "--apply-unsafe"],
+            &["npx", "biome", "format", "--write", "."],
+            &["npx", "biome", "check", "--config-path=other"],
+            &["npx", "eslint", "--fix", "."],
+            &["npx", "eslint", "--fix-dry-run", "."],
+            &["npx", "eslint", "-c", "other.js", "."],
+            &["npx", "eslint", "--rulesdir", "rules", "."],
+            &["npx", "eslint", "--plugin", "x", "."],
+            &["npx", "eslint", "--format", "./f.js", "."],
+            &["npx", "eslint", "-o", "out.txt", "."],
+            &["npx", "prettier", "--check", "--write", "."],
+            &["npx", "prettier", "--check", "-w", "."],
+            &["npx", "prettier", "--check", "--plugin=./p.js", "."],
+            &["npx", "prettier", "--check", "--config", "p.json", "."],
+            &["ruff", "check", "--fix"],
+            &["ruff", "check", "--unsafe-fixes"],
+            &["ruff", "check", "--add-noqa"],
+            &["ruff", "check", "--exit-zero"],
+            &["ruff", "check", "--config", "r.toml"],
+            &["cargo", "clippy", "--fix"],
+            &["cargo", "build", "--config", "x"],
+            &["cargo", "build", "--target-dir", "x"],
+            &["cargo", "check", "-Z", "unstable-options"],
+            &["cargo", "clippy", "--", "--cfg", "x"],
+            &["cargo", "fmt", "--check", "--", "--config", "x=y"],
+            &["cargo", "nextest", "run", "--no-tests=pass"],
+            &["cargo", "nextest", "run", "--config-file", "n.toml"],
+            &["go", "build", "-o", "out"],
+            &["go", "build", "-toolexec=./w"],
+            &["go", "build", "-mod=mod"],
+            &["go", "vet", "-vettool=./w"],
+            &["swift", "build", "-Xswiftc", "-load-plugin"],
+            &["swift", "build", "--scratch-path", "x"],
+            &["swift", "test", "--toolchain", "x"],
+            &["./gradlew", "test", "-I", "init.gradle"],
+            &["./gradlew", "test", "--init-script", "i.gradle"],
+            &["./gradlew", "test", "-Pversion=1"],
+            &["npm", "run", "lint", "--", "--fix"],
+            &["yarn", "lint", "--fix"],
+            &["bun", "run", "build", "--watch"],
+        ];
+        for a in flags {
+            let got = repo_problem(a);
+            assert!(got.contains("isn't an allowed flag"), "{a:?}: {got}");
+        }
+        for a in [
+            &["./gradlew", "test", "publish"][..],
+            &["npx", "tsc", "@args.txt", "--noEmit"],
+            &["npx", "tsc", "--noEmit", "false"],
+            &["npx", "tsc", "--noEmit", "null"],
+            &["cargo", "clippy", "--", "@flags.txt"],
+            &["cargo", "clippy", "--", "-D", "@flags.txt"],
+            &["ruff", "check", "@args.txt"],
+            &["pytest", "@args.txt"],
+            &["npm", "run", "build", "deploy"],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("isn't an allowed argument"), "{a:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn repo_checks_never_install_publish_or_run_other_tasks() {
+        for a in [
+            &["npm", "publish"][..],
+            &["npm", "install"],
+            &["npm", "run", "deploy"],
+            &["yarn", "check"],
+            &["gradle", "test"],
+            &["./gradlew", "build"],
+            &["cargo", "publish"],
+            &["cargo", "install", "x"],
+            &["cargo", "run"],
+            &["go", "generate"],
+            &["swift", "run"],
+            &["biome", "migrate"],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("not an allowed command"), "{a:?}: {got}");
+        }
+        for a in [
+            &["bunx", "tsc", "--noEmit", "-p", "../other"][..],
+            &["cargo", "check", "--manifest-path=../x/Cargo.toml"],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("climbs out"), "{a:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_formatter_must_be_told_only_to_check() {
+        for a in [
+            &["npx", "tsc"][..],
+            &["npx", "tsc", "-p", "."],
+            &["cargo", "fmt"],
+            &["cargo", "fmt", "--all"],
+            &["npx", "prettier", "."],
+            &["ruff", "format", "."],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("writes files without it"), "{a:?}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_flag_is_never_taken_as_another_flags_value() {
+        for a in [
+            &["npx", "jest", "-t", "--config=./other.js"][..],
+            &["npx", "vitest", "run", "-t", "--config=./other.ts"],
+            &["./gradlew", "test", "--tests", "--init-script=x.gradle"],
+            &["./gradlew", "test", "--tests", "-x", "test"],
+            &["ruff", "format", "--exclude", "--check", "."],
+            &["cargo", "fmt", "-p", "--check"],
+        ] {
+            let got = repo_problem(a);
+            assert!(got.contains("needs a value"), "{a:?}: {got}");
+        }
+        assert_eq!(repo_problem(&["npx", "jest", "-t=-1 of 2"]), "");
+    }
+
+    #[test]
+    fn some_tools_start_with_a_flag_of_ours() {
+        let copy = copy_with_bins();
+        for (given, started) in [
+            (
+                &["swift", "test", "--filter", "Fee"][..],
+                &["swift", "test", "--disable-sandbox", "--filter", "Fee"][..],
+            ),
+            (
+                &["swift", "build", "--disable-sandbox"],
+                &["swift", "build", "--disable-sandbox"],
+            ),
+            (
+                &["uv", "run", "ruff", "check", "src"],
+                &["uv", "run", "ruff", "check", "--no-fix", "src"],
+            ),
+        ] {
+            assert_eq!(
+                resolve_test_command(&argv(given), copy.path()),
+                Ok(argv(started))
+            );
+        }
+    }
+
+    #[test]
+    fn counts_tests_for_repo_only_runners_and_none_for_checks() {
+        let tc = |total, failed| Some(TestCounts { total, failed });
+        let nextest = &["cargo", "nextest", "run"][..];
+        let swift = &["swift", "test"][..];
+        let gradle = &["./gradlew", "test"][..];
+        let xctest_none = "Executed 0 tests, with 0 failures (0 unexpected)\n";
+        let cases: Vec<(&[&str], String, Option<TestCounts>)> = vec![
+            (
+                nextest,
+                "     Summary [   0.012s] 5 tests run: 4 passed, 1 failed, 2 skipped\n".into(),
+                tc(5, 1),
+            ),
+            (
+                nextest,
+                "     Summary [   0.012s] 2/9 tests run: 0 passed, 1 failed, 1 timed out\n".into(),
+                tc(2, 2),
+            ),
+            (
+                nextest,
+                "     Summary [   0.000s] 0 tests run: 0 passed, 3 skipped\n".into(),
+                tc(0, 0),
+            ),
+            (
+                swift,
+                "Executed 3 tests, with 1 failure (0 unexpected) in 0.1 (0.1) seconds\nTest run with 0 tests in 0 suites passed after 0.001 seconds.\n".into(),
+                tc(3, 1),
+            ),
+            (
+                swift,
+                format!("{xctest_none}Test run with 4 tests in 1 suite failed after 0.1 seconds with 2 issues.\n"),
+                tc(4, 2),
+            ),
+            (
+                swift,
+                format!("{xctest_none}Test run with 0 tests in 0 suites passed after 0.001 seconds."),
+                tc(0, 0),
+            ),
+            (gradle, "6 tests completed, 2 failed\n".into(), tc(6, 2)),
+            (
+                gradle,
+                "> Task :test NO-SOURCE\nBUILD SUCCESSFUL\n".into(),
+                tc(0, 0),
+            ),
+            (
+                gradle,
+                "> Task :a:test NO-SOURCE\n> Task :b:test\nBUILD SUCCESSFUL\n".into(),
+                None,
+            ),
+            (
+                &["npm", "run", "check"],
+                "Ran 0 tests across 1 file.".into(),
+                None,
+            ),
+            (
+                &["cargo", "build"],
+                "test result: ok. 0 passed; 0 failed;".into(),
+                None,
+            ),
+        ];
+        for (a, output, expected) in cases {
+            assert_eq!(parse_test_counts(&argv(a), &output), expected, "{a:?}");
+        }
     }
 }

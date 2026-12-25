@@ -12,6 +12,7 @@ pub mod fake_agents;
 pub mod feedback;
 pub mod git;
 pub mod kickoff;
+pub mod missing_tools;
 pub mod mutant_copy;
 pub mod mutants;
 pub mod mutation_config;

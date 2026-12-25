@@ -1,6 +1,5 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
-import AlarmsPanel from "./components/AlarmsPanel";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import AlarmTakeover from "./components/AlarmTakeover";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
@@ -9,29 +8,35 @@ import PermissionRequestModal from "./components/attention/PermissionRequestModa
 import QuestionDialog from "./components/attention/QuestionDialog";
 import { type OpenedBy, useAnswerDialogs } from "./components/attention/useAnswerDialogs";
 import ChatTabs from "./components/ChatTabs";
-import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
-import Dashboard from "./components/Dashboard";
 import FloatingApprovals from "./components/FloatingApprovals";
-import FactoryPanel from "./components/factory/FactoryPanel";
-import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import FieldPrompts, { isFieldPrompt } from "./components/field/FieldPrompts";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
 import MergeAlert from "./components/headsDown/MergeAlert";
-import IssuesPanel from "./components/IssuesPanel";
-import MemoryPanel from "./components/MemoryPanel";
-import OmniView from "./components/omni/OmniView";
+import LoadingIndicator from "./components/LoadingIndicator";
 import OmniChat from "./components/omnichat/OmniChat";
 import SetupGuide from "./components/onboarding/SetupGuide";
 import Tour from "./components/onboarding/Tour";
 import PrsPanel from "./components/PrsPanel";
 import QuickSwitcher from "./components/quickSwitch/QuickSwitcher";
 import ReviewPanel from "./components/ReviewPanel";
-import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
-import SessionsPanel from "./components/SessionsPanel";
-import SettingsPanel from "./components/SettingsPanel";
 import AppShell from "./components/shell/AppShell";
+import {
+  AgentFieldPanel,
+  AlarmsPanel,
+  CalendarView,
+  Dashboard,
+  FactoryPanel,
+  IssuesPanel,
+  MemoryPanel,
+  OmniView,
+  preloadPagesWhenIdle,
+  ScheduledJobsPanel,
+  SessionsPanel,
+  SettingsPanel,
+  VoicePanel,
+} from "./components/shell/lazyPages";
 import { ACTIVE_TAB_KEY, type Tab, tabLabel } from "./components/shell/nav";
 import { isQuickSwitchShortcut } from "./components/shell/shortcuts";
 import {
@@ -41,7 +46,6 @@ import {
 import TerminalTabs from "./components/shell/terminalTabs/TerminalTabs";
 import { useTabShortcuts } from "./components/shell/useTabShortcuts";
 import TasksPanel from "./components/TasksPanel";
-import VoicePanel from "./components/voice/VoicePanel";
 import WorkspacesPanel from "./components/WorkspacesPanel";
 import { useRingingAlarms } from "./lib/alarmStore";
 import type { AppPlace } from "./lib/appPlace";
@@ -139,6 +143,8 @@ export default function App() {
   const clearRequestedSettingsTab = useCallback(() => setRequestedSettingsTab(null), []);
 
   useTabShortcuts(tab, setTab);
+
+  useEffect(() => preloadPagesWhenIdle(), []);
 
   // Capture phase, like the other window-level shortcuts, so the Terminal's
   // xterm doesn't swallow the combo first.
@@ -551,83 +557,85 @@ export default function App() {
             onArtifactRequestConsumed={clearRequestedArtifact}
           />
         </div>
-        {/* Omni fills the region and manages its own layout; page-like views
-            scroll as a padded document. Chat is rendered above. */}
-        {tab === "chat" ? null : tab === "omni" ? (
-          <OmniView />
-        ) : tab === "terminal" ? (
-          <TerminalTabs
-            storageKey={TERMINAL_SURFACE_KEY}
-            focusSessionKey={requestedTerminalSession}
-            onFocusSessionHandled={() => setRequestedTerminalSession(null)}
-          />
-        ) : tab === "workspaces" ? (
-          <WorkspacesPanel
-            requested={requestedWorkspace}
-            onRequestConsumed={() => setRequestedWorkspace(null)}
-            requestedNew={requestedNewWorkspace}
-            onNewRequestConsumed={() => setRequestedNewWorkspace(null)}
-          />
-        ) : tab === "prs" ? (
-          // PRs owns its scroll so the PR detail view can pin a static header
-          // at the top and let only the body scroll under it (rather than
-          // sharing the catch-all p-6 wrapper's scroll, which leaves a gap
-          // above a `sticky` header).
-          <PrsPanel
-            requestedPr={requestedPr}
-            onRequestConsumed={() => setRequestedPr(null)}
-            persistPlace
-          />
-        ) : tab === "review" ? (
-          // Review lays out its own nav, tabs and scroll panes, like Workspaces.
-          <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
-        ) : tab === "field" ? (
-          // Full bleed: the field draws edge to edge and has no scroll.
-          <AgentFieldPanel
-            prompts={
-              <FieldPrompts
-                openInDialog={questionItem ?? headsDownItem ?? permissionItem}
-                covered={overlayOpen || ringingAlarms.length > 0}
-                onOpenQuestionSession={openQuestionSession}
-                onOpenPermissionSession={openPermissionSession}
-                onOpenHeadsDown={openHeadsDownPage}
-              />
-            }
-          />
-        ) : tab === "issues" ? (
-          // Issues owns its scroll so the issue detail view can pin a header and
-          // scroll only its body, matching the PRs tab.
-          <IssuesPanel
-            requested={requestedIssue}
-            onRequestConsumed={() => setRequestedIssue(null)}
-          />
-        ) : (
-          <div className="h-full overflow-y-auto p-6">
-            {tab === "tasks" && <TasksPanel />}
-            {tab === "memory" && <MemoryPanel />}
-            {tab === "calendar" && <CalendarView />}
-            {tab === "alarms" && <AlarmsPanel />}
-            {tab === "jobs" && <ScheduledJobsPanel />}
-            {tab === "sessions" && <SessionsPanel />}
-            {tab === "heads-down" && <HeadsDownPanel />}
-            {tab === "factory" && (
-              <FactoryPanel
-                onOpenWorkspace={(workspaceId) => navigateTo({ type: "workspace", workspaceId })}
-                onOpenHeadsDown={() => setTab("heads-down")}
-                requestedRunId={requestedFactoryRun}
-                onRequestConsumed={clearRequestedFactoryRun}
-              />
-            )}
-            {tab === "voice" && <VoicePanel />}
-            {tab === "dashboard" && <Dashboard />}
-            {tab === "settings" && (
-              <SettingsPanel
-                requestedTab={requestedSettingsTab}
-                onRequestConsumed={clearRequestedSettingsTab}
-              />
-            )}
-          </div>
-        )}
+        <Suspense fallback={<LoadingIndicator className="p-6 text-sm text-zinc-500" />}>
+          {/* Omni fills the region and manages its own layout; page-like views
+              scroll as a padded document. Chat is rendered above. */}
+          {tab === "chat" ? null : tab === "omni" ? (
+            <OmniView />
+          ) : tab === "terminal" ? (
+            <TerminalTabs
+              storageKey={TERMINAL_SURFACE_KEY}
+              focusSessionKey={requestedTerminalSession}
+              onFocusSessionHandled={() => setRequestedTerminalSession(null)}
+            />
+          ) : tab === "workspaces" ? (
+            <WorkspacesPanel
+              requested={requestedWorkspace}
+              onRequestConsumed={() => setRequestedWorkspace(null)}
+              requestedNew={requestedNewWorkspace}
+              onNewRequestConsumed={() => setRequestedNewWorkspace(null)}
+            />
+          ) : tab === "prs" ? (
+            // PRs owns its scroll so the PR detail view can pin a static header
+            // at the top and let only the body scroll under it (rather than
+            // sharing the catch-all p-6 wrapper's scroll, which leaves a gap
+            // above a `sticky` header).
+            <PrsPanel
+              requestedPr={requestedPr}
+              onRequestConsumed={() => setRequestedPr(null)}
+              persistPlace
+            />
+          ) : tab === "review" ? (
+            // Review lays out its own nav, tabs and scroll panes, like Workspaces.
+            <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
+          ) : tab === "field" ? (
+            // Full bleed: the field draws edge to edge and has no scroll.
+            <AgentFieldPanel
+              prompts={
+                <FieldPrompts
+                  openInDialog={questionItem ?? headsDownItem ?? permissionItem}
+                  covered={overlayOpen || ringingAlarms.length > 0}
+                  onOpenQuestionSession={openQuestionSession}
+                  onOpenPermissionSession={openPermissionSession}
+                  onOpenHeadsDown={openHeadsDownPage}
+                />
+              }
+            />
+          ) : tab === "issues" ? (
+            // Issues owns its scroll so the issue detail view can pin a header and
+            // scroll only its body, matching the PRs tab.
+            <IssuesPanel
+              requested={requestedIssue}
+              onRequestConsumed={() => setRequestedIssue(null)}
+            />
+          ) : (
+            <div className="h-full overflow-y-auto p-6">
+              {tab === "tasks" && <TasksPanel />}
+              {tab === "memory" && <MemoryPanel />}
+              {tab === "calendar" && <CalendarView />}
+              {tab === "alarms" && <AlarmsPanel />}
+              {tab === "jobs" && <ScheduledJobsPanel />}
+              {tab === "sessions" && <SessionsPanel />}
+              {tab === "heads-down" && <HeadsDownPanel />}
+              {tab === "factory" && (
+                <FactoryPanel
+                  onOpenWorkspace={(workspaceId) => navigateTo({ type: "workspace", workspaceId })}
+                  onOpenHeadsDown={() => setTab("heads-down")}
+                  requestedRunId={requestedFactoryRun}
+                  onRequestConsumed={clearRequestedFactoryRun}
+                />
+              )}
+              {tab === "voice" && <VoicePanel />}
+              {tab === "dashboard" && <Dashboard />}
+              {tab === "settings" && (
+                <SettingsPanel
+                  requestedTab={requestedSettingsTab}
+                  onRequestConsumed={clearRequestedSettingsTab}
+                />
+              )}
+            </div>
+          )}
+        </Suspense>
       </AppShell>
 
       <OmniChat

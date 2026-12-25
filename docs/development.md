@@ -261,6 +261,22 @@ started by hand (`gh workflow run ci.yml`), and on every push to main once
 acts on the push's own run. GitHub emails a failed nightly run to whoever last
 edited the schedule in `ci.yml`.
 
+Dependabot (`.github/dependabot.yml`) opens weekly version updates for Bun,
+Cargo, uv, Gradle, Swift and GitHub Actions, with most minor and patch bumps
+grouped into one PR per ecosystem. It waits 7 days after a release, like
+`bunfig.toml` and `.cargo/config.toml`. A new project needs an entry in
+`dependabot.yml`, which `scripts/dependabot.test.ts` checks. Some things stay
+manual:
+
+- The Bun pin (see `AGENTS.md`).
+- Security updates for Bun packages, which Dependabot doesn't offer. CI's
+  `bun audit --prod` covers only the root's production dependencies, not dev
+  dependencies or `video/`.
+- A Cargo PR that bumps a crate the bridge uses fails CI until
+  `server/crates/yarvis-bridge/Cargo.image.lock` is updated to match.
+- A uv PR that bumps a speech package fails CI until the versions in
+  `server/crates/yarvis-server/src/features/voice/server.rs` match.
+
 ## Verifying a PR for merge
 
 The `/verify-pr` Claude Code skill checks a PR is ready to merge and posts a

@@ -54,9 +54,12 @@ export interface VerificationFinding {
   secondOpinion?: FindingOpinion;
 }
 
-/** One check's verdict; `pass` exactly when it has no findings. */
+/**
+ * One check's verdict: `issues` when it has findings. With none, `pass`, or
+ * `incomplete` when a command it asked for didn't run.
+ */
 export interface VerificationCheck {
-  status: "pass" | "issues";
+  status: "pass" | "issues" | "incomplete";
   findings: VerificationFinding[];
 }
 
@@ -75,12 +78,20 @@ export interface InstructedCheck extends VerificationCheck {
 export interface RepoCommand {
   argv: string[];
   why: string;
-  status: "passed" | "failed" | "not-run";
+  /**
+   * `not-run`: Yarvis didn't start it. `couldnt-run`: a tool or package is
+   * missing or it needed the network, going by output the PR's code writes.
+   */
+  status: "passed" | "failed" | "not-run" | "couldnt-run";
   exitCode: number | null;
   reason: string | null;
   /** Written by the PR's code: shown as text, never as markup. */
   output: string;
 }
+
+/** The commands with no result either way, so they say nothing for the PR. */
+export const commandsWithoutResult = (commands: readonly RepoCommand[] | undefined) =>
+  (commands ?? []).filter((c) => c.status === "not-run" || c.status === "couldnt-run");
 
 /** Mirrors the server's `RepoInstructions`: where the repo check's instructions came from. */
 export interface RepoInstructions {

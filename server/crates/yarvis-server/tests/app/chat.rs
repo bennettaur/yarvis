@@ -1349,6 +1349,14 @@ mod agent {
     }
 
     #[tokio::test]
+    async fn asks_for_prompt_caching() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::text("hello")]);
+        collect(&api, model.clone(), session).await;
+        assert!(turn_request(&model).prompt_cache);
+    }
+
+    #[tokio::test]
     async fn reports_the_turn_to_the_agent_field_page_under_the_surface_it_came_from() {
         let (api, session) = setup().await;
         let mut events = api.state.activity.subscribe();

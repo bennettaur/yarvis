@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
+import { finishMergeRun, getMergeRun, resetMergeRun, startMergeRun } from "../../lib/pr/mergeRun";
 import type { PrSummary } from "../../lib/pr/types";
 import { clearResourceCache } from "../../lib/resourceCache";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -13,6 +14,19 @@ interface SentRequest {
 
 const sent: SentRequest[] = [];
 let mergeReply: unknown = null;
+/** When set, the server answers the merge or the queue request with this error. */
+let mergeFails: string | null = null;
+let queueFails: string | null = null;
+let holdMerge: Promise<void> | null = null;
+let releaseMerge = () => {};
+let holdQueue: Promise<void> | null = null;
+
+/** Keeps the next merge request open until `releaseMerge`. */
+function holdNextMerge() {
+  holdMerge = new Promise<void>((resolve) => {
+    releaseMerge = resolve;
+  });
+}
 
 const HEAD_1 = "1".repeat(40);
 const HEAD_2 = "2".repeat(40);
@@ -60,7 +74,12 @@ const queue = {
 stubSidecarApi({
   sidecarFetch: async (path: string, init: RequestInit = {}) => {
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
-    const body = path === "/api/github/merge-queue/merge" ? mergeReply : queue;
+    const merge = path === "/api/github/merge-queue/merge";
+    if (merge && holdMerge) await holdMerge;
+    if (!merge && holdQueue) await holdQueue;
+    const error = merge ? mergeFails : queueFails;
+    if (error) return new Response(JSON.stringify({ error }), { status: 500 });
+    const body = merge ? mergeReply : queue;
     return new Response(JSON.stringify(body), { status: 200 });
   },
 });
@@ -73,26 +92,36 @@ beforeEach(() => {
   sent.length = 0;
   opened.length = 0;
   mergedCalls = 0;
+  holdMerge = null;
+  holdQueue = null;
+  mergeFails = null;
+  queueFails = null;
   clearResourceCache();
 });
 
-afterEach(() => unmount());
+afterEach(async () => {
+  unmount();
+  releaseMerge();
+  await waitFor(() => !getMergeRun().merging, "the run to end");
+  resetMergeRun();
+});
 afterAll(() => {
   clearResourceCache();
   resetSidecarApi();
 });
 
-async function mount() {
+async function mount({ strict = false, shows = "pr 1" } = {}) {
+  const section = createElement(MergeQueueSection, {
+    onReview: (pr: PrSummary) => opened.push(pr),
+    onMerged: () => {
+      mergedCalls++;
+    },
+  });
   const mounted = await mountForInteraction(
-    createElement(MergeQueueSection, {
-      onReview: (pr: PrSummary) => opened.push(pr),
-      onMerged: () => {
-        mergedCalls++;
-      },
-    }),
+    strict ? createElement(StrictMode, null, section) : section,
   );
   unmount = mounted.unmount;
-  await waitFor(() => (mounted.host.textContent ?? "").includes("pr 1"), "the queue");
+  await waitFor(() => (mounted.host.textContent ?? "").includes(shows), "the queue");
   return mounted.host;
 }
 
@@ -118,7 +147,7 @@ describe("MergeQueueSection", () => {
     const host = await mount();
 
     button(host, "Merge all 2")?.click();
-    await waitFor(() => button(host, "Merge") !== undefined, "the confirmation");
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
     expect(sent.some((s) => s.path === "/api/github/merge-queue/merge")).toBe(false);
 
     button(host, "Merge")?.click();
@@ -137,6 +166,100 @@ describe("MergeQueueSection", () => {
     });
     expect(host.textContent).toContain("Merged #1. Stopped at #2: Checks failing");
     expect(mergedCalls).toBe(1);
+  });
+
+  it("doesn't take a double click on Merge all as the answer to its confirm", async () => {
+    mergeReply = { merged: [], stopped: null };
+    const host = await mount();
+    const merges = () => sent.filter((s) => s.path === "/api/github/merge-queue/merge").length;
+
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge") !== undefined, "the confirmation");
+    button(host, "Merge")?.click();
+    expect(merges()).toBe(0);
+    expect(button(host, "Merge")).toBeDefined();
+
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the button to arm");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("Nothing merged."), "the result");
+    expect(merges()).toBe(1);
+  });
+
+  it("keeps a run going when the section is left, and reports it on return", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    holdNextMerge();
+    const first = await mount();
+    button(first, "Merge all 2")?.click();
+    await waitFor(() => button(first, "Merge")?.disabled === false, "the confirmation");
+    button(first, "Merge")?.click();
+    await waitFor(() => button(first, "Merging…") !== undefined, "the run");
+    unmount();
+
+    const second = await mount();
+    expect(button(second, "Merging…")?.disabled).toBe(true);
+    releaseMerge();
+    await waitFor(() => (second.textContent ?? "").includes("Merged #1."), "the result");
+    expect(button(second, "Merge all 2")?.disabled).toBe(false);
+    unmount();
+
+    // The result has been seen, so it isn't shown again.
+    expect((await mount()).textContent).not.toContain("Merged #1.");
+  });
+
+  it("reports a run that ended while the section was closed, in StrictMode too", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    holdNextMerge();
+    const first = await mount();
+    button(first, "Merge all 2")?.click();
+    await waitFor(() => button(first, "Merge")?.disabled === false, "the confirmation");
+    button(first, "Merge")?.click();
+    await waitFor(() => button(first, "Merging…") !== undefined, "the run");
+    unmount();
+    releaseMerge();
+    await waitFor(() => !getMergeRun().merging, "the run to end");
+
+    expect((await mount({ strict: true })).textContent).toContain("Merged #1.");
+    expect(getMergeRun().message).toBe("Merged #1.");
+  });
+
+  it("shows why a run failed and lets another start", async () => {
+    mergeFails = "GitHub is down";
+    const host = await mount();
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("GitHub is down"), "the error");
+    expect(button(host, "Merge all 2")?.disabled).toBe(false);
+  });
+
+  it("shows the result before the queue has been read again", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    const host = await mount();
+    let releaseQueue = () => {};
+    holdQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("Merged #1."), "the result");
+    expect(button(host, "Merging…")).toBeUndefined();
+    releaseQueue();
+  });
+
+  it("shows a finished run's result even when the queue can't load", async () => {
+    startMergeRun();
+    finishMergeRun({ message: "Merged #1." });
+    queueFails = "no queue";
+    expect((await mount({ shows: "no queue" })).textContent).toContain("Merged #1.");
+  });
+
+  it("refuses a second run until the first ends", () => {
+    expect(startMergeRun()).toBe(true);
+    expect(startMergeRun()).toBe(false);
+    finishMergeRun({ message: "Merged #1." });
+    expect(startMergeRun()).toBe(true);
+    finishMergeRun({ message: "Merged #1." });
   });
 
   it("opens a PR from its row", async () => {

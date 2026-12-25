@@ -7,12 +7,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::FutureExt;
-use yarvis_llm::generate::tool;
+use yarvis_llm::generate::{GenerateOptions, generate_text, tool};
 use yarvis_llm::schema::input_schema;
 
 use super::*;
 use crate::features::agent_tools::store::ToolSource;
 use crate::features::chat::tool_family::FamilyTool;
+use crate::features::pr::testing::{ScriptedModel, says};
 
 const SERVER_ID: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -494,6 +495,33 @@ mod assembly {
         let built = build(&[], options, &approvals);
         assert!(built.toolset.tools.get(&model_tool_key(&id)).is_none());
         assert!(built.toolset.registry_id_by_key.is_empty());
+    }
+
+    #[tokio::test]
+    async fn offers_mcp_tools_in_the_same_order_however_the_servers_are_listed() {
+        let approvals = ToolApprovals::default();
+        let mut offered = Vec::new();
+        for ids in [["a", "b", "c"], ["c", "a", "b"]] {
+            let (hooks, _) = answering(&approvals, true);
+            let mut options = ToolsetOptions::new("s", Vec::new());
+            options.approval = Some(hooks);
+            options.live_tools = Some(
+                ids.iter()
+                    .map(|id| McpLiveTool {
+                        registry_id: format!("mcp:{SERVER_ID}:{id}"),
+                        tool: fake(id),
+                    })
+                    .collect(),
+            );
+            let model = ScriptedModel::replies(vec![says("ok")]);
+            let mut turn = GenerateOptions::new(model.clone());
+            turn.tools = build(&[], options, &approvals).toolset.tools;
+            generate_text(turn).await.unwrap();
+            let request = model.requests.lock().unwrap()[0].clone();
+            offered.push(request.tools);
+        }
+        assert_eq!(offered[0].len(), 6);
+        assert_eq!(offered[0], offered[1]);
     }
 
     #[test]
