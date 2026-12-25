@@ -46,7 +46,8 @@ function run(command: string, args: string[], cwd: string): string {
 /** The key for the commit checked out at `root`. */
 export function cacheKey(root: string, machine: Machine): string {
   const inputs = {
-    // Git's own hashes cover names and modes, and skip a restored target/.
+    // Git's tree hashes cover file names and modes, and leave out untracked
+    // files, such as a target/ folder restored from a cache.
     content: BY_CONTENT.map((path) => run("git", ["rev-parse", `HEAD:${path}`], root)),
     names: run("git", ["ls-tree", "-r", "--name-only", "HEAD", "--", ...BY_NAME], root),
     ...machine,
@@ -55,12 +56,16 @@ export function cacheKey(root: string, machine: Machine): string {
   return `e2e-server-${hash}`;
 }
 
-/** Files a dep-info file lists that no part of the key covers. */
+/**
+ * Files a dep-info file lists that no part of the key covers. Throws when it
+ * lists none, since the check would then pass without checking anything.
+ */
 export function uncoveredInputs(depInfo: string, root: string): string[] {
   const inputs = depInfo
     .split("\n")
     .flatMap((line) => line.slice(line.indexOf(": ") + 2).match(/(?:\\ |\S)+/g) ?? [])
     .map((path) => relative(root, resolve(root, path.replace(/\\ /g, " "))));
+  if (inputs.length === 0) throw new Error("cargo's dep-info file lists no inputs");
   const covered = [...BY_CONTENT, ...BY_NAME];
   return [...new Set(inputs)].filter(
     (file) => !covered.some((path) => file === path || file.startsWith(`${path}/`)),

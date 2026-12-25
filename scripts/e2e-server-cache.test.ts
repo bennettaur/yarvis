@@ -45,7 +45,11 @@ describe("cacheKey", () => {
     return cacheKey(root, MACHINE);
   };
 
+  const inherited = { ...process.env };
+
   beforeAll(() => {
+    // A git hook sets these, and they would point every call here at the real repo.
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete process.env[name];
     root = mkdtempSync(join(tmpdir(), "e2e-server-cache-"));
     git("init", "-q");
     for (const file of FILES) put(file, "one");
@@ -53,7 +57,10 @@ describe("cacheKey", () => {
     git("commit", "-q", "-m", "original");
     original = git("rev-parse", "HEAD").toString().trim();
   });
-  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+    Object.assign(process.env, inherited);
+  });
 
   it("stays the same when nothing the server is built from changed", () => {
     const before = keyAfter(() => {});
@@ -99,6 +106,12 @@ describe("uncoveredInputs", () => {
     const depInfo =
       "/re po/server/target/debug/yarvis-server: /re\\ po/server/src/main.rs /re\\ po/docs/server.md /re\\ po/assets/a\\ b.txt /re\\ po/docs-old/x.md\n";
     expect(uncoveredInputs(depInfo, "/re po")).toEqual(["assets/a b.txt", "docs-old/x.md"]);
+  });
+
+  it("refuses a list with no inputs", () => {
+    for (const depInfo of ["", "/repo/server/target/debug/yarvis-server: \n"]) {
+      expect(() => uncoveredInputs(depInfo, "/repo")).toThrow("lists no inputs");
+    }
   });
 });
 

@@ -515,10 +515,10 @@ jobs:
         run: |
           key="$(bun run scripts/e2e-server-cache.ts key)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      # Unlike the tool cargo-audit installs, this adds no trust in the cache:
-      # rust-cache already restores the objects a build here would link. The
-      # nightly run only looks the key up and builds anyway, so a stale binary
-      # can't hide a failure for more than a day.
+      # Running a cached binary trusts the cache no more than a build here does,
+      # since rust-cache already restores the objects that build would link. The
+      # nightly run always builds, so a stale binary can't hide a failure for
+      # more than a day.
       - name: Reuse a server built on main
         id: server-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
