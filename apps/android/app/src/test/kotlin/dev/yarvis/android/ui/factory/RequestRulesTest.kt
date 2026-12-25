@@ -45,12 +45,26 @@ class RequestRulesTest {
     }
 
     @Test
-    fun `ending one repo of several says so`() {
+    fun `gate B reads as gate A does, and gate C takes an optional note`() {
+        val gateB = request(purpose = "gate_b", kind = "gate").copy(bodySource = "planner")
+        assertTrue(needsText(gateB, "Send back"))
+        assertEquals("The planner wrote:", bodyLabel(gateB))
+        assertEquals("The criteria checker says:", notesSpeaker(gateB))
+        assertEquals("What the planner should change (needed to send back)", notePlaceholder(gateB))
+
+        val gateC = request(purpose = "gate_c", kind = "gate")
+        assertFalse(needsText(gateC, "Send back"))
+        assertEquals("The final check says:", notesSpeaker(gateC))
+        assertEquals("Optional note, sent to whoever builds a fix", notePlaceholder(gateC))
+    }
+
+    @Test
+    fun `ending one ticket of several says so`() {
         val request = request(options = listOf("Fail the run"), ticketId = "t1").copy(runTickets = 2)
-        assertTrue(endsOneRepo(request))
-        assertFalse(endsOneRepo(request.copy(runTickets = 1)))
-        assertFalse(endsOneRepo(request.copy(ticketId = null)))
-        assertFalse(endsOneRepo(request.copy(options = emptyList())))
+        assertTrue(endsOneTicket(request))
+        assertFalse(endsOneTicket(request.copy(runTickets = 1)))
+        assertFalse(endsOneTicket(request.copy(ticketId = null)))
+        assertFalse(endsOneTicket(request.copy(options = emptyList())))
     }
 
     @Test

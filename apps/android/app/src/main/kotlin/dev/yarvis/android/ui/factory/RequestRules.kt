@@ -9,10 +9,11 @@ import dev.yarvis.android.api.Repo
 
 private const val APPROVE = "Approve"
 
-/** The options that end a run, or one ticket of a run in several repos. */
+/** The options that end a run, or one ticket of a run with several. */
 private val ENDING_OPTIONS = setOf("Fail the run", "Stop the run", "Leave the PR to me")
 
-const val ENDS_ONE_REPO = "Ending it here ends only this repo's part of the run. The other repos carry on."
+const val ENDS_ONE_TICKET =
+    "Ending it here ends only this ticket. The run's other tickets carry on, unless they build on it."
 
 const val NEEDS_SIGNATURE =
     "This repo's factory PRs are approved with a security key. Security keys work in a browser, not in this app. " +
@@ -39,13 +40,22 @@ fun armingKey(shown: List<ShownRequest>, pageErrors: List<String>, inputs: Map<S
 
 fun isQuestion(request: FactoryRequest): Boolean = request.kind == "question"
 
+/** Whether it is gate A or B, where the user approves what the planner wrote. */
+private fun isPlanGate(request: FactoryRequest): Boolean = request.purpose == "gate" || request.purpose == "gate_b"
+
+/**
+ * Whether [current] still asks what the user read in [shown]. How many tickets
+ * it holds up drops as others finish, and doesn't change what is asked.
+ */
+fun asksTheSame(shown: FactoryRequest, current: FactoryRequest): Boolean = shown == current.copy(holdsUp = shown.holdsUp)
+
 /**
  * Whether the server refuses [option] without the user's own words. It goes by
  * the app's purpose for the request, since a session's question may offer a
  * button of any name.
  */
 fun needsText(request: FactoryRequest, option: String): Boolean = when (request.purpose) {
-    "gate" -> option == "Send back"
+    "gate", "gate_b" -> option == "Send back"
     "vague_refine" -> option == "Answer and refine again"
     "pr_review_unresolved" -> option == "Fix again"
     else -> false
@@ -60,7 +70,8 @@ fun canSend(request: FactoryRequest, choice: String?, text: String): Boolean = w
 
 /** Whose words the request's notes are. */
 fun notesSpeaker(request: FactoryRequest): String? = when (request.purpose) {
-    "gate", "vague_refine", "review_failed" -> "The criteria checker says:"
+    "gate", "gate_b", "vague_refine", "review_failed" -> "The criteria checker says:"
+    "gate_c" -> "The final check says:"
     "pr_review_unresolved", "pr_review_failed" -> "The PR reviewer says:"
     else -> null
 }
@@ -74,21 +85,22 @@ fun bodyLabel(request: FactoryRequest): String? {
     }
     return when {
         isQuestion(request) -> "$speaker asks:"
-        request.purpose == "gate" -> "$speaker wrote:"
+        isPlanGate(request) -> "$speaker wrote:"
         else -> "$speaker says:"
     }
 }
 
 fun notePlaceholder(request: FactoryRequest): String = when (request.purpose) {
     "question" -> "Write your own answer"
-    "gate" -> "What the planner should change (needed to send back)"
+    "gate", "gate_b" -> "What the planner should change (needed to send back)"
+    "gate_c" -> "Optional note, sent to whoever builds a fix"
     "vague_refine" -> "What the ticket is missing (needed to refine again)"
     "pr_review_unresolved" -> "What the builder should fix (needed to fix again)"
     else -> "Optional note, sent with your choice"
 }
 
-/** The ending options speak of the run, so with several repos the card says what else they leave alone. */
-fun endsOneRepo(request: FactoryRequest): Boolean =
+/** The ending options speak of the run, so with several tickets the card says what else they leave alone. */
+fun endsOneTicket(request: FactoryRequest): Boolean =
     request.ticketId != null && request.runTickets > 1 && request.options.any { it.label in ENDING_OPTIONS }
 
 /** Whether [choice] approves the PR the factory's bot opened, which merges it once CI passes. */

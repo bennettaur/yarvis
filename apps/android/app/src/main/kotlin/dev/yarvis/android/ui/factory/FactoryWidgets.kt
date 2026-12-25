@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
@@ -156,12 +157,15 @@ private fun RequestCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request.title, style = MaterialTheme.typography.titleSmall)
             Muted(remember(request.sourceTitle) { showInvisible(request.sourceTitle) })
-            HiddenWarning(request.sourceTitle)
+            HiddenWarning(request.sourceTitle, subject = "The ticket's title")
+            if (request.holdsUp > 1) {
+                Text("Holds up ${request.holdsUp} tickets", style = MaterialTheme.typography.bodySmall, color = Amber)
+            }
             shown.commit?.let { Muted(reviewedAt(it)) }
-            request.body?.takeIf { it.isNotEmpty() }?.let { CheckedText(bodyLabel(request), it) }
-            request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { CheckedText(notesSpeaker(request), it) }
-            if (endsOneRepo(request)) Muted(ENDS_ONE_REPO)
-            HiddenWarning(request.options.joinToString("\n") { it.label })
+            request.body?.takeIf { it.isNotEmpty() }?.let { SpokenText(bodyLabel(request), it) }
+            request.checkerNotes?.takeIf { it.isNotEmpty() }?.let { SpokenText(notesSpeaker(request), it) }
+            if (endsOneTicket(request)) Muted(ENDS_ONE_TICKET)
+            HiddenWarning(request.options.joinToString("\n") { it.label }, subject = "The text on the buttons below")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (option in request.options) {
                     val label = showInvisible(option.label) + if (option.recommended) " (recommended)" else ""
@@ -193,26 +197,34 @@ private fun RequestCard(
     }
 }
 
-/** [SpokenText] the user answers by, with anything hidden in it pointed out. */
+/** Says what a rendered page would hide in [text]. [subject] names the text when its place on the page doesn't. */
 @Composable
-private fun CheckedText(speaker: String?, text: String) {
-    SpokenText(speaker, remember(text) { showInvisible(text) })
-    HiddenWarning(text)
-}
-
-/** Says what a rendered page would hide in [text]. */
-@Composable
-internal fun HiddenWarning(text: String) {
+internal fun HiddenWarning(text: String, subject: String = "This") {
     val hidden = remember(text) { hiddenParts(text) }
     if (hidden.isEmpty()) return
-    Text("This has ${hidden.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall, color = Amber)
+    Text("$subject has${hidden.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall, color = Amber)
+}
+
+/** Text the app didn't write, or a line holding some, with anything hidden in it pointed out. */
+@Composable
+internal fun CheckedText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.bodyMedium,
+    color: Color = Color.Unspecified,
+) {
+    Column(modifier) {
+        Text(remember(text) { showInvisible(text) }, style = style, color = color)
+        HiddenWarning(text)
+    }
 }
 
 /** Text a session or a reviewer wrote, under a line saying who. */
 @Composable
 internal fun SpokenText(speaker: String?, text: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        speaker?.let { Muted(it) }
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        // A finding's speaker line can hold the reviewer's own words for a file.
+        speaker?.let { CheckedText(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        CheckedText(text)
     }
 }

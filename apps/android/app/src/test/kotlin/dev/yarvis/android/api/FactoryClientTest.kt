@@ -59,7 +59,7 @@ class FactoryClientTest {
         assertEquals("build", run.stage)
         assertEquals("w1", run.steps.single().workspaceId)
         assertEquals("off by one", run.prReviews.single().findings?.single()?.detail)
-        assertEquals("acme/widget", run.tickets.single().fullName)
+        assertEquals("widget", run.tickets.single().repoName)
         assertEquals("/api/sidecar/api/factory/runs", server.next().url.encodedPath)
     }
 
@@ -163,6 +163,45 @@ class FactoryClientTest {
         assertEquals(3, settings.factoryInFlightWarning)
         assertEquals("/api/core/get_settings", server.next().url.encodedPath)
         assertEquals(FactorySettings(), client.factorySettings())
+    }
+
+    @Test
+    fun `a line this build can't read leaves the others`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"factoryLines":[{"id":"new","name":"New","inFlight":"none"},
+                    {"id":"main","name":"Main","inFlight":{"limit":2,"mode":"later"}}]}""",
+            ),
+        )
+
+        assertEquals(listOf("main"), client.factorySettings().factoryLines?.map { it.id })
+    }
+
+    @Test
+    fun `a split run and values this build doesn't know still load`() = runTest {
+        val split = """{"id":"f2","repoId":"r1","repoOwner":"acme","repoName":"widget","sourceKind":"a_new_tracker","sourceNumber":8,
+            "sourceTitle":"Split it","status":"resting","stage":"gate_d","gateAPassedBy":"user","gateBPassedBy":"someone_new",
+            "breakdown":{"checks":["Old links open"],"notes":null},
+            "steps":[{"id":"s1","kind":"polish","status":"dreaming"}],
+            "criteriaReviews":[{"id":"c1","subject":"weather","round":1,"verdict":"maybe","criteria":["a"],
+              "problems":[{"kind":"odd","criterion":1,"repo":"acme/widget","detail":"x"}]}],
+            "tickets":[{"id":"t2","repoId":"r1","repoOwner":"acme","repoName":"widget","number":2,"title":"API","scope":"The API",
+              "dependsOn":[1],"trackerUrl":"https://t.test/2","status":"thinking","criteria":["a"]}]}"""
+        server.enqueue(json(200, """{"runs":[$runJson,$split]}"""))
+
+        val run = client.factoryRuns().last()
+
+        assertEquals("gate_d", run.stage)
+        assertEquals(listOf("Old links open"), run.breakdown?.checks)
+        assertEquals("weather", run.criteriaReviews.single().subject)
+        assertEquals("acme/widget", run.criteriaReviews.single().problems?.single()?.repo)
+        val ticket = run.tickets.single()
+        assertEquals(2, ticket.number)
+        assertEquals("API", ticket.title)
+        assertEquals("The API", ticket.scope)
+        assertEquals(listOf(1), ticket.dependsOn)
+        assertEquals("https://t.test/2", ticket.trackerUrl)
     }
 
     @Test

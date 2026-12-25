@@ -17,6 +17,12 @@ class BoardRulesTest {
             Triple(run(stage = "refine"), FactoryColumn.Refine, "Planner writing criteria"),
             Triple(run(stage = "criteria_review"), FactoryColumn.CriteriaReview, "Checker reviewing criteria"),
             Triple(run(stage = "gate_a"), FactoryColumn.GateA, "Gate A"),
+            Triple(run(stage = "breakdown"), FactoryColumn.Breakdown, "Planner splitting the work"),
+            Triple(run(stage = "breakdown_review"), FactoryColumn.Breakdown, "Checker reviewing tickets"),
+            Triple(run(stage = "gate_b"), FactoryColumn.GateB, "Gate B"),
+            Triple(run(stage = "integration"), FactoryColumn.Integration, "Checker reading the merged code"),
+            Triple(run(stage = "gate_c"), FactoryColumn.GateC, "Gate C"),
+            Triple(run(stage = "something_new"), FactoryColumn.Building, "Builder working"),
             Triple(run(stage = "build_queued"), FactoryColumn.Building, "Starting the build"),
             Triple(run(stage = "build"), FactoryColumn.Building, "Builder working"),
             Triple(run(), FactoryColumn.Building, "Builder working"),
@@ -64,7 +70,7 @@ class BoardRulesTest {
 
     @Test
     fun `a ticket's label follows its own state`() {
-        assertEquals("Waiting for the criteria", ticketLabel(ticket("a", status = "waiting")))
+        assertEquals("Waiting for the plan",ticketLabel(ticket("a", status = "waiting")))
         assertEquals("Reviewing the PR", ticketLabel(ticket("a", status = "pr_review")))
         assertEquals("Shipping (CI)", ticketLabel(ticket("a", status = "pr_open").copy(shipStage = "ci")))
         val app = ticket("a", status = "pr_open").copy(githubIdentity = "app", approved = true, markedReady = true)
@@ -74,6 +80,32 @@ class BoardRulesTest {
         assertEquals("PR closed, replaced", ticketLabel(ticket("a", status = "closed").copy(replaced = true)))
         assertEquals(FactoryTone.Working, tone(ticket("a", status = "build_queued")))
         assertEquals(FactoryTone.Bad, tone(ticket("a", status = "failed")))
+    }
+
+    @Test
+    fun `a queued ticket names the tickets it waits for until they end`() {
+        val first = ticket("t1", "api").copy(number = 1)
+        val merged = ticket("t2", "api", status = "merged").copy(number = 2)
+        val waiting = ticket("t3", "api", status = "build_queued").copy(number = 3, dependsOn = listOf(1, 2))
+
+        assertEquals("Waiting for ticket 1 to merge", ticketLabel(waiting, tickets = listOf(first, merged, waiting)))
+        assertEquals("Waiting to build", ticketLabel(waiting, tickets = listOf(first.copy(replaced = true), merged, waiting)))
+        assertEquals("Starting build", ticketLabel(ticket("t4", status = "build_queued")))
+
+        val run = run(stage = "build_queued").copy(tickets = listOf(first, merged, waiting))
+        assertEquals("Tickets waiting for others to merge", waitingOn(run, emptyList()))
+        assertEquals("Starting the build", waitingOn(run.copy(tickets = listOf(merged, waiting)), emptyList()))
+    }
+
+    @Test
+    fun `tickets that share a repo are told apart by number`() {
+        val split = run(id = "1a2b3c4d-5e6f").copy(
+            tickets = listOf(ticket("t1", "api").copy(number = 1), ticket("t2", "api").copy(number = 2)),
+        )
+        assertEquals(listOf("acme/api ticket 1", "acme/api ticket 2"), split.tickets.map(::ticketName))
+        assertEquals("widget#7", ticketRef(split))
+        assertEquals("acme/widget#7", fullTicketRef(split))
+        assertEquals("acme/api description 1a2b3c4d", fullTicketRef(split.copy(sourceKind = "description")))
     }
 
     @Test
@@ -144,7 +176,7 @@ class BoardRulesTest {
 
     @Test
     fun `the counts flag what is past its limit`() {
-        val runs = listOf(run("1"), run("2"), run("3", status = "pr_open"))
+        val runs = listOf(run("1"), run("2"), run("3", status = "pr_open"), run("4", stage = "integration"), run("5", stage = "gate_c"))
         val lines = listOf(line("main", mode = "warn"), line("other", limit = 2))
 
         assertEquals(

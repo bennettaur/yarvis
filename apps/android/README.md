@@ -167,6 +167,8 @@ devices list, so you can revoke it there.
   if it changed or is gone. Approving a PR also needs the commit on the card to
   still be the one the factory ships. Accepting a plan sends the hash of the
   plan on screen, and the server refuses it if the session has changed the plan.
+  Tapping Sign out ends whatever a factory page is doing (`stopOnSignOut`), so
+  no answer is sent after it.
 - Artifacts go through the server's `/api/artifacts` routes. An open one is
   read again on each change its stream reports, and the stream closes when it leaves the
   screen. Its content is model-written and may quote the web, so it never

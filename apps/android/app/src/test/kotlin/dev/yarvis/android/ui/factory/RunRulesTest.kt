@@ -2,6 +2,8 @@ package dev.yarvis.android.ui.factory
 
 import dev.yarvis.android.api.CriteriaProblem
 import dev.yarvis.android.api.CriteriaReview
+import dev.yarvis.android.api.CriterionEvidence
+import dev.yarvis.android.api.FactoryBreakdown
 import dev.yarvis.android.api.FactoryEvent
 import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactoryRunMetrics
@@ -24,12 +26,12 @@ class RunRulesTest {
     )
 
     @Test
-    fun `criteria are numbered through from the first repo`() {
-        assertEquals(listOf("acme/api" to 1, "acme/web" to 3), criteriaGroups(several).map { it.repo to it.start })
+    fun `criteria are numbered through from the first ticket`() {
+        assertEquals(listOf("acme/api" to 1, "acme/web" to 3), criteriaGroups(several).map { it.name to it.start })
         assertEquals(2, criteriaBefore(several, several.tickets[1]))
 
         val one = run().copy(criteria = listOf("a"))
-        assertEquals(listOf(CriteriaGroup(null, null, listOf("a"), 1)), criteriaGroups(one))
+        assertEquals(listOf(CriteriaGroup(null, listOf("a"), 1)), criteriaGroups(one))
         assertEquals(0, criteriaBefore(one, ticket("t1")))
         assertTrue(hasCriteriaToShow(one))
         assertFalse(hasCriteriaToShow(run()))
@@ -49,6 +51,68 @@ class RunRulesTest {
     }
 
     @Test
+    fun `tickets that share a repo keep their own criteria numbers`() {
+        val split = run().copy(
+            gateAPassedBy = "user",
+            gateBPassedBy = "auto",
+            breakdown = FactoryBreakdown(listOf("Old links still open")),
+            tickets = listOf(
+                ticket("t1", "api", criteria = listOf("a", "b")).copy(number = 1),
+                ticket("t2", "api", criteria = listOf("c")).copy(number = 2),
+            ),
+        )
+        assertEquals(listOf("acme/api ticket 1" to 1, "acme/api ticket 2" to 3), criteriaGroups(split).map { it.name to it.start })
+        assertEquals(2, criteriaBefore(split, split.tickets[1]))
+        assertEquals("Acceptance criteria, as the planner split them between tickets:", criteriaHeading(split))
+        assertEquals("Split into tickets. Let through by the line", gateBLabel(split))
+        assertEquals(listOf("Old links still open"), checksAfterMerge(split))
+        assertEquals(emptyList<String>(), checksAfterMerge(split.copy(gateBPassedBy = null)))
+        assertNull(gateBLabel(several))
+    }
+
+    @Test
+    fun `reviews of the tickets and the merged code are worded for what they read`() {
+        val tickets = CriteriaReview("c", subject = "breakdown", round = 2, verdict = "revise")
+        assertEquals("Ticket check, round 2", reviewTitle(tickets))
+        assertEquals("Ticket 1: not right — too big", evidenceLine(tickets, CriterionEvidence(1, false, "too big")))
+        assertEquals(
+            "The checker says (can't merge by itself, ticket 2):",
+            problemLead(CriteriaProblem("untestable", 2, detail = "x"), "breakdown"),
+        )
+
+        val final = CriteriaReview("c", subject = "integration", round = 1, verdict = "pass", criteria = listOf("It works"))
+        assertEquals("Final check, round 1", reviewTitle(final))
+        assertEquals("Item 1: met (It works) — ran it", evidenceLine(final, CriterionEvidence(1, true, "ran it")))
+        assertEquals("no problems in the merged code", outcome(final))
+        assertEquals("it found problems in the merged code", outcome(final.copy(verdict = "revise")))
+        assertEquals("checking", outcome(final.copy(verdict = null)))
+        assertEquals(
+            "The checker says (other, item 1, in acme/api):",
+            problemLead(CriteriaProblem("other", 1, "acme/api", "x"), "integration"),
+        )
+
+        val criteria = CriteriaReview("c", round = 1)
+        assertEquals("Criteria check, round 1", reviewTitle(criteria))
+        assertEquals("Criterion 1: met — yes", evidenceLine(criteria, CriterionEvidence(1, true, "yes")))
+        assertEquals("The checker's evidence, criterion by criterion:", evidenceHeading(criteria))
+        assertEquals("Check, round 1", reviewTitle(criteria.copy(subject = "something_new")))
+    }
+
+    @Test
+    fun `a ticket's title is the planner's unless the app wrote it`() {
+        assertEquals("The planner calls it:", ticketTitleLead("Add the API"))
+        assertNull(ticketTitleLead("Fix what the final check found"))
+    }
+
+    @Test
+    fun `a failed ticket waits for gate B when the work was being split`() {
+        val failed = several.tickets[1]
+        val splitting = several.copy(steps = listOf(FactoryStep("s", kind = "breakdown", status = "failed")))
+        assertFalse(canRetry(splitting, failed))
+        assertTrue(canRetry(splitting.copy(gateBPassedBy = "user"), failed))
+    }
+
+    @Test
     fun `a failed ticket can be built again once the criteria passed`() {
         val failed = several.tickets[1]
         assertTrue(canRetry(several, failed))
@@ -61,16 +125,16 @@ class RunRulesTest {
 
     @Test
     fun `reviews are labelled as the reviewer's words`() {
-        assertEquals("The checker says (contradicts the ticket, criterion 2):", problemLead(CriteriaProblem("contradicts_ticket", 2, "x")))
-        assertEquals("The checker says (missing):", problemLead(CriteriaProblem("missing", null, "x")))
+        assertEquals("The checker says (contradicts the ticket, criterion 2):", problemLead(CriteriaProblem("contradicts_ticket", 2, detail = "x")))
+        assertEquals("The checker says (missing):", problemLead(CriteriaProblem("missing", detail = "x")))
         assertEquals(
             "The reviewer says (criterion not met, criterion 3, a.kt:4):",
             findingLead(PrFinding("unmet", 1, "a.kt:4", "x"), offset = 2),
         )
         assertEquals("The reviewer says (bug):", findingLead(PrFinding("bug", null, null, "x"), offset = 2))
         assertEquals("Criterion 3: not met — no test", criterionLine(3, met = false, evidence = "no test"))
-        assertEquals("checking", outcome(CriteriaReview("c", 1)))
-        assertEquals("the check failed", outcome(CriteriaReview("c", 1, error = "boom")))
+        assertEquals("checking", outcome(CriteriaReview("c", round = 1)))
+        assertEquals("the check failed", outcome(CriteriaReview("c", round = 1, error = "boom")))
         assertEquals("the reviewer asked for fixes", outcome(prReview(1)))
     }
 
@@ -97,7 +161,7 @@ class RunRulesTest {
             answeredVia = "chat",
         )
         val detail = FactoryRunDetail(
-            run = several,
+            run = several.copy(tickets = several.tickets.mapIndexed { i, ticket -> ticket.copy(number = i + 1) }),
             events = listOf(
                 FactoryEvent("e1", kind = "queued", createdAt = "2026-12-13T10:00:00Z"),
                 FactoryEvent("e2", ticketId = "t2", kind = "building", createdAt = "2026-12-13T10:02:00.123Z"),
@@ -112,7 +176,7 @@ class RunRulesTest {
 
         assertEquals(
             listOf(
-                "Queued", "Asked you: Title q1", "web: Build started", "You answered (through the assistant): Title q1",
+                "Queued", "Asked you: Title q1", "web ticket 2: Build started", "You answered (through the assistant): Title q1",
                 "You left a note", "brand new", "Asked you: Title q2",
             ),
             entries.map { it.text },

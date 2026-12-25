@@ -1,6 +1,10 @@
 package dev.yarvis.android.api
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 // The Factory page's JSON, from the server's `features/factory` and the web's
 // `src/lib/factory.ts` and `src/lib/factoryShaping.ts`. Statuses, stages and
@@ -12,7 +16,7 @@ data class FactoryStep(
     val id: String,
     /** The ticket it builds or reviews; null for planning, which is the run's. */
     val ticketId: String? = null,
-    /** `refine`, `criteria_review`, `build` or `pr_review`. */
+    /** `refine`, `criteria_review`, `breakdown`, `breakdown_review`, `build`, `pr_review` or `integration` (the final check). */
     val kind: String,
     /** `running`, `waiting`, `done`, `failed` or `cancelled`. */
     val status: String,
@@ -28,22 +32,28 @@ data class FactoryStep(
 data class CriteriaProblem(
     /** `missing`, `untestable`, `contradicts_ticket`, `beyond_ticket` or `other`. */
     val kind: String,
-    /** The 1-based criterion it is about; null for the criteria as a whole. */
+    /** The 1-based criterion it is about, or ticket on a review of the tickets; null for them all. */
     val criterion: Int? = null,
+    /** The `owner/name` to fix it in, on the final check only. */
+    val repo: String? = null,
     val detail: String,
 )
 
 @Serializable
 data class CriterionEvidence(val n: Int, val ok: Boolean, val evidence: String)
 
-/** One attempt by the criteria checker at reviewing a run's criteria. */
+/** One attempt by the criteria checker at reviewing a run's criteria, its tickets or its merged code. */
 @Serializable
 data class CriteriaReview(
     val id: String,
+    /** `criteria`, `breakdown` for the run's tickets, or `integration` for the final check. */
+    val subject: String? = null,
     val round: Int,
     /** `pass` or `revise`. Null while it runs and when it failed. */
     val verdict: String? = null,
     val problems: List<CriteriaProblem>? = null,
+    /** What it reviewed, as it was then: the criteria, or the tickets' titles. The final check adds the planner's checks. */
+    val criteria: List<String> = emptyList(),
     val needsHuman: Boolean? = null,
     val needsHumanReason: String? = null,
     val evidence: List<CriterionEvidence>? = null,
@@ -122,8 +132,10 @@ data class FactoryRequest(
     val repoOwner: String,
     val repoName: String,
     val sourceTitle: String,
-    /** How many repos the run builds in. */
+    /** How many pull requests the run makes. */
     val runTickets: Int = 1,
+    /** How many unfinished tickets wait on the answer. The list comes with the one holding up the most first. */
+    val holdsUp: Int = 1,
 )
 
 /** One pull request's worth of a run's work. */
@@ -133,12 +145,21 @@ data class FactoryTicket(
     val repoId: String,
     val repoOwner: String,
     val repoName: String,
+    /** Its number in the run's breakdown; null when the run wasn't split. Two tickets may share a repo. */
+    val number: Int? = null,
+    /** The planner's name for it, and what it said the ticket covers. */
+    val title: String? = null,
+    val scope: String? = null,
+    /** Numbers of the tickets that have to merge before this one is built. */
+    val dependsOn: List<Int> = emptyList(),
+    /** The issue or work item it is filed as in its line's tracker. */
+    val trackerUrl: String? = null,
     /**
-     * `waiting` until the criteria pass gate A, then `build_queued`, `build`,
+     * `waiting` until the run's plan is approved, then `build_queued`, `build`,
      * `pr_review` and `pr_open`, and last how it ended, in a run's words.
      */
     val status: String,
-    /** The criteria this repo's PR has to meet. */
+    /** The criteria this ticket's PR has to meet. */
     val criteria: List<String> = emptyList(),
     val prNumber: Int? = null,
     val prUrl: String? = null,
@@ -154,11 +175,16 @@ data class FactoryTicket(
     val markedReady: Boolean = false,
     /** Why it failed, or why it couldn't be queued again. */
     val error: String? = null,
-    /** The user built this repo's part again, so a later ticket stands in for it. */
+    /** The user built it again, so a later ticket stands in for it. */
     val replaced: Boolean = false,
-) {
-    val fullName: String get() = "$repoOwner/$repoName"
-}
+)
+
+/** The split into tickets the planner last proposed. */
+@Serializable
+data class FactoryBreakdown(
+    /** What the planner says to check once everything has merged. */
+    val checks: List<String> = emptyList(),
+)
 
 @Serializable
 data class FactoryRun(
@@ -177,7 +203,11 @@ data class FactoryRun(
     val lineName: String? = null,
     /** `queued`, `building`, `pr_open` (shipping), `merged`, `closed`, `handed_off`, `failed` or `cancelled`. */
     val status: String,
-    /** Where a building run is: `refine`, `criteria_review`, `gate_a`, `build_queued`, `build` or `pr_review`. */
+    /**
+     * Where a building run is: `refine`, `criteria_review`, `gate_a`,
+     * `breakdown`, `breakdown_review`, `gate_b`, `build_queued`, `build`,
+     * `pr_review`, `integration` (the final check) or `gate_c`.
+     */
     val stage: String? = null,
     val criteria: List<String>? = null,
     /** `complete`, `gaps`, `vague` or `too_big`. */
@@ -186,9 +216,12 @@ data class FactoryRun(
     val refineNotes: String? = null,
     /** Who let the criteria through gate A: `user`, `auto` or `auto_after_checker`. Null before it. */
     val gateAPassedBy: String? = null,
+    /** Who let the tickets through gate B, as [gateAPassedBy]. Null on a run that wasn't split. */
+    val gateBPassedBy: String? = null,
+    val breakdown: FactoryBreakdown? = null,
     /** The criteria came with a shaped plan the user accepted. */
     val criteriaAccepted: Boolean = false,
-    /** Refine said the ticket is too big for one PR. */
+    /** Refine said the ticket is too big for one PR, so it is split into several. */
     val tooBig: Boolean = false,
     val priority: Int = 0,
     val prNumber: Int? = null,
@@ -214,7 +247,7 @@ data class FactoryRun(
     val steps: List<FactoryStep> = emptyList(),
     val criteriaReviews: List<CriteriaReview> = emptyList(),
     val prReviews: List<FactoryPrReview> = emptyList(),
-    /** One per repo of the run, and any that were built again. */
+    /** One per pull request, and any that were built again. */
     val tickets: List<FactoryTicket> = emptyList(),
 )
 
@@ -290,10 +323,20 @@ data class FactoryLine(
     val feeder: FactoryFeeder? = null,
 )
 
+/** Leaves out a line this build can't read, so the others still show. */
+internal object FactoryLinesSerializer : JsonTransformingSerializer<List<FactoryLine>>(ListSerializer(FactoryLine.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonArray) JsonArray(element.filter(::isReadable)) else element
+
+    private fun isReadable(line: JsonElement): Boolean =
+        runCatching { YarvisJson.decodeFromJsonElement(FactoryLine.serializer(), line) }.isSuccess
+}
+
 /** The factory's part of the server's settings (`get_settings`). */
 @Serializable
 data class FactorySettings(
     /** Null when the user has no lines. */
+    @Serializable(with = FactoryLinesSerializer::class)
     val factoryLines: List<FactoryLine>? = null,
     /** Runs building across every line past which the page warns; null for no warning. */
     val factoryInFlightWarning: Int? = null,

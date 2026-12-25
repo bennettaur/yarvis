@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.factory
 
 import dev.yarvis.android.api.CriteriaProblem
 import dev.yarvis.android.api.CriteriaReview
+import dev.yarvis.android.api.CriterionEvidence
 import dev.yarvis.android.api.FactoryPrReview
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
@@ -35,37 +36,36 @@ fun noteOutcome(delivered: Boolean): String = if (delivered) NOTE_SENT else NOTE
 // ---- criteria ----
 
 /**
- * Some of a run's criteria, numbered from [start]. A run in several repos
- * numbers them through from the first repo, as the criteria checker does.
+ * Some of a run's criteria, numbered from [start]. A run with several tickets
+ * numbers them through from the first, as the criteria checker does.
  */
 data class CriteriaGroup(
-    val repoId: String?,
-    /** Null on a run in one repo. */
-    val repo: String?,
+    /** The ticket's name; null on a run with one. */
+    val name: String?,
     val criteria: List<String>,
     val start: Int,
 )
 
 fun criteriaGroups(run: FactoryRun): List<CriteriaGroup> {
-    if (!hasManyTickets(run)) return listOf(CriteriaGroup(null, null, run.criteria.orEmpty(), start = 1))
+    if (!hasManyTickets(run)) return listOf(CriteriaGroup(null, run.criteria.orEmpty(), start = 1))
     var start = 1
     return currentTickets(run).map { ticket ->
-        CriteriaGroup(ticket.repoId, ticket.fullName, ticket.criteria, start).also { start += ticket.criteria.size }
+        CriteriaGroup(ticketName(ticket), ticket.criteria, start).also { start += ticket.criteria.size }
     }
 }
 
 fun hasCriteriaToShow(run: FactoryRun): Boolean =
     criteriaGroups(run).any { it.criteria.isNotEmpty() } || !run.refineNotes.isNullOrEmpty() || run.gateAPassedBy != null
 
-/** How many of the page's criteria come before a ticket's own, since a reviewer numbers only that repo's. */
+/** How many of the page's criteria come before a ticket's own, since a reviewer numbers only that ticket's. */
 fun criteriaBefore(run: FactoryRun, ticket: FactoryTicket): Int =
-    (criteriaGroups(run).find { it.repoId == ticket.repoId }?.start ?: 1) - 1
+    (criteriaGroups(run).find { it.name == ticketName(ticket) }?.start ?: 1) - 1
 
 fun criteriaHeading(run: FactoryRun): String {
-    val who = if (run.criteriaAccepted) {
-        "Acceptance criteria, as you accepted them with the plan"
-    } else {
-        "Acceptance criteria, as the planner wrote them"
+    val who = when {
+        run.gateBPassedBy != null -> "Acceptance criteria, as the planner split them between tickets"
+        run.criteriaAccepted -> "Acceptance criteria, as you accepted them with the plan"
+        else -> "Acceptance criteria, as the planner wrote them"
     }
     val verdict = when (run.refineVerdict) {
         null -> return "$who:"
@@ -77,21 +77,64 @@ fun criteriaHeading(run: FactoryRun): String {
     return "$who (it judged the ticket $verdict):"
 }
 
-/** Who let the criteria through gate A. */
-fun gateALabel(run: FactoryRun): String? = when (run.gateAPassedBy) {
-    null -> null
+private fun passedBy(who: String): String = when (who) {
     "user" -> "Approved by you"
     "auto_after_checker" -> "Let through by the line after the checker passed them"
     else -> "Let through by the line"
 }
 
+/** Who let the criteria through gate A. */
+fun gateALabel(run: FactoryRun): String? = run.gateAPassedBy?.let(::passedBy)
+
+/** Who let the split into tickets through gate B. */
+fun gateBLabel(run: FactoryRun): String? = run.gateBPassedBy?.let { "Split into tickets. ${passedBy(it)}" }
+
+/** What the planner says to check once everything has merged, on a run it split. */
+fun checksAfterMerge(run: FactoryRun): List<String> =
+    if (run.gateBPassedBy == null) emptyList() else run.breakdown?.checks.orEmpty()
+
+/**
+ * Whether the run's tickets are the ones to build: a run that ended while its
+ * work was being split still has those from before.
+ */
+private fun planApproved(run: FactoryRun): Boolean =
+    run.gateBPassedBy != null || (run.gateAPassedBy != null && run.steps.none { it.kind == "breakdown" })
+
 /** Whether a failed or closed ticket can be built again. */
 fun canRetry(run: FactoryRun, ticket: FactoryTicket): Boolean =
-    run.gateAPassedBy != null && run.status != "cancelled" && !ticket.replaced && ticket.status in setOf("failed", "closed")
+    planApproved(run) && run.status != "cancelled" && !ticket.replaced && ticket.status in setOf("failed", "closed")
+
+/** Whose words a ticket's title is. The app names the one it adds for what the final check found. */
+fun ticketTitleLead(title: String): String? = "The planner calls it:".takeUnless { title == "Fix what the final check found" }
 
 // ---- reviews ----
 
+/** How a kind of review is worded: its name, one of the numbered things it judges, and its verdicts on one. */
+private class ReviewWords(val title: String, val item: String, val ok: String, val notOk: String)
+
+private fun wordsFor(subject: String?): ReviewWords = when (subject) {
+    null, "criteria" -> ReviewWords("Criteria check", "criterion", "met", "not met")
+    "breakdown" -> ReviewWords("Ticket check", "ticket", "right", "not right")
+    "integration" -> ReviewWords("Final check", "item", "met", "not met")
+    else -> ReviewWords("Check", "item", "met", "not met")
+}
+
+fun reviewTitle(review: CriteriaReview): String = "${wordsFor(review.subject).title}, round ${review.round}"
+
+fun evidenceHeading(review: CriteriaReview): String =
+    wordsFor(review.subject).item.let { "The checker's evidence, $it by $it:" }
+
+fun evidenceLine(review: CriteriaReview, entry: CriterionEvidence): String {
+    val words = wordsFor(review.subject)
+    // The final check's items aren't numbered anywhere else on the page.
+    val about = review.criteria.getOrNull(entry.n - 1)?.takeIf { review.subject == "integration" }?.let { " ($it)" }.orEmpty()
+    val item = words.item.replaceFirstChar(Char::uppercase)
+    return "$item ${entry.n}: ${if (entry.ok) words.ok else words.notOk}$about — ${entry.evidence}"
+}
+
 fun outcome(review: CriteriaReview): String = when {
+    review.subject == "integration" && review.verdict == "pass" -> "no problems in the merged code"
+    review.subject == "integration" && review.verdict != null -> "it found problems in the merged code"
     review.verdict == "pass" -> "the checker passed them"
     review.verdict == "revise" -> "the checker asked for changes"
     review.error != null -> "the check failed"
@@ -105,14 +148,17 @@ fun outcome(review: FactoryPrReview): String = when {
     else -> "reviewing"
 }
 
-/** Says whose words a problem's detail is, and what it is about. */
-fun problemLead(problem: CriteriaProblem): String {
-    val label = when (problem.kind) {
-        "contradicts_ticket" -> "contradicts the ticket"
-        "beyond_ticket" -> "beyond the ticket"
+/** Says whose words a problem's detail is, and what it is about. [subject] is its review's. */
+fun problemLead(problem: CriteriaProblem, subject: String? = null): String {
+    val label = when {
+        subject == "breakdown" && problem.kind == "untestable" -> "can't merge by itself"
+        problem.kind == "contradicts_ticket" -> "contradicts the ticket"
+        problem.kind == "beyond_ticket" -> "beyond the ticket"
         else -> words(problem.kind)
     }
-    return "The checker says ($label${problem.criterion?.let { ", criterion $it" }.orEmpty()}):"
+    val item = problem.criterion?.let { ", ${wordsFor(subject).item} $it" }.orEmpty()
+    val repo = problem.repo?.takeIf { it.isNotEmpty() }?.let { ", in $it" }.orEmpty()
+    return "The checker says ($label$item$repo):"
 }
 
 /** Says whose words a finding's detail is, and what it is about. [offset] is the ticket's [criteriaBefore]. */
@@ -136,7 +182,10 @@ fun stepLine(step: FactoryStep): String {
     val kind = when (step.kind) {
         "refine" -> "Refine"
         "criteria_review" -> "Criteria check"
+        "breakdown" -> "Breakdown"
+        "breakdown_review" -> "Ticket check"
         "pr_review" -> "PR review"
+        "integration" -> "Final check"
         "build" -> "Build"
         else -> words(step.kind)
     }
@@ -144,10 +193,10 @@ fun stepLine(step: FactoryStep): String {
     // "done" and "failed" share their status's name, so only a report that
     // differs from where the step ended says something new.
     val reported = step.outcome?.takeIf { it != step.status }?.let { " (reported ${words(it)})" }.orEmpty()
-    // The two reviews have no session, so their summary is always the app's.
+    // The reviews have no session, so their summary is always the app's.
     val speaker = when {
         step.outcome == null -> ""
-        step.kind == "refine" -> "the planner says "
+        step.kind == "refine" || step.kind == "breakdown" -> "the planner says "
         step.kind == "build" -> "the builder says "
         else -> ""
     }
@@ -159,7 +208,7 @@ fun stepLine(step: FactoryStep): String {
 
 fun openRequests(detail: FactoryRunDetail): List<FactoryRequest> = detail.requests.filter { it.status == "open" }
 
-/** With several repos, a ticket's own steps and requests show under it instead. */
+/** With several tickets, a ticket's own steps and requests show under it instead. */
 fun isForWholeRun(run: FactoryRun, ticketId: String?): Boolean = ticketId == null || !hasManyTickets(run)
 
 // ---- timeline ----
@@ -179,6 +228,10 @@ private val EVENT_LABELS = mapOf(
     "refining" to "Planner started",
     "refined" to "Planner wrote the criteria",
     "checker_sent_back" to "Checker sent the criteria back",
+    "breaking_down" to "Planner asked to split the work",
+    "broken_down" to "Planner split the work into tickets",
+    "checker_sent_tickets_back" to "Checker sent the tickets back",
+    "tickets_sent_back" to "You sent the tickets back",
     "building" to "Build started",
     "pr_review" to "PR sent to the reviewer",
     "pr_sent_back" to "Reviewer sent the PR back",
@@ -192,9 +245,19 @@ private val EVENT_LABELS = mapOf(
     "reminded" to "The session was reminded to report",
     "escalated" to "Asked you to step in",
     "requeue_refused" to "Couldn't queue the ticket again",
+    "problem_reported" to "You reported a problem",
+    "follows_up" to "Queued for a problem with",
     "failed" to "Failed",
     "cancelled" to "Cancelled",
     "ticket_queued_again" to "You built it again",
+    "final_check" to "The final check finished",
+    "fix_queued" to "You asked for a fix",
+    "issue_closed" to "Closed the issue",
+    "marked_ready" to "Marked the PR ready",
+    "auto_merged" to "Merged the PR",
+    "auto_merge_waiting" to "Couldn't merge the PR yet",
+    "tracker_filed" to "Filed in the tracker",
+    "tracker_failed" to "Couldn't file it in the tracker",
     "user_note" to "You left a note",
     "note_delivered" to "Your note went to the running session",
     "paused" to "You paused the run",
@@ -202,13 +265,13 @@ private val EVENT_LABELS = mapOf(
 )
 
 /**
- * The run's events and requests, oldest first. With several repos, each event
+ * The run's events and requests, oldest first. With several tickets, each event
  * names the one it is about. A request's title already does.
  */
 fun timeline(detail: FactoryRunDetail): List<TimelineEntry> {
-    val repos = if (hasManyTickets(detail.run)) detail.run.tickets.associate { it.id to it.repoName } else emptyMap()
+    val names = if (hasManyTickets(detail.run)) detail.run.tickets.associate { it.id to shortTicketName(it) } else emptyMap()
     val entries = detail.events.map { event ->
-        val about = repos[event.ticketId]?.let { "$it: " }.orEmpty()
+        val about = names[event.ticketId]?.let { "$it: " }.orEmpty()
         TimelineEntry(
             key = "e:${event.id}",
             at = event.createdAt,

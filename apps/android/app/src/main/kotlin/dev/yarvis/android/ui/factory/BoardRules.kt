@@ -17,10 +17,14 @@ enum class FactoryColumn(val label: String) {
     Refine("Refine"),
     CriteriaReview("Criteria review"),
     GateA("Gate A"),
+    Breakdown("Breakdown"),
+    GateB("Gate B"),
     Building("Building"),
     PrReview("PR review"),
     Fixing("Fix rounds"),
     Shipping("Shipping"),
+    Integration("Final check"),
+    GateC("Gate C"),
     Finished("Done or failed"),
 }
 
@@ -30,8 +34,17 @@ enum class FactoryTone { Waiting, Working, Good, Bad, Over }
 /** The run's tickets, without those a later one stands in for. */
 fun currentTickets(run: FactoryRun): List<FactoryTicket> = run.tickets.filterNot { it.replaced }
 
-/** Whether the run builds in several repos, so what it shows is per ticket. */
+/** Whether the run makes several pull requests, so what it shows is per ticket. */
 fun hasManyTickets(run: FactoryRun): Boolean = currentTickets(run).size > 1
+
+/** A ticket among its run's: `widget`, or `widget ticket 2` once the run was split. */
+fun shortTicketName(ticket: FactoryTicket): String = ticket.repoName + ticket.number?.let { " ticket $it" }.orEmpty()
+
+/** [shortTicketName] with the repo's owner. */
+fun ticketName(ticket: FactoryTicket): String = "${ticket.repoOwner}/${shortTicketName(ticket)}"
+
+/** Whether a run's builds are done, so it no longer counts toward a limit. */
+private fun pastBuilds(run: FactoryRun): Boolean = run.stage == "integration" || run.stage == "gate_c"
 
 fun isLive(run: FactoryRun): Boolean = run.status in setOf("queued", "building", "pr_open")
 
@@ -46,22 +59,20 @@ fun canPauseOrResume(run: FactoryRun): Boolean = isPaused(run) || run.status == 
 
 /**
  * A run's ticket in a few words: `widget#7`, or `widget description 1a2b3c4d`
- * (the run's short id, as bell items name it) when it has no issue. A run in
- * several repos names each.
+ * (the run's short id, as bell items name it) when it has no issue. A
+ * description built in several repos names each.
  */
-fun ticketRef(run: FactoryRun): String = when {
-    hasManyTickets(run) -> "${currentTickets(run).joinToString(" + ") { it.repoName }} description ${run.id.take(8)}"
-    run.sourceKind == "description" -> "${run.repoName} description ${run.id.take(8)}"
-    else -> "${run.repoName}#${run.sourceNumber}"
-}
+fun ticketRef(run: FactoryRun): String = ticketRef(run, run.repoName) { it.repoName }
 
 /** [ticketRef] with each repo's owner, for the run's own page. */
 fun fullTicketRef(run: FactoryRun): String =
-    if (hasManyTickets(run)) {
-        "${currentTickets(run).joinToString(" + ") { it.fullName }} description ${run.id.take(8)}"
-    } else {
-        "${run.repoOwner}/${ticketRef(run)}"
-    }
+    ticketRef(run, "${run.repoOwner}/${run.repoName}") { "${it.repoOwner}/${it.repoName}" }
+
+private fun ticketRef(run: FactoryRun, runRepo: String, repoOf: (FactoryTicket) -> String): String {
+    if (run.sourceKind != "description") return "$runRepo#${run.sourceNumber}"
+    val repos = if (hasManyTickets(run)) currentTickets(run).map(repoOf).distinct() else listOf(runRepo)
+    return "${repos.joinToString(" + ")} description ${run.id.take(8)}"
+}
 
 fun shipStageLabel(stage: String): String = when (stage) {
     "ci" -> "CI"
@@ -102,9 +113,14 @@ private fun stageLabel(stage: String): String = when (stage) {
     "refine" -> "Refining"
     "criteria_review" -> "Checking criteria"
     "gate_a" -> "Criteria to approve"
+    "breakdown" -> "Splitting into tickets"
+    "breakdown_review" -> "Checking tickets"
+    "gate_b" -> "Tickets to approve"
     "build_queued" -> "Starting build"
     "build" -> "Building"
     "pr_review" -> "Reviewing the PR"
+    "integration" -> "Final check"
+    "gate_c" -> "Ready to sign off"
     else -> words(stage)
 }
 
@@ -117,8 +133,11 @@ private fun requestShort(purpose: String): String = when (purpose) {
     "blocked" -> "Blocked"
     "unreported" -> "No report"
     "gate" -> "Gate A"
+    "gate_b" -> "Gate B"
+    "gate_c" -> "Gate C"
     "vague_refine" -> "Vague ticket"
-    "review_failed" -> "Criteria check failed"
+    "review_failed" -> "Plan check failed"
+    "publish_failed" -> "Publish failed"
     "pr_review_unresolved" -> "PR review"
     "pr_review_failed" -> "PR review failed"
     "ship_stalled" -> "Ship stream stalled"
@@ -151,7 +170,7 @@ private fun appPrLabel(openPurpose: String?, approved: Boolean, markedReady: Boo
     }
 }
 
-/** False for a run in several repos, whose tickets may each wait on something else. */
+/** False for a run with several tickets, which may each wait on something else. */
 private fun isAppPr(run: FactoryRun) = !hasManyTickets(run) && run.status == "pr_open" && run.githubIdentity == "app"
 
 private fun appPrLabel(run: FactoryRun) =
@@ -166,10 +185,36 @@ fun statusLabel(run: FactoryRun): String = when {
 
 fun tone(run: FactoryRun): FactoryTone = runStatusTone(run.status)
 
-/** Where one ticket of a run with several repos is, given its open requests. */
-fun ticketLabel(ticket: FactoryTicket, open: List<FactoryRequest> = emptyList()): String = when {
+private val TICKET_ENDED = setOf("merged", "closed", "handed_off", "failed", "cancelled")
+
+/**
+ * Numbers of the tickets a queued ticket still waits for. One that ended any
+ * way frees it: the server fails what waits for one that didn't merge, unless
+ * the user built it again since.
+ */
+private fun unmerged(ticket: FactoryTicket, tickets: List<FactoryTicket>): List<Int> {
+    val live = tickets.filter { !it.replaced && it.status !in TICKET_ENDED }.map { it.number }
+    return ticket.dependsOn.filter { it in live }
+}
+
+private fun queuedTicketLabel(ticket: FactoryTicket, tickets: List<FactoryTicket>): String {
+    val waits = unmerged(ticket, tickets)
+    return when {
+        waits.isNotEmpty() -> "Waiting for ticket ${waits.joinToString(", ")} to merge"
+        ticket.number != null -> "Waiting to build"
+        else -> stageLabel("build_queued")
+    }
+}
+
+/** Where one ticket of a run with several is, given its open requests and all the run's tickets. */
+fun ticketLabel(
+    ticket: FactoryTicket,
+    open: List<FactoryRequest> = emptyList(),
+    tickets: List<FactoryTicket> = emptyList(),
+): String = when {
     ticket.replaced -> "${runStatusLabel(if (ticket.status == "closed") "closed" else "failed")}, replaced"
-    ticket.status == "waiting" -> "Waiting for the criteria"
+    ticket.status == "waiting" -> "Waiting for the plan"
+    ticket.status == "build_queued" -> queuedTicketLabel(ticket, tickets)
     ticket.status in BUILDING_TICKET -> stageLabel(ticket.status)
     ticket.status == "pr_open" && ticket.githubIdentity == "app" ->
         appPrLabel(open.firstOrNull()?.purpose, ticket.approved, ticket.markedReady)
@@ -183,8 +228,8 @@ fun tone(ticket: FactoryTicket): FactoryTone =
 private val BUILDING_TICKET = setOf("build_queued", "build", "pr_review")
 
 /**
- * The PR reviewer's latest round, once it has sent the PR back. A run in
- * several repos has one only when every ticket still building is being fixed.
+ * The PR reviewer's latest round, once it has sent the PR back. A run with
+ * several tickets has one only when every ticket still building is being fixed.
  */
 private fun fixRound(run: FactoryRun): Int? {
     if (!hasManyTickets(run)) return run.prReviews.maxOfOrNull { it.round }
@@ -201,7 +246,11 @@ fun columnOf(run: FactoryRun): FactoryColumn = when (run.status) {
         "refine" -> FactoryColumn.Refine
         "criteria_review" -> FactoryColumn.CriteriaReview
         "gate_a" -> FactoryColumn.GateA
+        "breakdown", "breakdown_review" -> FactoryColumn.Breakdown
+        "gate_b" -> FactoryColumn.GateB
         "pr_review" -> FactoryColumn.PrReview
+        "integration" -> FactoryColumn.Integration
+        "gate_c" -> FactoryColumn.GateC
         // A build after a PR review is the builder fixing what it found.
         "build" -> if (fixRound(run) == null) FactoryColumn.Building else FactoryColumn.Fixing
         else -> FactoryColumn.Building
@@ -224,7 +273,13 @@ fun waitingOn(run: FactoryRun, open: List<FactoryRequest>): String {
         FactoryColumn.Refine -> "Planner writing criteria"
         FactoryColumn.CriteriaReview -> "Checker reviewing criteria"
         FactoryColumn.GateA -> "Gate A"
-        FactoryColumn.Building -> if (run.stage == "build_queued") "Starting the build" else "Builder working"
+        FactoryColumn.Breakdown -> if (run.stage == "breakdown_review") "Checker reviewing tickets" else "Planner splitting the work"
+        FactoryColumn.GateB -> "Gate B"
+        FactoryColumn.Building -> when {
+            run.stage != "build_queued" -> "Builder working"
+            currentTickets(run).any { unmerged(it, run.tickets).isNotEmpty() } -> "Tickets waiting for others to merge"
+            else -> "Starting the build"
+        }
         FactoryColumn.PrReview -> "Reviewer reading the PR"
         FactoryColumn.Fixing -> "Builder fixing, round ${fixRound(run)}"
         FactoryColumn.Shipping -> when {
@@ -232,6 +287,8 @@ fun waitingOn(run: FactoryRun, open: List<FactoryRequest>): String {
             run.shipStage != null && !hasManyTickets(run) -> "Ship stream: ${shipStageLabel(run.shipStage)}"
             else -> "Shipping"
         }
+        FactoryColumn.Integration -> "Checker reading the merged code"
+        FactoryColumn.GateC -> "Gate C"
         FactoryColumn.Finished -> runStatusLabel(run.status)
     }
 }
@@ -278,7 +335,7 @@ data class InFlightCount(val text: String, val over: Boolean)
 
 /** The runs building in all, then on each line against its limit. */
 fun inFlightCounts(runs: List<FactoryRun>, lines: List<FactoryLine>, warningAt: Int?): List<InFlightCount> {
-    val building = runs.filter { it.status == "building" }
+    val building = runs.filter { it.status == "building" && !pastBuilds(it) }
     val total = InFlightCount(
         "${building.size} building" + (warningAt?.let { " (warning past $it)" } ?: ""),
         over = warningAt != null && building.size > warningAt,

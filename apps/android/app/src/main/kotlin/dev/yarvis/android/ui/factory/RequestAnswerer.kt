@@ -79,7 +79,7 @@ class RequestAnswerer(
             reload()
             return
         }
-        if (current != request) return refuse(request, REQUEST_CHANGED)
+        if (!asksTheSame(request, current)) return refuse(request, REQUEST_CHANGED)
         if (approving && commitToApprove(request, api.factoryRun(request.runId).run) != shown.commit) {
             return refuse(request, REQUEST_CHANGED)
         }

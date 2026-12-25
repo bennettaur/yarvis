@@ -306,7 +306,7 @@ private fun PlanIntro(draft: PlanDraft?, busy: Boolean, viewModel: PlanReviewVie
         }
         Muted(
             "Accepting starts one run with a build for each repo below, and approves the criteria. Each build opens its own draft " +
-                "PR, and you merge it. On a public repo the title and criteria are public once the PR opens.",
+                "PR, which you merge unless the line does. On a public repo the title and criteria are public once the PR opens.",
         )
         if (draft == null) return@Column
         draft.plan.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Amber) }

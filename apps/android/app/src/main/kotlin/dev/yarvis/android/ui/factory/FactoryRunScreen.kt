@@ -102,7 +102,7 @@ private fun LazyListScope.runPage(
         for (ticket in run.tickets) {
             val ticketRequests = open.filter { it.ticketId == ticket.id }
             item(key = "ticket:${ticket.id}") {
-                TicketHeader(ticket, ticketRequests, canRetry(run, ticket), state.busy, onRetry = { viewModel.retry(ticket) })
+                TicketHeader(ticket, run.tickets, ticketRequests, canRetry(run, ticket), state.busy, onRetry = { viewModel.retry(ticket) })
             }
             requests(ticket.id) { it.ticketId == ticket.id }
             steps(ticket.id, run.steps.filter { it.ticketId == ticket.id })
@@ -131,7 +131,7 @@ private fun RunHeader(run: FactoryRun, busy: Boolean, viewModel: FactoryRunViewM
     val many = hasManyTickets(run)
     val paused = isPaused(run)
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(run.sourceTitle, style = MaterialTheme.typography.titleMedium)
+        CheckedText(run.sourceTitle, style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(statusLabel(run), style = MaterialTheme.typography.labelLarge, color = toneColor(tone(run)))
             if (paused) Text("Paused", style = MaterialTheme.typography.labelLarge, color = Amber)
@@ -175,22 +175,37 @@ private fun ErrorText(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 }
 
-/** One repo's part of a run with several: where it is, its PR, and building it again. */
+/** One ticket of a run with several: where it is, its PR, and building it again. [tickets] are all the run's. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TicketHeader(ticket: FactoryTicket, open: List<FactoryRequest>, retryable: Boolean, busy: Boolean, onRetry: () -> Unit) {
+private fun TicketHeader(
+    ticket: FactoryTicket,
+    tickets: List<FactoryTicket>,
+    open: List<FactoryRequest>,
+    retryable: Boolean,
+    busy: Boolean,
+    onRetry: () -> Unit,
+) {
+    val context = LocalContext.current
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp)) {
-        Text(ticket.fullName, style = MaterialTheme.typography.titleSmall)
+        Text(ticketName(ticket), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(
-                ticketLabel(ticket, open),
+                ticketLabel(ticket, open, tickets),
                 style = MaterialTheme.typography.labelLarge,
                 color = if (open.isNotEmpty()) Amber else toneColor(tone(ticket)),
             )
             ticket.builderIsolation?.let { Muted("Builder: $it") }
             if (ticket.status == "pr_open") ticket.shippedHeadSha?.let { Muted(reviewedAt(it)) }
+            ticket.trackerUrl?.let { url ->
+                TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Tracker item") }
+            }
             ticket.prUrl?.let { PrLink(ticket.prNumber, it) }
             if (retryable) OutlinedButton(onClick = onRetry, enabled = !busy) { Text("Build it again") }
+        }
+        ticket.title?.takeIf { it.isNotEmpty() }?.let { title ->
+            SpokenText(ticketTitleLead(title), title)
+            ticket.scope?.takeIf { it.isNotEmpty() }?.let { CheckedText(it, style = MaterialTheme.typography.bodySmall) }
         }
         ticket.error?.let { ErrorText(it) }
     }
@@ -217,22 +232,26 @@ private fun TellRun(state: FactoryRunState, viewModel: FactoryRunViewModel) {
 private fun Criteria(run: FactoryRun) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         gateALabel(run)?.let { Muted(it) }
+        gateBLabel(run)?.let { Muted(it) }
         Muted(criteriaHeading(run))
         for (group in criteriaGroups(run)) {
             if (group.criteria.isEmpty()) continue
-            group.repo?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
-            group.criteria.forEachIndexed { i, criterion ->
-                Text("${group.start + i}. $criterion", style = MaterialTheme.typography.bodyMedium)
-            }
+            group.name?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+            group.criteria.forEachIndexed { i, criterion -> CheckedText("${group.start + i}. $criterion") }
         }
         run.refineNotes?.takeIf { it.isNotEmpty() }?.let { SpokenText("The planner's notes:", it) }
+        val checks = checksAfterMerge(run)
+        if (checks.isNotEmpty()) {
+            Muted("What the planner says to check once everything has merged:")
+            for (check in checks) Bullet(check)
+        }
     }
 }
 
 @Composable
 private fun StepRow(step: FactoryStep, onOpenWorkspace: (String) -> Unit) {
     Column(RowPadding) {
-        Text(stepLine(step), style = MaterialTheme.typography.bodySmall)
+        CheckedText(stepLine(step), style = MaterialTheme.typography.bodySmall)
         step.workspaceId?.let { id ->
             TextButton(onClick = { onOpenWorkspace(id) }, contentPadding = PaddingValues(0.dp)) { Text("Open workspace") }
         }
@@ -259,20 +278,20 @@ private fun NeedsHuman(who: String, reason: String?) {
 private fun CriteriaReviewRow(review: CriteriaReview) {
     Column(RowPadding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ReviewTitle(
-            "Criteria check, round ${review.round}",
+            reviewTitle(review),
             outcome(review),
             "The planner's checkout had uncommitted changes".takeIf { review.checkoutDirty == true },
         )
         if (review.needsHuman == true) NeedsHuman("checker", review.needsHumanReason)
         if (!review.evidence.isNullOrEmpty()) {
-            Muted("The checker's evidence, criterion by criterion:")
-            for (item in review.evidence) Bullet(criterionLine(item.n, item.ok, item.evidence))
+            Muted(evidenceHeading(review))
+            for (entry in review.evidence) Bullet(evidenceLine(review, entry))
         }
-        for (problem in review.problems.orEmpty()) SpokenText(problemLead(problem), problem.detail)
+        for (problem in review.problems.orEmpty()) SpokenText(problemLead(problem, review.subject), problem.detail)
     }
 }
 
-/** [offset] is how many of the page's criteria come before the reviewed repo's. */
+/** [offset] is how many of the page's criteria come before the reviewed ticket's. */
 @Composable
 private fun PrReviewRow(review: FactoryPrReview, offset: Int) {
     Column(RowPadding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -292,7 +311,8 @@ private fun PrReviewRow(review: FactoryPrReview, offset: Int) {
 }
 
 @Composable
-private fun Bullet(text: String) = Muted("• $text")
+private fun Bullet(text: String) =
+    CheckedText("• $text", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun Metrics(metrics: FactoryRunMetrics) {
@@ -312,7 +332,9 @@ private fun Metrics(metrics: FactoryRunMetrics) {
 private fun TimelineRow(entry: TimelineEntry) {
     Column(RowPadding) {
         Text(entry.text, style = MaterialTheme.typography.bodySmall)
-        entry.detail?.takeIf { it.isNotEmpty() }?.let { Muted(it) }
+        entry.detail?.takeIf { it.isNotEmpty() }?.let {
+            CheckedText(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Muted(relativeTime(entry.at, Instant.now()))
         if (entry.undelivered) Caution("Not delivered yet")
     }

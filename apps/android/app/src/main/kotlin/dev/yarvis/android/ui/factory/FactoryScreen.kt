@@ -147,7 +147,7 @@ private const val INTRO =
     "Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a planner writes acceptance " +
         "criteria, your line approves them or asks you to, then a builder writes the code in a workspace of its own and opens a " +
         "draft PR. A PR reviewer checks it against the criteria and sends fixes back, then a ship stream carries it. It stays a " +
-        "draft until you mark it ready, and you merge it."
+        "draft until you mark it ready and merge it, unless its line merges its own PRs."
 
 private const val NO_LINES =
     "Add a factory line in Settings → Repositories → Factory lines, on the web or in the Mac app, before queueing. A line says " +
@@ -253,7 +253,7 @@ private fun RunCard(
                 for (ticket in currentTickets(run)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${ticket.repoName}: ${ticketLabel(ticket, open.filter { it.ticketId == ticket.id })}",
+                            "${shortTicketName(ticket)}: ${ticketLabel(ticket, open.filter { it.ticketId == ticket.id }, run.tickets)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = toneColor(tone(ticket)),
                             modifier = Modifier.weight(1f, fill = false),

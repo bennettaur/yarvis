@@ -37,7 +37,7 @@ enum class FactoryPart(val label: String) {
 data class FactoryState(
     /** Null until the first load answers. */
     val runs: List<FactoryRun>? = null,
-    /** The open requests from every run, oldest first. */
+    /** The open requests from every run, the one holding up the most first. */
     val requests: List<FactoryRequest> = emptyList(),
     val shaping: List<ShapingRun> = emptyList(),
     val settings: FactorySettings? = null,

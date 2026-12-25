@@ -55,6 +55,8 @@ fun hiddenParts(text: String): List<String> = buildList {
     for (link in LINK.findAll(text)) {
         val (label, target) = link.destructured
         val shown = hostOf(label)
-        if (shown != null && shown != hostOf(target)) add("a link that reads \"$label\" but goes to $target")
+        if (shown != null && shown != hostOf(target)) {
+            add("a link that reads \"${showInvisible(label)}\" but goes to ${showInvisible(target)}")
+        }
     }
 }

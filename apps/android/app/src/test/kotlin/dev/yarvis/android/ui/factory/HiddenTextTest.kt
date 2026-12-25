@@ -32,6 +32,10 @@ class HiddenTextTest {
             listOf("a link that reads \"https://bank.test/login\" but goes to https://evil.test/login"),
             hiddenParts("[https://bank.test/login](https://evil.test/login)"),
         )
+        assertEquals(
+            "a link that reads \"bank.test/⟦U+202E⟧a\" but goes to https://evil.test/⟦U+200B⟧",
+            hiddenParts("[bank.test/\u202Ea](https://evil.test/\u200B)").last(),
+        )
         assertEquals(1, hiddenParts("[\u00A0BANK.test\u3000](\u2003<HTTPS://evil.test>)").size)
         assertEquals(emptyList<String>(), hiddenParts("[Bank.TEST](HTTPS://bank.test)"))
     }

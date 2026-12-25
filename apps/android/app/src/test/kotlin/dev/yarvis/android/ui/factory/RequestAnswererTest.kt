@@ -73,6 +73,13 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun `an answer still goes when only the count of tickets it holds up changed`() {
+        answerer.answer(ShownRequest(gate.copy(holdsUp = 3)), "Approve")
+
+        assertEquals(listOf("answer:g/Approve/null"), api.writes)
+    }
+
+    @Test
     fun `nothing is sent when the request can't be read again`() {
         api.failures["requests"] = IOException("offline")
 

@@ -93,6 +93,7 @@ import dev.yarvis.android.ui.factory.PlanReviewScreen
 import dev.yarvis.android.ui.factory.PlanReviewViewModel
 import dev.yarvis.android.ui.factory.ShapingRunScreen
 import dev.yarvis.android.ui.factory.ShapingRunViewModel
+import dev.yarvis.android.ui.factory.stopOnSignOut
 import dev.yarvis.android.ui.more.MoreScreen
 import dev.yarvis.android.ui.signin.SignInScreen
 import dev.yarvis.android.ui.signin.SignInViewModel
@@ -528,7 +529,8 @@ private fun RouteContent(
             ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.Factory -> {
             val vm = viewModel(key = "factory:${session.id}") {
-                FactoryViewModel(session.client, session.client, session.client)            }
+                FactoryViewModel(session.client, session.client, session.client).also { it.stopOnSignOut(session.signingOut) }
+            }
             FactoryScreen(
                 vm,
                 serverUrl = session.serverUrl.toString(),
@@ -538,7 +540,8 @@ private fun RouteContent(
         }
         is Route.FactoryRun -> {
             val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
-                FactoryRunViewModel(session.client, session.client, top.id)            }
+                FactoryRunViewModel(session.client, session.client, top.id).also { it.stopOnSignOut(session.signingOut) }
+            }
             FactoryRunScreen(
                 vm,
                 serverUrl = session.serverUrl.toString(),
@@ -547,7 +550,8 @@ private fun RouteContent(
         }
         is Route.ShapingRun -> {
             val vm = viewModel(key = "shaping-run:${session.id}:${top.id}") {
-                ShapingRunViewModel(session.client, session.client, top.id)            }
+                ShapingRunViewModel(session.client, session.client, top.id).also { it.stopOnSignOut(session.signingOut) }
+            }
             ShapingRunScreen(
                 vm,
                 onOpenTerminal = openTerminal,
@@ -558,7 +562,8 @@ private fun RouteContent(
         }
         is Route.PlanReview -> {
             val vm = viewModel(key = "plan-review:${session.id}:${top.runId}") {
-                PlanReviewViewModel(session.client, top.runId)            }
+                PlanReviewViewModel(session.client, top.runId).also { it.stopOnSignOut(session.signingOut) }
+            }
             // Leaves only this screen: the reply may land after the user has gone elsewhere.
             val close = { navigate { if (it.top == top) it.pop() else it } }
             PlanReviewScreen(vm, onAccepted = close, onBack = close)
