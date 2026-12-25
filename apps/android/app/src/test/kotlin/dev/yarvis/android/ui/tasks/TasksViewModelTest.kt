@@ -100,29 +100,36 @@ class TasksViewModelTest {
     }
 
     @Test
-    fun `a second tap on a task does nothing until its change and the reload are done`() = runTest {
+    fun `a second tap on a task does nothing while its change runs`() = runTest {
         val change = CompletableDeferred<Unit>()
-        val reload = CompletableDeferred<Unit>()
         api.changeGate = change
-        api.openGates[TaskOwner.User] = reload
         val vm = viewModel()
         vm.toggleDone(mine)
         vm.toggleDone(mine)
+        vm.askToDelete(mine)
         assertEquals(setOf("m"), vm.state.value.changing)
 
         change.complete(Unit)
         advanceUntilIdle()
-        vm.toggleDone(mine)
-        vm.askToDelete(mine)
-        advanceUntilIdle()
-        assertEquals(listOf("complete:m"), api.calls.filter { it.endsWith(":m") })
 
-        reload.complete(Unit)
-        advanceUntilIdle()
+        assertEquals(listOf("complete:m"), api.calls.filter { it.endsWith(":m") })
         assertTrue(vm.state.value.changing.isEmpty())
-        vm.askToDelete(mine)
+    }
+
+    @Test
+    fun `a changed task leaves the list even when the reload fails`() = runTest {
+        val vm = viewModel()
+        vm.refresh()
         advanceUntilIdle()
-        assertTrue("delete:m" in api.calls)
+        api.loadFailure = IOException("offline")
+
+        vm.toggleDone(mine)
+        vm.toggleDone(vm.state.value.done.single())
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), vm.state.value.open?.map { it.id })
+        assertTrue(vm.state.value.done.isEmpty())
+        assertEquals("Couldn't load tasks: offline", vm.state.value.loadError)
     }
 
     @Test

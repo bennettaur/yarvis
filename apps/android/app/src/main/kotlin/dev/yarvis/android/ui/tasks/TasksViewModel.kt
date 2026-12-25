@@ -129,9 +129,13 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
         _state.update { it.copy(changing = it.changing + task.id) }
         viewModelScope.launch {
             try {
-                act(failure, action)
-                // The row looks unchanged until the reload lands, so it can't be tapped before then.
-                while (load?.isActive == true) load?.join()
+                act(failure) {
+                    action()
+                    // The reload puts it back where it belongs. If that fails, a stale row can't be tapped again.
+                    _state.update { state ->
+                        state.copy(open = state.open?.filter { it.id != task.id }, done = state.done.filter { it.id != task.id })
+                    }
+                }
             } finally {
                 _state.update { it.copy(changing = it.changing - task.id) }
             }
