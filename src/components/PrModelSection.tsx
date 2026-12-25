@@ -3,6 +3,7 @@ import { listProviders, type ProviderInfo } from "../lib/chat";
 import type { ModelSelection } from "../lib/complexityModels";
 import { modelTakesEffort, withModel } from "../lib/effort";
 import {
+  budgetText,
   DEFAULT_PR_MODEL_CONFIG,
   getPrModelConfig,
   getRereviewRunConfig,
@@ -51,7 +52,7 @@ const FEATURE_LABELS: Record<PrModelFeature, { label: string; hint: string }> = 
  * A feature that runs on Claude Code: its budget, its model when it has one,
  * and whatever else `children` adds. The budget is saved on blur, so a
  * half-typed number isn't sent, and one below the minimum is refused and put
- * back.
+ * back. Emptying the field, like 0, is no budget.
  */
 function ClaudeRunRow({
   label,
@@ -68,17 +69,14 @@ function ClaudeRunRow({
   onError: (message: string) => void;
   children?: ReactNode;
 }) {
-  const [budgetDraft, setBudgetDraft] = useState(String(value.maxBudgetUsd));
-  useEffect(() => setBudgetDraft(String(value.maxBudgetUsd)), [value.maxBudgetUsd]);
+  const [budgetDraft, setBudgetDraft] = useState(budgetText(value.maxBudgetUsd));
+  useEffect(() => setBudgetDraft(budgetText(value.maxBudgetUsd)), [value.maxBudgetUsd]);
 
-  const commitBudget = () => {
-    const budget = Number(budgetDraft);
-    if (
-      budgetDraft.trim() === "" ||
-      !Number.isFinite(budget) ||
-      budget < VERIFICATION_BUDGET_MIN_USD
-    ) {
-      setBudgetDraft(String(value.maxBudgetUsd));
+  // Text that isn't a number, like "1e", reads as "", which would clear the budget.
+  const commitBudget = (badInput: boolean) => {
+    const budget = badInput ? Number.NaN : Number(budgetDraft);
+    if (!Number.isFinite(budget) || (budget !== 0 && budget < VERIFICATION_BUDGET_MIN_USD)) {
+      setBudgetDraft(budgetText(value.maxBudgetUsd));
       onError(`The budget must be at least $${VERIFICATION_BUDGET_MIN_USD}.`);
       return;
     }
@@ -112,11 +110,12 @@ function ClaudeRunRow({
           aria-label={`${label} budget in US dollars`}
           type="number"
           inputMode="decimal"
-          min={VERIFICATION_BUDGET_MIN_USD}
+          min={0}
+          placeholder="No budget"
           step={0.25}
           value={budgetDraft}
           onChange={(e) => setBudgetDraft(e.target.value)}
-          onBlur={commitBudget}
+          onBlur={(e) => commitBudget(e.currentTarget.validity.badInput)}
         />
       </label>
       {children && <div className="col-start-2 col-end-4">{children}</div>}
@@ -600,7 +599,7 @@ export default function PrModelSection() {
         {verification && (
           <ClaudeRunRow
             label="Verification report"
-            hint="Runs on Claude Code, or the OpenCode or Pi harness picked below. The assistant asks before starting a report estimated over the budget."
+            hint="Runs on Claude Code, or the OpenCode or Pi harness picked below. With a budget set, the assistant asks before starting a report estimated over it."
             value={{ maxBudgetUsd: verification.maxBudgetUsd }}
             onSave={({ maxBudgetUsd }) => void saveVerification({ maxBudgetUsd })}
             onError={setError}
@@ -620,7 +619,7 @@ export default function PrModelSection() {
         {rereview && (
           <ClaudeRunRow
             label="What's changed"
-            hint="Re-review summary, on Claude Code. A summary estimated over the budget asks before it starts."
+            hint="Re-review summary, on Claude Code. With a budget set, a summary estimated over it asks before it starts."
             value={rereview}
             onSave={(patch) => void saveRereview(patch)}
             onError={setError}

@@ -58,6 +58,8 @@ pub struct ReportRequest {
     pub confirmed: bool,
     pub rerun: bool,
     pub run_choice: RunChoice,
+    /// Whether a person asked for it, so a PR's own commands may run.
+    pub user_asked: bool,
 }
 
 /// Why starting a report or a queue failed.
@@ -159,6 +161,7 @@ impl VerificationStarter for ReviewWorkspaces {
                 rerun: request.rerun,
                 quiet: false,
                 choice: request.run_choice,
+                user_asked: request.user_asked,
             };
             let result = kick_off_verification(&self.0, &pr, options)
                 .await
@@ -201,6 +204,8 @@ pub struct PrReviewStartDeps {
     pub state: AppState,
     pub starter: Arc<dyn VerificationStarter>,
     pub load_stack: LoadStack,
+    /// See [`ReportRequest::user_asked`].
+    pub user_asked: bool,
 }
 
 impl PrReviewStartDeps {
@@ -213,13 +218,17 @@ impl PrReviewStartDeps {
                 Box::pin(async move { open_stack_refs(&state, &pr).await })
             }),
             state,
+            user_asked: true,
         }
     }
 }
 
 /// The tools, with their confirmation flags.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
-    let tools = build_pr_review_start_tools(PrReviewStartDeps::new(deps.state.clone()));
+    let tools = build_pr_review_start_tools(PrReviewStartDeps {
+        user_asked: !deps.specialist_run,
+        ..PrReviewStartDeps::new(deps.state.clone())
+    });
     let confirm = |name: &str| match name {
         // Spends a report's runs on up to ten PRs in one call, and each PR's
         // budget check sees only its own cost, so the user agrees to the
@@ -527,7 +536,7 @@ fn start_pr_verification_queue(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
         (
             "preset",
             json!({
-                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent and tests. standard (the default): every check but the flow diagram, the second opinion and the repo's own checks. full: everything but the second opinion, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't).",
+                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent, security and tests. standard (the default): every check but the flow diagram, the second opinion and the repo's own checks. full: everything but the second opinion, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't).",
                 "type": "string",
                 "enum": ["quick", "security", "standard", "full"],
             }),
@@ -739,7 +748,7 @@ fn start_pr_verification_report(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
     properties.extend(run_choice_properties());
     checked_tool(
         "start_pr_verification_report",
-        "Start a verification report on a pull request: Claude Code agents read every changed file in a local checkout and report the summary, must-read files, a map of the change by theme (flagging outliers), the description's and linked tickets' claims checked against the code, risk, and checks for tests, complexity and code quality. The report opens in the PR's review workspace, which is created and checked out if there isn't one. Runs in the background, can take a while and spends money. The attention bell says when it is done. Each section runs on its own, so a section already running is joined, not restarted, and one with a result for the PR's current commit is left alone unless rerun is set. The answer's sections lists which were started, already running, already current, or failed to start; say which. Posts nothing to the PR. Answers exists when every section asked for already has a result for the PR's current commit. Answers needs-confirmation with a reason: large or over-budget (give the user the size and estimated cost against their budget), unsized (the cost couldn't be estimated), or unregistered-repo (the repo isn't one the user registered; name it). Call again with confirmed: true only after the user agrees.",
+        "Start a verification report on a pull request: Claude Code agents read every changed file in a local checkout and report the summary, must-read files, a map of the change by theme (flagging outliers), the description's and linked tickets' claims checked against the code, risk, and checks for tests, complexity and code quality. The report opens in the PR's review workspace, which is created and checked out if there isn't one. Runs in the background, can take a while and spends money. The attention bell says when it is done. Each section runs on its own, so a section already running is joined, not restarted, and one with a result for the PR's current commit is left alone unless rerun is set. The answer's sections lists which were started, already running, already current, or failed to start; say which. Posts nothing to the PR. Answers exists when every section asked for already has a result for the PR's current commit. Answers needs-confirmation with a reason: large or over-budget (give the user the size and estimated cost, against their budget if they set one), unsized (the cost couldn't be estimated), or unregistered-repo (the repo isn't one the user registered; name it). Call again with confirmed: true only after the user agrees.",
         object_schema(properties, &["pullRequest"]),
         move |input: ReportInput, _| {
             let deps = deps.clone();
@@ -754,6 +763,7 @@ fn start_pr_verification_report(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
                     confirmed: input.confirmed == Some(true),
                     rerun: input.rerun == Some(true),
                     run_choice: run_choice(input.model, input.effort),
+                    user_asked: deps.user_asked,
                 };
                 Ok(match deps.starter.kick_off_report(pr, request).await {
                     Ok(answer) => answer,

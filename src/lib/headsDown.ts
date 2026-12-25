@@ -59,6 +59,8 @@ export interface HeadsDownQuestion {
   options: string[];
   action: string | null;
   toolArgs: unknown;
+  /** The definition of the MCP tool the approval is for. Null when there was none to record. */
+  toolHash: string | null;
   status: "open" | "answered" | "dismissed";
   choice: string | null;
   answer: string | null;

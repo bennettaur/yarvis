@@ -32,7 +32,7 @@ use crate::features::agent_tools::registry::{builtin_id_for_name, name_for_built
 use crate::features::agent_tools::store::list_disabled_tool_ids;
 use crate::features::browser::tools::BROWSER_TOOLS;
 use crate::features::chat::builtin_tools::builtin_tool_families;
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps};
+use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily};
 use crate::features::fencing::new_nonce;
 use crate::features::llm::provider_context;
 use crate::features::web::usage::WebUse;
@@ -64,7 +64,7 @@ pub struct RunSpecialist {
     /// as data, since it can hold text other people wrote.
     pub material: Option<String>,
     /// Cancels the run. A caller without one gets the definition's
-    /// `maxMinutes`, so a provider that stalls can't outlive a job's lease.
+    /// `maxMinutes`, so a provider that stalls can't hold up a job for good.
     pub cancel: Option<CancellationToken>,
     /// When `cancel` will fire, for a caller whose limit isn't the
     /// definition's `maxMinutes`. A research run plans its report around it.
@@ -141,6 +141,10 @@ const NEVER_DELEGATABLE: &[&str] = &[
     // words, so a delegated run never writes one alone.
     "save_heads_down_routine",
     "set_heads_down_routine_enabled",
+    // A specialist's prompt and tools reach every later run of it, so only a
+    // chat the user is in proposes one.
+    "create_specialist",
+    "suggest_improvement",
     // Only the user answers a factory gate or ends a run, and a note for a run
     // reaches an agent with its own permissions.
     "factory_answer",
@@ -158,6 +162,29 @@ fn needs_explicit_grant(name: &str, confirm: &Confirm) -> bool {
             confirm,
             Confirm::Always | Confirm::Destructive | Confirm::DestructiveOr(_)
         )
+}
+
+/// Which of `families`' tools a specialist gets with no `unattended` grant.
+pub fn tools_without_a_grant(state: &AppState, families: &[ToolFamily]) -> HashSet<String> {
+    let in_turn: HashSet<&str> = families
+        .iter()
+        .flat_map(|family| &family.tools)
+        .map(|t| t.tool.spec().name.as_str())
+        .collect();
+    // Judged as a run gets them: some, like `ask_user`, no run has, and some,
+    // like `create_task`, ask only in a chat that can read the browsing history.
+    builtin_tool_families(&specialist_tool_deps(state, Arc::default()))
+        .iter()
+        .flat_map(|family| &family.tools)
+        .filter(|t| {
+            let name = t.tool.spec().name.as_str();
+            in_turn.contains(name)
+                && !NEVER_DELEGATABLE.contains(&name)
+                && matches!(t.confirm, Confirm::Never)
+                && !needs_explicit_grant(name, &t.confirm)
+        })
+        .map(|t| t.tool.spec().name.clone())
+        .collect()
 }
 
 /// Restricts the built-in tools to what a specialist is configured to use.
@@ -431,6 +458,8 @@ pub async fn run_specialist_definition(
         max_steps
     };
     options.stop_when = vec![StopCondition::StepCount(working_steps)];
+    // One with no tools answers in a single call, which wouldn't read the cache.
+    options.prompt_cache = max_steps > 1 && !options.tools.is_empty();
     options.cancel = cancel;
     let reporter = activity.clone();
     let step_source = source.clone();

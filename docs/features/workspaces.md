@@ -10,6 +10,7 @@ waiting on you.
 On this page:
 
 - [Set up](#set-up)
+- [Secrets from 1Password](#secrets-from-1password)
 - [Create a workspace](#create-a-workspace) and [what provisioning does](#what-provisioning-does)
 - [Add a repo to a workspace](#add-a-repo-to-a-workspace)
 - [The agent tab](#the-agent-tab)
@@ -30,6 +31,9 @@ On this page:
      `bun install`.
    - **Run script** (optional). It adds a **Run** button that starts the app,
      for example `bun run dev`.
+   - **Env template** (optional). It adds a button that writes an env file from
+     plain values and secrets in 1Password. See
+     [Secrets from 1Password](#secrets-from-1password).
    - **Pull issues**. Tick it to show the repo's issues on the Issues tab.
    - **Playbooks** (optional). See [Repo playbooks](#repo-playbooks).
    - **Verification checks** (optional). The verification report checks its
@@ -49,6 +53,86 @@ On this page:
 Workspaces keep their clones and worktrees under `~/dev/yarvis-workspaces`.
 Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
 
+### Secrets from 1Password
+
+A repo can have an env template, so its workspaces don't need a hand-made
+`.env`. Under **Settings → Repositories**, write one line per variable:
+
+```
+PORT=3000
+API_KEY=op://Dev/my-service/api-key
+export DATABASE_URL="{{ op://Dev/my-service/database/url }}"
+```
+
+- A value that is one 1Password
+  [secret reference](https://www.1password.dev/cli/secret-reference-syntax/) is
+  read from 1Password when you fill the file.
+- Any other value is plain, and goes into the file as you wrote it. 1Password
+  never sees it. **Plain values and comments are ordinary settings**: Yarvis
+  saves them in its database, and any device or client that can read from
+  this server can see them. Use a reference for anything secret.
+- A line that looks like it holds a real secret gets a warning under the
+  template. You can still save it. The check knows common key formats and names
+  like `DB_PASSWORD`, but it can't catch everything.
+- A reference inside a longer value isn't filled in. Yarvis warns about that
+  too. Put the whole value in 1Password instead.
+- An unquoted value is used exactly as typed, `$` included, and Yarvis adds
+  quotes to it in the file where they are needed. A `#` after a space starts a
+  comment, so quote a value that has one. A value you quoted yourself is
+  written as you typed it, quotes included.
+- Yarvis won't save a line it can't write safely, and says which one. That is a
+  mistyped `op://` reference, a quote that isn't closed, curly quotes, a value
+  that ends in a backslash, or an unquoted value that needs quotes of its own,
+  such as `it's $5`.
+- Names in a reference can hold letters, digits, spaces, `-`, `_` and `.`. For
+  a vault or item with anything else in its name, use its ID.
+- **Env file path** is where the file goes in the worktree. The default is
+  `.env`. The folder it names has to exist already.
+- **Remove env file after (minutes)** is an optional time limit, up to a week.
+
+You need the 1Password CLI, set up as in
+[Configuration](../configuration.md#1password-instead-of-the-keychain).
+Where Yarvis keeps its own secrets doesn't matter.
+
+In the workspace, press **Fill .env** beside the repo (the button names
+your path). If the template has a reference, 1Password asks you to approve, on the machine the server runs on,
+and Yarvis waits up to a minute for that. Then it writes the file. Nothing is read from 1Password until
+you press it, and the assistant has no tool that does it. **Refill** reads the
+values again, and **Remove secrets** deletes the file.
+
+**The filled file holds the secrets in plain text.** Anything that can read
+the worktree can read it, which includes the workspace's coding agent and
+whatever you run there. An agent that repeats a value in its reply can carry it
+into the session's recap and a ticket drafted from it. Fill the file only when
+you need it, and use a time limit.
+What Yarvis does about it:
+
+- The file is readable only by you (mode 0600). Values from 1Password are
+  never logged, saved in the database or shown in the app: the editor and the diff view refuse
+  the file. A terminal still prints it if you ask it to.
+- Git has to ignore the path. If it doesn't, or the file is tracked, Yarvis
+  refuses and asks you to add it to `.gitignore`.
+- A file that is already there and that Yarvis didn't write is never
+  overwritten or deleted. Yarvis knows its own file by the first line. If that
+  line changes, Yarvis leaves the file alone and says so when you press
+  **Remove secrets**, and deleting it is up to you. Don't add your own lines
+  below it: a refill or a removal takes them too.
+- Archiving removes the file first, even when the archive then stops on
+  uncommitted work. A file past its time limit is removed within about a
+  minute. That can take longer while another
+  [background job](scheduled-jobs.md#background-jobs-that-ship-with-the-app) is
+  running, and waits for the next start if Yarvis wasn't running.
+
+Values from 1Password are quoted so dotenv libraries and `source .env` read them back. A few
+can't be written in a way they all agree on, and Yarvis says which variable it
+was: a value that ends in a backslash or has two in a row, or one that holds a
+single quote together with a double quote, backslash, `$` or backtick. Vite and
+Next.js replace `$NAME` inside any value, quoted or not. `docker run --env-file` doesn't strip quotes, so it sees them
+as part of the value.
+
+Only the repo's own worktree is filled, not worktrees an agent added beside
+it. A workspace whose code runs in a container has no worktree to fill.
+
 ### Repo playbooks
 
 Each repo can carry prompts for working in it and for each step of shipping
@@ -61,6 +145,10 @@ Repositories → Playbooks**:
 - **Tooling**: the tools to use in the repo and what each is for, such as
   CLIs, internal dashboards and MCP servers by name. The factory's briefs
   carry it too.
+- **Test environment**: what to test a change against and how, such as a URL, how
+  to get a test user and how to seed data. Factory builders try the change there
+  before they report it done. Builders that are locked down or in a container
+  can't reach a URL.
 - **Container setup**: a shell script run as root when the repo's
   [container image](factory.md#container-builders) is built. It shows only
   for a repo that builds in a container.
@@ -473,6 +561,14 @@ handed a flag it doesn't know.
 
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
+
+The list is grouped by repo, and workspaces that share several repos get a
+group of their own. Once the list has a workspace a
+[factory](factory.md) run made, **Group by** appears above it. Pick **Factory
+run** to put each run's planning and build workspaces under one heading, newest
+run first. The heading is the ticket's title and its issue number, and clicking
+it opens the run's page. Workspaces that belong to no run stay grouped by repo
+below. This browser remembers the choice.
 
 A workspace with a linked pull request shows its number after the name, such as
 `#123`, both in the list and in the open workspace's header. With several, a PR
@@ -1151,6 +1247,9 @@ again when you retry. Closing an issue that's already closed changes nothing, so
 a retry is safe. Archiving from chat closes them the same way, unless you tell
 the assistant which to leave open.
 
+An env file [filled in from 1Password](#secrets-from-1password) goes first, even
+if the archive then stops.
+
 A worktree with uncommitted work won't remove. The workspace stays in
 "archiving" with that repo's error. Reopen the dialog to see it, and use
 **Force remove** only if the uncommitted work can go.
@@ -1202,6 +1301,44 @@ window is in front, so it can lag a few seconds behind the agent.
 
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
+
+### What each session is doing
+
+Under the workspace's name, a line for each running Claude Code session sums
+up what it is doing. That covers the agent tab and any session you started in a
+terminal tab. Click it to see:
+
+- **Kind of work**: research, coding, testing, shell, planning, reviewing,
+  delegating, thinking or idle. It is the most common kind among the last six
+  tool calls of the turn, and *thinking* until there is one. A subagent's comes
+  from its type until its first call, so an Explore agent starts as *research*.
+  A session waiting on a permission prompt says so instead.
+- **Last action**: the last tool it called and a short label, such as
+  `Edit main.rs` or `Bash cargo`. Search text and command arguments are left
+  out.
+- **Model** and **context use**: how many tokens the last reply was given, and
+  what share of the model's window that is.
+- **Subagents** that are running, each with its own kind of work, last action
+  and model. One that has done nothing for 30 minutes is left out.
+
+To see every session at once, open the **Sessions** tab and pick **Live**.
+Clicking a workspace's name there opens that session's terminal.
+
+A detail Claude Code hasn't reported is left out rather than guessed. The
+window's size and each subagent's model need Claude Code 2.1.345 or later, and
+without the size only the token count shows. After a compaction the context use
+is blank until the next reply.
+
+If you interrupt a turn with Esc, the session looks busy until Claude Code says
+it is waiting for you, which takes about a minute. It can take longer while a
+background subagent is still running. A container build's session may not be
+listed, and shows no context use, since its process and transcript are inside
+the container. In a workspace set up by an older Yarvis, a subagent shows from
+its first tool call rather than from its start, and a turn that ends on an API
+error looks busy in the same way.
+
+Yarvis keeps only these details, in memory, until the session ends. They are gone when it
+restarts and come back with the session's next action.
 
 ## Revert investigations
 

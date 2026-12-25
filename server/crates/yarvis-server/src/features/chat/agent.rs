@@ -59,6 +59,7 @@ use crate::features::mcp::chat_tools::{
 };
 use crate::features::memory::auto::{FinishedTurn, MemoryUse, consider_turn};
 use crate::features::scheduled_tasks::message::scheduled_task_model_message;
+use crate::features::tasks::local_day;
 use crate::features::web::provenance::{is_user_given_url, urls_in};
 use crate::features::web::usage::WebUse;
 
@@ -812,7 +813,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         }
     };
 
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = local_day(chrono::Utc::now(), &chrono::Local).to_string();
     let system = match &instructions {
         Some(extra) => format!("{}\n\n{extra}", system_prompt(&today)),
         None => system_prompt(&today),
@@ -827,6 +828,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     // lower one that would cut a long answer short.
     generate.max_output_tokens = budget.max_output_tokens;
     generate.show_reasoning = show_reasoning;
+    generate.prompt_cache = true;
     generate.cancel = cancel.clone();
     if let Some(retries) = max_retries {
         generate.max_retries = retries;

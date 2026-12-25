@@ -1,7 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, useState } from "react";
 import {
-  ENDS_ONE_REPO,
+  ENDS_ONE_TICKET,
+  FACTORY_CACHE_KEYS,
+  type FactoryConfig,
   type FactoryEvent,
   type FactoryFeedSkip,
   type FactoryRequest,
@@ -14,7 +16,7 @@ import {
 } from "../../lib/factory";
 import type { ShapingRun } from "../../lib/factoryShaping";
 import type { Repo } from "../../lib/repos";
-import { clearResourceCache } from "../../lib/resourceCache";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
 import { resetCore, stubCore } from "../../test/coreApi";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -134,6 +136,9 @@ let requests: FactoryRequest[] = [];
 let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
+let config: FactoryConfig = { paused: false, buildTimeoutMinutes: 120 };
+const configSaves: FactoryConfig[] = [];
+let configSaveFails = false;
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
 let unreadNoteIds: string[] = [];
@@ -197,7 +202,20 @@ stubSidecarApi({
       feedSkipReads += 1;
       return json({ skips: feedSkips });
     }
-    if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
+    if (path === "/api/factory/config") {
+      if (method === "PUT") {
+        const sent = JSON.parse(String(init?.body)) as FactoryConfig;
+        configSaves.push(sent);
+        if (configSaveFails) {
+          return new Response(JSON.stringify({ error: "config save failed" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        config = sent;
+      }
+      return json(config);
+    }
     const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
     if (detail) {
       const found = runs.find((r) => r.id === detail[1]);
@@ -228,6 +246,9 @@ afterAll(() => {
 beforeEach(() => {
   clearResourceCache();
   shapingRuns = [];
+  config = { paused: false, buildTimeoutMinutes: 120 };
+  configSaves.length = 0;
+  configSaveFails = false;
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
@@ -307,6 +328,11 @@ async function typeInto(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await waitFor(() => input.value === value, "the typed text");
 }
+
+const timeLimit = (host: HTMLElement) =>
+  [...host.querySelectorAll("label")]
+    .find((l) => l.textContent?.includes("Time limit (min)"))
+    ?.querySelector("input");
 
 /** A run's page, as opening its card shows it. */
 function runPage(
@@ -888,7 +914,7 @@ describe("FactoryPanel", () => {
       [...host.querySelectorAll("button")].find((b) => b.textContent === text);
     try {
       await waitFor(() => button("Approve (recommended)") !== undefined, "the request");
-      expect(host.textContent).toContain(ENDS_ONE_REPO);
+      expect(host.textContent).toContain(ENDS_ONE_TICKET);
       button("Approve (recommended)")?.click();
       await waitFor(() => button("Sign and approve") !== undefined, "the signing dialog");
       expect(posts[0].body).toMatchObject({ number: 9 });
@@ -1159,45 +1185,49 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("answers gate A, and sends criteria back only with a note", async () => {
-    runs = [run({ status: "building", stage: "gate_a" })];
-    requests = [
-      request({
-        kind: "gate",
-        stepId: null,
-        title: "Factory criteria to approve: acme/widget#7",
-        body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
-        bodySource: "planner",
-        purpose: "gate",
-        options: [
-          { label: "Approve", recommended: true },
-          { label: "Send back", recommended: false },
-          { label: "Fail the run", recommended: false },
-        ],
-      }),
-    ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
-    const buttonNamed = (label: string) =>
-      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
-    expect(buttonNamed("Send back")?.disabled).toBe(true);
-    const input = host.querySelector<HTMLInputElement>(
-      "input[aria-label='A note for the session']",
-    );
-    if (!input) throw new Error("no note box");
-    expect(input.placeholder).toContain("needed to send back");
-    await typeInto(input, "Cover the empty state");
-    await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
-    buttonNamed("Send back")?.click();
-    await waitFor(() => posts.length === 1, "the answer");
-    expect(posts[0]).toEqual({
-      path: "/api/factory/requests/q1/answer",
-      body: { choice: "Send back", answer: "Cover the empty state" },
+  for (const [gate, stage, purpose] of [
+    ["A", "gate_a", "gate"],
+    ["B", "gate_b", "gate_b"],
+  ] as const)
+    it(`answers gate ${gate}, and sends the plan back only with a note`, async () => {
+      runs = [run({ status: "building", stage })];
+      requests = [
+        request({
+          kind: "gate",
+          stepId: null,
+          title: "Factory criteria to approve: acme/widget#7",
+          body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
+          bodySource: "planner",
+          purpose,
+          options: [
+            { label: "Approve", recommended: true },
+            { label: "Send back", recommended: false },
+            { label: "Fail the run", recommended: false },
+          ],
+        }),
+      ];
+      const { host, unmount } = await mountForInteraction(
+        createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+      );
+      await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
+      const buttonNamed = (label: string) =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+      expect(buttonNamed("Send back")?.disabled).toBe(true);
+      const input = host.querySelector<HTMLInputElement>(
+        "input[aria-label='A note for the session']",
+      );
+      if (!input) throw new Error("no note box");
+      expect(input.placeholder).toContain("needed to send back");
+      await typeInto(input, "Cover the empty state");
+      await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
+      buttonNamed("Send back")?.click();
+      await waitFor(() => posts.length === 1, "the answer");
+      expect(posts[0]).toEqual({
+        path: "/api/factory/requests/q1/answer",
+        body: { choice: "Send back", answer: "Cover the empty state" },
+      });
+      unmount();
     });
-    unmount();
-  });
 
   it("gives a session's question with a 'Send back' button no gate behaviour", async () => {
     runs = [run({ status: "building" })];
@@ -1260,6 +1290,96 @@ describe("FactoryPanel", () => {
       choice: "Answer and refine again",
       answer: "It is the devices page",
     });
+    unmount();
+  });
+
+  it("keeps a time limit being typed when a reload brings another saved one", async () => {
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const limit = () => timeLimit(host);
+    await waitFor(() => limit()?.value === "120", "the saved limit");
+
+    for (const saved of [90, 75]) {
+      config = { paused: false, buildTimeoutMinutes: saved };
+      invalidate(FACTORY_CACHE_KEYS.config);
+      await waitFor(() => limit()?.value === String(saved), "the new saved limit");
+    }
+
+    const input = limit();
+    if (!input) throw new Error("no time limit");
+    await typeInto(input, "45");
+    // Paused as well, so the page shows when the reload has landed.
+    config = { paused: true, buildTimeoutMinutes: 60 };
+    invalidate(FACTORY_CACHE_KEYS.config);
+    await waitFor(() => host.textContent?.includes("Resume factory") ?? false, "the reload");
+    expect(limit()).toBe(input);
+    expect(input.value).toBe("45");
+    unmount();
+  });
+
+  it("shows the time limit as saved, and the saved one again when a save fails", async () => {
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => timeLimit(host)?.value === "120", "the saved limit");
+    const input = timeLimit(host);
+    if (!input) throw new Error("no time limit");
+    const leave = () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+
+    await typeInto(input, "090");
+    leave();
+    await waitFor(() => input.value === "90", "the number as saved");
+    await waitFor(() => config.buildTimeoutMinutes === 90, "the save");
+
+    await typeInto(input, "2");
+    leave();
+    await waitFor(() => input.value === "90", "the saved limit back, as 2 is too low");
+
+    configSaveFails = true;
+    await typeInto(input, "45");
+    leave();
+    await waitFor(() => host.textContent?.includes("config save failed") ?? false, "the error");
+    await waitFor(() => input.value === "90", "the saved limit back");
+    expect(configSaves.map((c) => c.buildTimeoutMinutes)).toEqual([90, 45]);
+    unmount();
+  });
+
+  it("writes out what a request's text hides, and warns of it", async () => {
+    runs = [];
+    requests = [
+      request({
+        sourceTitle: "Fix\u200D it",
+        body: "Keep\u200B it? <!-- psst -->",
+        purpose: "gate",
+        checkerNotes: "Fine\u202E",
+        options: [{ label: "Keep\u2060 it", recommended: false }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Keep⟦U+200B⟧ it? <!-- psst -->") ?? false,
+      "the body",
+    );
+    expect(host.textContent).toContain("Fix⟦U+200D⟧ it");
+    expect(host.textContent).toContain("Fine⟦U+202E⟧");
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Keep⟦U+2060⟧ it",
+    );
+    const one = "has 1 invisible or direction-changing character(s)";
+    expect([...host.querySelectorAll("[role=alert]")].map((a) => a.textContent)).toEqual([
+      `The ticket's title ${one}.`,
+      `This ${one}, 1 HTML comment(s).`,
+      `This ${one}.`,
+      `The text on the buttons below ${one}.`,
+    ]);
+
+    // The server matches the answer against the label as it was written.
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Keep⟦U+2060⟧ it")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toMatchObject({ choice: "Keep\u2060 it" });
     unmount();
   });
 
@@ -1767,6 +1887,55 @@ describe("a run in several repos", () => {
     await waitFor(() => posts.length === 1, "the retry");
     expect(posts[0].path).toBe("/api/factory/runs/f1/tickets/t2/retry");
     await waitFor(() => !retries[0].disabled, "the page to re-read");
+    unmount();
+  });
+
+  it("shows a split run's tickets by number, with what each does and waits for", async () => {
+    const split = { gateBPassedBy: "user", breakdown: { checks: ["Save, reload"], notes: null } };
+    runs = [
+      run({
+        status: "building",
+        stage: "build",
+        gateAPassedBy: "user",
+        ...(split as Partial<FactoryRun>),
+        tickets: [
+          ticket({ number: 1, title: "Store", scope: "Only the table.", criteria: ["Saves"] }),
+          ticket({
+            id: "t2",
+            number: 2,
+            title: "Page",
+            dependsOn: [1],
+            status: "build_queued",
+            criteria: ["Loads"],
+          }),
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/widget ticket 2") !== null, "the ticket sections");
+    const store = labelled(host, "acme/widget ticket 1")?.textContent ?? "";
+    expect(store).toContain("The planner calls it: Store");
+    expect(store).toContain("Only the table.");
+    expect(labelled(host, "acme/widget ticket 2")?.textContent).toContain(
+      "Waiting for ticket 1 to merge",
+    );
+    expect(host.textContent).toContain("Split into tickets. Approved by you");
+    expect(host.textContent).toContain("Save, reload");
+    unmount();
+  });
+
+  it("offers no retry when a run failed while its work was being split", async () => {
+    runs = [
+      planRun({
+        status: "failed",
+        stage: null,
+        steps: [step({ kind: "breakdown", status: "failed" })],
+        tickets: [ticket({ status: "failed" }), ticket({ ...GADGET, status: "failed" })],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => labelled(host, "acme/gadget ticket") !== null, "the ticket sections");
+    expect(host.textContent).not.toContain("Build it again");
     unmount();
   });
 

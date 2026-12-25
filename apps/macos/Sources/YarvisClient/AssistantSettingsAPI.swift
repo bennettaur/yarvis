@@ -93,6 +93,37 @@ public struct SpecialistCatalog: Codable, Sendable, Equatable {
     public var userDir: String
 }
 
+/// Something Yarvis suggested would help it, waiting for an answer or kept as an idea.
+public struct ImprovementSuggestion: Codable, Sendable, Equatable, Identifiable {
+    /// The whole file accepting a specialist writes, and where.
+    public struct File: Codable, Sendable, Equatable {
+        public var path: String
+        public var content: String
+    }
+
+    public var id: String
+    /// `specialist`, `improvement` or `tool`.
+    public var kind: String
+    public var title: String
+    public var reason: String
+    /// The chat behind it had read text other people wrote.
+    public var fromOutsideContent: Bool
+    /// `chat` or `heads-down`.
+    public var suggestedBy: String
+    /// `pending` or `accepted`.
+    public var status: String
+    /// Only for a specialist.
+    public var file: File?
+
+    public var kindLabel: String {
+        switch kind {
+        case "specialist": return "new specialist"
+        case "tool": return "missing tool"
+        default: return kind
+        }
+    }
+}
+
 public struct JobStatus: Codable, Sendable, Equatable, Identifiable {
     public struct Schedule: Codable, Sendable, Equatable {
         /// `interval` or `daily`.
@@ -204,6 +235,23 @@ extension YarvisClient {
     /// Re-reads the definition files.
     public func reloadSpecialists() async throws -> SpecialistCatalog {
         try await post(SpecialistCatalog.self, Self.sidecar("/api/specialists/reload"))
+    }
+
+    // MARK: Suggestions
+
+    public func improvements() async throws -> [ImprovementSuggestion] {
+        struct List: Decodable { var suggestions: [ImprovementSuggestion] }
+        return try await get(List.self, Self.sidecar("/api/improvements")).suggestions
+    }
+
+    /// Sends back the file that was on screen; the server saves nothing else.
+    public func acceptImprovement(_ suggestion: ImprovementSuggestion) async throws {
+        _ = try await send("POST", Self.sidecar("/api/improvements/\(suggestion.id)/accept"),
+                           body: .object(["file": suggestion.file.map { .string($0.content) } ?? .null]))
+    }
+
+    public func dismissImprovement(id: String) async throws {
+        _ = try await send("POST", Self.sidecar("/api/improvements/\(id)/dismiss"))
     }
 
     // MARK: Background jobs

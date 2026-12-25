@@ -136,6 +136,15 @@ fn workspace_name(number: i64, title: &str) -> String {
     }
 }
 
+/// Whether a slug has the shape [`workspace_name`] gives one. The name can be
+/// changed later and the slug can't, so this still knows a renamed workspace.
+pub(crate) fn is_pr_workspace_slug(slug: &str) -> bool {
+    slug.strip_prefix("pr-").is_some_and(|rest| {
+        let number = rest.split('-').next().unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// Creates (or finds) the workspace for a pull request and starts
 /// provisioning it in the background.
 ///
@@ -238,6 +247,17 @@ pub async fn start_workspace_for_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_slug_of_a_workspace_it_named() {
+        use crate::features::workspaces::service::slugify;
+        for title in ["Rename the API", "", "2 fixes"] {
+            assert!(is_pr_workspace_slug(&slugify(&workspace_name(42, title))));
+        }
+        for other in ["pr", "pr-", "pr-review-tidy", "pr-42a", "my-pr-42"] {
+            assert!(!is_pr_workspace_slug(other), "{other}");
+        }
+    }
 
     #[test]
     fn names_a_workspace_for_a_pr_with_and_without_a_title() {

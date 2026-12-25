@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { resolveTabShortcut } from "../shell/useTabShortcuts";
-import { resolveReviewShortcut } from "./reviewShortcuts";
+import { isTextEntry, resolveReviewShortcut } from "./reviewShortcuts";
 
 const press = (
   key: string,
@@ -39,6 +39,30 @@ describe("resolveReviewShortcut", () => {
     expect(resolveReviewShortcut(press("˚", { alt: true }, "KeyK"), "desktop")).toBe("prev-file");
   });
 
+  it("works through findings and drafts on Option with a letter, the same in both apps", () => {
+    const actions = {
+      KeyN: "next-item",
+      KeyP: "prev-item",
+      KeyA: "accept",
+      KeyX: "drop",
+      KeyR: "edit",
+      KeyV: "viewed-next",
+      KeyO: "decision",
+    } as const;
+    for (const [code, action] of Object.entries(actions)) {
+      for (const style of ["desktop", "browser"] as const) {
+        expect(resolveReviewShortcut(press("å", { alt: true }, code), style)).toBe(action);
+        expect(resolveReviewShortcut(press("a", {}, code), style)).toBeNull();
+        expect(
+          resolveReviewShortcut(press("a", { alt: true, shift: true }, code), style),
+        ).toBeNull();
+        expect(
+          resolveReviewShortcut(press("a", { alt: true, ctrl: true }, code), style),
+        ).toBeNull();
+      }
+    }
+  });
+
   it("leaves plain typing and the app's own view shortcuts alone", () => {
     expect(resolveReviewShortcut(press("j", {}, "KeyJ"), "desktop")).toBeNull();
     expect(resolveReviewShortcut(press("w"), "desktop")).toBeNull();
@@ -46,6 +70,16 @@ describe("resolveReviewShortcut", () => {
       expect(resolveReviewShortcut(e, "desktop")).toBeNull();
       expect(resolveTabShortcut(e, "review", "desktop")).not.toBeNull();
     }
+  });
+});
+
+describe("isTextEntry", () => {
+  const input = (type: string) => Object.assign(document.createElement("input"), { type });
+
+  it("counts a text box, but not a checkbox left focused by a click", () => {
+    expect(isTextEntry(input("text"))).toBe(true);
+    expect(isTextEntry(document.createElement("textarea"))).toBe(true);
+    expect(isTextEntry(input("checkbox"))).toBe(false);
   });
 });
 

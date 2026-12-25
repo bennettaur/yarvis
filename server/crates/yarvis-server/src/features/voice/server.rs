@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use yarvis_llm::catalog::ProviderModelInput;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::LineRedactor;
 use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderApiKind};
 
 use super::autostart::{AutoStart, Crash, Generation, RestartTiming};
@@ -41,7 +41,7 @@ use super::processes::{
     spawn_error_message, speech_child_env,
 };
 use super::speech::assert_model_id;
-use super::turn_detector::settings_dir;
+use super::turn_detector::{settings_dir, split_lines};
 use crate::features::custom_providers::{
     CustomProviderInput, create_custom_provider, list_custom_providers,
 };
@@ -517,11 +517,16 @@ pub(super) struct OwnedChild {
     started: Instant,
 }
 
+/// A model download's progress bar ends its updates with \r and may not print a
+/// \n for minutes.
+const LINE_ENDS: [char; 2] = ['\n', '\r'];
+
 #[derive(Default)]
 pub(super) struct Inner {
     pub(super) child: Option<OwnedChild>,
     pub(super) next_id: u64,
     log: Vec<String>,
+    redactor: LineRedactor,
     pub(super) error: Option<String>,
     port: u16,
     pub(super) auto: AutoStart,
@@ -538,6 +543,18 @@ pub(super) struct Inner {
 impl Inner {
     fn child_is(&self, id: u64) -> bool {
         self.child.as_ref().is_some_and(|c| c.id == id)
+    }
+
+    fn append(&mut self, id: u64, lines: Vec<String>) {
+        // A stopped server can still print after the next one started.
+        // `next_id` is the id of the last one started.
+        if self.next_id != id {
+            return;
+        }
+        let shown = lines.iter().filter(|l| !l.is_empty());
+        self.log.extend(shown.map(|l| self.redactor.redact(l)));
+        let extra = self.log.len().saturating_sub(LOG_TAIL_LINES);
+        self.log.drain(..extra);
     }
 }
 
@@ -762,6 +779,7 @@ impl LocalSpeechServer {
             }
             inner.port = port;
             inner.log.clear();
+            inner.redactor = LineRedactor::default();
             inner.error = None;
             inner.auto.launched();
             inner.next_id += 1;
@@ -832,19 +850,18 @@ impl LocalSpeechServer {
         let inner = Arc::downgrade(&self.inner);
         let deps = self.deps.clone();
         let wake = self.wake.clone();
+        let partial_out = Mutex::new(String::new());
+        let partial_err = Mutex::new(String::new());
         Arc::new(move |event| {
             let Some(inner) = inner.upgrade() else { return };
             match event {
-                ChildEvent::Stdout(chunk) | ChildEvent::Stderr(chunk) => {
-                    let mut inner = lock(&inner);
-                    let text = String::from_utf8_lossy(&chunk);
-                    inner.log.extend(
-                        text.split('\n')
-                            .filter(|l| !l.is_empty())
-                            .map(redact_secrets),
-                    );
-                    let extra = inner.log.len().saturating_sub(LOG_TAIL_LINES);
-                    inner.log.drain(..extra);
+                ChildEvent::Stdout(chunk) => {
+                    let lines = split_lines(&partial_out, &chunk, &LINE_ENDS);
+                    lock(&inner).append(id, lines);
+                }
+                ChildEvent::Stderr(chunk) => {
+                    let lines = split_lines(&partial_err, &chunk, &LINE_ENDS);
+                    lock(&inner).append(id, lines);
                 }
                 ChildEvent::Error { not_found, message } => {
                     let mut inner = lock(&inner);
@@ -878,7 +895,12 @@ impl LocalSpeechServer {
                     set_record(&deps.record_file, &deps.instance, None);
                     wake.notify_one();
                 }
-                ChildEvent::Close(_) => {}
+                ChildEvent::Close(_) => {
+                    for partial in [&partial_out, &partial_err] {
+                        let lines = split_lines(partial, b"\n", &LINE_ENDS);
+                        lock(&inner).append(id, lines);
+                    }
+                }
             }
         })
     }
@@ -1521,6 +1543,87 @@ mod tests {
         let status = server.status().await.unwrap();
         assert_eq!(status.state, SpeechServerState::Failed);
         assert!(status.log.contains(&"ImportError: no module".to_string()));
+    }
+
+    #[tokio::test]
+    async fn keeps_a_private_key_printed_line_by_line_out_of_the_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        // A chunk can end anywhere, the BEGIN line included.
+        sink(ChildEvent::Stderr(b"-----BEGIN PRI".to_vec()));
+        sink(ChildEvent::Stderr(
+            b"VATE KEY-----\nMIIEvQIBADAN\n".to_vec(),
+        ));
+        sink(ChildEvent::Stderr(
+            b"Ab==\n-----END PRIVATE KEY-----\nready".to_vec(),
+        ));
+        sink(ChildEvent::Close(ExitInfo::code(0)));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            [
+                "[redacted-token]",
+                "[redacted-token]",
+                "[redacted-token]",
+                "[redacted-token]",
+                "ready"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_stopped_servers_late_output_out_of_the_next_ones_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let old = spawned.lock().unwrap()[0].sink.clone();
+        old(ChildEvent::Stderr(
+            b"-----BEGIN PRIVATE KEY-----\nshutting".to_vec(),
+        ));
+        server.stop().await.unwrap();
+        old(ChildEvent::Exit(ExitInfo::code(0)));
+        server.start().await.unwrap();
+        let new = spawned.lock().unwrap()[1].sink.clone();
+        new(ChildEvent::Stderr(
+            b"loading 1%\rloading 2%\rready\r".to_vec(),
+        ));
+        old(ChildEvent::Close(ExitInfo::code(0)));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            ["loading 1%", "loading 2%", "ready"]
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_only_the_newest_lines_of_the_log() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        for i in 1..=LOG_TAIL_LINES + 50 {
+            sink(ChildEvent::Stderr(format!("line {i}\n").into_bytes()));
+        }
+        let log = server.status().await.unwrap().log;
+        assert_eq!(log.len(), LOG_TAIL_LINES);
+        assert_eq!(log[0], "line 51");
+    }
+
+    #[tokio::test]
+    async fn keeps_stdout_and_stderr_lines_apart_when_they_arrive_in_pieces() {
+        let env = env();
+        let (server, spawned) = env.manager(|_| {});
+        server.start().await.unwrap();
+        let sink = spawned.lock().unwrap()[0].sink.clone();
+        sink(ChildEvent::Stdout(b"load".to_vec()));
+        sink(ChildEvent::Stderr(b"-----BEGIN PRI".to_vec()));
+        sink(ChildEvent::Stdout(b"ing 1%".to_vec()));
+        sink(ChildEvent::Stderr(b"VATE KEY-----\n".to_vec()));
+        sink(ChildEvent::Close(ExitInfo::code(0)));
+        assert_eq!(
+            server.status().await.unwrap().log,
+            ["[redacted-token]", "loading 1%"]
+        );
     }
 
     #[tokio::test]

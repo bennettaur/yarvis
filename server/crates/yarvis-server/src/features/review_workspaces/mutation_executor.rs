@@ -14,12 +14,14 @@ use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::error::redact_secrets;
 
+use super::missing_tools::what_was_missing;
+use super::mutant_copy::remove_locked;
 use super::mutants::{
     CONTROL_ID_PREFIX, EditContext, LineRange, MutationPlan, PlannedEdit, PlannedTestCommand,
     RevertError, prepare_edit, with_edit,
 };
 use super::mutation_report::{BaselineResult, MutantOutcome, MutantResult, MutationExecution};
-use super::test_commands::{parse_test_counts, resolve_test_command, test_command_problem};
+use super::test_commands::{AllowedCommands, Unresolved, parse_test_counts, resolve_test_command};
 use super::test_sandbox::{
     OnSpawn, ProbeDirs, SandboxError, SandboxPaths, SandboxRunner, SandboxSession,
     SandboxedCommand, SandboxedRun, check_sandbox, default_run_temp_dir, kill_strays,
@@ -93,15 +95,21 @@ pub struct ExecutorDeps {
     pub runner: Option<SandboxRunner>,
     pub check_sandbox: Option<SandboxCheck>,
     pub kill_strays: Option<StrayKiller>,
+    /// Replaces repo verification's check that the sandbox helper can run,
+    /// which gives the ports something is listening on.
+    pub preflight: Option<Preflight>,
     pub make_temp_dir: Option<Arc<dyn Fn() -> std::io::Result<PathBuf> + Send + Sync>>,
 }
 
+pub type Preflight = Arc<dyn Fn() -> Result<Vec<u16>, SandboxError> + Send + Sync>;
 pub type OnEvent = Arc<dyn Fn(ExecutionEvent) + Send + Sync>;
 pub type OnUpdate = Arc<dyn Fn(MutationExecution) -> BoxFuture<'static, ()> + Send + Sync>;
 
 pub struct ExecutionInput {
     pub copy_root: PathBuf,
     pub plan: MutationPlan,
+    /// Which commands the plan may name; any other is refused, not run.
+    pub allowed: AllowedCommands,
     pub changed_paths: HashSet<String>,
     pub changed_ranges: Option<HashMap<String, Vec<LineRange>>>,
     pub max_mutants: usize,
@@ -160,6 +168,9 @@ pub fn classify(run: &SandboxedRun, argv: &[String], baseline_count: Option<u64>
             "The tests ran past their time limit.".into(),
         );
     }
+    if let Some(why) = &run.over_limit {
+        return scored(MutantOutcome::Error, format!("The test run failed: {why}."));
+    }
     if let Some(counts) = &counts {
         if run.exit_code != Some(0) && counts.failed > 0 {
             return scored(MutantOutcome::Killed, tail);
@@ -198,6 +209,9 @@ pub fn classify(run: &SandboxedRun, argv: &[String], baseline_count: Option<u64>
 
 /// The problem with a baseline run, or `None` when it can be measured against.
 fn baseline_problem(run: &SandboxedRun, argv: &[String]) -> Option<String> {
+    if run.over_limit.is_some() {
+        return run.over_limit.clone();
+    }
     if run.timed_out {
         return Some("it timed out".into());
     }
@@ -316,17 +330,6 @@ impl Executor {
             on_spawn: self.input.on_spawn.clone(),
         })
         .await?)
-    }
-
-    /// Runs one test command, then cleans up after it.
-    async fn run_settled(
-        &self,
-        argv: &[String],
-        timeout: Duration,
-    ) -> Result<SandboxedRun, ExecutorError> {
-        let ran = self.run_command(argv, timeout).await;
-        self.clean_up().await?;
-        ran
     }
 
     /// Applies an edit, runs one command's tests against it, reverts. `None`
@@ -450,9 +453,9 @@ impl Executor {
             if cancelled() {
                 return Ok(execution);
             }
-            let problem = test_command_problem(&command.argv);
+            let problem = self.input.allowed.problem(&command.argv);
             let resolution = match &problem {
-                Some(problem) => Err(problem.clone()),
+                Some(problem) => Err(Unresolved::Refused(problem.clone())),
                 None => resolve_test_command(&command.argv, &self.input.copy_root),
             };
             let blank = |problem: String| BaselineResult {
@@ -465,18 +468,43 @@ impl Executor {
                 test_count: None,
                 problem: Some(problem),
                 excerpt: String::new(),
+                missing: None,
             };
+            let mut cleaned = Ok(());
             let baseline = match resolution {
-                Err(problem) => blank(problem),
+                Err(Unresolved::NotInstalled(why)) => BaselineResult {
+                    missing: Some(why.clone()),
+                    ..blank(why)
+                },
+                Err(Unresolved::Refused(why)) => blank(why),
                 Ok(argv) => {
-                    let ran = self.run_settled(&argv, self.input.timeout_cap).await?;
+                    let ran = self.run_command(&argv, self.input.timeout_cap).await;
+                    // Checked once the result is reported, so a command that
+                    // can't be cleaned up after still shows how it went.
+                    cleaned = self.clean_up().await;
+                    let interrupted = ran.as_ref().map_or(true, |ran| ran.aborted);
+                    if interrupted && self.input.allowed == AllowedCommands::RepoChecks {
+                        // The command may have ended the run itself, so it
+                        // isn't left out as one that never started.
+                        emit(ExecutionEvent::Baseline(BaselineResult {
+                            duration_ms: 1,
+                            ..blank("the run ended while it was running".into())
+                        }));
+                    }
+                    let ran = ran?;
                     if ran.aborted {
+                        cleaned?;
                         return Ok(execution);
                     }
                     let why = baseline_problem(&ran, &command.argv);
+                    // A command can catch the signal that stops it and exit 0.
+                    let stopped = ran.timed_out || ran.over_limit.is_some();
                     let baseline = BaselineResult {
                         passed: why.is_none(),
-                        exit_code: ran.exit_code,
+                        exit_code: ran.exit_code.filter(|_| !stopped),
+                        missing: (!stopped)
+                            .then(|| what_was_missing(&command.argv, &ran, &self.input.copy_root))
+                            .flatten(),
                         duration_ms: ran.duration_ms,
                         test_count: parse_test_counts(&command.argv, &ran.output).map(|c| c.total),
                         problem: why,
@@ -492,6 +520,7 @@ impl Executor {
             self.baselines.insert(command.id.clone(), baseline.clone());
             execution.baselines.push(baseline.clone());
             emit(ExecutionEvent::Baseline(baseline));
+            cleaned?;
             self.update(&execution).await;
         }
 
@@ -693,7 +722,9 @@ pub async fn execute_mutation_plan(
         Err(e) => Err(e),
     };
     let closed = executor.close().await;
-    let _ = std::fs::remove_dir_all(&temp_dir);
+    if let Err(e) = remove_locked(&temp_dir).await {
+        tracing::warn!("[mutation-testing] could not remove a run's temp folder: {e}");
+    }
     let execution = result?;
     closed?;
     Ok(execution)

@@ -315,6 +315,99 @@ public func workStreamStatusLabel(_ status: String) -> String {
     }
 }
 
+/// The stages a ship stream goes through, in order. Mirrors the server's `ShipStage`.
+public let shipStages = ["ci", "reviewer", "feedback", "staging_test", "merge", "deploy", "monitor_deploy",
+                         "monitor_production", "test_production", "done"]
+
+/// Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items.
+public func shipStageLabel(_ stage: String) -> String {
+    switch stage {
+    case "ci": return "CI"
+    case "reviewer": return "Reviewer"
+    case "feedback": return "Review feedback"
+    case "staging_test": return "Staging test"
+    case "merge": return "Merge"
+    case "deploy": return "Deploy"
+    case "monitor_deploy": return "Watch deploy"
+    case "monitor_production": return "Watch production"
+    case "test_production": return "Production test"
+    case "done": return "Done"
+    default: return stage
+    }
+}
+
+/// One stage as a ship stream's card shows it.
+public struct ShipStageChip: Sendable, Equatable, Identifiable {
+    public enum Style: Sendable, Equatable {
+        case failed, current, done, skipped, pending
+    }
+
+    public var stage: String
+    /// `done`, `skipped`, `failed`, `current` or `pending`.
+    public var status: String
+    public var isCurrent: Bool
+
+    public var id: String { stage }
+
+    public var label: String {
+        let name = shipStageLabel(stage)
+        return status == "skipped" || status == "failed" ? "\(name) (\(status))" : name
+    }
+
+    /// A failed stage looks failed even while the stream is still at it.
+    public var style: Style {
+        if status == "failed" { return .failed }
+        if isCurrent { return .current }
+        switch status {
+        case "done": return .done
+        case "skipped": return .skipped
+        default: return .pending
+        }
+    }
+}
+
+/// A ship stream's stages in order: where it is, and how each finished one went.
+public func shipStageChips(_ ship: WorkStreamShip) -> [ShipStageChip] {
+    shipStages.filter { $0 != "done" }.map { stage in
+        let isCurrent = ship.stage == stage
+        return ShipStageChip(stage: stage, status: ship.stages[stage]?.status ?? (isCurrent ? "current" : "pending"),
+                             isCurrent: isCurrent)
+    }
+}
+
+public func reviewGateLine(_ ship: WorkStreamShip) -> String? {
+    ship.reviewGate.map {
+        "Review gate \($0.result == "met" ? "met" : "overridden") at \($0.headSha.prefix(7)): \($0.note)"
+    }
+}
+
+/// When the production watch ends, only while the stream is at that stage.
+public func productionWatchEnd(_ ship: WorkStreamShip) -> String? {
+    ship.stage == "monitor_production" ? ship.monitorUntil : nil
+}
+
+public func lastShipLogLine(_ ship: WorkStreamShip) -> String? {
+    ship.log.last.map { "Last logged (\(shipStageLabel($0.stage))): \($0.text)" }
+}
+
+/// What a stream's card offers for its PR's safe-to-ship mark.
+public enum SafeToShipControl: Sendable, Equatable {
+    case mark
+    /// Marked at this commit, shortened.
+    case marked(sha: String)
+}
+
+/// What marking a PR safe to ship does. Names the PR, since a stream's title may not match it.
+public func markSafeToShipHelp(_ ship: WorkStreamShip) -> String {
+    "Lets heads-down mode merge and deploy \(ship.prName)'s current commit without asking"
+}
+
+/// Nil when the stream ships no PR, or has finished.
+public func safeToShipControl(_ stream: WorkStream) -> SafeToShipControl? {
+    guard let ship = stream.ship, ship.stage != "done", !["done", "dropped"].contains(stream.status) else { return nil }
+    return ship.safeToShip.map { .marked(sha: String($0.headSha.prefix(7))) } ?? .mark
+}
+
 /// Who a message in the conversation is from, naming the stream a comment was left on.
 public func messageAuthor(_ message: HeadsDownMessage) -> String {
     message.streamTitle.map { "You on \($0)" } ?? "You"

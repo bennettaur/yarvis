@@ -14,6 +14,7 @@ use yarvis_bridge::frame::FrameError;
 use yarvis_bridge::host::{
     self, EgressPolicy, HostConfig, ModelCredential, ModelUpstream, SessionUpstream,
 };
+use yarvis_llm::error::LineRedactor;
 
 use super::builder::SYSTEM_PATH;
 use super::runner::{PASSED_ENV, container_program, kill_group};
@@ -159,16 +160,19 @@ async fn log_stderr(stderr: impl AsyncRead + Unpin, build: uuid::Uuid) {
 }
 
 /// Hands `log` up to [`MAX_LOGGED_LINES`] lines of `stderr`, each cut to
-/// [`MAX_LINE`] bytes and escaped, then reads the rest without keeping it.
-/// The container end is the container's program, so it gets no more of the
-/// host's memory or log than that.
+/// [`MAX_LINE`] bytes, redacted and escaped, then reads the rest without
+/// keeping it. The container end is the container's program, so it gets no
+/// more of the host's memory or log than that.
 async fn read_stderr(mut stderr: impl AsyncRead + Unpin, mut log: impl FnMut(String)) {
     let mut chunk = [0u8; 4096];
     let mut line = Vec::new();
     let mut logged = 0;
+    let mut redactor = LineRedactor::default();
     let mut emit = |line: &mut Vec<u8>, logged: &mut usize| {
         if *logged < MAX_LOGGED_LINES {
-            log(String::from_utf8_lossy(line).escape_debug().to_string());
+            // Redacted first: escaping turns a trailing \r into text.
+            let line = redactor.redact(&String::from_utf8_lossy(line));
+            log(line.escape_debug().to_string());
             *logged += 1;
         }
         line.clear();
@@ -593,6 +597,23 @@ mod tests {
         assert_eq!(lines.len(), MAX_LOGGED_LINES);
         assert_eq!(lines[0].len(), MAX_LINE);
         assert_eq!(lines[1], "\\u{1b}[2Jforged\\r");
+    }
+
+    #[tokio::test]
+    async fn keeps_a_private_key_out_of_the_logged_stderr() {
+        let stderr: &[u8] =
+            b"-----BEGIN PRIVATE KEY-----\r\nMIIEvQIBADAN\r\n-----END PRIVATE KEY-----\r\nready\n";
+        let mut lines = Vec::new();
+        read_stderr(stderr, |line| lines.push(line)).await;
+        assert_eq!(
+            lines,
+            [
+                "[redacted-token]\\r",
+                "[redacted-token]",
+                "[redacted-token]\\r",
+                "ready"
+            ]
+        );
     }
 
     #[tokio::test]

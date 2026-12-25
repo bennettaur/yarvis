@@ -50,7 +50,7 @@ struct FieldPromptsView: View {
 
     private var covered: Bool {
         app.attention?.answering != nil || app.headsDown?.popup != nil || app.codeRequest != nil
-            || app.alarmTakeoverShowing
+            || app.alarmTakeoverShowing || app.quickSwitch != nil
     }
 
     var body: some View {

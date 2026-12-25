@@ -70,6 +70,7 @@ pub struct Comment {
 #[serde(rename_all = "camelCase")]
 pub struct ItemFeedback {
     pub pr: String,
+    /// The report section that raised it, or `verdict` or `mutation` for those.
     pub section: String,
     /// What the item was: a finding, a claim gap, a risk concern, a
     /// must-read, and so on.
@@ -78,7 +79,7 @@ pub struct ItemFeedback {
     pub detail: String,
     pub path: Option<String>,
     pub line: Option<i64>,
-    /// The severity or risk level the report gave it.
+    /// The severity, risk level, score or verdict the report gave it.
     pub report_rating: Option<String>,
     /// `accepted`, `rejected` or `rerated`.
     pub verdict: Option<String>,
@@ -315,7 +316,12 @@ fn item_feedback_of(row: ReportFeedback) -> ItemFeedback {
             .map(|p| clip(p, FEEDBACK_ITEM_CHARS)),
         line: row.item.get("line").and_then(Value::as_i64),
         report_rating: text("rating").map(str::to_string),
-        section: row.section,
+        // No one check answers for these, so they mustn't count against the
+        // section they are filed under.
+        section: match row.kind.as_str() {
+            "verdict" | "mutation" => row.kind.clone(),
+            _ => row.section,
+        },
         kind: row.kind,
         verdict: row.verdict,
         rating: row.rating,

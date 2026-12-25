@@ -98,6 +98,31 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(try sent(id).path == "/api/sidecar/api/specialists")
     }
 
+    @Test func readsTheSuggestions() async throws {
+        let (c, id) = client(200, #"{"suggestions":[{"id":"s1","kind":"tool","title":"Read Figma","reason":"Twice.","fromOutsideContent":true,"suggestedBy":"heads-down","status":"pending","createdAt":"2026-12-20T10:00:00.000Z","file":null}]}"#)
+        let suggestion = try #require(try await c.improvements().first)
+        #expect(suggestion.kindLabel == "missing tool" && suggestion.fromOutsideContent && suggestion.file == nil)
+        #expect(try sent(id).path == "/api/sidecar/api/improvements")
+    }
+
+    @Test func creatingASuggestedSpecialistSendsTheFileThatWasShown() async throws {
+        let suggestion = ImprovementSuggestion(
+            id: "s1", kind: "specialist", title: "t", reason: "r", fromOutsideContent: false,
+            suggestedBy: "chat", status: "pending", file: .init(path: "/x/a.md", content: "---\nname: a\n"))
+        let (c, id) = client(200, #"{"ok":true}"#)
+        try await c.acceptImprovement(suggestion)
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/improvements/s1/accept")
+        #expect(r.body == .object(["file": .string("---\nname: a\n")]))
+    }
+
+    @Test func dismissesASuggestion() async throws {
+        let (c, id) = client(200, #"{"ok":true}"#)
+        try await c.dismissImprovement(id: "s1")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/improvements/s1/dismiss")
+    }
+
     @Test func wholeNumbersAreParsedOnSave() {
         #expect(SettingsNumber.whole(" 40 ", label: "Steps") == .success(40))
         #expect(SettingsNumber.whole("", label: "Steps") == .failure(.init(message: "Steps must be a whole number.")))

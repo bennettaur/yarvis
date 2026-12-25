@@ -127,6 +127,7 @@ const headsDownQuestion = (id: string): HeadsDownQuestion => ({
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: `#${id}` },
+  toolHash: "tool-v1",
   status: "open",
   choice: null,
   answer: null,
@@ -137,6 +138,7 @@ const headsDownQuestion = (id: string): HeadsDownQuestion => ({
 const CALL: PendingApproval = {
   id: "call-1",
   toolId: "mcp:server:search_pages",
+  contentHash: "tool-v1",
   reason: "To find the roadmap",
   name: "search_pages",
   server: "Notion",

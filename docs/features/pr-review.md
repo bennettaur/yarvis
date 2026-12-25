@@ -24,12 +24,14 @@ A PR's header here has **Open in review workspace** to move it there.
    gets an effort level there. The same section sets the
    Claude Code, OpenCode or Pi harness the verification report runs with
    (and, for an OpenCode or Pi one, its model for each tier), the
-   Claude model and effort for each of its checks, and
-   the most one report may spend ($2 by default). Each check starts on a model
+   Claude model and effort for each of its checks, and an optional
+   budget: with one set, the assistant asks before starting a report estimated
+   over it. Each check starts on a model
    matched to its job: Opus at high effort for risk and malicious intent,
    which feed the merge gate, and for the optional
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
-   observability; Sonnet at medium effort for the rest.
+   observability; Sonnet at high effort for security and bugs; Sonnet at
+   medium effort for the rest.
 3. To start a workspace from a PR, register its repo under **Settings →
    Repositories**. See [Workspaces](workspaces.md).
 
@@ -98,6 +100,9 @@ it can merge.
   GitHub refuses. The section says what merged
   and where it stopped. This holds even where your account could merge past the
   repo's rules.
+- A [factory](factory.md) PR is held to the same rules as when you merge it
+  alone: the run stops at one that is still being built or reviewed, or that
+  changed after its review. Merging one needs a device with the approve scope.
 - **Not ready** lists the rest with what holds each one up: a draft, conflicts,
   failing or running checks, unresolved threads, changes requested, a review
   still owed (or a code owner's, where the branch requires one), unsigned
@@ -130,8 +135,9 @@ added on and on a device with the `admin` scope.
 - Auto-merge stays off unless a ruleset on the base branch requires a review
   and dismisses it on a new push. Without one, a later push could merge on
   your signature.
-- A PR the factory opened is approved from its request on the Factory page
-  instead.
+- A PR the factory's app opened is approved from its request on the Factory
+  page instead. One the factory opened as you can't be approved while its run
+  is still building or in review, or once it changed after its review.
 - In the native Mac app, **Approve with key** opens Yarvis in your browser,
   since a key signs only for a web address. Paste the PR's link into the PRs
   page there and approve it the same way.
@@ -168,6 +174,30 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+#### Merge past branch rules
+
+When branch rules block a GitHub PR and GitHub says your account may bypass
+them, the header shows **Merge past branch rules…** in place of **Merge**.
+It opens a confirmation that names the PR and each rule the merge would skip:
+a missing review, changes a reviewer asked for, each required check that is
+failing, still running or hasn't reported, unresolved threads, unsigned
+commits, or a branch that is behind. Some rules, such as code scanning, are in
+force without GitHub saying whether the PR meets them. Those are listed as ones
+that may not be met, and anything Yarvis couldn't read is listed too. Nothing merges
+until you press **Skip these rules and merge**.
+
+- The merge is pinned to the commit on screen, like any other. The server reads
+  the PR again first, and refuses if it was pushed to, if it now merges into
+  another branch, or if the merge would skip something the confirmation didn't list.
+- It isn't offered on a draft, on a PR with conflicts, while GitHub is still
+  working out whether the PR can merge, or on a branch with a merge queue.
+- Only you can do this, and from a device with the approve scope. The
+  assistant and heads-down mode have no tool for it.
+- **Merge** and **Merge all** refuse a PR its branch rules block, one GitHub
+  is still working out, and one whose branch has a merge queue. Auto-merge
+  waits for the rules.
+- Azure DevOps PRs don't have it, since Yarvis doesn't merge those.
+
 **Close** in the header closes an open GitHub PR without merging it. It
 opens a box for an optional comment, and nothing happens until you press
 **Close pull request**. The comment is posted first, so if GitHub refuses
@@ -191,7 +221,8 @@ alike. There is no pending review to submit.
    or shift-click the **+** on a second line on the same side. The selected
    lines are shaded and the composer says which lines it covers. A range stays
    on one side: shift-clicking a **+** on the other side starts a new comment
-   there. The Mac app takes ranges by shift-click only.
+   there. On the Mac app's PRs page you can press the line number as well as
+   the **+**.
 3. On GitHub, **Suggest change** in the composer inserts the selected lines of
    the new file as a `suggestion` block. Edit them, and the author can apply
    the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
@@ -293,7 +324,8 @@ the background, and the attention bell tells you when they're done.
   [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification))
   unless you name others, each as its own run.
   The setup script never runs: that still needs your answer in the review
-  workspace. A check that already has a result for the PR's current commit,
+  workspace. If you ticked repo verification for a repo with no setup script,
+  its tests, linters and builds do run, in a sandbox. A check that already has a result for the PR's current commit,
   or is already running, isn't started again unless you ask for a fresh one.
   The bell rings once every check it started has finished. Name a model or
   effort ("verify #612 on Haiku") and every check it starts runs on that
@@ -307,7 +339,7 @@ the background, and the attention bell tells you when they're done.
   after another, starting the next only when the last one's checks have
   ended, so a dozen agent runs per PR don't all start at once. You can name a
   preset: **quick** (summary, change map and risk), **security** (claims,
-  risk, malicious intent and tests), **standard** (the default: every check
+  risk, malicious intent, security and tests), **standard** (the default: every check
   but the flow diagram, the second opinion and the repo's own checks) or
   **full** (every check but the second opinion, which needs the others
   finished first; the repo's own checks are included where the repo's settings
@@ -323,7 +355,7 @@ the background, and the attention bell tells you when they're done.
   the queue.
 
 The assistant asks before it starts a report in four cases: the PR is large,
-its estimate is over your budget, its size couldn't be worked out, or its repo
+its estimate is over a budget you set, its size couldn't be worked out, or its repo
 isn't one you registered under **Settings → Repositories** (the name may have
 come from text someone else wrote). It tells you why, and when you agree, an
 approval prompt confirms it. Agreeing to an unregistered repo doesn't cover
