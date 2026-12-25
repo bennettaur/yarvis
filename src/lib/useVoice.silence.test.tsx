@@ -38,6 +38,8 @@ it("tells the user a silent recording heard nothing, and doesn't transcribe it",
       send: (text) => sent.push(text),
       streaming: "",
       busy: false,
+      holdSpoken: false,
+      conversation: 0,
       visible: true,
     });
     return null;
