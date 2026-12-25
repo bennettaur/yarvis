@@ -505,11 +505,19 @@ Yarvis files each ticket there once planning is done:
 A run that builds one GitHub issue in one PR isn't filed, since that issue is
 already there. The run's page links to each item. When a ticket's PR is open,
 the item gets a link to it, and when it merges, Yarvis closes the item. A ticket
-that fails or that you take over keeps its item open.
+that ends any other way, such as failed, cancelled or taken over by you, keeps
+its item open.
+
+A work item holds the ticket's text and criteria, or the whole description when
+the run has one ticket. So does an issue in a repo Yarvis knows is private. In
+any other repo the issue holds only the title and the criteria, which the PR
+shows too.
 
 Yarvis builds from its own copy, so editing an item changes nothing in the run.
-It tries to file each ticket once. If that fails, the run carries on and its
-page says why. A feeder never queues the issues Yarvis files this way.
+It tries to file each ticket once, and to add each link once. If filing fails,
+the run carries on and its page says why. A feeder leaves the issues Yarvis files
+this way alone. Building a ticket again keeps its item, but **Queue it again**
+starts a new run, which files a new one.
 
 ### The final check
 
@@ -1642,8 +1650,6 @@ The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
 - feeding tickets in from a tracker other than GitHub;
-- checking a split run's tickets together once they have all merged;
-- creating a split run's tickets in GitHub or Azure Boards;
 - checking the change in a test environment. There is no test environment
   playbook setting yet, so the PR reviewer reads the code and the diff and
   runs nothing;

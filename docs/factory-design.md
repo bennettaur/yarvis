@@ -852,10 +852,10 @@ goes in the branch name and PR title. On Azure Boards, the work item gets an
 artifact link to the PR. That needs new client work (see
 [What we reuse, change and add](#what-we-reuse-change-and-add)).
 
-As built (`factory/tracker.rs`), the engine files the tickets once planning is
+As built (`factory/tracker.rs`), a job of its own files the tickets once planning is
 done, on a line whose `tracker` is set. A repo's own `repos.tracker` isn't
 used. On GitHub each is an issue in its own repo that says "Part of #N", not a
-sub-issue. The builder never sees the item: the engine comments the PR's link
+sub-issue. The builder never sees the item: the job comments the PR's link
 on a GitHub issue, or adds it to a work item as a hyperlink, and closes the
 item itself once the PR merges. That works whether or not the item was filed
 before the builder started. Each ticket is filed at most once, since a create
@@ -1969,8 +1969,9 @@ New tables in the `public` schema:
   is written with it in the same transaction. Building a failed or closed
   ticket again adds a row at the next `position` and sets `replaced_at` on the
   old one. The ticket at position 0 names its container, quarantine repo and
-  refs by the run's id, and any other by its own. `tracker_ref` comes with
-  tracker tickets.
+  refs by the run's id, and any other by its own. Its tracker item is
+  in `tracker_kind`, `tracker_number` and `tracker_url`, and what was done to it
+  in `tracker_tried_at`, `tracker_linked_at` and `tracker_closed_at`.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,

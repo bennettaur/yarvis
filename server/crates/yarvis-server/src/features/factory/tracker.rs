@@ -3,9 +3,11 @@
 //! PR, and is closed when the PR merges.
 //!
 //! The factory builds from its own tickets and never reads these back, so a
-//! tracker that is down or set up wrong holds nothing up. Filing is tried once
-//! per ticket, since a create whose reply was lost may still have worked and a
-//! second try would file it twice.
+//! tracker that is down or set up wrong holds nothing up. Filing and linking
+//! are each tried once per ticket, since a write whose reply was lost may still
+//! have worked and a second try would repeat it.
+//!
+//! [`sync`] runs as a job, whose lease keeps two from running at once.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -15,13 +17,14 @@ use yarvis_forge::github::{GithubClient, IssueUpdate};
 
 use super::app_identity::publish::{fenced, pr_title};
 use super::created_issues::{IssueOrigin, record_created_issue, record_pending_create};
+use super::publish_scan::{HeldSecrets, scan};
 use super::store::{FactoryRun, get_ticket_run, record_event, record_ticket_event};
 use crate::AppState;
 use crate::factory_lines::Tracker;
 use crate::features::issues::clients::TrackerCredentials;
 
-/// How long after a ticket or run last moved the engine keeps trying to link
-/// or close its item. Past that, the user's tracker is left as it is.
+/// How long after a ticket or run last moved Yarvis keeps trying to link or
+/// close its item. Past that, the user's tracker is left as it is.
 const RETRY_FOR: &str = "1 hour";
 
 const GITHUB: &str = "github";
@@ -78,8 +81,10 @@ struct TrackedTicket {
     pr_url: Option<String>,
 }
 
-/// Files, links and closes whatever is due.
-pub(super) async fn sync(state: &AppState, db: &PgPool) -> Result<(), String> {
+/// Files, links and closes whatever is due. Returns how many items it wrote to
+/// or tried to.
+pub async fn sync(state: &AppState) -> Result<usize, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
     let text = |e: sqlx::Error| e.to_string();
     let to_file = tickets_to_file(db).await.map_err(text)?;
     let to_link = tracked(db, "a.pr_url IS NOT NULL AND a.tracker_linked_at IS NULL")
@@ -89,18 +94,21 @@ pub(super) async fn sync(state: &AppState, db: &PgPool) -> Result<(), String> {
         .await
         .map_err(text)?;
     let parents = parents_to_close(db).await.map_err(text)?;
-    if to_file.is_empty() && to_link.is_empty() && to_close.is_empty() && parents.is_empty() {
-        return Ok(());
+    let due = to_file.len() + to_link.len() + to_close.len() + parents.len();
+    if due == 0 {
+        return Ok(0);
     }
 
     let clients = Clients::read(state).await?;
     for ticket in to_file {
-        file_ticket(db, &clients, ticket).await.map_err(text)?;
+        file_ticket(state, db, &clients, ticket)
+            .await
+            .map_err(text)?;
     }
     for item in to_link {
-        match link(&clients, &item).await {
-            Ok(()) => mark(db, "tracker_linked_at", item.id).await.map_err(text)?,
-            Err(e) => tracing::warn!("[factory] couldn't link a tracker item to its PR: {e}"),
+        mark(db, "tracker_linked_at", item.id).await.map_err(text)?;
+        if let Err(e) = link(&clients, &item).await {
+            tracing::warn!("[factory] couldn't link a tracker item to its PR: {e}");
         }
     }
     for item in to_close {
@@ -127,7 +135,7 @@ pub(super) async fn sync(state: &AppState, db: &PgPool) -> Result<(), String> {
             Err(e) => tracing::warn!("[factory] couldn't close a run's tracker item: {e}"),
         }
     }
-    Ok(())
+    Ok(due)
 }
 
 /// Tickets past planning on a line with a tracker, not tried yet. A run that
@@ -183,7 +191,12 @@ async fn mark(db: &PgPool, column: &'static str, ticket: Uuid) -> sqlx::Result<(
 }
 
 /// Files one ticket, if this caller is the first to try.
-async fn file_ticket(db: &PgPool, clients: &Clients, ticket: Uuid) -> sqlx::Result<()> {
+async fn file_ticket(
+    state: &AppState,
+    db: &PgPool,
+    clients: &Clients,
+    ticket: Uuid,
+) -> sqlx::Result<()> {
     let claimed = sqlx::query(
         "UPDATE factory_tickets SET tracker_tried_at = now()
          WHERE id = $1 AND tracker_tried_at IS NULL",
@@ -199,21 +212,12 @@ async fn file_ticket(db: &PgPool, clients: &Clients, ticket: Uuid) -> sqlx::Resu
     let Some(run) = get_ticket_run(db, ticket).await? else {
         return Ok(());
     };
-    let filed = match run.line().and_then(|line| line.tracker) {
-        Some(Tracker::Github) => file_github(db, clients, &run).await,
-        Some(Tracker::AzureBoards {
-            project,
-            item_type,
-            area_path,
-        }) => {
-            let target = BoardsTarget {
-                project,
-                item_type,
-                area_path,
-            };
-            file_boards(db, clients, &run, &target).await
-        }
-        None => return Ok(()),
+    let Some(tracker) = run.line().and_then(|line| line.tracker) else {
+        return Ok(());
+    };
+    let filed = match HeldSecrets::read(state, &run).await {
+        Ok(held) => file_in(db, clients, &run, tracker, &held).await,
+        Err(e) => Err(e),
     };
     match filed {
         Ok(filed) => {
@@ -237,10 +241,61 @@ async fn file_ticket(db: &PgPool, clients: &Clients, ticket: Uuid) -> sqlx::Resu
     }
 }
 
-async fn file_github(db: &PgPool, clients: &Clients, run: &FactoryRun) -> Result<Filed, String> {
+async fn file_in(
+    db: &PgPool,
+    clients: &Clients,
+    run: &FactoryRun,
+    tracker: Tracker,
+    held: &HeldSecrets,
+) -> Result<Filed, String> {
+    match tracker {
+        Tracker::Github => file_github(db, clients, run, held).await,
+        Tracker::AzureBoards {
+            project,
+            item_type,
+            area_path,
+        } => {
+            let target = BoardsTarget {
+                project,
+                item_type,
+                area_path,
+            };
+            file_boards(db, clients, run, &target, held).await
+        }
+    }
+}
+
+/// Refuses text holding a credential, as every other factory publish does.
+fn check(title: &str, text: &str, held: &HeldSecrets) -> Result<(), String> {
+    [("the item's title", title), ("the item's text", text)]
+        .into_iter()
+        .find_map(|(place, text)| scan(place, text.as_bytes(), held))
+        .map_or(Ok(()), |finding| Err(finding.message()))
+}
+
+async fn file_github(
+    db: &PgPool,
+    clients: &Clients,
+    run: &FactoryRun,
+    held: &HeldSecrets,
+) -> Result<Filed, String> {
     let github = clients.github()?;
     let (owner, repo) = (&run.ticket.repo_owner, &run.ticket.repo_name);
     let title = ticket_title(run);
+    // A public repo's issue holds no more than its PR will. The rest may
+    // describe the run's private repos or carry the user's own note.
+    let private: Option<bool> =
+        sqlx::query_scalar("SELECT repo_private FROM factory_tickets WHERE id = $1")
+            .bind(run.ticket.id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let text = if private == Some(true) {
+        ticket_text(run)
+    } else {
+        criteria_text(run)
+    };
+    check(&title, &text, held)?;
     let mut body = String::new();
     // Naming an issue of another repo would tell this one's readers about it.
     if let Some(number) = run
@@ -251,13 +306,14 @@ async fn file_github(db: &PgPool, clients: &Clients, run: &FactoryRun) -> Result
     }
     body.push_str(&format!(
         "Filed by the Yarvis factory, which is building it.\n\n{}",
-        fenced(&ticket_text(run))
+        fenced(&text)
     ));
 
     // Before the create, so a feeder never takes the issue for the user's own
     // and builds it a second time.
     let origin = IssueOrigin::Factory;
-    let pending = record_pending_create(db, run.ticket.repo_id, None, origin, &title)
+    let github_id = github.repo_database_id(owner, repo).await.ok().flatten();
+    let pending = record_pending_create(db, run.ticket.repo_id, github_id, origin, &title)
         .await
         .map_err(|e| e.to_string())?;
     let issue = github
@@ -268,7 +324,7 @@ async fn file_github(db: &PgPool, clients: &Clients, run: &FactoryRun) -> Result
         .external_id
         .parse()
         .map_err(|_| "GitHub returned an issue with no number".to_string())?;
-    record_created_issue(db, run.ticket.repo_id, None, number, origin, pending)
+    record_created_issue(db, run.ticket.repo_id, github_id, number, origin, pending)
         .await
         .map_err(|e| e.to_string())?;
     Ok(Filed {
@@ -289,18 +345,21 @@ async fn file_boards(
     clients: &Clients,
     run: &FactoryRun,
     target: &BoardsTarget,
+    held: &HeldSecrets,
 ) -> Result<Filed, String> {
     let boards = clients.boards()?;
+    let (title, text) = (ticket_title(run), ticket_text(run));
+    check(&title, &text, held)?;
     let parent = if run.has_many_tickets() {
-        parent_item(db, boards, run, target)
+        parent_item(db, boards, run, target, held)
             .await
             .map_err(|e| e.to_string())?
     } else {
         None
     };
     let item = NewWorkItem {
-        title: ticket_title(run),
-        description: Some(ticket_text(run)),
+        title,
+        description: Some(text),
         area_path: target.area_path.clone(),
         parent,
         ..NewWorkItem::default()
@@ -334,6 +393,7 @@ async fn parent_item(
     boards: &AzureBoardsClient,
     run: &FactoryRun,
     target: &BoardsTarget,
+    held: &HeldSecrets,
 ) -> sqlx::Result<Option<i64>> {
     let first = sqlx::query(
         "UPDATE factory_runs SET tracker_parent_tried_at = now()
@@ -356,7 +416,11 @@ async fn parent_item(
         area_path: target.area_path.clone(),
         ..NewWorkItem::default()
     };
-    match create_item(boards, target, &item).await {
+    let created = match check(&run.source_title, &run.source_body, held) {
+        Ok(()) => create_item(boards, target, &item).await,
+        Err(e) => Err(e),
+    };
+    match created {
         Ok(filed) => {
             sqlx::query("UPDATE factory_runs SET tracker_parent = $2 WHERE id = $1")
                 .bind(run.id)
@@ -385,23 +449,25 @@ fn ticket_title(run: &FactoryRun) -> String {
 
 /// What the ticket covers and its criteria, as plain text.
 fn ticket_text(run: &FactoryRun) -> String {
-    let mut text = match &run.ticket.scope {
-        Some(scope) => scope.clone(),
-        None if run.has_many_tickets() => String::new(),
-        None => run.source_body.clone(),
+    let about = match &run.ticket.scope {
+        Some(scope) => scope,
+        None if run.has_many_tickets() => "",
+        None => &run.source_body,
     };
-    if !run.criteria().is_empty() {
-        let criteria: Vec<String> = (1..)
-            .zip(run.criteria())
-            .map(|(n, c)| format!("{n}. {c}"))
-            .collect();
-        text = format!(
-            "{}\n\nAcceptance criteria:\n{}",
-            text.trim_end(),
-            criteria.join("\n")
-        );
+    format!("{}\n\n{}", about.trim_end(), criteria_text(run))
+        .trim()
+        .to_string()
+}
+
+fn criteria_text(run: &FactoryRun) -> String {
+    let criteria: String = (1..)
+        .zip(run.criteria())
+        .map(|(n, c)| format!("\n{n}. {c}"))
+        .collect();
+    if criteria.is_empty() {
+        return String::new();
     }
-    text.trim().to_string()
+    format!("Acceptance criteria:{criteria}")
 }
 
 async fn link(clients: &Clients, item: &TrackedTicket) -> Result<(), String> {

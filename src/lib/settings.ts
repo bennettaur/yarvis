@@ -115,13 +115,13 @@ export interface FactoryLineFeeder {
   labels: string[];
 }
 
-/** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 /** Where a line's tickets are also filed: as issues in each ticket's own repo,
  *  or as work items in an Azure Boards project. */
 export type FactoryTracker =
   | { kind: "github" }
   | { kind: "azureBoards"; project: string; itemType: string; areaPath?: string };
 
+/** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
   id: string;

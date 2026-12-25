@@ -26,7 +26,6 @@ use super::store::{
     claim_build_start, claim_next, fail_run, fail_stranded_tickets, fail_ticket, finish_build,
     record_ticket_event, set_workspace,
 };
-use super::tracker;
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
 use crate::features::issues::service::{TicketTextFence, UpsertLinkInput, upsert_link};
@@ -89,9 +88,6 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = close_finished_issues(state, db).await {
         tracing::warn!("[factory] couldn't close the finished runs' issues: {e}");
-    }
-    if let Err(e) = tracker::sync(state, db).await {
-        tracing::warn!("[factory] couldn't bring the trackers up to date: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");

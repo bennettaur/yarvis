@@ -409,6 +409,19 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
     for line in lines.iter_mut() {
         line.name = line.name.trim().to_string();
         line.harness = line.harness.trim().to_string();
+        if let Some(Tracker::AzureBoards {
+            project,
+            item_type,
+            area_path,
+        }) = &mut line.tracker
+        {
+            *project = project.trim().to_string();
+            *item_type = item_type.trim().to_string();
+            *area_path = area_path
+                .take()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+        }
     }
     for line in lines.iter() {
         if !is_valid_id(&line.id) {
@@ -496,13 +509,13 @@ fn validate_tracker(line: &FactoryLine) -> Result<(), String> {
         return Ok(());
     };
     let usable = |name: &str| {
-        !name.trim().is_empty()
+        !name.is_empty()
             && name.chars().count() <= MAX_TRACKER_NAME_CHARS
             && !name.chars().any(char::is_control)
     };
     if !usable(project) || !usable(item_type) || !area_path.as_deref().is_none_or(usable) {
         return Err(format!(
-            "line \"{}\": filing tickets in Azure Boards needs a project and a work item type",
+            "line \"{}\": filing tickets in Azure Boards needs a project and a work item type, each at most {MAX_TRACKER_NAME_CHARS} characters, as is an area path",
             line.id
         ));
     }

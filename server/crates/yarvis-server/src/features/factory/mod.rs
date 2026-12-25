@@ -30,7 +30,7 @@ pub mod ship;
 pub mod steps;
 pub mod store;
 pub mod tools;
-mod tracker;
+pub mod tracker;
 pub mod turn_end;
 
 use std::sync::Arc;
@@ -96,6 +96,26 @@ pub fn jobs() -> Vec<JobDefinition> {
                     cursor: None,
                     skipped: summary.is_empty(),
                     detail,
+                })
+            }
+            .boxed()
+        }),
+        lease: None,
+        lane: JobLane::Independent,
+    },
+    // A job of its own, so a slow tracker holds up no build and the lease keeps
+    // two instances from filing or commenting twice.
+    JobDefinition {
+        name: "factory-trackers".into(),
+        description: "Every minute, file factory tickets in their line's tracker, link their PRs and close the ones that merged.".into(),
+        schedule: JobSchedule::Interval(Duration::from_secs(60)),
+        run: Arc::new(|ctx| {
+            async move {
+                let changed = tracker::sync(&ctx.state).await?;
+                Ok(JobResult {
+                    cursor: None,
+                    skipped: changed == 0,
+                    detail: (changed > 0).then(|| format!("updated {changed} item(s)")),
                 })
             }
             .boxed()

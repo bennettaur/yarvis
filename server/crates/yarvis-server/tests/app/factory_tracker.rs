@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use yarvis_server::features::factory::queue::retry_ticket;
+use yarvis_server::features::factory::tracker::sync;
 use yarvis_server::features::workspaces::state::State;
 
 use crate::azure_boards::{configure, fake_azure};
@@ -69,6 +70,12 @@ async fn github_split(create_status: u16) -> (Refine, Fake) {
     (refine, github)
 }
 
+/// A tick, then the tracker job.
+async fn tick(refine: &Refine) {
+    refine.tick().await;
+    sync(&refine.api().state).await.unwrap();
+}
+
 fn sent_to(github: &Fake, method: &str, path: &str) -> Vec<Value> {
     let seen = github.seen();
     let matching = seen.iter().filter(|s| s.method == method && s.path == path);
@@ -91,15 +98,16 @@ async fn move_tickets(refine: &Refine, status: &str) {
 #[tokio::test]
 async fn split_tickets_become_issues_that_follow_their_prs() {
     let (refine, github) = github_split(201).await;
-    refine.tick().await;
-    refine.tick().await;
+    tick(&refine).await;
+    tick(&refine).await;
     let filed = sent_to(&github, "POST", "/repos/acme/widget/issues");
     assert_eq!(filed.len(), 2, "{filed:?}");
     assert_eq!(filed[0]["title"], "Store");
     let body = filed[0]["body"].as_str().unwrap();
     assert!(body.starts_with("Part of #7."), "{body}");
-    assert!(body.contains("Only the Store part."), "{body}");
     assert!(body.contains("1. Saves"), "{body}");
+    // Not known to be private, so the planner's own notes stay out.
+    assert!(!body.contains("Only the Store part."), "{body}");
     let run = refine.run().await;
     let urls: Vec<_> = run
         .current_tickets()
@@ -123,9 +131,12 @@ async fn split_tickets_become_issues_that_follow_their_prs() {
         [(Some(101), "factory".into()), (Some(102), "factory".into())]
     );
 
+    move_tickets(&refine, "pr_open").await;
+    tick(&refine).await;
+    assert!(sent_to(&github, "PATCH", "/repos/acme/widget/issues/102").is_empty());
     move_tickets(&refine, "merged").await;
-    refine.tick().await;
-    refine.tick().await;
+    tick(&refine).await;
+    tick(&refine).await;
     assert_eq!(
         sent_to(&github, "POST", "/repos/acme/widget/issues/101/comments"),
         [json!({ "body": "Built in https://github.com/acme/widget/pull/41." })]
@@ -139,20 +150,17 @@ async fn split_tickets_become_issues_that_follow_their_prs() {
 #[tokio::test]
 async fn a_ticket_that_cant_be_filed_is_tried_once_and_still_builds() {
     let (refine, github) = github_split(500).await;
-    refine.tick().await;
-    refine.tick().await;
-    // The client itself may retry a 500, so this counts titles, not calls.
+    tick(&refine).await;
+    tick(&refine).await;
     let failed: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM factory_events WHERE kind = 'tracker_failed'")
             .fetch_one(refine.api().db())
             .await
             .unwrap();
     assert_eq!(failed, 2);
-    let calls = sent_to(&github, "POST", "/repos/acme/widget/issues").len();
-    refine.tick().await;
     assert_eq!(
         sent_to(&github, "POST", "/repos/acme/widget/issues").len(),
-        calls
+        2
     );
     let run = refine.run().await;
     assert!(run.current_tickets().all(|t| t.workspace_id.is_some()));
@@ -161,7 +169,7 @@ async fn a_ticket_that_cant_be_filed_is_tried_once_and_still_builds() {
 #[tokio::test]
 async fn a_ticket_built_again_keeps_its_issue() {
     let (refine, github) = github_split(201).await;
-    refine.tick().await;
+    tick(&refine).await;
     let run = refine.run().await;
     let first = run.current_tickets().next().unwrap().clone();
     sqlx::query("UPDATE factory_tickets SET status = 'failed' WHERE id = $1")
@@ -170,7 +178,7 @@ async fn a_ticket_built_again_keeps_its_issue() {
         .await
         .unwrap();
     retry_ticket(&refine.api().state, first.id).await.unwrap();
-    refine.tick().await;
+    tick(&refine).await;
     let run = refine.run().await;
     let again = run
         .current_tickets()
@@ -181,6 +189,32 @@ async fn a_ticket_built_again_keeps_its_issue() {
     assert_eq!(
         sent_to(&github, "POST", "/repos/acme/widget/issues").len(),
         2
+    );
+}
+
+#[tokio::test]
+async fn an_issue_built_in_one_pr_is_not_filed_again() {
+    let (with_github, github) = setup(Some("ghp_test")).await;
+    let refine = Refine::start_with(json!({ "tracker": { "kind": "github" } }), |api| {
+        *api = with_github;
+        offline_workspaces(api)
+    })
+    .await;
+    refine.hold_planning_active().await;
+    refine
+        .report_ok(json!({ "verdict": "complete", "criteria": ["Saves"] }))
+        .await;
+    tick(&refine).await;
+    assert!(sent_to(&github, "POST", "/repos/acme/widget/issues").is_empty());
+    // The same run from a description has no issue yet.
+    sqlx::query("UPDATE factory_runs SET source_kind = 'description', source_number = NULL, source_url = NULL")
+        .execute(refine.api().db())
+        .await
+        .unwrap();
+    tick(&refine).await;
+    assert_eq!(
+        sent_to(&github, "POST", "/repos/acme/widget/issues").len(),
+        1
     );
 }
 
@@ -223,9 +257,10 @@ async fn azure_items_go_under_one_for_the_run_and_end_finished() {
         let matching = sent.iter().filter(|(m, ..)| m == method);
         matching.map(|(.., body)| body.to_string()).collect()
     };
-    refine.tick().await;
+    tick(&refine).await;
     let filed = bodies("POST");
     assert_eq!(filed.len(), 3, "{filed:?}");
+    assert!(filed[1].contains("Only the Store part."), "{}", filed[1]);
     assert!(!filed[0].contains("Hierarchy-Reverse"), "{}", filed[0]);
     for (item, title) in filed[1..].iter().zip(["Store", "Page"]) {
         assert!(item.contains(title), "{item}");
@@ -239,8 +274,8 @@ async fn azure_items_go_under_one_for_the_run_and_end_finished() {
         .execute(refine.api().db())
         .await
         .unwrap();
-    refine.tick().await;
-    refine.tick().await;
+    tick(&refine).await;
+    tick(&refine).await;
     let changes = bodies("PATCH");
     let count = |what: &str| changes.iter().filter(|c| c.contains(what)).count();
     assert_eq!(count("Hyperlink"), 2, "{changes:?}");
