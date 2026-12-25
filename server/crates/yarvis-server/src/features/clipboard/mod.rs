@@ -3,7 +3,7 @@
 //! Every write runs through the credential screen ([`screening`]), so the
 //! refusal holds no matter which caller (the palette today, or any caller added later) is saving.
 
-mod screening;
+pub(crate) mod screening;
 
 use std::borrow::Cow;
 

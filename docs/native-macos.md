@@ -23,7 +23,10 @@ bar on the right, opened from the toolbar bell.
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
 list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
-Cmd-digit rule in `PageShortcuts.swift`.
+Cmd-digit rule in `PageShortcuts.swift`. The Cmd-K quick switcher's
+matching and ranking are the web's `quickSwitch.ts` in `QuickSwitch.swift`,
+and its recent list is `RecentPlaces.swift`, saved per server. It reads
+`GET /api/workspaces` and `GET /api/review-workspaces` each time it opens.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -65,7 +68,8 @@ Native:
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
-  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`). A diff tab reads the file
+  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
+  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`). A diff tab reads the file
   (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as
@@ -246,7 +250,8 @@ Native:
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
   Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
-  model and its records, GitHub device flow, MCP servers and tools, repos) in
+  model and its records, GitHub device flow, MCP servers and tools, repos,
+  and disk space under `/api/workspaces/disk`) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and

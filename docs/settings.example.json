@@ -36,7 +36,6 @@
     "ask": null
   },
   "prVerification": {
-    "maxBudgetUsd": 2,
     "sections": {
       "risk": { "model": "sonnet" },
       "comments": { "effort": "medium" }

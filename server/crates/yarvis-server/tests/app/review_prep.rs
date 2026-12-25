@@ -88,6 +88,20 @@ fn report() -> Value {
     })
 }
 
+fn all_on_haiku() -> VerificationRunConfig {
+    let haiku = RunChoice {
+        model: Some(VerificationModel::Haiku),
+        effort: None,
+    };
+    VerificationRunConfig {
+        sections: REPORT_SECTIONS
+            .iter()
+            .map(|s| (section_name(*s), haiku))
+            .collect(),
+        ..VerificationRunConfig::default()
+    }
+}
+
 /// Thresholds no PR meets, so a test runs the default checks whatever the test remote's size.
 pub(crate) const EVERY_PR_NORMAL: SizeTierThresholds = SizeTierThresholds {
     small_max_lines: -1,
@@ -186,6 +200,7 @@ pub(crate) struct FakeVerification {
     pub(crate) program: Mutex<String>,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
+    pub(crate) settings: Mutex<VerificationRunConfig>,
 }
 
 #[async_trait]
@@ -215,20 +230,7 @@ impl VerificationDeps for FakeVerification {
     }
 
     async fn settings(&self) -> Result<VerificationRunConfig, String> {
-        let haiku = RunChoice {
-            model: Some(VerificationModel::Haiku),
-            effort: None,
-        };
-        Ok(VerificationRunConfig {
-            max_budget_usd: 100.0,
-            sections: REPORT_SECTIONS
-                .iter()
-                .map(|s| (section_name(*s), haiku))
-                .collect(),
-            harness: None,
-            harness_models: Default::default(),
-            second_opinion: Default::default(),
-        })
+        Ok(self.settings.lock().unwrap().clone())
     }
 
     async fn harness_run_env(&self, _harness: &str) -> Result<HarnessRunEnv, String> {
@@ -402,6 +404,7 @@ impl PrepEnv {
         let verification = Arc::new(FakeVerification {
             program: Mutex::new(program),
             slots: Arc::new(Semaphore::new(12)),
+            settings: Mutex::new(all_on_haiku()),
         });
         let hooks = Arc::new(FakeHooks::default());
         let review = Arc::new(FakeReview {

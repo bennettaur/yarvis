@@ -788,8 +788,7 @@ Each run is locked down more tightly than the review agents' runs:
   fetch anything. It builds with plain files: HTML, CSS, JavaScript, Markdown.
 - It reads none of your Claude Code settings, hooks, plugins or MCP servers,
   and it can't publish or push anything.
-- It stops after 30 minutes or US$5 of usage, whichever comes first, and at
-  most 3 tasks run at once.
+- It stops after 30 minutes, and at most 3 tasks run at once.
 
 Task folders are kept until you delete them.
 

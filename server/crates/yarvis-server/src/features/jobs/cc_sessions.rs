@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::config::get_job_config;
 use super::digest_scope::WorkspaceFolders;
 use super::schedule::daily_at;
-use super::scheduler::{JobContext, JobDefinition, JobResult};
+use super::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
 use crate::features::agents::run::{RunSpecialist, run_specialist};
 use crate::features::cc::{
     TranscriptEntry, get_transcript, list_projects, list_session_files, session_cwd,
@@ -70,7 +70,7 @@ const MIN_TRANSCRIPT_CHARS: usize = 400;
 /// Cap on transcript text handed to the summarizer, in characters.
 const MAX_TRANSCRIPT_CHARS: usize = 20_000;
 
-/// A full run is two dozen model calls, each allowed a couple of minutes.
+/// How long a crashed sweep blocks the next one. A live one renews it.
 const LEASE: Duration = Duration::from_secs(30 * 60);
 
 /// A transcript as material. Tool traffic is already reduced to markers by
@@ -187,6 +187,7 @@ fn cc_session_digest_job() -> JobDefinition {
         // An hour before the day rollup, so the day summary can include these.
         schedule: daily_at(2),
         lease: Some(LEASE),
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(digest_sessions(ctx))),
     }
 }

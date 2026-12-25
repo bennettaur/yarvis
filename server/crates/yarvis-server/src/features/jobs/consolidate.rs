@@ -18,7 +18,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::schedule::{daily_at, every_hours};
-use super::scheduler::{JobContext, JobDefinition, JobResult};
+use super::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
 use crate::features::agents::run::{MAX_MATERIAL_CHARS, RunSpecialist, run_specialist};
 use crate::features::events::{
     EventRow, EventType, ListEvents, NewEvent, emit_event, list_events, mark_events_processed,
@@ -127,6 +127,7 @@ fn consolidate_events_job() -> JobDefinition {
                 .into(),
         schedule: every_hours(4),
         lease: None,
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(consolidate_events(ctx))),
     }
 }
@@ -277,6 +278,7 @@ fn daily_rollup_job() -> JobDefinition {
                 .into(),
         schedule: daily_at(3),
         lease: None,
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(daily_rollup(ctx))),
     }
 }
@@ -386,7 +388,7 @@ async fn daily_rollup(ctx: JobContext) -> Result<JobResult, String> {
     })
 }
 
-/// Both consolidation jobs, in the order a tick considers them.
+/// Both consolidation jobs, in the order a tick runs them.
 pub fn jobs() -> Vec<JobDefinition> {
     vec![consolidate_events_job(), daily_rollup_job()]
 }

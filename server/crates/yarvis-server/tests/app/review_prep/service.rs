@@ -10,6 +10,7 @@ use yarvis_server::features::attention::raise::{RaisableKind, RaiseAttention, ra
 use yarvis_server::features::attention::service::{
     AttentionCategory, AttentionStatus, update_attention_status,
 };
+use yarvis_server::features::pr::models::VerificationRunConfig;
 use yarvis_server::features::pr::types::PrRef;
 use yarvis_server::features::review_prep::service::{
     BacklogResult, PrepResult, prep_attention_key, prep_review, release_prep, slots_in_use,
@@ -71,6 +72,48 @@ async fn opens_a_workspace_and_asks_for_a_go_ahead_rather_than_verifying_a_large
     );
     assert_eq!(items[0]["nav_target"]["type"], "review-workspace");
     assert_eq!(items[0]["nav_target"]["workspaceId"], ws[0].0.to_string());
+    assert_eq!(env.count("agent_runs").await, 0);
+}
+
+#[tokio::test]
+async fn runs_the_checks_on_a_normal_pr_with_default_settings() {
+    let env = PrepEnv::new().await;
+    *env.verification.settings.lock().unwrap() = VerificationRunConfig::default();
+    // The remote's PR is large only because of this file.
+    env.remote
+        .push_to_pr("huge.txt", &"a line of code\n".repeat(300));
+    prep(&env, &github(1)).await;
+    // Released only once every check is running, so the checkout wait, which
+    // starts the checks too, joins them rather than running one again.
+    env.until_checks_joined(&github(1)).await;
+    env.release();
+    env.settled().await;
+
+    let row = env.prep_of(&github(1)).await.unwrap();
+    assert_eq!((row.state.as_str(), row.note.as_deref()), ("ready", None));
+    let mut ran = run_sections(&env).await;
+    ran.dedup();
+    assert_eq!(ran.len(), default_sections().len());
+    let items = env.prep_items().await;
+    assert_eq!(items[0]["title"], "Ready for review");
+}
+
+#[tokio::test]
+async fn asks_first_when_a_normal_pr_is_over_a_budget_the_user_set() {
+    let env = PrepEnv::new().await;
+    *env.verification.settings.lock().unwrap() = VerificationRunConfig {
+        max_budget_usd: Some(0.25),
+        ..VerificationRunConfig::default()
+    };
+    env.remote
+        .push_to_pr("huge.txt", &"a line of code\n".repeat(300));
+    prep(&env, &github(1)).await;
+    env.settled().await;
+
+    assert_eq!(
+        env.state_of(&github(1)).await.as_deref(),
+        Some("needs-go-ahead")
+    );
     assert_eq!(env.count("agent_runs").await, 0);
 }
 

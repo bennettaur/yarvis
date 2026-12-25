@@ -64,7 +64,7 @@ pub struct RunSpecialist {
     /// as data, since it can hold text other people wrote.
     pub material: Option<String>,
     /// Cancels the run. A caller without one gets the definition's
-    /// `maxMinutes`, so a provider that stalls can't outlive a job's lease.
+    /// `maxMinutes`, so a provider that stalls can't hold up a job for good.
     pub cancel: Option<CancellationToken>,
     /// When `cancel` will fire, for a caller whose limit isn't the
     /// definition's `maxMinutes`. A research run plans its report around it.
@@ -458,6 +458,8 @@ pub async fn run_specialist_definition(
         max_steps
     };
     options.stop_when = vec![StopCondition::StepCount(working_steps)];
+    // One with no tools answers in a single call, which wouldn't read the cache.
+    options.prompt_cache = max_steps > 1 && !options.tools.is_empty();
     options.cancel = cancel;
     let reporter = activity.clone();
     let step_source = source.clone();
