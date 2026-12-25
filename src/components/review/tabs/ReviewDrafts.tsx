@@ -59,7 +59,6 @@ export function useDraftActions(
         headSha: current?.headSha ?? ctx.pr.headSha,
         drafts: (current?.drafts ?? []).map((d) => (d.id === updated.id ? updated : d)),
       }));
-      if (a.action === "drop") clearDraftEdit(draft.id);
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -347,16 +346,17 @@ function StaleDraft({
 }
 
 /**
- * An edit whose draft can't be accepted any more: its finding is gone, or it was
- * answered somewhere else. No row shows it, so the typed text is kept here.
+ * An edit whose draft has no row to edit it in: its finding is gone, it was
+ * answered somewhere else, or it is on another commit than the page. The typed
+ * text is kept here.
  */
 function HomelessEdit({ draftId, edit }: { draftId: string; edit: DraftEdit }) {
   return (
     <div className="rounded border border-amber-800 p-2">
       <div className="flex flex-wrap items-center gap-2">
         <p role="alert" className="text-amber-400">
-          Your edit on {edit.shown.path}:{edit.shown.line} has no draft to save to. Copy it if you
-          want to keep it.
+          The draft you were editing on {edit.shown.path}:{edit.shown.line} is gone or changed. Your
+          text is kept here to copy.
         </p>
         <button type="button" onClick={() => clearDraftEdit(draftId)} className={BUTTON}>
           Discard edit

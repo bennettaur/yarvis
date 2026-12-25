@@ -330,20 +330,35 @@ describe("review drafts", () => {
     button(host, "Save and accept")?.click();
     await waitFor(() => button(host, "Discard edit") !== undefined, "the kept edit");
     expect(host.querySelector("textarea")).toBeNull();
-    expect(host.textContent).toContain("Your edit on src/a.ts:4 has no draft to save to.");
+    expect(host.textContent).toContain(
+      "The draft you were editing on src/a.ts:4 is gone or changed.",
+    );
     expect(host.textContent).toContain("My own words");
 
     button(host, "Discard edit")?.click();
     await waitFor(() => !host.textContent?.includes("My own words"), "the edit to go");
   });
 
-  it("forgets an edit when its stale draft is dropped", async () => {
+  it.each([
+    ["posted elsewhere", { status: "posted" as const }],
+    ["dropped elsewhere", { status: "dropped" as const }],
+    ["on another commit", { headSha: "b".repeat(40) }],
+  ])("keeps the typed text in the bar when its draft is %s", async (_, over) => {
+    stored = [draft(over)];
+    setDraftEdit("d1", { prId: "pr", text: "My own words", shown: draft({}) });
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("My own words") ?? false, "the kept edit");
+    expect(host.querySelector("textarea")).toBeNull();
+  });
+
+  it("keeps an edit until it is discarded, even when its stale draft is dropped", async () => {
     stored = [draft({ stale: true, editedBody: "Older words" })];
     setDraftEdit("d1", { prId: "pr", text: "My own words", shown: draft({}) });
     const host = await mount();
     await waitFor(() => host.textContent?.includes("My own words") ?? false, "the kept edit");
     button(host, "Drop")?.click();
-    await waitFor(() => !host.textContent?.includes("My own words"), "the edit to go");
+    await waitFor(() => button(host, "Drop") === undefined, "the stale draft to go");
+    expect(host.textContent).toContain("My own words");
   });
 
   it("leaves another PR's edits out of the bar", async () => {

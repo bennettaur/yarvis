@@ -2143,10 +2143,11 @@ async fn posts_the_accepted_drafts_together_with_the_edited_text_and_only_once()
         "/{ws}/prs/{pr}/drafts/{}",
         by_key(&list, "a")["id"].as_str().unwrap()
     );
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "This draft was already posted.");
 
     // The click recorded the review mark and the event.
     let (marks,): (i64,) =
@@ -2253,10 +2254,14 @@ async fn re_runs_on_a_new_head_move_drafts_and_keep_only_the_edited_ones_that_we
     );
     // A stale draft can only be dropped.
     let path = format!("/{ws}/prs/{pr}/drafts/{edited}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "The latest verification no longer reports this finding, so its draft can only be dropped."
+    );
     let (status, _) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
@@ -2544,10 +2549,11 @@ async fn reopens_only_an_accepted_draft() {
         .unwrap()
         .to_string();
     let path = format!("/{ws}/prs/{pr}/drafts/{id}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "reopen" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "Only an accepted draft can be reopened.");
     env.call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     let (status, reopened) = env

@@ -49,8 +49,13 @@ describe("redactSecrets", () => {
       "MIIEpA",
     ],
     ["an email address ending in git", "foo.git@example.com", "foo.git@"],
-    ["an email address with an accent", "andré.git@example.com", "example.com"],
-    ["a JWT joined to other text", `id-${jwt}`, jwt],
+    ["an email address with an accent", "andr\u00e9.git@example.com", "example.com"],
+    ["an email address with a combining accent", "andre\u0301.git@example.com", "example.com"],
+    [
+      "each of two private keys with no start",
+      "MIIEpA\n-----END PRIVATE KEY-----\nIBAAKC\n-----END PRIVATE KEY-----",
+      "IBAAKC",
+    ],
   ])("removes %s", (_, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
   });
@@ -100,6 +105,10 @@ describe("redactSecrets", () => {
     expect(redactSecrets(`${name}=abc123def456`)).toBe(`${name}=[redacted]`);
   });
 
+  it("keeps the text a JWT is joined to", () => {
+    expect(redactSecrets(`id-${jwt} next`)).toBe("id-[redacted] next");
+  });
+
   it("leaves git remotes alone", () => {
     expect(redactSecrets("-git@github.com:me/x")).toBe("-git@github.com:me/x");
     expect(redactSecrets("git@github.com:bennettaur/yarvis.git")).toBe(
@@ -110,7 +119,7 @@ describe("redactSecrets", () => {
 
 describe("redactSecrets on a huge text with no spaces", () => {
   const secrets = `${githubToken} https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com`;
-  it.each(["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-", "-eyJ", "eyJaaaaaaaa-"])(
+  it.each(["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-"])(
     "removes secrets after a run of %s",
     (part) => {
       const run = part.repeat(Math.floor(100_000 / part.length));
@@ -122,6 +131,15 @@ describe("redactSecrets on a huge text with no spaces", () => {
       }
     },
   );
+
+  // Four times longer, so a pattern that rescans the run passes the time limit.
+  it.each(["-eyJ", "eyJaaaaaaaa-", "a.aaaaaaaa."])("removes a JWT after a run of %s", (part) => {
+    const run = part.repeat(400_000 / part.length);
+    const started = performance.now();
+    const out = redactSecrets(`${run} ${jwt}`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(out).not.toContain(jwt);
+  });
 
   it.each([
     ["a URL password", "://me:s3cretpw@host", "s3cretpw"],

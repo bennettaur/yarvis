@@ -33,7 +33,8 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         ("x@someone@example.com", "someone@example.com"),
         ("andré.git@example.com", "example.com"),
         ("foo.git@example.com", "foo.git@"),
-        ("id-\(jwt)", jwt),
+        ("andre\u{301}.git@example.com", "example.com"),
+        ("MIIEpA\n-----END PRIVATE KEY-----\nIBAAKC\n-----END PRIVATE KEY-----", "IBAAKC"),
         ("-----BEGIN PRIVATE KEY-----\nMIIEpA\nIBAAKC", "IBAAKC"),
         ("password=-----BEGIN RSA PRIVATE KEY-----\nMIIEpA", "MIIEpA"),
     ])
@@ -53,6 +54,16 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         }
     }
 
+    /// Long enough that the regex engine gives up on a pattern that backtracks.
+    @Test(arguments: ["-eyJ", "a.aaaaaaaa.\(String(repeating: "d", count: 400_000))", "eyJaaaaaaaa."])
+    func removesAJWTAfterAHugeRun(part: String) {
+        let run = String(repeating: part, count: max(1, 400_000 / part.count))
+        var out = ""
+        let took = ContinuousClock().measure { out = ErrorReport.redactSecrets("\(run) \(jwt)") }
+        #expect(took < .seconds(5))
+        #expect(!out.contains(jwt))
+    }
+
     @Test(arguments: [
         ("://me:s3cretpw@host", "s3cretpw"),
         ("-api_key=abc123def456", "abc123def456"),
@@ -66,6 +77,7 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
     @Test func keepsTheTextAroundWhatItRemoves() {
         #expect(ErrorReport.redactSecrets("/Users/someone/dev/yarvis/src") == "/Users/[user]/dev/yarvis/src")
         #expect(ErrorReport.redactSecrets("password=hunter2hunter2 next") == "password=[redacted] next")
+        #expect(ErrorReport.redactSecrets("id-\(jwt) next") == "id-[redacted] next")
     }
 
     @Test func keepsTheTextAfterAPrivateKeyThatEnds() {
