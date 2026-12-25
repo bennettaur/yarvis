@@ -945,6 +945,34 @@ mod tests {
     }
 
     #[test]
+    fn assembling_never_shows_a_check_as_passing_when_a_command_didnt_pass() {
+        let repo = |findings: Value, command: &str| {
+            json!({ "repoVerify": {
+                "status": "incomplete", "findings": findings,
+                "commands": [{ "status": "passed" }, { "status": command }],
+            } })
+        };
+        let status = |other: Value, repo: Value| {
+            let answers = [
+                answer(ReportSection::Tests, "h1", other, 0),
+                answer(ReportSection::RepoVerify, "h1", repo, 0),
+            ];
+            assemble_report(&answers, Some("h1")).unwrap()["repoVerify"]["status"].clone()
+        };
+        let clean = json!({ "tests": { "status": "pass", "findings": [] } });
+        let same = json!({ "tests": { "status": "issues", "findings": [finding()] } });
+        for unrun in ["couldnt-run", "not-run"] {
+            assert_eq!(status(clean.clone(), repo(json!([]), unrun)), "incomplete");
+            // Its only finding shows under the other check instead.
+            assert_eq!(
+                status(same.clone(), repo(json!([finding()]), unrun)),
+                "incomplete"
+            );
+        }
+        assert_eq!(status(clean, repo(json!([]), "passed")), "pass");
+    }
+
+    #[test]
     fn assembling_keeps_both_when_the_answers_are_from_different_commits_whose_lines_may_differ() {
         let report = assemble_report(
             &[

@@ -713,7 +713,9 @@ function VerificationChecks({
           </button>
         )}{" "}
         Repo verification follows this repo's own AGENTS.md and skills from its default branch, and
-        runs only when ticked. Playbook verification needs a Verify a PR playbook above.
+        runs only when ticked. It runs the tests, linters and builds they name in a sandbox, without
+        asking first if the repo has no setup script. Playbook verification needs a Verify a PR
+        playbook above.
       </p>
       <div className="grid grid-cols-2 gap-x-4 gap-y-1">
         {REPO_DEFAULT_CHOICES.map((section) => (

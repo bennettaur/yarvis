@@ -164,7 +164,7 @@ private struct RepoEditor: View {
                 }
             }
             .font(.caption)
-            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. Playbook verification needs a Verify a PR playbook above.")
+            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. It runs the tests, linters and builds they name in a sandbox, without asking first if the repo has no setup script. Playbook verification needs a Verify a PR playbook above.")
                 .font(.caption).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]) {
                 ForEach(ReposRules.reportSections, id: \.key) { section in
