@@ -27,7 +27,7 @@ use yarvis_agent_cli::pricing::rates_for;
 
 use crate::features::agent_runs::service::RunPart;
 use crate::features::pr::models::{
-    ClaudeEffort, RunChoice, VerificationModel, VerificationRunConfig,
+    ClaudeEffort, RunChoice, VerificationModel, VerificationRunConfig, budget_or_zero, over_budget,
 };
 use crate::features::pr::types::CheckItem;
 use crate::features::review_workspaces::patch_files::{PATCH_LIMITS, SKIM_LINES};
@@ -570,8 +570,9 @@ pub struct VerificationSize {
     pub summary_extra_usd: BTreeMap<VerificationModel, f64>,
     /// The model each section runs on with the user's settings.
     pub section_models: BTreeMap<ReportSection, VerificationModel>,
-    /// The configured budget. It only warns: past it the assistant asks first, and nothing stops the run.
-    pub budget_usd: f64,
+    /// The user's budget, if any. It only warns: past it the assistant asks first, and nothing stops the run.
+    #[serde(serialize_with = "budget_or_zero")]
+    pub budget_usd: Option<f64>,
     pub over_budget: bool,
 }
 
@@ -637,7 +638,7 @@ pub fn verification_size(
         summary_extra_usd,
         section_models,
         budget_usd: settings.max_budget_usd,
-        over_budget: estimated_cost_usd > settings.max_budget_usd,
+        over_budget: over_budget(estimated_cost_usd, settings.max_budget_usd),
     }
 }
 
@@ -823,7 +824,10 @@ mod tests {
         assert_eq!(must_read_cap(500), answer::MAX_MUST_READ);
     }
 
-    fn config(max_budget_usd: f64, sections: BTreeMap<String, RunChoice>) -> VerificationRunConfig {
+    fn config(
+        max_budget_usd: Option<f64>,
+        sections: BTreeMap<String, RunChoice>,
+    ) -> VerificationRunConfig {
         VerificationRunConfig {
             max_budget_usd,
             sections,
@@ -833,7 +837,7 @@ mod tests {
         }
     }
 
-    fn all_on(model: VerificationModel, max_budget_usd: f64) -> VerificationRunConfig {
+    fn all_on(model: VerificationModel, max_budget_usd: Option<f64>) -> VerificationRunConfig {
         config(
             max_budget_usd,
             REPORT_SECTIONS
@@ -891,7 +895,7 @@ mod tests {
     #[test]
     fn size_names_the_binary_cut_off_and_skimmed_files_and_weighs_the_estimate_against_the_budget()
     {
-        let sonnet = all_on(VerificationModel::Sonnet, 2.0);
+        let sonnet = all_on(VerificationModel::Sonnet, Some(2.0));
         let files = [
             f("img.png", 0, true),
             f("src/schema.ts", 40_000, false),
@@ -905,16 +909,18 @@ mod tests {
         assert_eq!(cut.binary, ["img.png"]);
         assert_eq!(cut.truncated, ["src/schema.ts"]);
         assert_eq!(cut.skimmed, ["package-lock.json"]);
-        assert_eq!(cut.budget_usd, 2.0);
+        assert_eq!(cut.budget_usd, Some(2.0));
         // Whole and read by every check, the same source file is far dearer than its shown part.
         let whole = size(&files, &[], &["package-lock.json"], &sonnet);
         assert!(whole.estimated_cost_usd > cut.estimated_cost_usd * 3.0);
         assert!(whole.over_budget);
+        let no_budget = all_on(VerificationModel::Sonnet, None);
+        assert!(!size(&files, &[], &["package-lock.json"], &no_budget).over_budget);
     }
 
     #[test]
     fn size_prices_each_section_as_a_run_of_its_own_the_summarys_with_the_bulks_first_pages() {
-        let sonnet = all_on(VerificationModel::Sonnet, 2.0);
+        let sonnet = all_on(VerificationModel::Sonnet, Some(2.0));
         let files = [
             f("src/a.ts", 2_000, false),
             f("package-lock.json", 40_000, false),
@@ -940,7 +946,7 @@ mod tests {
     #[test]
     fn size_prices_each_section_on_its_own_model_or_every_section_on_the_one_a_run_picked() {
         let files = [f("src/a.ts", 2_000, false)];
-        let sized = size(&files, &[], &[], &config(2.0, BTreeMap::new()));
+        let sized = size(&files, &[], &[], &config(Some(2.0), BTreeMap::new()));
         let per_reader = read(&files, &[]).per_reader;
         assert_eq!(sized.section_models[&S::Malice], VerificationModel::Opus);
         assert_eq!(sized.section_models[&S::Comments], VerificationModel::Haiku);
@@ -993,7 +999,7 @@ mod tests {
         // The two Haiku runs the constants were fitted to. Each section runs on
         // its own with overhead that wasn't measured, so the estimate charges
         // the whole base to each and lands above what one run cost.
-        let haiku = all_on(VerificationModel::Haiku, 1.0);
+        let haiku = all_on(VerificationModel::Haiku, Some(1.0));
         let sections = default_sections().len() as f64;
         let code = size(
             &[
@@ -1025,7 +1031,7 @@ mod tests {
 
     fn choice_settings() -> VerificationRunConfig {
         config(
-            2.0,
+            Some(2.0),
             BTreeMap::from([
                 (
                     "risk".to_string(),
@@ -1112,7 +1118,7 @@ mod tests {
             section_run_default(S::SecondOpinion)
         );
         let files = [f("src/a.ts", 2_000, false)];
-        let sized = size(&files, &[], &[], &config(2.0, BTreeMap::new()));
+        let sized = size(&files, &[], &[], &config(Some(2.0), BTreeMap::new()));
         assert_eq!(
             sized.cost_of(&[S::SecondOpinion], haiku),
             sized.check_cost_usd[&VerificationModel::Opus]

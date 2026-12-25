@@ -291,7 +291,7 @@ mod start_claude_task {
                 "Task"
             ]
         );
-        assert_eq!(after("--max-budget-usd"), "5");
+        assert!(!args.contains(&"--max-budget-usd".to_string()));
         assert_eq!(after("--max-turns"), "150");
         assert!(after("--append-system-prompt").starts_with(TASK_RUN_GUARDRAIL));
         // The task's own instructions follow the guardrail.

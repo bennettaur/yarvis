@@ -126,7 +126,7 @@ impl RereviewDeps for FakeRereview {
     async fn settings(&self) -> Result<RereviewRunConfig, String> {
         Ok(RereviewRunConfig {
             model: VerificationModel::Haiku,
-            max_budget_usd: 0.5,
+            max_budget_usd: Some(0.5),
             auto_start: false,
         })
     }

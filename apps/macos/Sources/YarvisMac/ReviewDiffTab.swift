@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// One changed file as a diff: only the changes, with unchanged stretches
-/// folded, and the PR's threads, the reviewer's questions and a comment
-/// composer inline on either side. A path the PR doesn't change opens as a
+/// folded, and the PR's threads, the reviewer's questions, drafted comments
+/// and a comment composer inline. A path the PR doesn't change opens as a
 /// plain file, so a link into an untouched file still lands somewhere.
 struct ReviewDiffTab: View {
     let context: ReviewTabContext
@@ -49,6 +49,7 @@ private struct ReviewChangedFileDiff: View {
     /// Why the bytes differ when no line does (line endings, final newline).
     @State private var invisibleNote: String?
 
+    private var draftActions: ReviewDraftActions { ReviewAnnotationStore.of(context.pr).draftActions }
     private var path: String { file.path }
     private var hasBase: Bool { file.status != "added" }
     private var hasHead: Bool { file.status != "deleted" }
@@ -62,7 +63,7 @@ private struct ReviewChangedFileDiff: View {
         // A hidden tab skips the per-render work; the code view keeps what it showed.
         let notes = context.isActive ? fileNotes(report, path: path) : []
         let annotations = ReviewFileAnnotations(context: context, path: path, headContent: head?.content ?? "",
-                                                canComment: true)
+                                                canComment: true, draftActions: draftActions)
         VStack(spacing: 0) {
             toolbar
             Divider()
@@ -71,6 +72,7 @@ private struct ReviewChangedFileDiff: View {
                 Divider()
             }
             if find.shown { ReviewFindBar(state: $find) }
+            ReviewDraftsBar(context: context, actions: draftActions)
             ReviewAnnotationBar(annotations: annotations, error: pr.viewedError)
             content(annotations, notes: notes)
         }
@@ -78,10 +80,15 @@ private struct ReviewChangedFileDiff: View {
         .onAppear {
             pr.loadDetail()
             pr.loadInsights()
-            pr.loadChecklist()
             pr.loadTree()
             if pr.viewed == nil { pr.loadViewed() }
         }
+        .onChange(of: context.isActive, initial: true) {
+            guard context.isActive else { return }
+            pr.loadChecklist(force: true)
+            pr.loadDrafts(force: true)
+        }
+        .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value)) { pr.loadDrafts() }
         .onChange(of: spec.revealRequest, initial: true) { reveal.follow(line: spec.revealLine) }
         .task(id: "\(ReviewCodeReads.loadKey(pr.pr)):\(context.diffMode.rawValue):\(attempt)") { await load() }
     }
@@ -176,7 +183,8 @@ private struct ReviewChangedFileDiff: View {
                 symbols: reviewCodeSymbols(context, path: path),
                 find: find.codeFind,
                 onFindCount: { find.count = $0 },
-                active: context.isActive)
+                active: context.isActive,
+                composing: annotations.store.composers[path])
         } else if let loadError {
             ReviewCodeNote(text: loadError, error: true) { attempt += 1 }
         } else {
@@ -296,7 +304,8 @@ struct ReviewFileTab: View {
                     symbols: reviewCodeSymbols(context, path: path),
                     find: find.codeFind,
                     onFindCount: { find.count = $0 },
-                    active: context.isActive)
+                    active: context.isActive,
+                    composing: annotations.store.composers[path])
             } else if let loadError {
                 ReviewCodeNote(text: loadError, error: true) { attempt += 1 }
             } else {

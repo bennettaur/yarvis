@@ -123,6 +123,17 @@ private let notesReport: VerificationReport = {
         ])
         #expect(costLine(estimatedUsd: 1.5, budgetUsd: 1, overBudget: true)
             == "Estimated cost: about $1.50, against a budget of $1.00. That's over the budget, and the run won't stop when it reaches it.")
+        #expect(costLine(estimatedUsd: 1.5, budgetUsd: 0, overBudget: false) == "Estimated cost: about $1.50.")
+    }
+
+    @Test func aMutationPassNamesOnlyTheBudgetsTheUserSet() {
+        var config = MutationTestingConfig.defaults
+        #expect(mutationBudgetText(config) == nil)
+        config.planningBudgetUsd = 1
+        #expect(mutationBudgetText(config) == "Planning is budgeted at $1.00 and may cost more.")
+        config.explanationBudgetUsd = 0.5
+        #expect(mutationBudgetText(config)
+            == "Planning and explaining what survives are budgeted at $1.50 and may cost more.")
     }
 
     @Test func sinceReviewLines() {

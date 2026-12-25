@@ -1069,7 +1069,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 - Work that happens on a schedule is a `JobDefinition` in `features/jobs/`,
   not a timer loop of its own. The scheduler holds a database lease per job, so two
   instances sharing one database can both tick without doing the work twice, and
-  a crashed run's lease simply expires. `is_due` is pure and covers intervals and
+  a crashed run's lease simply expires. A tick starts due jobs side by side and
+  doesn't wait for them, so a slow one never holds up the per-minute ones. Each
+  job names its `JobLane`: `Model` for one that can spend minutes on model
+  calls, `Memory` for the ones that must run in `registry.rs`'s order because later
+  ones read what earlier ones wrote, and `Independent` for the rest. Two `Model`
+  and `Memory` jobs run at once, and a run by hand doesn't count.
+  `scheduled-tasks` is `Independent` although it runs chat turns, since a reminder
+  shouldn't wait behind an agent job. `is_due` is pure and covers intervals and
   a daily anchor; the anchor compares calendar days rather than elapsed time, so
   a machine asleep at 03:00 still gets its nightly run once, late. A job marks
   its input consumed only after its output is stored — `consolidate-events`
@@ -1224,8 +1231,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   caller interpolates), and no session is saved, so the transcript never
   reaches the nightly session digest and from there memory.
   `yarvis-agent-cli`'s `tests/canary.rs` checks all of that against the real
-  CLI. A spend cap (`max_budget_usd`) is optional. The review runs leave it out: their budget
-  setting only warns, and a run cut off at a cap ends with nothing to show
+  CLI. A spend cap (`max_budget_usd`) is optional. No caller sets one: the review runs' budget
+  setting, itself optional, only warns, and a run cut off at a cap ends with nothing to show
   for what it spent. The timeout still bounds a runaway; `max_turns` limits
   only the main thread.
   Cancelling kills the process group, since the tools a run starts outlive a

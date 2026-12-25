@@ -39,6 +39,7 @@ const ctx: TabContext = {
 
 let started: unknown[] = [];
 let cancels = 0;
+let mutationConfig = DEFAULT_MUTATION_TESTING_CONFIG;
 /** Events the next followed stream yields. */
 let streamed: MutationProgressEvent[] = [];
 /** What the stream does after them: wait for its abort, just end, or fail. */
@@ -50,12 +51,13 @@ let current: MutationTestingState;
 beforeEach(() => {
   started = [];
   cancels = 0;
+  mutationConfig = DEFAULT_MUTATION_TESTING_CONFIG;
   setupOpened = 0;
   streamed = [];
   streamThen = "wait";
   streamAborted = false;
   stubReviewApi({
-    getMutationTestingConfig: async () => DEFAULT_MUTATION_TESTING_CONFIG,
+    getMutationTestingConfig: async () => mutationConfig,
     getMutationTesting: async () => current,
     startMutationTesting: async (_ws, _pr, input) => {
       started.push(input);
@@ -153,12 +155,27 @@ describe("MutationTab", () => {
     expect(started).toEqual([{ headSha: HEAD, confirmRunTests: true }]);
   });
 
-  it("says what a pass costs and how it is sandboxed before it starts", async () => {
+  it("mentions no budget before a pass when none is set", async () => {
     const host = await mount(state({}));
     button(host, "Run mutation testing")?.click();
     await waitFor(() => button(host, "Start mutation testing") !== undefined, "the start panel");
+    expect(textOf(host.innerHTML)).toContain("The tests run many times");
+    expect(textOf(host.innerHTML)).not.toContain("budget");
+  });
+
+  it("says what a pass is budgeted at and how it is sandboxed before it starts", async () => {
+    mutationConfig = {
+      ...DEFAULT_MUTATION_TESTING_CONFIG,
+      planningBudgetUsd: 1,
+      explanationBudgetUsd: 0.5,
+    };
+    const host = await mount(state({}));
+    button(host, "Run mutation testing")?.click();
+    await waitFor(
+      () => textOf(host.innerHTML).includes("budgeted at $1.50 and may cost more"),
+      "the start panel with the saved budgets",
+    );
     const text = textOf(host.innerHTML);
-    expect(text).toContain("budgeted at $1.50 and may cost more");
     expect(text).toContain(NOTES);
     expect(started).toEqual([]);
     button(host, "Not now")?.click();
