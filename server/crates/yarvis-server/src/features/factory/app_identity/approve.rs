@@ -214,7 +214,7 @@ pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>)
              Approving submits your GitHub approval on the commit the factory published; the \
              factory merges the PR once CI passes. Fail the run to close the PR instead.",
                 run.ticket_label(),
-                run.source_title
+                run.build_title()
             );
             if let Some(note) = note {
                 body = format!("{note}\n\n{body}");

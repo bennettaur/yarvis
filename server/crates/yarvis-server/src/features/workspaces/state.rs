@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_git::GitRunner;
 
 use super::service::{ArchiveHandle, IssueCloser, ProvisionRun, SessionStarter};
+use super::ticket_draft::TicketFilings;
 use crate::features::lib::keyed_lock::KeyedLock;
 
 #[derive(Clone)]
@@ -31,6 +32,10 @@ struct Inner {
     /// Teardowns in flight, by workspace id, so a second request joins the
     /// running archive instead of racing it over the same worktrees.
     archivals: Mutex<HashMap<Uuid, ArchiveHandle>>,
+    /// The `op` program env templates are filled with; `None` is the
+    /// installed one.
+    op_bin: Option<PathBuf>,
+    ticket_filings: TicketFilings,
     /// Held while a teardown is started, by workspace id, so two requests
     /// can't both find none running.
     archive_starts: KeyedLock,
@@ -60,6 +65,7 @@ impl State {
             Arc::new(yarvis_git::default_git_runner().clone()),
             None,
             None,
+            None,
         )
     }
 
@@ -68,6 +74,7 @@ impl State {
         git: Arc<dyn GitRunner>,
         starter: Option<SessionStarter>,
         issue_closer: Option<IssueCloser>,
+        op_bin: Option<PathBuf>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -78,6 +85,8 @@ impl State {
                 repo_locks: KeyedLock::new(),
                 provisioning: Mutex::default(),
                 archivals: Mutex::default(),
+                op_bin,
+                ticket_filings: TicketFilings::default(),
                 archive_starts: KeyedLock::new(),
             }),
         }
@@ -90,6 +99,7 @@ impl State {
             git,
             self.inner.starter.clone(),
             self.inner.issue_closer.clone(),
+            self.inner.op_bin.clone(),
         )
     }
 
@@ -109,6 +119,7 @@ impl State {
             self.inner.git.clone(),
             Some(Arc::new(starter)),
             self.inner.issue_closer.clone(),
+            self.inner.op_bin.clone(),
         )
     }
 
@@ -120,7 +131,24 @@ impl State {
             self.inner.git.clone(),
             self.inner.starter.clone(),
             Some(closer),
+            self.inner.op_bin.clone(),
         )
+    }
+
+    /// The same state with env templates filled by the program at `op_bin`
+    /// instead of the installed 1Password CLI. For tests.
+    pub fn with_op_bin(&self, op_bin: impl Into<PathBuf>) -> Self {
+        Self::build(
+            self.inner.root.clone(),
+            self.inner.git.clone(),
+            self.inner.starter.clone(),
+            self.inner.issue_closer.clone(),
+            Some(op_bin.into()),
+        )
+    }
+
+    pub(crate) fn op_bin(&self) -> Option<PathBuf> {
+        self.inner.op_bin.clone()
     }
 
     /// Where workspaces and the primary clones (`.repos/`) live.
@@ -146,6 +174,10 @@ impl State {
 
     pub fn repo_locks(&self) -> &KeyedLock {
         &self.inner.repo_locks
+    }
+
+    pub(crate) fn ticket_filings(&self) -> &TicketFilings {
+        &self.inner.ticket_filings
     }
 
     pub(crate) fn provisioning(

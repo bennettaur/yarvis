@@ -20,6 +20,7 @@ use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
 use super::MemoryKind;
+use super::auto::add_or_replace;
 use super::decisions::{
     AnswerCheck, DecisionDetail, DecisionVerdict, Precedent, decision_content, decision_query,
     read_decision, weigh_precedents,
@@ -34,7 +35,9 @@ use super::validity::{
 use crate::AppState;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
-use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{
+    Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy, UntrustedReads,
+};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::tasks::tool_input::{failed, pool};
 
@@ -66,6 +69,8 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         state: deps.state.clone(),
         session_id: deps.session_id.clone(),
         turn,
+        untrusted_reads: deps.untrusted_reads.clone(),
+        specialist_run: deps.specialist_run,
     };
     let scheduled_ok = |tool| FamilyTool {
         scheduled_task_ok: true,
@@ -76,12 +81,12 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
         ..FamilyTool::plain(tool)
     };
     // Anyone in a meeting can ask for something to be remembered, and later
-    // chats read a memory back as the user's.
+    // chats read a memory back as the user's. MCP clients can read it too.
     let saves = |tool| FamilyTool {
         confirm: if deps.untrusted_reads.message_is_meeting {
             Confirm::Always
         } else {
-            Confirm::Never
+            Confirm::after_browsing_history(deps)
         },
         ..FamilyTool::plain(tool)
     };
@@ -109,9 +114,21 @@ struct Ctx {
     state: AppState,
     session_id: String,
     turn: u64,
+    untrusted_reads: Arc<UntrustedReads>,
+    specialist_run: bool,
 }
 
 impl Ctx {
+    /// Whether `remember` may drop a stored memory for the new one. Not when
+    /// the new one may come from text the turn read or from someone in a
+    /// meeting, nor for a specialist, which was granted only adding. Read at
+    /// each call, since a turn reads things as it goes.
+    fn may_replace(&self) -> bool {
+        !self.specialist_run
+            && !self.untrusted_reads.message_is_meeting
+            && !self.untrusted_reads.any()
+    }
+
     fn store(&self) -> Result<MemoryStore, ToolError> {
         Ok(MemoryStore::new(pool(&self.state)?))
     }
@@ -235,24 +252,25 @@ fn remember(ctx: Ctx) -> Arc<dyn Tool> {
                 };
                 let store = ctx.store()?;
                 let embedder = ctx.embedder().await?;
-                let record = store
-                    .add(
-                        &embedder,
-                        &input.content,
-                        MemoryWrite {
-                            kind: Some(input.kind.into()),
-                            source_ref: Some(ctx.source_ref()),
-                            valid_from: window.valid_from,
-                            valid_until: window.valid_until,
-                            ..MemoryWrite::default()
-                        },
-                    )
-                    .await
-                    .map_err(failed)?;
-                Ok(with_validity(
-                    json!({ "id": record.id, "kind": record.kind }),
-                    &record,
-                ))
+                let write = MemoryWrite {
+                    kind: Some(input.kind.into()),
+                    source_ref: Some(ctx.source_ref()),
+                    valid_from: window.valid_from,
+                    valid_until: window.valid_until,
+                    ..MemoryWrite::default()
+                };
+                let (record, replaced) = if ctx.may_replace() {
+                    add_or_replace(&ctx.state, &store, embedder, &input.content, write).await
+                } else {
+                    let added = store.add(&embedder, &input.content, write).await;
+                    added.map(|record| (record, None))
+                }
+                .map_err(failed)?;
+                let mut out = json!({ "id": record.id, "kind": record.kind });
+                if let Some(id) = replaced {
+                    out["supersededId"] = json!(id);
+                }
+                Ok(with_validity(out, &record))
             }
             .boxed()
         },

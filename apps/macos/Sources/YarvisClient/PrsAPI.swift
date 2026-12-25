@@ -117,13 +117,82 @@ extension YarvisClient {
             .map(\.summary)
     }
 
+    // MARK: The merge queue
+
+    /// The user's open PRs, which could merge now, and what holds up the rest.
+    public func mergeQueue() async throws -> MergeQueue {
+        struct RawEntry: Decodable {
+            var summary: GithubRawSummary
+            var headSha: String
+            var mergeMethod: MergeMethod?
+            var ready: Bool
+            var blockers: [MergeBlocker]
+
+            enum CodingKeys: String, CodingKey { case headSha, mergeMethod, ready, blockers }
+
+            // The summary's fields sit beside the entry's own.
+            init(from decoder: Decoder) throws {
+                summary = try GithubRawSummary(from: decoder)
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                headSha = try c.decode(String.self, forKey: .headSha)
+                mergeMethod = try c.decodeIfPresent(MergeMethod.self, forKey: .mergeMethod)
+                ready = try c.decode(Bool.self, forKey: .ready)
+                blockers = try c.decode([MergeBlocker].self, forKey: .blockers)
+            }
+        }
+        struct Raw: Decodable {
+            var entries: [RawEntry]
+            var truncated: Bool
+        }
+        let raw = try await get(Raw.self, Self.sidecar("/api/github/merge-queue"))
+        return MergeQueue(entries: raw.entries.map {
+            MergeQueueEntry(summary: $0.summary.summary, headSha: $0.headSha, mergeMethod: $0.mergeMethod,
+                            ready: $0.ready, blockers: $0.blockers)
+        }, truncated: raw.truncated)
+    }
+
+    /// The server checks and merges up to 50 PRs one at a time before it answers.
+    static let queueMergeTimeout: TimeInterval = 15 * 60
+
+    /// Merges the entries one at a time, in order, each pinned to the head the
+    /// page showed. The server judges each afresh and stops at the first that
+    /// can't merge.
+    public func mergeQueued(_ entries: [MergeQueueEntry]) async throws -> QueueMergeResult {
+        struct Key: Decodable {
+            var owner, repo: String
+            var number: Int
+            var ref: PrRef { .github(owner: owner, repo: repo, number: number) }
+        }
+        struct Stopped: Decodable {
+            var owner, repo: String
+            var number: Int
+            var reason: String
+        }
+        struct Raw: Decodable {
+            var merged: [Key]
+            var stopped: Stopped?
+        }
+        let prs: [JSONValue] = entries.compactMap { entry in
+            guard case .github(let owner, let repo, let number) = entry.summary.ref else { return nil }
+            return .object(["owner": .string(owner), "repo": .string(repo), "number": .number(Double(number)),
+                            "headSha": .string(entry.headSha)])
+        }
+        var req = try request("POST", Self.sidecar("/api/github/merge-queue/merge"), body: .object(["prs": .array(prs)]))
+        req.timeoutInterval = Self.queueMergeTimeout
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        try checkAuthed(data, res)
+        let raw = try Self.decode(Raw.self, data)
+        return QueueMergeResult(merged: raw.merged.map(\.ref), stopped: raw.stopped.map {
+            .init(ref: .github(owner: $0.owner, repo: $0.repo, number: $0.number), reason: $0.reason)
+        })
+    }
+
     // MARK: Saved filters
 
     public func githubFilters() async throws -> [GithubFilter] {
         try await get([GithubFilter].self, Self.sidecar("/api/github/filters"))
     }
 
-    @discardableResult
     public func createGithubFilter(name: String, query: String) async throws -> GithubFilter {
         try await post(GithubFilter.self, Self.sidecar("/api/github/filters"),
                        body: .object(["name": .string(name), "query": .string(query)]))
@@ -137,7 +206,6 @@ extension YarvisClient {
         try await get([AzureFilter].self, Self.sidecar("/api/azure/filters"))
     }
 
-    @discardableResult
     public func createAzureFilter(name: String, scope: AzureScope, project: String?) async throws -> AzureFilter {
         try await post(AzureFilter.self, Self.sidecar("/api/azure/filters"), body: .object([
             "name": .string(name), "scope": .string(scope.rawValue),

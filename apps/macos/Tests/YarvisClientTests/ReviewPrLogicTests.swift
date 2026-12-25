@@ -121,11 +121,13 @@ private func check(_ status: String, _ conclusion: String? = nil, url: String? =
 
 private func detail(state: String = "OPEN", draft: Bool = false, mergeable: String = "MERGEABLE",
                     checks: [PrCheck] = [], methods: [MergeMethod] = [.merge, .squash], autoMerge: Bool = false,
-                    canEnable: Bool = true, canDisable: Bool = true, hasConflicts: Bool = false) -> PrDetail {
+                    canEnable: Bool = true, canDisable: Bool = true, hasConflicts: Bool = false,
+                    canBypass: Bool? = nil) -> PrDetail {
     PrDetail(number: 1, title: "t", body: "", state: state, draft: draft, author: "a", baseRef: "main",
              headRef: "feat", fromFork: false, headSha: "", additions: 0, deletions: 0, mergeable: mergeable,
              hasConflicts: hasConflicts, mergeMethods: methods, autoMergeEnabled: autoMerge,
-             canEnableAutoMerge: canEnable, canDisableAutoMerge: canDisable, checks: checks, reviewThreads: [],
+             canEnableAutoMerge: canEnable, canDisableAutoMerge: canDisable,
+             canBypassRules: canBypass, checks: checks, reviewThreads: [],
              reviewers: [])
 }
 
@@ -158,6 +160,31 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(mergeControlsFor(detail(methods: []), status: .readyToMerge) == MergeControls())
         #expect(mergeControlsFor(detail(), status: .merged) == MergeControls())
         #expect(mergeControlsFor(nil, status: .readyToMerge) == MergeControls())
+    }
+
+    @Test func branchRulesReplaceMergeWithMergingPastThem() {
+        let blocked = detail(canBypass: true)
+        #expect(mergeControlsFor(blocked, status: .readyToMerge) == MergeControls(enableAuto: true, pastRules: true))
+        #expect(mergeControlsFor(blocked, status: .merged) == MergeControls())
+        #expect(mergeControlsFor(detail(autoMerge: true, canBypass: true), status: .ciFailing)
+            == MergeControls(disableAuto: true, pastRules: true))
+        #expect(!mergeControlsFor(detail(canBypass: false), status: .readyToMerge).pastRules)
+    }
+
+    @Test func mergingPastRulesNamesThePrEachRuleAndTheCommit() {
+        let head = "0123456789abcdef0123456789abcdef01234567"
+        let offer = MergeBypassOffer(headSha: head, baseRef: "main", mergeMethods: [.squash],
+                                     rules: ["Missing required review", "Required check failing: test"])
+        // The offer's base, not the one the page loaded, which may be out of date.
+        let ask = mergeConfirmation(.mergePastRules(offer), method: .squash, pr: "widgets#4", baseRef: "old",
+                                    head: head)
+        #expect(ask.title == "Merge widgets#4 into main past its branch rules?")
+        #expect(ask.message.contains("• Missing required review\n• Required check failing: test"))
+        #expect(ask.message.contains("0123456"))
+        #expect(ask.action == "Skip these rules and merge")
+        #expect(bypassRefusal(offer, method: .squash, head: head) == nil)
+        #expect(bypassRefusal(offer, method: .merge, head: head) != nil)
+        #expect(bypassRefusal(offer, method: .squash, head: String(repeating: "b", count: 40)) != nil)
     }
 
     @Test func closeIsOfferedOnlyOnAnOpenGithubPr() {

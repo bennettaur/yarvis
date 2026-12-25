@@ -462,6 +462,7 @@ public struct RereviewSize: Codable, Sendable, Equatable {
     public var readBytes: Int
     public var overAgentBudget: Bool
     public var estimatedCostUsd: Double
+    /// 0 is no budget.
     public var budgetUsd: Double
     public var overBudget: Bool
 }
@@ -507,6 +508,7 @@ public struct StartedRereview: Codable, Sendable, Equatable {
 /// `GET /api/pr-models/rereview`; the tab reads only `autoStart`.
 public struct RereviewRunConfig: Codable, Sendable, Equatable {
     public var model: String
+    /// 0 is no budget.
     public var maxBudgetUsd: Double
     public var autoStart: Bool
 }

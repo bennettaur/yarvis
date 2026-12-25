@@ -23,6 +23,27 @@
     </section>
 
     <section>
+      <h2>Browsing history</h2>
+      <label class="switch">
+        <input id="history-on" type="checkbox" />
+        Remember the pages I view in this profile
+      </label>
+      <p id="history-state" class="state" role="status"></p>
+      <button id="history-pause" type="button" hidden></button>
+      <p class="hint">Yarvis keeps each page's title, its address without what follows a ? or #, and how long it was in front, so you can ask it what you were doing. Never the page's content, and never incognito windows. Delete it all in Yarvis under Settings → Assistant.</p>
+      <details>
+        <summary>Sites to leave out</summary>
+        <textarea id="excluded" rows="10" spellcheck="false" aria-label="Sites to leave out"></textarea>
+        <p class="hint">One per line. <code>example.com</code> covers its subdomains, <code>*</code> stands for anything, and <code>*/login</code> is that page on any site.</p>
+        <div class="buttons">
+          <button id="excluded-save" type="button">Save list</button>
+          <button id="excluded-reset" type="button">Use the default list</button>
+        </div>
+        <p id="excluded-note" class="hint" role="status"></p>
+      </details>
+    </section>
+
+    <section>
       <h2>Connection</h2>
       <p id="host"></p>
       <ul id="instances"></ul>

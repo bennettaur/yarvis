@@ -22,6 +22,7 @@ use crate::features::agents::run::{RunSpecialist, run_specialist};
 use crate::features::cc::{
     ActivityTurn, RecentActivity, cc_project_dir_for, latest_session_file, read_session_activity,
 };
+use crate::features::factory::publish_scan::HeldSecrets;
 
 /// Prompts handed to the recap; enough to show the thread without the whole session.
 const PROMPTS_PER_RECAP: usize = 5;
@@ -87,18 +88,29 @@ pub fn activity_material(activity: &RecentActivity) -> String {
     redact_secrets(&parts.join("\n\n"))
 }
 
+/// `activity` with every secret the server holds masked. Done before the
+/// material is cut, since half a token no longer looks like one.
+fn masked(activity: &RecentActivity, held: &HeldSecrets) -> RecentActivity {
+    let mut out = activity.clone();
+    for turn in out.prompts.iter_mut().chain(&mut out.last_reply) {
+        turn.text = held.mask(&turn.text);
+    }
+    out
+}
+
 /// Recaps a session through the `workspace-recap` specialist.
 pub async fn recap_activity(
     state: &AppState,
     activity: &RecentActivity,
     cancel: Option<CancellationToken>,
 ) -> Result<String, String> {
+    let held = HeldSecrets::read_shared(state).await?;
     let run = run_specialist(
         state,
         RunSpecialist {
             // No workspace name here: it can come from an issue title, and the
             // task line sits outside the material's fence.
-            material: Some(activity_material(activity)),
+            material: Some(activity_material(&masked(activity, &held))),
             cancel,
             ..RunSpecialist::new(
                 "workspace-recap",

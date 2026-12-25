@@ -26,7 +26,7 @@ use crate::features::attention::raise::{
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::heads_down::config::{get_heads_down_config, is_within_working_hours};
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::settings::SettingsStore;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -382,6 +382,7 @@ pub fn stalled_work_job() -> JobDefinition {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     }
 }
 

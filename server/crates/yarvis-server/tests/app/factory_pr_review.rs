@@ -1353,6 +1353,25 @@ async fn a_pr_touching_ci_config_needs_a_person_even_on_a_pass() {
     assert_eq!(review.run().await.status, "building");
 }
 
+#[tokio::test]
+async fn a_pr_touching_a_protected_path_needs_a_person_even_on_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    sqlx::query("UPDATE repos SET protected_paths = '{src/billing}'")
+        .execute(review.api.db())
+        .await
+        .unwrap();
+    review.forge.set_names("M\tsrc/billing/charge.rs\n");
+    let request = review.request_until("pr_review_unresolved").await;
+    assert!(
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("(src/billing/charge.rs)"),
+        "{request}"
+    );
+    assert_eq!(review.reviews().await[0]["verdict"], "pass");
+}
+
 /// A token shape no real credential has: the scan matches on its prefix.
 const FAKE_GITHUB_TOKEN: &str = "ghp_FAKEFAKEFAKEFAKEFAKE0000";
 
@@ -2341,6 +2360,11 @@ async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_report
     assert!(checked);
 }
 
+/// A body every merge route takes; the ordinary ones ignore the extra fields.
+fn merge_request(head: &str) -> Value {
+    json!({ "method": "SQUASH", "headSha": head, "baseRef": "main", "rules": [] })
+}
+
 #[tokio::test]
 async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
     let review = Review::start(2, vec![pass()]).await;
@@ -2351,17 +2375,17 @@ async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
                 .as_str()
                 .is_some_and(|e| e.contains("changed after its review"))
     };
-    for route in ["merge", "auto-merge"] {
+    for route in ["merge", "auto-merge", "merge-bypass"] {
         let path = format!("/api/github/pr/acme/widget/41/{route}");
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": NEW_HEAD })))
+            .call("POST", &path, Some(merge_request(NEW_HEAD)))
             .await;
         assert!(refused(status, &body), "{route}: {status} {body}");
         // The reviewed head gets past the guard to GitHub.
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .call("POST", &path, Some(merge_request(HEAD)))
             .await;
         assert!(!refused(status, &body), "{route}: {status} {body}");
     }
@@ -2395,11 +2419,11 @@ async fn yarvis_wont_merge_a_factory_pr_mid_build_or_mid_review() {
     .execute(review.db())
     .await
     .unwrap();
-    for route in ["merge", "auto-merge"] {
+    for route in ["merge", "auto-merge", "merge-bypass"] {
         let path = format!("/api/github/pr/acme/widget/41/{route}");
         let (status, body) = review
             .api
-            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .call("POST", &path, Some(merge_request(HEAD)))
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
         assert!(

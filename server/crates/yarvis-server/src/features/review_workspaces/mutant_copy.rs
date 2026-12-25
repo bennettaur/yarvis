@@ -391,21 +391,55 @@ pub async fn remove_mutant_copy(
     path: &Path,
 ) -> Result<(), String> {
     assert_copy_path(root, workspace_id, path)?;
-    let path = path.to_path_buf();
-    let first = match remove_any(&path) {
+    remove_locked(path).await.map_err(|e| e.to_string())
+}
+
+const UNLOCK_ROUNDS: usize = 3;
+
+/// Removes a folder a PR's commands wrote in. They can leave read-only folders
+/// behind (Go's module cache, for one, is written read-only), lock files with
+/// an access list or flag them immutable, and none of those can be deleted
+/// until that is undone.
+pub async fn remove_locked(path: &Path) -> std::io::Result<()> {
+    let first = match remove_any(path) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
-    // The PR's tests and tooling can leave read-only folders behind (Go's
-    // module cache, for one, is written read-only), which can't be emptied.
-    let chmod: Vec<String> = vec![
-        "chmod".into(),
-        "-R".into(),
-        "u+w".into(),
-        path.to_string_lossy().into_owned(),
+    let path_arg = path.to_string_lossy().into_owned();
+    // None of these follows a link out of the folder.
+    #[cfg(target_os = "macos")]
+    let unlock: [&[&str]; 4] = [
+        &["chflags", "-R", "-P", "nouchg,nouappnd", &path_arg],
+        &[
+            "find",
+            "-P",
+            &path_arg,
+            "-type",
+            "l",
+            "-exec",
+            "chflags",
+            "-h",
+            "nouchg,nouappnd",
+            "{}",
+            "+",
+        ],
+        &["chmod", "-R", "-P", "-N", &path_arg],
+        &["chmod", "-R", "-P", "u+rwX", &path_arg],
     ];
-    let _ = run(&chmod, RunOptions::default()).await;
-    remove_any(&path).map_err(|_| first.to_string())
+    #[cfg(not(target_os = "macos"))]
+    let unlock: [&[&str]; 1] = [&["chmod", "-R", "u+rwX", &path_arg]];
+    // An unreadable folder hides what is locked inside it, so one round can
+    // uncover more to unlock.
+    for _ in 0..UNLOCK_ROUNDS {
+        for command in unlock {
+            let argv: Vec<String> = command.iter().map(|arg| arg.to_string()).collect();
+            let _ = run(&argv, RunOptions::default()).await;
+        }
+        if remove_any(path).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(first)
 }
 
 /// Removes the mutant copies no run is using any more: their run finished, or

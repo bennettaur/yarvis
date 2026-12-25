@@ -5,7 +5,11 @@ import type { NewComment, SeenCommits } from "../../../lib/pr/types";
 import { invalidate, primeCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { changedFilesKey } from "../../../lib/reviewWorkspaces/cache";
-import type { FeedbackInput, ReportFeedback } from "../../../lib/reviewWorkspaces/feedback";
+import {
+  type FeedbackInput,
+  feedbackItemKey,
+  type ReportFeedback,
+} from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import {
   type ChecklistItem,
@@ -136,6 +140,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   observability: { theme: "correctness", label: "Observability" },
   risk: { theme: "risk", label: "Risk" },
   malice: { theme: "risk", label: "Malicious intent" },
+  security: { theme: "risk", label: "Security" },
   complexity: { theme: "maintainability", label: "Complexity" },
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },
@@ -212,7 +217,7 @@ const button = (host: Element, label: string) =>
 
 /** The checklist row for a section, by its label. */
 const row = (host: HTMLElement, label: string) =>
-  [...host.querySelectorAll("li")].find((li) =>
+  [...host.querySelectorAll('section[aria-label="Checklist"] li')].find((li) =>
     [...li.querySelectorAll("span")].some((s) => s.textContent === label),
   ) as HTMLElement;
 
@@ -252,6 +257,82 @@ describe("VerificationTab", () => {
     expect(text).toContain("No test for eviction");
   });
 
+  /** What a section or row of the page says, by its accessible name. */
+  const area = (host: Element, label: string) =>
+    textOf(host.querySelector(`section[aria-label="${label}"]`)?.innerHTML ?? "");
+  const foldTitles = (host: Element) =>
+    [...host.querySelectorAll("summary")].map((s) => s.textContent);
+
+  it("opens the checks and gives no verdict before anything has run", async () => {
+    const host = await mount(checklist());
+    expect(host.querySelector("h2")?.textContent).toBe("Can't tell yet");
+    expect(area(host, "Not covered")).toContain("No check has run on this PR yet.");
+    expect(row(host, "Bugs").closest("details")?.open).toBe(true);
+  });
+
+  it("lists a repo's never-run check, weak mutation testing and a stale count", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "mixed", survived: 2, valid: 8 },
+      } as MutationRun,
+    };
+    const items = answered(goodReport);
+    const host = await mount({
+      ...checklist({
+        items: {
+          ...items,
+          tests: { latest: run(), result: run({ headSha: older, current: false }) },
+        },
+        report: goodReport,
+      }),
+      defaultSections: ["playbookVerify"],
+    });
+    await waitFor(
+      () => area(host, "Needs an answer").includes("missed 2 deliberate bugs of 8"),
+      "the mutation result",
+    );
+    expect(area(host, "Not covered")).toContain("Playbook verification");
+    const checks = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.startsWith("Checks and scores"),
+    ) as HTMLDetailsElement;
+    expect(checks.querySelector("summary")?.textContent).toContain(
+      `(${Object.keys(items).length - 1} of `,
+    );
+    expect(checks.open).toBe(false);
+    button(host, "Go to the checks")?.click();
+    expect(checks.open).toBe(true);
+  });
+
+  it("folds a low finding the reviewer rejected, with a count", async () => {
+    invalidate("");
+    const finding = { title: "Mocks the cache", detail: "d", severity: "low" as const };
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: { status: "issues", findings: [finding] },
+    };
+    feedbackRows = [
+      {
+        id: "f1",
+        runId: run().id,
+        section: "tests",
+        kind: "finding",
+        itemKey: feedbackItemKey("finding", finding),
+        verdict: "rejected",
+        rating: null,
+        reason: "no",
+        actions: [],
+        updatedAt: "",
+      },
+    ];
+    const host = await mount(checklist({ items: answered(report), report }));
+    await waitFor(() => foldTitles(host).includes("Refuted or rejected (1)"), "the fold");
+    expect(foldTitles(host).join()).not.toContain("Low findings");
+  });
+
   it("copies the whole report as Markdown", async () => {
     const report: VerificationReport = {
       ...goodReport,
@@ -289,7 +370,9 @@ describe("VerificationTab", () => {
     expect(testRow).toContain("Last run failed");
     expect(testRow).toContain("Pass");
     expect(testRow).toContain("older head (ggggggg)");
-    expect(textOf(host.innerHTML)).toContain("Test quality · older head");
+    const gaps = textOf(host.querySelector('section[aria-label="Not covered"]')?.innerHTML ?? "");
+    expect(gaps).toContain("Last run failed (budget exceeded): Test quality.");
+    expect(gaps).toContain("Checked at ggggggg, but the PR is now at hhhhhhh: Test quality.");
   });
 
   // Its line numbers are for the head it read, which may be different code now.
@@ -341,7 +424,7 @@ describe("VerificationTab", () => {
         report: mixed,
       }),
     );
-    expect(textOf(checks.innerHTML)).toContain("Test quality · older head");
+    expect(textOf(checks.innerHTML)).toContain("Test qualityolder head");
     const posts = [...checks.querySelectorAll("button")].filter(
       (b) => b.textContent === "Post to PR",
     );
@@ -679,7 +762,7 @@ describe("VerificationTab", () => {
     expect(notices).toContain(
       "1 file is bulk (a lockfile, or generated, vendored or minified code)",
     );
-    // Nothing asks first: picking the checks is the budget.
+    // Nothing asks first: the user picks which checks run.
     button(row(host, "Risk"), "Run")?.click();
     await waitFor(() => started.length > 0, "the run to start");
     expect(textOf(host.innerHTML)).not.toContain("Run anyway");
@@ -878,6 +961,11 @@ describe("resultVerdict", () => {
         { text: "Not drawn", tone: "muted" },
       ],
       ["tests", { ...base, tests: check }, { text: "Pass", tone: "good" }],
+      [
+        "repoVerify",
+        { ...base, repoVerify: { status: "incomplete", findings: [] } },
+        { text: "Incomplete", tone: "warn" },
+      ],
       [
         "tests",
         { ...base, tests: { status: "issues", findings: [finding("low"), finding("high")] } },
@@ -1105,6 +1193,33 @@ describe("evidence from CI, scanners and bots", () => {
     expect(row(mounted.host, "Test quality")).toBeDefined();
   });
 
+  it("takes feedback on a mutation result that needs no answer, beside it in the checklist", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        id: "m1",
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "strong", killed: 9, survived: 0, uncovered: 0, valid: 9 },
+      } as MutationRun,
+    };
+    const host = await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    const inRow = () => button(row(host, "Mutation testing"), "Agree");
+    await waitFor(() => !!inRow(), "the question");
+    inRow()?.click();
+    await waitFor(
+      () => textOf(row(host, "Mutation testing").innerHTML).includes("You agreed"),
+      "the answer",
+    );
+    expect(savedFeedback[0]).toMatchObject({
+      runId: "m1",
+      section: "tests",
+      kind: "mutation",
+      item: { rating: "strong" },
+    });
+  });
+
   it("shows mutation testing with the checks, and opens its tab to run it", async () => {
     const opened: unknown[] = [];
     mutationState = {
@@ -1242,10 +1357,13 @@ describe("the decision panel on the tab", () => {
     );
     expect(textOf(host.innerHTML)).toContain("Changes needed");
     button(host, "Request changes")?.click();
-    await waitFor(() => textOf(host.innerHTML).includes("No eviction test"), "the draft");
-    const draft = [...host.querySelectorAll("li")].find((li) =>
-      textOf(li.innerHTML).includes("No eviction test"),
-    ) as HTMLElement;
+    await waitFor(
+      () => !!host.querySelector('input[type="checkbox"][aria-label^="Include"]'),
+      "the draft",
+    );
+    const draft = host
+      .querySelector('input[aria-label="Include No eviction test"]')
+      ?.closest("li") as HTMLElement;
     expect(textOf(draft.innerHTML)).toContain("in the summary");
   });
 });

@@ -925,6 +925,7 @@ impl AzureDevOpsClient {
             auto_merge_enabled: false,
             can_enable_auto_merge: false,
             can_disable_auto_merge: false,
+            can_bypass_rules: false,
             checks,
             checks_unavailable: None,
             review_threads,

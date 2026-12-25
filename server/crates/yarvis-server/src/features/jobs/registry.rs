@@ -5,9 +5,10 @@ use super::agent_jobs;
 use super::scheduler::JobDefinition;
 use crate::AppState;
 
-/// The built-in jobs, in the order a tick runs them. GitHub review sync goes
-/// first so its reviews are in the event log before consolidation reads it,
-/// and the Claude Code session digest goes before the rollup that folds it in.
+/// The built-in jobs. A tick runs the `JobLane::Memory` ones in this order:
+/// GitHub review sync goes first so its reviews are in the event log before
+/// consolidation reads it, and the Claude Code session digest goes before the
+/// rollup that folds it in.
 pub fn all_jobs() -> Vec<JobDefinition> {
     use crate::features::*;
     [
@@ -21,6 +22,8 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         review_prep::jobs(),
         digest::jobs(),
         workspaces::disk::jobs(),
+        workspaces::env_file::jobs(),
+        browser::history::jobs(),
     ]
     .concat()
 }
@@ -31,8 +34,7 @@ pub fn find_job(name: &str) -> Option<JobDefinition> {
 }
 
 /// The built-in jobs, then the user's enabled jobs. Read per tick so a job
-/// saved in the panel runs on the next one. The user's come last: the
-/// built-in jobs write the memories a user's job may well be asking about.
+/// saved in the panel runs on the next one.
 pub async fn all_jobs_with_agent_jobs(state: &AppState) -> Vec<JobDefinition> {
     let agent_jobs = agent_jobs::enabled_job_definitions(state)
         .await

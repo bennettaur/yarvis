@@ -1,7 +1,6 @@
 //! The heads-down loop: while a run is active, run a pass, sleep for as long
 //! as the pass decided, and repeat. Its own worker rather than a scheduled
-//! job, because a pass can take many minutes and the job scheduler runs its
-//! jobs one after another.
+//! job, because each pass decides when the next one runs.
 //!
 //! A database lease keeps two instances sharing one database from running
 //! passes at once. The loop is started only on the instance that runs
@@ -19,6 +18,7 @@ use tokio::task::AbortHandle;
 
 use super::config::{HeadsDownConfig, heads_down_config_or_default, start_of_local_day};
 use super::control::{PASS_LEASE_NAME, stop_heads_down};
+use super::decision_memory::save_due_decisions;
 use super::hub::HeadsDownStreamEvent;
 use super::pass::{PassOptions, PassResult, run_pass};
 use super::service::{
@@ -342,6 +342,9 @@ impl Inner {
             flags.running = true;
             flags.wake_requested = false;
         }
+        // Beside the cycle, so a slow embeddings provider doesn't hold up a pass.
+        let state = self.deps.state.clone();
+        tokio::spawn(async move { save_due_decisions(&state).await });
         let (next, until_stop) = match self.cycle_inner().await {
             Ok(times) => times,
             Err(e) => {
@@ -525,7 +528,7 @@ pub fn start(state: &AppState) {
 /// workspace's own items count: heads-down mode's questions go to the bell
 /// too, and a pass asking one mustn't wake the loop it is part of.
 async fn wake_on_attention(state: AppState, heads_down: HeadsDownLoop) {
-    let mut items = state.attention.subscribe(&state.db_notify, &state.db).await;
+    let mut items = state.attention.subscribe(&state).await;
     loop {
         let frame = match items.recv().await {
             Ok(HubMessage::Frame(frame)) => frame,

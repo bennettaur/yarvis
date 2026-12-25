@@ -34,6 +34,8 @@ pub struct ReportAudit {
     pub dropped_flags: Vec<DroppedFlag>,
     /// Claims given a verdict about the code without saying where, which became `unverifiable`.
     pub unplaced_claims: Vec<String>,
+    /// Titles of findings no quoted line was found for, whether or not the report had room for them.
+    pub unplaced_findings: Vec<String>,
 }
 
 impl ReportAudit {
@@ -43,6 +45,7 @@ impl ReportAudit {
             && self.dropped_must_reads.is_empty()
             && self.dropped_flags.is_empty()
             && self.unplaced_claims.is_empty()
+            && self.unplaced_findings.is_empty()
     }
 }
 
@@ -169,6 +172,20 @@ fn status_for(findings: &[Value]) -> &'static str {
     }
 }
 
+/// A check's status from its findings and the commands Yarvis ran for it. With
+/// no findings, a command that didn't pass leaves it `incomplete`, since the
+/// PR's code can decide that a command couldn't run.
+fn check_status(check: &Map<String, Value>, findings: &[Value]) -> &'static str {
+    let all_passed = check
+        .get("commands")
+        .and_then(Value::as_array)
+        .is_none_or(|commands| commands.iter().all(|c| c["status"] == "passed"));
+    match status_for(findings) {
+        "pass" if !all_passed => "incomplete",
+        status => status,
+    }
+}
+
 /// A list of findings in the report. A problem is compared across all of
 /// them, since the claims, risk and check agents run apart and often report
 /// the same problem in their own words.
@@ -210,16 +227,18 @@ impl FindingList {
 }
 
 /// The first list here to report a problem keeps it. Malicious intent comes
-/// first, so a planted backdoor is never filed as a plain bug. Then bugs,
-/// whose text carries the trigger and the fix, then unfinished work, then the
+/// first, so a planted backdoor is never filed as a plain bug. Then security,
+/// so a hole keeps the account of who can use it. Then bugs, whose text
+/// carries the trigger and the fix, then unfinished work, then the
 /// remaining checks in report order. The second opinion comes after them, so
 /// what it repeats shows beside the original, but before improvements, which
 /// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
 /// Risk concerns come last: the verdict
 /// counts findings and unfinished work by severity but not concerns, so a
 /// finding folded into a concern would stop holding the PR.
-const KEEP_ORDER: [FindingList; 14] = [
+const KEEP_ORDER: [FindingList; 15] = [
     FindingList::Check(ReportSection::Malice),
+    FindingList::Check(ReportSection::Security),
     FindingList::Check(ReportSection::Bugs),
     FindingList::Gaps,
     FindingList::Check(ReportSection::Tests),
@@ -349,7 +368,8 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
         // Keeps what the server added to a check (the tripwires) when the
         // checklist cross-checks stored answers again.
         let mut check = check.as_object().cloned().unwrap_or_default();
-        check.insert("status".into(), status_for(&findings).into());
+        let status = check_status(&check, &findings);
+        check.insert("status".into(), status.into());
         check.insert("findings".into(), Value::Array(findings));
         result.insert(section.as_str().into(), Value::Object(check));
     }
@@ -617,7 +637,7 @@ fn classified(change: &Change, evidence: Evidence) -> ClassifiedChange {
 /// `proven` claim against coverage, so the band is for the reader and must not
 /// decide a merge as it stands.
 fn risk_report(mut risk: RiskInput) -> Value {
-    risk.concerns.sort_by_key(|c| c.severity);
+    risk.concerns.sort_by_key(|c| (c.no_line, c.severity));
     let indexed = |evidence: Option<Evidence>| -> Vec<Indexed> {
         risk.changes
             .iter()
@@ -752,6 +772,17 @@ fn claims_report(input: ClaimsInput, audit: &mut ReportAudit) -> Value {
     json!({ "items": items, "gaps": input.gaps })
 }
 
+/// `reason` up to the end of its first question, so a must-read asks one
+/// thing. A `?` inside a code span isn't the end of one.
+fn first_question(reason: &str) -> String {
+    let end = reason.match_indices('?').map(|(i, _)| i + 1).find(|end| {
+        let (before, rest) = reason.split_at(*end);
+        let in_code = before.matches('`').count() % 2 == 1;
+        !in_code && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    });
+    end.map_or(reason, |end| &reason[..end]).to_string()
+}
+
 fn must_read_report(
     entries: Vec<MustRead>,
     limits: &ReportLimits,
@@ -762,6 +793,7 @@ fn must_read_report(
         .into_iter()
         .map(|e| MustRead {
             path: limits.repo_path(&e.path),
+            reason: first_question(&e.reason),
             ..e
         })
         .filter(|e| {
@@ -800,7 +832,7 @@ fn section_fields(
     let Some(value) = answer.get(name).filter(|v| !v.is_null()) else {
         return Err(format!("{name}: missing"));
     };
-    let field = match section {
+    let mut field = match section {
         S::Summary => unreachable!("handled above"),
         S::ChangeMap => change_map_report(parse(name, value)?, limits),
         S::Claims => claims_report(parse(name, value)?, audit),
@@ -811,6 +843,7 @@ fn section_fields(
         S::Approach => to_value(parse::<Approach>(name, value)?),
         S::Flow => to_value(parse::<Flow>(name, value)?),
         S::Malice
+        | S::Security
         | S::Bugs
         | S::Tests
         | S::Performance
@@ -820,6 +853,12 @@ fn section_fields(
         | S::Quality
         | S::Improvements => to_value(parse::<CheckAnswer>(name, value)?),
     };
+    if let Some(items) = findings_key(section)
+        .and_then(|key| field.get_mut(key))
+        .and_then(Value::as_array_mut)
+    {
+        *items = ranked_and_cut(items.iter().collect(), section, MAX_FINDINGS);
+    }
     Ok(vec![(name, field)])
 }
 
@@ -926,6 +965,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
         S::Flow => parse::<Flow>(name, answer).map(drop),
         S::Malice
+        | S::Security
         | S::Bugs
         | S::Tests
         | S::Performance
@@ -956,8 +996,38 @@ fn summary_schemas(summary_words: usize) -> [(&'static str, Value); 2] {
     ]
 }
 
+/// Asks for every part of a citation. The answer still parses without one, so
+/// a finding that lacks it is asked for again rather than failing the run.
+fn require_citations(schema: &mut Value) {
+    if let Some(items) = schema.as_array_mut() {
+        items.iter_mut().for_each(require_citations);
+        return;
+    }
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    if object
+        .get("properties")
+        .is_some_and(|p| p.get("quote").is_some())
+        && let Some(required) = object.get_mut("required").and_then(Value::as_array_mut)
+    {
+        for key in ["fix", "path", "line", "quote"] {
+            if !required.iter().any(|r| r == key) {
+                required.push(key.into());
+            }
+        }
+    }
+    object.values_mut().for_each(require_citations);
+}
+
 /// A section's field schema, for every section but the summary.
 fn field_schema(section: ReportSection) -> Value {
+    let mut schema = plain_field_schema(section);
+    require_citations(&mut schema);
+    schema
+}
+
+fn plain_field_schema(section: ReportSection) -> Value {
     use ReportSection as S;
     match section {
         S::Summary => unreachable!("the summary is two fields"),
@@ -1008,6 +1078,10 @@ pub fn report_schema(limits: &ReportLimits) -> Value {
 // A section's parts put together
 // ---------------------------------------------------------------------------
 
+/// Where a check's stored answer lists the changed files it was given and
+/// never finished reading. The server's own count, beside `coverage`.
+pub const UNREAD_KEY: &str = "unread";
+
 pub const CHECK_FAILED_TITLE: &str = "Check did not complete";
 pub const CHECK_FAILED_DETAIL: &str =
     "This check failed to produce an answer; review this area by hand.";
@@ -1035,7 +1109,7 @@ pub fn risk_fallback() -> Value {
 }
 
 /// The repo check with the commands it asked for: each failed one is a
-/// medium finding of the server's own, and the status follows the findings.
+/// medium finding of the server's own.
 pub fn with_command_results(
     check: &mut Map<String, Value>,
     results: &[crate::features::review_workspaces::repo_commands::RepoCommandResult],
@@ -1047,25 +1121,48 @@ pub fn with_command_results(
             .into_iter()
             .map(|f| json!({ "title": f.title, "detail": f.detail, "severity": "medium" })),
     );
-    findings.sort_by_key(severity_rank);
-    let status = if findings.is_empty() {
-        "pass"
-    } else {
-        "issues"
-    };
-    check.insert("findings".into(), Value::Array(findings));
-    check.insert("status".into(), status.into());
+    findings.sort_by_key(rank);
     check.insert("commands".into(), json!(results));
+    let status = check_status(check, &findings);
+    check.insert("status".into(), status.into());
+    check.insert("findings".into(), Value::Array(findings));
 }
 
 /// A finding's or concern's severity rank; one that gives none counts as medium, as the schema reads it.
-fn severity_rank(item: &Value) -> Severity {
+pub(super) fn severity_rank(item: &Value) -> Severity {
     str_field(item, "severity")
         .and_then(Severity::parse)
         .unwrap_or(Severity::Medium)
 }
 
-fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+fn no_line(item: &Value) -> bool {
+    item.get("noLine").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Findings that cite a line first, then by severity: one that doesn't can't
+/// be checked or commented on, however severe it says it is.
+fn rank(item: &Value) -> (bool, Severity) {
+    (no_line(item), severity_rank(item))
+}
+
+/// Whether `item` stays past the limit: a severe, security or
+/// malicious-intent finding is never left out for want of room.
+fn always_kept(section: ReportSection, item: &Value) -> bool {
+    severity_rank(item) == Severity::High
+        || matches!(section, ReportSection::Malice | ReportSection::Security)
+}
+
+/// The field of a section's answer that lists its findings, or `None` for a section with none.
+pub fn findings_key(section: ReportSection) -> Option<&'static str> {
+    match section {
+        ReportSection::Claims => Some("gaps"),
+        ReportSection::Risk => Some("concerns"),
+        s if CHECK_SECTIONS.contains(&s) => Some("findings"),
+        _ => None,
+    }
+}
+
+pub(super) fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value
         .get(key)
         .and_then(Value::as_array)
@@ -1096,11 +1193,46 @@ fn split_fallbacks<'a>(
     (answered, gap)
 }
 
-/// The most severe first, group order breaking ties, cut to leave room for the gap.
-fn most_severe<'a>(items: impl Iterator<Item = &'a Value>, room: usize) -> Vec<Value> {
-    let mut items: Vec<&Value> = items.collect();
-    items.sort_by_key(|item| severity_rank(item));
-    items.into_iter().take(room).cloned().collect()
+/// Whether two answers report the same thing: the same place, or neither with
+/// one, under titles about the same thing.
+fn same_item(a: &Value, b: &Value) -> bool {
+    let near = match (placed(a), placed(b)) {
+        (Some((x, i)), Some((y, j))) => x == y && i.abs_diff(j) <= NEARBY_LINES,
+        (None, None) => str_field(a, "path") == str_field(b, "path"),
+        _ => false,
+    };
+    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
+    near && similar_titles(&title(a), &title(b))
+}
+
+/// Every answer's items under `key`, each problem once. A follow-up pass over
+/// what its group left unread can report again what the first pass saw. The
+/// earlier copy's place in the list goes to whichever is more severe, and an
+/// answer's own items are never compared with each other.
+fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<&'a Value> {
+    let mut kept: Vec<&Value> = Vec::new();
+    for answer in answers {
+        let earlier = kept.len();
+        for item in list(answer, key) {
+            match kept[..earlier].iter().position(|k| same_item(k, item)) {
+                Some(i) if severity_rank(item) < severity_rank(kept[i]) => kept[i] = item,
+                Some(_) => {}
+                None => kept.push(item),
+            }
+        }
+    }
+    kept
+}
+
+/// Ranked ([`rank`]), the given order breaking ties, and cut to `room` but for what is [`always_kept`].
+fn ranked_and_cut(mut items: Vec<&Value>, section: ReportSection, room: usize) -> Vec<Value> {
+    items.sort_by_key(|item| rank(item));
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(i, item)| *i < room || always_kept(section, item))
+        .map(|(_, item)| item.clone())
+        .collect()
 }
 
 fn level_of(answer: &Value) -> RiskLevel {
@@ -1123,8 +1255,8 @@ fn highest<'a>(answers: &[&'a Value]) -> &'a Value {
 
 /// Risk across groups: the highest level any group gave, a fallen-back group's
 /// medium included; the client impact of the highest answered group; the first
-/// [`MAX_MITIGATIONS`] mitigations; the [`MAX_FINDINGS`] most severe concerns,
-/// the highest answered group's first within a severity, keeping the "did not
+/// [`MAX_MITIGATIONS`] mitigations; the first [`MAX_FINDINGS`] concerns by
+/// [`rank`] and any [`always_kept`], the highest answered group's first within a severity, keeping the "did not
 /// complete" one when a group fell back; and every answered group's changes,
 /// since the impact score is over the whole list.
 fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
@@ -1140,8 +1272,9 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
     let top = highest(&real);
     let top_first =
         std::iter::once(top).chain(real.iter().copied().filter(|a| !std::ptr::eq(*a, top)));
-    let mut concerns = most_severe(
-        top_first.flat_map(|a| list(a, "concerns")),
+    let mut concerns = ranked_and_cut(
+        distinct_items(top_first, "concerns"),
+        ReportSection::Risk,
         MAX_FINDINGS - gap.len(),
     );
     concerns.extend(gap);
@@ -1151,9 +1284,8 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
         .take(MAX_MITIGATIONS)
         .cloned()
         .collect();
-    let changes: Vec<Value> = real
-        .iter()
-        .flat_map(|a| list(a, "changes"))
+    let changes: Vec<Value> = distinct_items(real.iter().copied(), "changes")
+        .into_iter()
         .cloned()
         .collect();
     json!({
@@ -1181,7 +1313,8 @@ pub fn is_grouped(section: ReportSection) -> bool {
 /// `fell_back[i]` marks a group whose answer is its fallback.
 ///
 /// - A check: every answered group's findings, most severe first (in group
-///   order within a severity), the [`MAX_FINDINGS`] most severe kept, with
+///   order within a severity) and ones citing no line last, the
+///   [`MAX_FINDINGS`] first kept (see [`always_kept`]), with
 ///   one "did not complete" finding kept whatever its severity when a group
 ///   fell back, so the gap can't be crowded out.
 /// - Risk: see [`combine_risk`].
@@ -1205,8 +1338,9 @@ pub fn combine_section_answers(
         return json!({ name: first });
     }
     let (answered, gap) = split_fallbacks(answers, fell_back, "findings");
-    let mut findings = most_severe(
-        answered.iter().flat_map(|a| list(a, "findings")),
+    let mut findings = ranked_and_cut(
+        distinct_items(answered.iter().copied(), "findings"),
+        section,
         MAX_FINDINGS - gap.len(),
     );
     findings.extend(gap);

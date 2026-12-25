@@ -21,7 +21,7 @@ use yarvis_forge::github::{GithubClient, ReviewContribution, ReviewContributions
 use yarvis_forge::types::pr::{PrRef, ReviewerState};
 
 use super::schedule::every_hours;
-use super::scheduler::{JobContext, JobDefinition, JobResult};
+use super::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
 use crate::features::events::{
     EventRow, EventType, ListEvents, NewEvent, list_events, record_event_once,
 };
@@ -240,6 +240,7 @@ pub fn jobs() -> Vec<JobDefinition> {
         description: "Every hour, log the approvals and change requests you gave on github.com, so they count alongside the ones given in Yarvis.".into(),
         schedule: every_hours(1),
         lease: None,
+        lane: JobLane::Memory,
         run: Arc::new(|ctx| Box::pin(run(ctx))),
     }]
 }

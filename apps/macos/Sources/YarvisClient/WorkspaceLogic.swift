@@ -342,7 +342,7 @@ public func startHarness(_ config: AgentConfig, picked: String?) -> String? {
 
 // MARK: - Linking work
 
-/// A GitHub or JIRA issue to link to a workspace, keyed as the issue tables
+/// An issue to link to a workspace, keyed as the issue tables
 /// key it (`LinkIssueInput` in the web's `src/lib/workspaces.ts`).
 public struct LinkIssueInput: Sendable, Equatable {
     public var provider: String
@@ -359,11 +359,91 @@ public struct LinkIssueInput: Sendable, Equatable {
         self.url = url
     }
 
+    /// A ticket that was just filed, on any tracker.
+    public init(filed issue: IssueSummary) {
+        self.init(provider: issue.provider.rawValue, sourceKey: issue.sourceKey, externalId: issue.externalId,
+                  title: issue.title, url: issue.url.isEmpty ? nil : issue.url)
+    }
+
     /// A GitHub issue from the issue list.
     public init(github issue: IssueSummary) {
         self.init(provider: "github", sourceKey: issue.sourceKey, externalId: issue.externalId,
                   title: issue.title, url: issue.url.isEmpty ? nil : issue.url)
     }
+}
+
+/// Where one of a workspace's repos files its tickets, from its "Tickets go
+/// to" setting (`TicketTarget` in the web's `src/lib/workspaces.ts`).
+public struct TicketTarget: Codable, Sendable, Equatable, Identifiable {
+    public var workspaceRepoId: String
+    public var repoName: String
+    /// Nil when the repo has nowhere to file; `problem` says why.
+    public var provider: String?
+    public var destination: String?
+    /// Nil when GitHub didn't say, or the ticket goes to another tracker.
+    public var `private`: Bool?
+    /// Ticket types to pick from; empty on GitHub, or when they couldn't be listed.
+    public var types: [String]
+    public var defaultType: String?
+    public var problem: String?
+    /// The draft leaves out the brief and session, which cover other repos too.
+    public var branchOnly: Bool
+
+    public var id: String { workspaceRepoId }
+    public var needsType: Bool { provider != nil && provider != "github" }
+    /// The picker's label, naming the repo and where its tickets go.
+    public var label: String { destination.map { "\(repoName) → \($0)" } ?? repoName }
+
+    /// What a draft is written from.
+    public var draftNote: String {
+        let source = branchOnly
+            ? "This work may cover several repos, so the draft uses only the chosen repo’s commits and changed files."
+            : "Drafts from this workspace’s brief, commits, changed files and session."
+        return "\(source) Check it before you file it."
+    }
+
+    public init(workspaceRepoId: String, repoName: String, provider: String?, destination: String?,
+                private isPrivate: Bool? = nil, types: [String] = [], defaultType: String? = nil,
+                problem: String? = nil, branchOnly: Bool = false) {
+        self.workspaceRepoId = workspaceRepoId
+        self.repoName = repoName
+        self.provider = provider
+        self.destination = destination
+        self.private = isPrivate
+        self.types = types
+        self.defaultType = defaultType
+        self.problem = problem
+        self.branchOnly = branchOnly
+    }
+
+    /// Who will be able to read the ticket, when that needs saying. The web's
+    /// `visibilityWarning`.
+    public var visibilityWarning: String? {
+        guard provider == "github", problem == nil, let destination, `private` != true else { return nil }
+        return `private` == false
+            ? "\(destination) is public. Anyone will be able to read this ticket."
+            : "Couldn’t check whether \(destination) is public. Anyone may be able to read this ticket."
+    }
+
+    /// Whether what was entered is enough to file.
+    public func canFile(title: String, type: String) -> Bool {
+        func filled(_ s: String) -> Bool { !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return problem == nil && provider != nil && destination != nil && filled(title)
+            && (!needsType || filled(type))
+    }
+}
+
+public struct TicketDraft: Codable, Sendable, Equatable {
+    public var title: String
+    public var body: String
+}
+
+public struct FiledTicket: Codable, Sendable, Equatable {
+    public var issue: IssueSummary
+    /// Set when the ticket was filed but couldn't be linked to the workspace.
+    public var linkError: String?
+    /// An earlier try had already filed it, so later edits aren't in it.
+    public var changesNotFiled: Bool
 }
 
 /// A JIRA key out of what was typed: a bare `PROJ-123` or a browse URL
@@ -875,6 +955,12 @@ public func stackMergeMessage(_ result: StackMergeResult) -> String {
 public func runScript(_ repo: WorkspaceRepoDetail) -> String? {
     guard repo.isReady, let script = repo.repo.runScript, !script.isEmpty else { return nil }
     return script
+}
+
+/// The label of a ready repo's env button, or nil when it has no template.
+public func envFillLabel(_ repo: WorkspaceRepoDetail) -> String? {
+    guard repo.isReady, let template = repo.repo.envTemplate, !template.isEmpty else { return nil }
+    return repo.envFile == nil ? "Fill \(repo.repo.envPath ?? ".env")" : "Refill"
 }
 
 /// What a run terminal types once its shell is up: the script, only when

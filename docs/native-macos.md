@@ -23,7 +23,10 @@ bar on the right, opened from the toolbar bell.
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
 list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
-Cmd-digit rule in `PageShortcuts.swift`.
+Cmd-digit rule in `PageShortcuts.swift`. The Cmd-K quick switcher's
+matching and ranking are the web's `quickSwitch.ts` in `QuickSwitch.swift`,
+and its recent list is `RecentPlaces.swift`, saved per server. It reads
+`GET /api/workspaces` and `GET /api/review-workspaces` each time it opens.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -65,7 +68,8 @@ Native:
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
-  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`). A diff tab reads the file
+  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
+  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`). A diff tab reads the file
   (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as
@@ -79,11 +83,13 @@ Native:
   types its run script only when `pty_exists` says the attach will spawn
   the shell, as the web's `initialCommand` does. Link work posts to
   `/api/workspaces/{id}/tasks` and `/issues` (`LinkIssueInput`,
-  `parseJiraKey`), and the agent's liveness reads are numbered
-  (`WorkspaceAgentState.beginProbe`) so only the newest answer, never a
+  `parseJiraKey`), and its New ticket tab uses `/ticket-targets`,
+  `/ticket-draft` and `/ticket` (`TicketTarget`, `FiledTicket`). The agent's
+  liveness reads are numbered (`WorkspaceAgentState.beginProbe`) so only the newest answer, never a
   failed or overtaken one, can auto-start the agent. The agent activity
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
-  page is visible, as the web does.
+  page is visible, as the web does, and the header's session details
+  (`WorkspaceSessions`) read `/api/workspaces/live-sessions` beside it.
 - Tasks: the open and recently done tasks of the user, Yarvis or both
   (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
@@ -99,7 +105,10 @@ Native:
   The lists are `/api/github/search` (My PRs, and Needs review with the
   query from `/api/github/config`), `/api/github/reviewing` and
   `/api/azure/search`, with saved filters, stars and the per-row
-  `GET {PR}` status (GitHub only). A PR's detail shares the Review page's
+  `GET {PR}` status (GitHub only). My PRs' Ready to merge section reads
+  `GET /api/github/merge-queue` and merges through
+  `POST /api/github/merge-queue/merge`, sending each ready PR's
+  `headSha` in the order shown (`mergeQueue`, `mergeQueued`). A PR's detail shares the Review page's
   action bar, conflict banner, thread views and line-comment blocks
   through `PrProviderSource`, which both a review workspace's
   `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
@@ -126,18 +135,34 @@ Native:
   thread that turns outdated moves to the Comments section.
   The list filter, row order for the arrow keys (`filterPrs`,
   `visiblePrOrder`, `stepSelection`) and N's next unviewed file
-  (`nextUnviewedFile`) are in `PrsLogic.swift`.
+  (`nextUnviewedFile`) are in `PrsLogic.swift`, as is the saved filters'
+  search state (`PrFilterSearch`), which drops an answer for a filter the
+  user has moved off. The merge queue's state is `MergeQueueState` in
+  `MergeQueue.swift`: a merge needs the inline confirm, a double
+  click can't give it, and a reload that changes the ready PRs, their
+  commits or their merge methods withdraws it. The page and Omni's
+  PullRequests widgets share one `MergeQueueModel`, so only one merge runs
+  at a time. Coming back to the section keeps a queue under a minute old.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
-  text search only. The verification Flow diagram is Mermaid in a
+  text search only. A diff tab reads the PR's draft comments
+  (`GET …/prs/{prId}/drafts`) again when the tab shows, on ↻, and when the
+  head or a verification result changes (`draftsKey`), answers one with `PATCH …/drafts/{id}`, and posts
+  the accepted ones with `POST …/drafts/post`, whose 502 still says how
+  many went up. An accept that lands on a draft that changed since it was
+  shown is reopened, and posting reads the drafts first and stops if the
+  accepted ones changed. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
   connected workspace's `ws-claude:` PTY only while it is on screen, so a
   hidden tab doesn't hold the terminal's size. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge
   send the `headSha` the PR bar is showing (`resolveMergePin`), and
-  ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
+  ask first. "Merge past branch rules…" reads
+  `GET {PR}/merge-bypass` for the rules to name, and sends them back with
+  the merge (`POST {PR}/merge-bypass`, which needs the approve scope).
+  While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
   banner reads it again on `mergeabilityRecheckDelay`'s schedule
   (3s doubling to a minute, six reads) rather than the web's single
   recheck.
@@ -183,7 +208,8 @@ Native:
   (`canRunJobNow`), and switching away from an edited draft asks first
   (`jobDraftIsDirty`, against what the editor opened with). The list's
   search (`filterJobs`) is client-side.
-- Sessions: the read-only `/api/cc` routes, projects and their sessions,
+- Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
+  while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
   (`ccSessionRows`, which also does the client-side search), so a reload
   that adds a session doesn't shift the rows below it.
@@ -209,7 +235,11 @@ Native:
   turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
   `maxPassesPerDay` come from the state. The Overview's review stream
-  reads `/api/review-prep/stream` with the lists.
+  reads `/api/review-prep/stream` with the lists. A ship stream's stages
+  and review gate come from `ship` on its work stream. Mark safe to ship
+  and Unmark are `POST` and `DELETE /api/work-streams/:id/safe-to-ship`.
+  The app sends no commit: the server reads the PR's head from GitHub, and
+  the card shows the commit it saved.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -247,7 +277,8 @@ Native:
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
   Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
-  model, GitHub device flow, MCP servers and tools, repos) in
+  model and its records, GitHub device flow, MCP servers and tools, repos,
+  and disk space under `/api/workspaces/disk`) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
@@ -261,6 +292,8 @@ Native:
   `DiagnosticsAPI.swift`). The Keep awake switch in the sidebar and its
   settings (in Assistant and on the Heads down page) use
   `/api/keep-awake` and `/api/keep-awake/config` through `KeepAwakeAPI.swift`.
+  Browsing history (in Assistant) uses `/api/browser-history` through
+  `BrowserHistoryAPI.swift`.
   The server uses a saved secret from its next call, so a secret change
   only reloads the pages that read answers given under the old one, and an
   MCP server's secret reconnects that server. MCP OAuth and GitHub sign-in
@@ -277,7 +310,8 @@ Native:
   `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
   (`WipAPI.swift`); its PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
-  and approvals post a macOS notification when the app runs as `Yarvis.app`,
+  and approvals post a macOS notification when the app runs as `Yarvis.app`
+  (items the decision model kept quiet don't),
   threaded by `attentionNotificationThread`, and show in the window while the
   attention bar is collapsed (`AttentionToasts`, `wantsAttentionToast`); `NotificationClicks` (a
   `UNUserNotificationCenterDelegate`) hands a click to

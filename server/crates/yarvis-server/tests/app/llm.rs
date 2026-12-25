@@ -383,6 +383,8 @@ mod decision_model {
             "autoApproveHeadsDown": false,
             "routeComplexity": false,
             "pickSpecialists": false,
+            "triageAttention": "off",
+            "decideMemory": "off",
         })
     }
 
@@ -418,6 +420,7 @@ mod decision_model {
         let env = env().await;
         for body in [
             r#"{"autoApproveTools":"yes"}"#,
+            r#"{"triageAttention":true}"#,
             "not json",
             r#"{"model":{"provider":"p","model":"../x"}}"#,
         ] {

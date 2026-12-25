@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::registry::{ProviderContext, default_provider_model};
@@ -166,6 +166,18 @@ pub fn valid_budget(budget: f64) -> bool {
     budget.is_finite() && budget >= VERIFICATION_BUDGET_MIN_USD
 }
 
+/// Writes no budget as 0, in responses and in settings.json. Mac builds that
+/// decode a budget as a required number fail on a null or a missing field, and
+/// 0 is below every budget's minimum, so it can't be one the user set.
+pub fn budget_or_zero<S: Serializer>(budget: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(budget.unwrap_or(0.0))
+}
+
+/// Nothing is over a budget the user hasn't set.
+pub fn over_budget(estimated_cost_usd: f64, budget: Option<f64>) -> bool {
+    budget.is_some_and(|b| estimated_cost_usd > b)
+}
+
 /// An OpenCode or Pi model, `provider/model`. The effort rides on the model:
 /// OpenCode takes a `#variant`, Pi a `:thinking` level (`provider/model:high`).
 /// `HARNESS_MODEL_PATTERN` in `src/lib/pr/models.ts` mirrors it.
@@ -190,10 +202,11 @@ pub type HarnessModels = BTreeMap<VerificationModel, String>;
 /// The budget is a warning threshold, not a cap: a run estimated over it asks
 /// the user first. It keeps the name `maxBudgetUsd` because that is the
 /// stored settings key.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerificationRunConfig {
-    pub max_budget_usd: f64,
+    #[serde(serialize_with = "budget_or_zero")]
+    pub max_budget_usd: Option<f64>,
     /// Overrides by section name. The route checks the names; one stored by
     /// hand that names no section is never read.
     pub sections: BTreeMap<String, RunChoice>,
@@ -216,21 +229,7 @@ pub struct SecondOpinionConfig {
     pub harness: Option<String>,
 }
 
-pub const DEFAULT_VERIFICATION_BUDGET_USD: f64 = 2.0;
-
-impl Default for VerificationRunConfig {
-    fn default() -> Self {
-        Self {
-            max_budget_usd: DEFAULT_VERIFICATION_BUDGET_USD,
-            sections: BTreeMap::new(),
-            harness: None,
-            harness_models: BTreeMap::new(),
-            second_opinion: SecondOpinionConfig::default(),
-        }
-    }
-}
-
-const VERIFICATION_SETTINGS_KEY: &str = "prVerification";
+pub(crate) const VERIFICATION_SETTINGS_KEY: &str = "prVerification";
 
 /// These sections are read leniently as JSON, so they are written back as JSON too.
 fn as_section(config: &impl Serialize) -> Value {
@@ -295,8 +294,7 @@ fn verification_config_from(stored: Option<&Value>) -> VerificationRunConfig {
     VerificationRunConfig {
         max_budget_usd: field("maxBudgetUsd")
             .and_then(Value::as_f64)
-            .filter(|b| valid_budget(*b))
-            .unwrap_or(DEFAULT_VERIFICATION_BUDGET_USD),
+            .filter(|b| valid_budget(*b)),
         sections: sections_from(field("sections")),
         harness: harness_id(field("harness")),
         harness_models: harness_models_from(field("harnessModels")),
@@ -321,7 +319,8 @@ pub async fn get_verification_run_config(
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VerificationRunConfigPatch {
-    pub max_budget_usd: Option<f64>,
+    /// `Some(None)` goes back to no budget.
+    pub max_budget_usd: Option<Option<f64>>,
     /// Replaces each named section's override; an empty one puts the section
     /// back on its default.
     pub sections: Option<BTreeMap<String, RunChoice>>,
@@ -373,24 +372,25 @@ pub async fn save_verification_run_config(
 }
 
 /// The "What's changed" re-review summary also runs on Claude Code, with its
-/// own smaller budget since it reads far less than a verification report.
+/// own budget since it reads far less than a verification report.
 /// `auto_start` runs it when the "Since last review" tab opens on a range it
 /// hasn't summarised, instead of waiting for the button.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RereviewRunConfig {
     pub model: VerificationModel,
-    pub max_budget_usd: f64,
+    #[serde(serialize_with = "budget_or_zero")]
+    pub max_budget_usd: Option<f64>,
     pub auto_start: bool,
 }
 
 pub const DEFAULT_REREVIEW_RUN_CONFIG: RereviewRunConfig = RereviewRunConfig {
     model: VerificationModel::Sonnet,
-    max_budget_usd: 1.0,
+    max_budget_usd: None,
     auto_start: false,
 };
 
-const REREVIEW_SETTINGS_KEY: &str = "prRereview";
+pub(crate) const REREVIEW_SETTINGS_KEY: &str = "prRereview";
 
 fn rereview_config_from(stored: Option<&Value>) -> RereviewRunConfig {
     let field = |name: &str| stored.and_then(|s| s.get(name));
@@ -402,8 +402,7 @@ fn rereview_config_from(stored: Option<&Value>) -> RereviewRunConfig {
             .unwrap_or(d.model),
         max_budget_usd: field("maxBudgetUsd")
             .and_then(Value::as_f64)
-            .filter(|b| valid_budget(*b))
-            .unwrap_or(d.max_budget_usd),
+            .filter(|b| valid_budget(*b)),
         auto_start: field("autoStart")
             .and_then(Value::as_bool)
             .unwrap_or(d.auto_start),
@@ -422,7 +421,8 @@ pub async fn get_rereview_run_config(
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RereviewRunConfigPatch {
     pub model: Option<VerificationModel>,
-    pub max_budget_usd: Option<f64>,
+    /// `Some(None)` goes back to no budget.
+    pub max_budget_usd: Option<Option<f64>>,
     pub auto_start: Option<bool>,
 }
 
@@ -463,7 +463,9 @@ mod tests {
             "harness": "Bad Id!",
             "harnessModels": { "oc": { "opus": "a/b", "ultra": "c/d" }, "Bad Id!": { "opus": "a/b" } },
         })));
-        assert_eq!(config.max_budget_usd, 3.0);
+        assert_eq!(config.max_budget_usd, Some(3.0));
+        let no_budget = verification_config_from(Some(&json!({ "maxBudgetUsd": 0 })));
+        assert_eq!(no_budget.max_budget_usd, None);
         assert_eq!(
             serde_json::to_value(&config.sections).unwrap(),
             json!({ "comments": { "effort": "high" }, "malice": { "model": "opus" } })

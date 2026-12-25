@@ -4,6 +4,7 @@
   --border: #d0d7de;
   --ok: #2e7d32;
   --off: #9aa0a6;
+  --recording: #c62828;
   --bg: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
@@ -12,6 +13,7 @@
     --muted: #8d96a0;
     --border: #3d444d;
     --off: #6e7681;
+    --recording: #ff7b72;
     --bg: #1f2328;
   }
 }
@@ -88,4 +90,39 @@ li {
 .port {
   color: var(--muted);
   margin-left: auto;
+}
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.switch input {
+  flex: none;
+}
+.state {
+  margin: 6px 0;
+}
+.state.recording {
+  color: var(--recording);
+  font-weight: 600;
+}
+summary {
+  cursor: pointer;
+  margin-top: 8px;
+}
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 12px/1.4 ui-monospace, monospace;
+}
+.buttons {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
 }

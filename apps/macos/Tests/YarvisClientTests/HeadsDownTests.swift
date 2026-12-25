@@ -610,12 +610,104 @@ private var utc: Calendar {
         #expect(toolPath.hasSuffix("/heads-down/allowed-tools/mcp:gh:merge"))
     }
 
+    @Test func theSafeToShipMarkIsSetAndTakenBack() async throws {
+        let (session, id) = StubProtocol.session { req, _ in
+            let mark = req.httpMethod == "POST" ? #","safeToShip":{"headSha":"abc1234def","at":"x"}"# : ""
+            return (200, json(#"""
+            {"id":"s","title":"t","status":"active","priority":"high","updatedAt":"x","ship":{"repo":"acme/api","number":12,
+              "stage":"ci","stages":{},"log":[]\#(mark)}}
+            """#))
+        }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        #expect(try await c.markSafeToShip(id: "s").safeToShip?.headSha == "abc1234def")
+        #expect(try await c.unmarkSafeToShip(id: "s").safeToShip == nil)
+        let reqs = recorded(id)
+        #expect(reqs.map(\.method) == ["POST", "DELETE"])
+        #expect(reqs.map(\.path) == Array(repeating: "/api/sidecar/api/work-streams/s/safe-to-ship", count: 2))
+        // The server picks the commit, so none is sent.
+        #expect(reqs.allSatisfy { $0.body == nil })
+    }
+
+    @Test func aRefusedSafeToShipMarkSaysWhy() async throws {
+        let (c, _) = client(409, #"{"error":"this work stream has finished"}"#)
+        let error = await #expect(throws: YarvisError.self) { try await c.markSafeToShip(id: "s") }
+        #expect(error?.localizedDescription.contains("this work stream has finished") == true)
+    }
+
     @Test func aPassTranscriptIsItsMessages() async throws {
         let (c, _) = client(200, #"""
         {"pass":{"id":"p","runId":"r","startedAt":"x"},"messages":[
           {"id":"m","role":"assistant","content":"done","toolCalls":null,"createdAt":"x"}]}
         """#)
         #expect(try await c.headsDownPassMessages(id: "p").map(\.content) == ["done"])
+    }
+}
+
+@Suite struct HeadsDownShipTests {
+    private func stream(status: String = "active", ship: String?) throws -> WorkStream {
+        try JSONDecoder().decode(WorkStream.self, from: json("""
+        {"id":"s","title":"t","status":"\(status)","priority":"high","updatedAt":"x","links":[],"ship":\(ship ?? "null")}
+        """))
+    }
+
+    private func ship(stage: String, stages: String = "{}", log: String = "[]", extra: String = "") -> String {
+        #"{"repo":"acme/api","number":12,"url":"https://github.com/acme/api/pull/12","stage":"\#(stage)","#
+            + #""stages":\#(stages),"log":\#(log)\#(extra)}"#
+    }
+
+    @Test func stagesShowWhereItIsAndHowEachWent() throws {
+        let s = try #require(try stream(ship: ship(
+            stage: "monitor_production",
+            stages: #"{"ci":{"status":"done","at":"x"},"staging_test":{"status":"skipped","at":"x"},"deploy":{"status":"failed","at":"x"}}"#,
+            log: #"[{"at":"x","stage":"ci","text":"green"},{"at":"x","stage":"monitor_production","text":"error rate flat"}]"#,
+            extra: #","monitorUntil":"2026-11-23T16:00:00.000Z""#)).ship)
+        let chips = shipStageChips(s)
+        #expect(chips.map(\.label) == ["CI", "Reviewer", "Review feedback", "Staging test (skipped)", "Merge",
+                                       "Deploy (failed)", "Watch deploy", "Watch production", "Production test"])
+        #expect(chips.map(\.style) == [.done, .pending, .pending, .skipped, .pending, .failed, .pending, .current, .pending])
+        #expect(chips.filter(\.isCurrent).map(\.stage) == ["monitor_production"])
+        #expect(productionWatchEnd(s) == "2026-11-23T16:00:00.000Z")
+        #expect(lastShipLogLine(s) == "Last logged (Watch production): error rate flat")
+    }
+
+    @Test func aFailedStageLooksFailedWhileTheStreamIsStillAtIt() throws {
+        let s = try #require(try stream(ship: ship(
+            stage: "merge", stages: #"{"merge":{"status":"failed","at":"x"}}"#,
+            extra: #","monitorUntil":"2026-11-23T16:00:00.000Z""#)).ship)
+        let merge = try #require(shipStageChips(s).first { $0.stage == "merge" })
+        #expect(merge.style == .failed && merge.isCurrent)
+        #expect(productionWatchEnd(s) == nil)
+        #expect(lastShipLogLine(s) == nil)
+    }
+
+    @Test func theReviewGateSaysHowItWentAndForWhichCommit() throws {
+        func line(_ result: String) throws -> String? {
+            let gate = #","reviewGate":{"result":"\#(result)","headSha":"abc1234def","at":"x","note":"Two approvals."}"#
+            return try stream(ship: ship(stage: "merge", extra: gate)).ship.flatMap(reviewGateLine)
+        }
+        #expect(try line("met") == "Review gate met at abc1234: Two approvals.")
+        #expect(try line("overridden") == "Review gate overridden at abc1234: Two approvals.")
+        #expect(try stream(ship: ship(stage: "merge")).ship.flatMap(reviewGateLine) == nil)
+    }
+
+    @Test func theMarkNamesThePrItCovers() throws {
+        let s = try #require(try stream(ship: ship(stage: "ci")).ship)
+        #expect(s.prName == "acme/api#12")
+        #expect(markSafeToShipHelp(s)
+            == "Lets heads-down mode merge and deploy acme/api#12's current commit without asking")
+    }
+
+    @Test func onlyAnUnfinishedShipStreamCanBeMarked() throws {
+        let mark = #","safeToShip":{"headSha":"abc1234def","at":"x"}"#
+        for status in ["active", "waiting-on-user", "waiting-on-others"] {
+            #expect(try safeToShipControl(stream(status: status, ship: ship(stage: "ci"))) == .mark)
+        }
+        #expect(try safeToShipControl(stream(ship: ship(stage: "ci", extra: mark))) == .marked(sha: "abc1234"))
+        #expect(try safeToShipControl(stream(ship: nil)) == nil)
+        #expect(try safeToShipControl(stream(ship: ship(stage: "done", extra: mark))) == nil)
+        for status in ["done", "dropped"] {
+            #expect(try safeToShipControl(stream(status: status, ship: ship(stage: "ci", extra: mark))) == nil)
+        }
     }
 }
 

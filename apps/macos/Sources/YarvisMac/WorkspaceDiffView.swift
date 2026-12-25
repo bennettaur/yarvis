@@ -5,9 +5,10 @@ import YarvisClient
 /// One file's diff in the review's code view, rebuilt from the file on disk
 /// and its patch. When the code view can't show the file, the patch is drawn
 /// as plain rows instead. A click on a new-file line (its + in the code view,
-/// its number in the rows) starts a comment; shift-click stretches it to a
-/// range.
+/// its number in the rows) starts a comment; shift-click, or dragging from the
+/// +, stretches it to a range.
 struct WorkspaceDiffView: View {
+    @Environment(\.sideInUse) private var sideInUse
     @Bindable var model: WorkspaceDiffModel
     let detail: WorkspaceDetailModel
     @State private var wholeFile = false
@@ -68,7 +69,7 @@ struct WorkspaceDiffView: View {
                 patchRows(comments: comments)
             }
         }
-        .reviewFindShortcut($find, enabled: model.document != nil)
+        .reviewFindShortcut($find, enabled: sideInUse && model.document != nil)
     }
 
     private func codeView(_ document: ReviewCodeDocument, comments: [ReviewComment]) -> some View {
@@ -90,7 +91,10 @@ struct WorkspaceDiffView: View {
             onLineAction: onLineAction,
             canAsk: false,
             find: find.codeFind,
-            onFindCount: { findCount.wrappedValue = $0 })
+            onFindCount: { findCount.wrappedValue = $0 },
+            composing: model.selection.map {
+                CommentTarget(side: .right, line: $0.upperBound, startLine: $0.lowerBound)
+            })
     }
 
     /// The patch as SwiftUI rows, for a file the code view can't show.
@@ -272,6 +276,7 @@ private struct CommentComposer: View {
 /// change made on disk since it was opened unless asked to.
 struct WorkspaceEditorView: View {
     @Bindable var model: WorkspaceEditorModel
+    @Environment(\.sideInUse) private var sideInUse
 
     var body: some View {
         VStack(spacing: 0) {
@@ -283,7 +288,7 @@ struct WorkspaceEditorView: View {
                 Button(model.dirty ? "Revert" : "Reload", action: model.revert).controlSize(.small)
                 Button("Save", action: model.save)
                     .controlSize(.small)
-                    .keyboardShortcut("s", modifiers: .command)
+                    .keyboardShortcut(sideInUse ? KeyboardShortcut("s", modifiers: .command) : nil)
                     .disabled(!model.dirty || model.saving)
             }
             .padding(8)

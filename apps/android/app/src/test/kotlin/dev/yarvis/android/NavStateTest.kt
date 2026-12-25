@@ -1,10 +1,16 @@
 package dev.yarvis.android
 
+import dev.yarvis.android.api.TaskScope
+import dev.yarvis.android.api.UserTask
+import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.ui.attention.AttentionDestination
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class NavStateTest {
+    private val task = UserTask("1a2b3c4d-5e6f", "Ship it", status = "open", scope = TaskScope.Daily)
+
     @Test
     fun `a workspace's agent opens over the workspace, over the list`() {
         val nav = NavState().open(AttentionDestination.Workspace("w1", "api", terminal = "ws-claude:w1"))
@@ -27,10 +33,15 @@ class NavStateTest {
     }
 
     @Test
-    fun `a Terminal-tab session and a chat open on their own tabs`() {
+    fun `a Terminal-page session opens over the More list, and a chat on its tab`() {
         val terminal = NavState().open(AttentionDestination.Terminal("tab:terminal/t1/p1"))
-        assertEquals(Tab.Terminal, terminal.tab)
-        assertEquals(listOf(Route.TerminalSessions, Route.Terminal("tab:terminal/t1/p1", "Terminal", cwd = null)), terminal.stack)
+        assertEquals(Tab.More, terminal.tab)
+        assertEquals(
+            listOf(Route.More, Route.TerminalSessions, Route.Terminal("tab:terminal/t1/p1", "Terminal", cwd = null)),
+            terminal.stack,
+        )
+        assertEquals(listOf(Route.More, Route.TerminalSessions), terminal.pop().stack)
+        assertEquals(listOf(Route.More), terminal.pop().pop().stack)
 
         val chat = NavState().open(AttentionDestination.ChatThread("c1"))
         assertEquals(Tab.Chat, chat.tab)
@@ -45,5 +56,97 @@ class NavStateTest {
 
         assertEquals(listOf(Route.ChatList, Route.ChatThread("c9")), nav.stacks[Tab.Chat])
         assertEquals(listOf(Route.Attention), nav.stacks[Tab.Attention])
+    }
+
+    @Test
+    fun `the tabs start on their first screens`() {
+        assertEquals(listOf(Tab.Chat, Tab.Workspaces, Tab.Attention, Tab.More), Tab.entries)
+        assertEquals(Tab.Chat, NavState().tab)
+        assertEquals(listOf(Route.More), NavState().select(Tab.More).stack)
+    }
+
+    @Test
+    fun `every page opened from More keeps the More tab, and Back returns to the list`() {
+        for (page in MorePage.entries) {
+            val nav = NavState().select(Tab.More).push(page.route)
+
+            assertEquals(Tab.More, nav.tab)
+            assertEquals(page.route, nav.top)
+            assertEquals(listOf(Route.More), nav.pop().stack)
+            assertEquals(listOf(Route.More), nav.reselect().stack)
+        }
+    }
+
+    @Test
+    fun `a page left open on More is still there after a visit to another tab`() {
+        val nav = NavState().select(Tab.More).push(Route.Tasks).select(Tab.Chat).select(Tab.More)
+
+        assertEquals(listOf(Route.More, Route.Tasks), nav.stack)
+    }
+
+    @Test
+    fun `a task opens the New workspace form over the workspace list and leaves Tasks open`() {
+        val tasks = NavState().select(Tab.More).push(Route.Tasks)
+
+        val nav = tasks.openNewWorkspace(task, startWork = true, formId = "f1")
+
+        assertEquals(Tab.Workspaces, nav.tab)
+        val form = Route.NewWorkspace("Ship it", WorkspaceTask("1a2b3c4d-5e6f", "Ship it"), startWork = true, formId = "f1")
+        assertEquals(listOf(Route.WorkspaceList, form), nav.stack)
+        assertEquals(listOf(Route.More, Route.Tasks), nav.stacks[Tab.More])
+    }
+
+    @Test
+    fun `opening the same task twice gives each form its own key`() {
+        val first = NavState().openNewWorkspace(task, startWork = true)
+        val second = first.select(Tab.More).openNewWorkspace(task, startWork = true)
+
+        assertNotEquals(first.routeKeys("s1").last(), second.routeKeys("s1").last())
+    }
+
+    @Test
+    fun `a form opened from a task keeps its key across a rotation`() {
+        val nav = NavState().openNewWorkspace(task, startWork = true)
+
+        assertEquals(nav.routeKeys("s1"), decodeNavState(nav.encode()).routeKeys("s1"))
+    }
+
+    @Test
+    fun `a form saved without an id still opens`() {
+        val saved = """{"tab":"Workspaces","stacks":{"Workspaces":[{"type":"dev.yarvis.android.Route.NewWorkspace"}]}}"""
+
+        assertEquals(Route.NewWorkspace(), decodeNavState(saved).top)
+    }
+
+    @Test
+    fun `the state survives being saved`() {
+        val nav = NavState()
+            .select(Tab.More).push(Route.Tasks)
+            .select(Tab.Workspaces).push(Route.NewWorkspace("Ship it", WorkspaceTask("t1", "Ship it"), startWork = true))
+
+        assertEquals(nav, decodeNavState(nav.encode()))
+    }
+
+    @Test
+    fun `a tab or route this version doesn't have falls back to the default`() {
+        val chatList = """[{"type":"dev.yarvis.android.Route.ChatList"}]"""
+        // What the version with a Terminal tab saved.
+        val terminalTab = """{"tab":"Terminal","stacks":{"Chat":$chatList,"Terminal":[{"type":"dev.yarvis.android.Route.TerminalSessions"}]}}"""
+
+        assertEquals(NavState(), decodeNavState(terminalTab))
+        assertEquals(NavState(), decodeNavState(terminalTab.replace(""""tab":"Terminal",""", "")))
+        assertEquals(NavState(), decodeNavState("""{"stacks":{"Chat":[{"type":"dev.yarvis.android.Route.Gone"}]}}"""))
+        assertEquals(NavState(), decodeNavState("not json"))
+    }
+
+    @Test
+    fun `a tab missing from the saved stacks opens on its first screen`() {
+        val saved = """{"tab":"More","stacks":{"Chat":[{"type":"dev.yarvis.android.Route.ChatList"}]}}"""
+
+        val nav = decodeNavState(saved)
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More), nav.stack)
+        assertEquals(listOf(Route.More, Route.Tasks), nav.push(Route.Tasks).stack)
     }
 }

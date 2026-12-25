@@ -8,10 +8,10 @@ import {
   setSecret,
 } from "../lib/keychain";
 import { clearResourceCache } from "../lib/resourceCache";
-import { StatusDot } from "./Dashboard";
 import DatabaseUrlRow from "./DatabaseUrlRow";
 import { GithubSignIn } from "./GithubSignIn";
 import { MaskedInput } from "./MaskedInput";
+import { StatusDot } from "./StatusDot";
 
 /**
  * Manages the built-in app secrets (provider API keys, GitHub token, Google

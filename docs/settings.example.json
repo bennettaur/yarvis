@@ -23,7 +23,9 @@
     "autoApproveTools": false,
     "autoApproveHeadsDown": false,
     "routeComplexity": false,
-    "pickSpecialists": false
+    "pickSpecialists": false,
+    "triageAttention": "off",
+    "decideMemory": "off"
   },
   "githubPrConfig": {
     "reviewQuery": "is:open is:pr review-requested:@me",
@@ -34,7 +36,6 @@
     "ask": null
   },
   "prVerification": {
-    "maxBudgetUsd": 2,
     "sections": {
       "risk": { "model": "sonnet" },
       "comments": { "effort": "medium" }
@@ -53,7 +54,8 @@
   },
   "jobConfig": {
     "ccDigestEnabled": false,
-    "ccDigestProjectDirs": []
+    "ccDigestProjectDirs": [],
+    "ccDigestAllWorkspaces": false
   },
   "headsDown": {
     "minSleepMinutes": 5,

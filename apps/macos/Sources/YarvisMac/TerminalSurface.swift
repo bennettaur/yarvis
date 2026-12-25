@@ -5,8 +5,9 @@ import SwiftTerm
 import SwiftUI
 import YarvisClient
 
-/// A tab kept at the front of a terminal surface by its owner, such as a
-/// workspace's agent session. The owner decides what closing it does.
+/// A tab put on a terminal surface by its owner, such as a workspace's agent
+/// session. It leads the strip until the user drags it elsewhere. The owner
+/// decides what closing it does.
 struct PinnedTerminalTab: Equatable, Identifiable {
     /// Stable within the surface, such as `agent`.
     let key: String
@@ -31,7 +32,7 @@ final class TerminalSurfaceModel {
     /// The folder new shells start in; nil leaves it to the server.
     let cwd: String?
     let opensShellTab: Bool
-    /// Owner-managed tabs shown before the surface's own.
+    /// Owner-managed tabs, shown before the surface's own until the user drags one.
     var pinned: [PinnedTerminalTab] = [] {
         didSet {
             let keys = pinned.map(\.key)
@@ -128,6 +129,28 @@ final class TerminalSurfaceModel {
     /// Tabs with a pane that has a pending attention item.
     var flaggedTabIds: Set<String> {
         state.tabIds(withSessionsIn: attentionKeys, surface: storageKey)
+    }
+
+    enum StripTab: Identifiable {
+        case pinned(PinnedTerminalTab)
+        case own(TerminalTab)
+
+        var id: String {
+            switch self {
+            case .pinned(let tab): TerminalSurfaceState.pinnedTabId(tab.key)
+            case .own(let tab): tab.id
+            }
+        }
+    }
+
+    /// Every tab, left to right.
+    var strip: [StripTab] {
+        state.stripIds(pinnedKeys: pinned.map(\.key)).compactMap { id in
+            if let key = TerminalSurfaceState.pinnedKey(id) {
+                return pinned.first { $0.key == key }.map(StripTab.pinned)
+            }
+            return state.tab(id).map(StripTab.own)
+        }
     }
 
     func isFlagged(_ tab: PinnedTerminalTab) -> Bool { attentionKeys.contains(tab.sessionId) }
@@ -230,7 +253,7 @@ final class TerminalSurfaceModel {
     }
 
     func moveTab(_ dragId: String, onto targetId: String) {
-        state.dropTab(dragId, onto: targetId)
+        state.dropTab(dragId, onto: targetId, pinnedKeys: pinned.map(\.key))
     }
 
     /// Asks for a name. A blank one goes back to the automatic title.
@@ -425,6 +448,7 @@ final class TerminalSurfaceModel {
 
 struct TerminalSurfaceView: View {
     @Bindable var model: TerminalSurfaceModel
+    @Environment(\.sideInUse) private var sideInUse
 
     var body: some View {
         VStack(spacing: 0) {
@@ -442,7 +466,7 @@ struct TerminalSurfaceView: View {
             }
             content
         }
-        .focusedSceneValue(\.terminalSurface, model)
+        .focusedSceneValue(\.terminalSurface, sideInUse ? model : nil)
     }
 
     @ViewBuilder private var content: some View {
@@ -487,31 +511,9 @@ private struct TerminalTabStrip: View {
         HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(model.pinned) { tab in
-                        TerminalTabChip(title: tab.title, selected: model.isActive(tab), flagged: model.isFlagged(tab),
-                                        pinned: true, closable: model.onClosePinned != nil,
-                                        onSelect: { model.select(tab) }, onClose: { model.close(tab) })
-                            .contextMenu {
-                                Button("New Tab") { model.newTab() }
-                                if model.onClosePinned != nil {
-                                    Button("Close Tab") { model.close(tab) }
-                                }
-                            }
-                    }
                     let flagged = model.flaggedTabIds
-                    ForEach(model.state.tabs) { tab in
-                        TerminalTabChip(title: model.title(of: tab), selected: model.isActive(tab),
-                                        flagged: flagged.contains(tab.id), pinned: false, closable: true,
-                                        onSelect: { model.select(tab) }, onClose: { model.close(tab) })
-                            .contextMenu {
-                                Button("New Tab") { model.newTab() }
-                                Button("Rename Tab…") { model.rename(tab) }
-                                if tab.customTitle != nil {
-                                    Button("Use Automatic Title") { model.setName("", of: tab) }
-                                }
-                                Divider()
-                                Button("Close Tab") { model.close(tab) }
-                            }
+                    ForEach(model.strip) { tab in
+                        chip(tab, flagged: flagged)
                             .draggable(tab.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }
@@ -528,6 +530,34 @@ private struct TerminalTabStrip: View {
                 .padding(.trailing, 8)
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func chip(_ stripTab: TerminalSurfaceModel.StripTab, flagged: Set<String>) -> some View {
+        switch stripTab {
+        case .pinned(let tab):
+            TerminalTabChip(title: tab.title, selected: model.isActive(tab), flagged: model.isFlagged(tab),
+                            pinned: true, closable: model.onClosePinned != nil,
+                            onSelect: { model.select(tab) }, onClose: { model.close(tab) })
+                .contextMenu {
+                    Button("New Tab") { model.newTab() }
+                    if model.onClosePinned != nil {
+                        Button("Close Tab") { model.close(tab) }
+                    }
+                }
+        case .own(let tab):
+            TerminalTabChip(title: model.title(of: tab), selected: model.isActive(tab),
+                            flagged: flagged.contains(tab.id), pinned: false, closable: true,
+                            onSelect: { model.select(tab) }, onClose: { model.close(tab) })
+                .contextMenu {
+                    Button("New Tab") { model.newTab() }
+                    Button("Rename Tab…") { model.rename(tab) }
+                    if tab.customTitle != nil {
+                        Button("Use Automatic Title") { model.setName("", of: tab) }
+                    }
+                    Divider()
+                    Button("Close Tab") { model.close(tab) }
+                }
+        }
     }
 }
 

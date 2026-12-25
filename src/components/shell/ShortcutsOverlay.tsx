@@ -40,6 +40,7 @@ export default function ShortcutsOverlay({
       />
       <div
         role="dialog"
+        aria-modal="true"
         aria-label="Keyboard shortcuts"
         className="relative z-10 flex max-h-[76vh] w-[720px] max-w-[92vw] flex-col gap-3 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl"
       >

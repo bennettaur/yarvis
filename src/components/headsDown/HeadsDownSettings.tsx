@@ -433,8 +433,10 @@ export default function HeadsDownSettings({
         )}
         <p className="text-xs text-zinc-500">
           Auto-approval from the Tool manager is for chats you're watching, so it doesn't apply
-          here, and a tool that changes has to be allowed again. Every other MCP tool waits for your
-          approval.
+          here, and a tool that changes has to be allowed again. A high-risk tool (one that deletes,
+          deploys, merges, runs commands or messages people) always asks, even when it is listed
+          here. A tool you confirmed as read on a server you trust runs without being listed. Every
+          other MCP tool waits for your approval.
         </p>
       </div>
 

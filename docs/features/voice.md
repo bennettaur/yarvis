@@ -36,8 +36,24 @@ The controls beside the microphone:
   finish talking, so you don't press anything between turns. See
   [Continuous mode](#continuous-mode). It is **off by default** on purpose:
   with it on, anything said in the room can become a message.
-- **Stop** ends the turn: it silences speech, drops the recording, and cancels
-  the reply.
+- **Stop** closes the microphone, silences speech, and drops the recording and
+  any queued spoken message. The reply itself carries on as text. To cancel it, press
+  the **Stop** in the message box. Pressed while the browser is still asking to
+  use the microphone, it keeps the microphone from opening.
+
+You can record a message while the assistant is replying or waiting for an
+approval. It shows as **queued** and is sent when the reply ends. It never
+answers the approval. Press the **Stop** beside the microphone to take it back
+before then. If you also queued typed messages, those go first. When a reply
+fails or you stop it, typed messages wait for you, and the spoken one waits with
+them.
+
+Switching to another chat drops everything you said to the old one, including a
+recording still open or being transcribed. What you say after the switch goes to
+the new chat. Switching to another tab drops it all too.
+
+Recording stops the spoken reply, and a reply that starts while you're talking
+isn't spoken. The text still arrives.
 
 A push-to-talk recording is capped at 60 seconds. When the cap ends a
 recording and no speech was heard, it is thrown away rather than sent. A
@@ -70,7 +86,8 @@ While the assistant is replying:
   message.
 - Starting to talk stops the spoken reply, and the rest of that reply isn't
   spoken. The text still arrives. That's true even before the reply starts
-  speaking, while the assistant is still thinking.
+  speaking, while the assistant is still thinking. A reply that starts while
+  you're already talking isn't spoken either.
 - A turn that starts over the spoken reply, or within a second and a half of
   it ending, and mostly repeats its words is dropped: it's the reply leaking
   back into the microphone, not you. Over the reply, a one-word turn that is
@@ -79,6 +96,8 @@ While the assistant is replying:
   closing question goes through. This is a check on the transcript, so a badly
   misheard echo can still get through as a turn.
 
+Switching to another chat drops queued turns and one you're in the middle of
+saying. The microphone stays open for the new chat.
 Switching to another tab, closing Omni Chat, or opening Omni Chat over the Chat
 tab closes the microphone, and drops queued turns. Minimising Yarvis closes
 the microphone too, though turns already queued are still sent.
@@ -206,7 +225,7 @@ spoken turn, the assistant asks before anything irreversible:
 - sending an instruction to a running session,
 - delegating to a specialist.
 
-Every MCP tool asks too, even one you set to auto-approve. The assistant is
+Every MCP tool asks too, even one you allowed. The assistant is
 told to warn you that it's waiting on an approval. Reading, recalling and creating tasks run
 without asking.
 

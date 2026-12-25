@@ -1,10 +1,13 @@
 //! What a pass may do, and reverts and deploys: [`decide_call`].
 
 use chrono::{Duration as Span, Utc};
+use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::heads_down::policy::{
     CallDecision, DecideOptions, MAX_PREPS_PER_PASS, decide_call, pass_confirmed_tools,
 };
 use yarvis_server::features::heads_down::service::{pause_run, resume_run, stop_run};
+use yarvis_server::features::mcp::service::{McpServerInput, Transport, create_mcp_server};
+use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
 use yarvis_server::features::work_streams::service::{
     UpdateOptions, UpdateStreamInput, WatchFields, update_stream,
 };
@@ -27,7 +30,7 @@ async fn decide_with(
     args: Value,
     opts: DecideOptions,
 ) -> CallDecision {
-    decide_call(&api.state, api.db(), run, tool, &args, opts)
+    decide_call(&api.state, api.db(), run, tool, Some("h"), &args, opts)
         .await
         .unwrap()
 }
@@ -447,12 +450,65 @@ async fn runs_an_mcp_tool_unattended_only_with_the_users_consent_for_heads_down_
     // Auto-approval in the Tool manager was for chats the user watches.
     assert_eq!(decide(&api, &run, tool, json!({ "text": "hi" })).await, Ask);
 
-    sqlx::query("UPDATE agent_tools SET unattended = true WHERE id = $1")
-        .bind(tool)
-        .execute(api.db())
+    allow_unattended(api.db(), tool).await;
+    assert_eq!(decide(&api, &run, tool, json!({ "text": "hi" })).await, Run);
+}
+
+#[tokio::test]
+async fn a_high_risk_tool_asks_even_when_the_user_allowed_it() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let tool = "mcp:slack:post_message";
+    let args = json!({ "text": "hi" });
+    for rating in [None, Some(ToolRisk::High)] {
+        list_tool(api.db(), tool, true, rating).await;
+        assert_eq!(
+            decide(&api, &run, tool, args.clone()).await,
+            Ask,
+            "{rating:?}"
+        );
+    }
+    // The user's approval of the exact call still counts.
+    user_answers(api.db(), "approve", tool, args.clone()).await;
+    assert_eq!(decide(&api, &run, tool, args).await, Run);
+}
+
+#[tokio::test]
+async fn a_read_tool_runs_only_once_the_user_confirmed_it_and_trusts_its_server() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let input = McpServerInput {
+        name: "notes".into(),
+        transport: Transport::Http,
+        url: Some("https://mcp.example.com/mcp".into()),
+        command: None,
+        args: vec![],
+        header_names: vec![],
+        oauth: false,
+        oauth_scope: None,
+        enabled: true,
+    };
+    let server = create_mcp_server(&api.state, input).await.unwrap();
+    let tool = format!("mcp:{}:get_note", server.id);
+    let args = json!({ "id": 1 });
+    let decision = async || decide(&api, &run, &tool, args.clone()).await;
+
+    list_tool(api.db(), &tool, false, Some(ToolRisk::Read)).await;
+    assert_eq!(decision().await, Ask);
+    let endpoint = endpoint_hash(&server);
+    set_server_trust(&api.state, &server.id, true, Some(&endpoint))
         .await
         .unwrap();
-    assert_eq!(decide(&api, &run, tool, json!({ "text": "hi" })).await, Run);
+    assert_eq!(decision().await, Run);
+
+    for rating in [None, Some(ToolRisk::Write), Some(ToolRisk::High)] {
+        list_tool(api.db(), &tool, false, rating).await;
+        assert_eq!(decision().await, Ask, "{rating:?}");
+    }
+    // A revert always needs the user, whatever its rating.
+    let revert = format!("mcp:{}:revert_note", server.id);
+    list_tool(api.db(), &revert, true, Some(ToolRisk::Read)).await;
+    assert_eq!(decide(&api, &run, &revert, args.clone()).await, Ask);
 }
 
 #[tokio::test]
