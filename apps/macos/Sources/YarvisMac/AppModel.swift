@@ -122,6 +122,15 @@ final class AppModel {
     private(set) var sessions: SessionsModel?
     private(set) var field: AgentFieldModel?
     private(set) var voice: VoiceModel?
+    /// The open quick switcher; nil while it's closed.
+    private(set) var quickSwitch: QuickSwitchModel?
+    /// What the quick switcher last read; nil for a list it hasn't. A page
+    /// holds its list only once it has been shown.
+    @ObservationIgnored private(set) var quickSwitchLists: QuickSwitchLists = (nil, nil)
+    typealias QuickSwitchLists = (workspaces: [WorkspaceSummary]?, reviews: [ReviewWorkspace]?)
+    /// Kept per server, since the ids are that server's.
+    private(set) var recentPlaces = RecentPlaces()
+    private static let recentPlacesKey = "recentPlaces"
     private var events: EventStream?
     private var eventsTask: Task<Void, Never>?
     /// Changes on every connect and sign-out, so a 401 or 4401 that an older
@@ -171,6 +180,9 @@ final class AppModel {
         self.server = server
         self.client = client
         self.device = device
+        quickSwitch = nil
+        quickSwitchLists = (nil, nil)
+        recentPlaces = RecentPlaces(data: ServerDefaults(server: server).data(Self.recentPlacesKey))
         chat = ChatModel(app: self, client: client)
         omni = OmniModel(app: self, client: client)
         attention = AttentionModel(app: self, client: client)
@@ -338,6 +350,8 @@ final class AppModel {
         sessions = nil
         field = nil
         voice = nil
+        quickSwitch = nil
+        quickSwitchLists = (nil, nil)
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)
@@ -405,6 +419,59 @@ final class AppModel {
 
     func showWebUI() {
         webUIRequests += 1
+    }
+
+    // MARK: The quick switcher
+
+    /// Opens the quick switcher, or closes it when the user is already looking
+    /// at it (`inFront`). It stays shut under a sheet or a ringing alarm,
+    /// which would cover it.
+    func toggleQuickSwitch(inFront: Bool) {
+        let window = mainWindow()
+        if quickSwitch != nil {
+            if inFront { quickSwitch = nil }
+        } else if let client, !alarmTakeoverShowing, window?.attachedSheet == nil {
+            quickSwitch = QuickSwitchModel(app: self, client: client, window: window)
+        }
+    }
+
+    /// Closes `model`, unless a later summon has already replaced it.
+    func closeQuickSwitch(_ model: QuickSwitchModel) {
+        if quickSwitch === model { quickSwitch = nil }
+    }
+
+    /// Keeps the lists a switcher read, so the next one shows them at once. A
+    /// failed read (nil) keeps the older list, and one from a server the app
+    /// has since left is dropped.
+    func keepQuickSwitchLists(workspaces: [WorkspaceSummary]?, reviews: [ReviewWorkspace]?, from client: YarvisClient) {
+        guard client === self.client else { return }
+        quickSwitchLists = (workspaces ?? quickSwitchLists.workspaces, reviews ?? quickSwitchLists.reviews)
+    }
+
+    /// The workspace or review workspace the page is showing, if any.
+    var placeOnScreen: RecentPlace? {
+        switch section {
+        case .workspaces:
+            guard let workspaces, workspaces.newWorkspace == nil else { return nil }
+            return workspaces.selectedId.map { RecentPlace(.workspace, id: $0) }
+        case .review: return review?.workspace.map { RecentPlace(.review, id: $0.id) }
+        default: return nil
+        }
+    }
+
+    func visit(_ place: RecentPlace) {
+        recentPlaces.visit(place)
+        saveRecentPlaces()
+    }
+
+    func forget(_ place: RecentPlace) {
+        recentPlaces.forget(place)
+        saveRecentPlaces()
+    }
+
+    private func saveRecentPlaces() {
+        guard let server else { return }
+        ServerDefaults(server: server).set(recentPlaces.data, Self.recentPlacesKey)
     }
 
     // MARK: Moving between pages

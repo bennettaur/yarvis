@@ -9,6 +9,7 @@ import { usePublishOffscreenApprovals } from "../lib/offscreenApprovals";
 import { useOmniChatOverlayOpen } from "../lib/omniChatOverlay";
 import { useChatThread } from "../lib/useChatThread";
 import { REASONING_HINT, useReasoningPreference } from "../lib/useReasoningPreference";
+import { useThrottledText } from "../lib/useThrottledText";
 import { useVoice } from "../lib/useVoice";
 import {
   Conversation,
@@ -163,6 +164,8 @@ export default function ChatPanel({
     alwaysAllow,
   });
 
+  // Voice takes every delta; only the markdown on screen is paced.
+  const shownStreaming = useThrottledText(streaming);
   // Off screen behind another tab, or under the overlay.
   const voice = useVoice({
     send,
@@ -282,7 +285,7 @@ export default function ChatPanel({
         <ConversationContent>
           <ChatMessages
             messages={messages}
-            streaming={streaming}
+            streaming={shownStreaming}
             busy={busy}
             emptyHint={EMPTY_HINT}
             thinking={thinking}

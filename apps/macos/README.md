@@ -107,15 +107,18 @@ digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
+every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over
+the main window: type part of a workspace, review, PR or page name and press
+Return, or press Return right away to go back to the previous workspace or
+review. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
 worded as the web's cheat sheet. The Dock icon's badge counts what the
 bell does: attention items plus ringing alarms.
 
-Open chat tabs, the model pick, terminal layouts and the selected
-workspace are saved on this Mac per server, since they hold that
-server's ids; signing in to another server shows that server's own. The
-last page and display choices (the Chats sidebar, Thinking, Show
-archived) are shared.
+Open chat tabs, the model pick, terminal layouts, the selected
+workspace and the quick switcher's recent places are saved on this Mac
+per server, since they hold that server's ids; signing in to another
+server shows that server's own. The last page and display choices (the
+Chats sidebar, Thinking, Show archived) are shared.
 
 Native:
 

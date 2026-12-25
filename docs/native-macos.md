@@ -23,7 +23,10 @@ bar on the right, opened from the toolbar bell.
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
 list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
-Cmd-digit rule in `PageShortcuts.swift`.
+Cmd-digit rule in `PageShortcuts.swift`. The Cmd-K quick switcher's
+matching and ranking are the web's `quickSwitch.ts` in `QuickSwitch.swift`,
+and its recent list is `RecentPlaces.swift`, saved per server. It reads
+`GET /api/workspaces` and `GET /api/review-workspaces` each time it opens.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
