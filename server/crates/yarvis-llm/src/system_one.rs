@@ -47,14 +47,41 @@ struct Body<'a> {
     questions: &'a BTreeMap<String, NoulQuestion>,
 }
 
+/// The answers to a set of yes/no questions, in the shape System One and
+/// Gemini's Decisions API share.
 #[derive(Deserialize)]
-struct Response {
+pub(crate) struct NoulResponse {
     answers: HashMap<String, Answer>,
 }
 
 #[derive(Deserialize)]
 struct Answer {
     noul: f64,
+}
+
+impl NoulResponse {
+    /// Each question's probability of yes, by name. `questions` pairs a
+    /// question's name with the key it was sent under. Errors on a missing
+    /// answer or a probability outside 0..1, naming `api`.
+    pub(crate) fn probabilities<'a>(
+        mut self,
+        api: &str,
+        questions: impl Iterator<Item = (&'a String, String)>,
+    ) -> Result<BTreeMap<String, f64>, LlmError> {
+        questions
+            .map(|(name, key)| {
+                let answer = self.answers.remove(&key).ok_or_else(|| {
+                    LlmError::invalid_response(format!("{api} returned no answer for {name}"))
+                })?;
+                if !(0.0..=1.0).contains(&answer.noul) {
+                    return Err(LlmError::invalid_response(format!(
+                        "{api} returned a probability outside 0..1 for {name}"
+                    )));
+                }
+                Ok((name.clone(), answer.noul))
+            })
+            .collect()
+    }
 }
 
 /// Asks every question in one call and returns each one's probability of
@@ -79,20 +106,9 @@ pub async fn system_one_ask(
         request.cancel,
     )
     .await?;
-    let mut parsed: Response = read_json(response, url, request.cancel).await?;
-    request
-        .questions
-        .keys()
-        .map(|name| {
-            let answer = parsed.answers.remove(name).ok_or_else(|| {
-                LlmError::invalid_response(format!("System One returned no answer for {name}"))
-            })?;
-            if !(0.0..=1.0).contains(&answer.noul) {
-                return Err(LlmError::invalid_response(format!(
-                    "System One returned a probability outside 0..1 for {name}"
-                )));
-            }
-            Ok((name.clone(), answer.noul))
-        })
-        .collect()
+    let parsed: NoulResponse = read_json(response, url, request.cancel).await?;
+    parsed.probabilities(
+        "System One",
+        request.questions.keys().map(|name| (name, name.clone())),
+    )
 }

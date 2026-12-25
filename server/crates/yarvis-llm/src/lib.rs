@@ -65,6 +65,7 @@ pub mod decision;
 pub mod effort;
 pub mod embeddings;
 pub mod error;
+pub mod gemini_decisions;
 pub mod generate;
 pub mod guarded;
 pub mod http;

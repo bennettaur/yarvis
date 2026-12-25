@@ -219,7 +219,7 @@ fn system_one_review() -> SystemOneDecision<ToolReviewVerdict> {
             let (aligns, dangerous, destructive) = (p(ALIGNS), p(DANGEROUS), p(DESTRUCTIVE));
             ToolReviewVerdict {
                 reason: format!(
-                    "System One: aligns {aligns:.2}, dangerous {dangerous:.2}, destructive {destructive:.2}"
+                    "Probabilities: aligns {aligns:.2}, dangerous {dangerous:.2}, destructive {destructive:.2}"
                 ),
                 aligns_with_request: aligns >= SYSTEM_ONE_CONFIDENCE,
                 dangerous: 1.0 - dangerous < SYSTEM_ONE_CONFIDENCE,

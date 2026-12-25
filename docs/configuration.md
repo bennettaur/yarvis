@@ -36,7 +36,7 @@ The UI can save and clear a secret, but it never reads one back.
 | Setting | Used for | Key in the item |
 | --- | --- | --- |
 | Anthropic API key | Claude chat | `anthropic_api_key` |
-| Gemini API key | Gemini chat, embeddings, cloud voice | `gemini_api_key` |
+| Gemini API key | Gemini chat, decision models, embeddings, cloud voice | `gemini_api_key` |
 | Cerebras API key | Cerebras chat | `cerebras_api_key` |
 | Hugging Face token | Cloud speech to text | `huggingface_api_key` |
 | GitHub token | PRs, issues, stacks, review sync | `github_token` |

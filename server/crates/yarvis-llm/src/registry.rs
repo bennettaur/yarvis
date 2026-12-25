@@ -19,6 +19,7 @@ use crate::catalog::{
 use crate::complexity::ModelSelection;
 use crate::effort::ReasoningEffort;
 use crate::error::LlmError;
+use crate::gemini_decisions::is_decision_only_model;
 use crate::http::{HttpClient, default_http_client, join_url};
 use crate::model::LanguageModel;
 use crate::providers::anthropic::{self, AnthropicModel};
@@ -344,7 +345,7 @@ pub fn ollama_url(base_url: &str, path: &str) -> String {
 }
 
 /// Where to send a decision call that doesn't go through a [`LanguageModel`]:
-/// Ollama's native `/api/chat`, or the System One API.
+/// Ollama's native `/api/chat`, the System One API, or Gemini's Decisions API.
 #[derive(Clone, PartialEq)]
 pub struct DirectTarget {
     pub url: String,
@@ -398,6 +399,24 @@ pub fn system_one_target_for(
     (row.api_kind == CustomProviderApiKind::Systemone).then(|| DirectTarget {
         url: join_url(&row.base_url, "/v1/systemone"),
         headers: custom_provider_headers(ctx, row),
+        model: model_id.to_string(),
+    })
+}
+
+/// Where to reach a Gemini Decision model, or `None` for any other model or
+/// when no Gemini key is saved.
+pub fn gemini_decisions_target_for(
+    ctx: &ProviderContext,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<DirectTarget> {
+    if provider_id != "gemini" || !is_decision_only_model(model_id) {
+        return None;
+    }
+    let key = ctx.secrets.gemini_api_key.clone()?;
+    Some(DirectTarget {
+        url: join_url(&ctx.endpoints.gemini, "/decisions"),
+        headers: vec![("x-goog-api-key".into(), key)],
         model: model_id.to_string(),
     })
 }
@@ -545,11 +564,15 @@ fn resolve_built_in(
             &ctx.secrets.anthropic_api_key,
             "Anthropic",
         )?)?),
-        "gemini" => Arc::new(GeminiModel::new(config(
-            &ctx.endpoints.gemini,
-            &ctx.secrets.gemini_api_key,
-            "Gemini",
-        )?)?),
+        "gemini" => {
+            let config = config(&ctx.endpoints.gemini, &ctx.secrets.gemini_api_key, "Gemini")?;
+            if is_decision_only_model(model_id) {
+                return Err(LlmError::Config(
+                    "a Gemini Decision model answers decision questions only, not chat".into(),
+                ));
+            }
+            Arc::new(GeminiModel::new(config)?)
+        }
         // Cerebras serves /chat/completions but not the Responses API.
         "cerebras" => Arc::new(OpenAiChatModel::new(config(
             &ctx.endpoints.cerebras,

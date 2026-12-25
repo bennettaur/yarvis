@@ -147,7 +147,7 @@ fn system_one_check() -> SystemOneDecision<CommentVerdict> {
             let objects = probabilities.get(OBJECTS).copied().unwrap_or(1.0);
             let clearly_none = 1.0 - objects >= SYSTEM_ONE_CONFIDENCE;
             CommentVerdict {
-                reason: format!("System One: objects {objects:.2}"),
+                reason: format!("Probability: objects {objects:.2}"),
                 objects: !clearly_none,
             }
         }),

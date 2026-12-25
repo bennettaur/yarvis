@@ -18,8 +18,11 @@ use yarvis_llm::decision::{
 use yarvis_llm::error::{LlmError, TransportKind};
 use yarvis_llm::http::{HttpClient, default_http_client};
 use yarvis_llm::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
-use yarvis_llm::registry::{CustomProviderApiKind, CustomProviderSecrets, DirectTarget};
-use yarvis_llm::system_one::NoulQuestion;
+use yarvis_llm::registry::{
+    BuiltInSecrets, CustomProviderApiKind, CustomProviderSecrets, DirectTarget, Endpoints,
+    ProviderContext,
+};
+use yarvis_llm::system_one::{NoulCriteria, NoulQuestion};
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct Verdict {
@@ -238,6 +241,178 @@ async fn system_one_refuses_a_decision_with_no_questions() {
     .unwrap_err();
     assert!(error.to_string().contains("System One"), "{error}");
     assert!(server.requests().is_empty());
+}
+
+/// A context whose built-in Gemini provider is the fake server.
+async fn gemini(replies: Vec<Reply>) -> (FakeServer, ProviderContext) {
+    let server = FakeServer::start(replies).await;
+    let ctx = ProviderContext {
+        secrets: BuiltInSecrets {
+            gemini_api_key: Some("AIza-test".into()),
+            ..Default::default()
+        },
+        endpoints: Endpoints {
+            gemini: format!("{}/v1beta", server.base),
+            ..Default::default()
+        },
+        ..ProviderContext::new()
+    };
+    (server, ctx)
+}
+
+#[test]
+fn offers_the_gemini_decision_models_only_once_a_gemini_key_is_saved() {
+    let pick = selection("gemini", "gemini-decision-2");
+    let mut ctx = ProviderContext::new();
+    assert_eq!(resolve_decision_model(&ctx, Some(&pick)), None);
+    ctx.secrets.gemini_api_key = Some("AIza-test".into());
+    assert_eq!(resolve_decision_model(&ctx, Some(&pick)), Some(pick));
+}
+
+// Option names can hold a `.`, which Gemini refuses in a question key.
+#[tokio::test]
+async fn gemini_posts_the_questions_to_the_decisions_api_and_maps_the_answers_back() {
+    let (server, ctx) = gemini(vec![Reply::json(json!({
+        "answers": {
+            "q0": {"type": "noul", "noul": 0.004, "confidence": 0.996},
+            "q1": {"type": "noul", "noul": 0.97, "confidence": 0.97}
+        },
+        "usage": {"total_input_tokens": 100, "total_output_tokens": 0, "total_tokens": 100}
+    }))])
+    .await;
+    let question = |instructions: &str, criteria| NoulQuestion {
+        instructions: instructions.into(),
+        criteria,
+    };
+    let questions = BTreeMap::from([
+        ("v1.0".to_string(), question("Is it v1.0?", None)),
+        (
+            "v2.0".to_string(),
+            question(
+                "Is it v2.0?",
+                Some(NoulCriteria {
+                    yes: "It is.".into(),
+                    no: "It isn't.".into(),
+                }),
+            ),
+        ),
+    ]);
+    let schema = schema();
+    let answer = decide(
+        &ctx,
+        &selection("gemini", "gemini-decision-2"),
+        request(
+            &schema,
+            Some(SystemOneDecision {
+                questions,
+                to_answer: Box::new(|p| Verdict {
+                    ok: p["v1.0"] == 0.004 && p["v2.0"] == 0.97,
+                }),
+            }),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+    let sent = server.request(0);
+    assert_eq!(sent.path, "/v1beta/decisions");
+    assert_eq!(sent.header("x-goog-api-key"), Some("AIza-test"));
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": "gemini-decision-2",
+            "input": "question",
+            "questions": {
+                "q0": {"type": "noul", "instructions": "Is it v1.0?"},
+                "q1": {
+                    "type": "noul",
+                    "instructions": "Is it v2.0?",
+                    "criteria": {
+                        "true_description": "It is.",
+                        "false_description": "It isn't."
+                    }
+                }
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn gemini_errors_on_a_missing_or_impossible_answer() {
+    for (answers, problem) in [
+        (json!({}), "no answer for ok"),
+        (json!({"q0": {"noul": 1.2}}), "outside 0..1 for ok"),
+    ] {
+        let (_server, ctx) = gemini(vec![Reply::json(json!({ "answers": answers }))]).await;
+        let schema = schema();
+        let error = decide(
+            &ctx,
+            &selection("gemini", "gemini-decision-2"),
+            request(&schema, Some(system_one())),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(problem), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn gemini_reports_a_safety_block_with_its_message() {
+    let (_server, ctx) = gemini(vec![Reply::text(
+        400,
+        r#"{"error":{"code":"safety","message":"Request blocked due to safety violations."}}"#,
+    )])
+    .await;
+    let schema = schema();
+    let error = decide(
+        &ctx,
+        &selection("gemini", "gemini-decision-2"),
+        request(&schema, Some(system_one())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status(), Some(400));
+    assert!(error.to_string().contains("safety violations"), "{error}");
+}
+
+#[tokio::test]
+async fn gemini_refuses_a_decision_with_no_questions() {
+    let (server, ctx) = gemini(vec![Reply::json(json!({}))]).await;
+    let schema = schema();
+    let error = decide(
+        &ctx,
+        &selection("gemini", "gemini-decision-2"),
+        request(&schema, None),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Gemini Decision"), "{error}");
+    assert!(server.requests().is_empty());
+}
+
+// A Gemini chat model tagged `decision` still answers to a schema.
+#[tokio::test]
+async fn a_gemini_chat_model_judges_through_generate_content() {
+    let (server, ctx) = gemini(vec![Reply::json(json!({
+        "candidates": [{
+            "content": {"role": "model", "parts": [{"text": "{\"ok\":true}"}]},
+            "finishReason": "STOP"
+        }]
+    }))])
+    .await;
+    let schema = schema();
+    let answer = decide(
+        &ctx,
+        &selection("gemini", "gemini-3.5-flash"),
+        request(&schema, Some(system_one())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+    assert_eq!(
+        server.request(0).path,
+        "/v1beta/models/gemini-3.5-flash:generateContent"
+    );
 }
 
 #[tokio::test]

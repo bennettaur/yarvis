@@ -256,13 +256,13 @@ fn system_one_choice(instructions: &str, values: &[String]) -> SystemOneDecision
                     let percent = (probabilities[choice] * 100.0).round();
                     DecisionAnswer {
                         choice: choice.clone(),
-                        reason: format!("System One put \"{choice}\" at {percent}%"),
+                        reason: format!("The decision model put \"{choice}\" at {percent}%"),
                     }
                 }
                 _ => DecisionAnswer {
                     choice: String::new(),
                     reason: format!(
-                        "System One was sure of {} options, not one",
+                        "The decision model was sure of {} options, not one",
                         confident.len()
                     ),
                 },

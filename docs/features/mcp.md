@@ -212,6 +212,15 @@ and a call runs without a prompt only when it is at least 80% sure the call
 matches your request and is neither risky nor destructive. It gives no written
 reason, so it is a weaker check than a model that explains itself.
 
+Google's Gemini Decision models (`gemini-decision-2` and `gemini-decision-1`)
+work the same way through Gemini's Decisions API. With a Gemini API key saved
+they are already on the list, under **Gemini**, and like System One models they
+can't chat. If you edited Gemini's list under **Settings → LLM Providers →
+Models**, add `gemini-decision-2` there tagged `decision`, or press **Reset to
+built-in list**. What they judge is sent to Google. The two versions give
+different probabilities for the same question, so watch the first few answers
+after switching.
+
 Before any tool set to **Ask** raises the approval bar, the decision model reads
 your message this turn, the recent conversation (tool results included, and
 the assistant's reasoning from earlier steps where the provider returns it),

@@ -15,10 +15,12 @@ use tokio_util::sync::CancellationToken;
 use crate::catalog::ModelCapability;
 use crate::complexity::{ModelSelection, present};
 use crate::error::{LlmError, TransportKind};
+use crate::gemini_decisions::gemini_decisions_ask;
 use crate::generate::{GenerateOptions, generate_text};
 use crate::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
 use crate::registry::{
-    ProviderContext, available_providers, resolve_model_with_ollama, system_one_target_for,
+    ProviderContext, available_providers, gemini_decisions_target_for, resolve_model_with_ollama,
+    system_one_target_for,
 };
 use crate::system_one::{NoulQuestion, SystemOneRequest, system_one_ask};
 use crate::types::{JsonSchemaFormat, Message};
@@ -133,8 +135,8 @@ pub fn resolve_decision_model(
 /// Maps each question's probability of yes, by name, to the answer.
 pub type ToAnswer<T> = dyn Fn(&BTreeMap<String, f64>) -> T + Send + Sync;
 
-/// The same judgement as yes/no questions, for a System One model, which
-/// can't answer to a schema.
+/// The same judgement as yes/no questions, for a System One or Gemini
+/// Decision model, which can't answer to a schema.
 pub struct SystemOneDecision<T> {
     pub questions: BTreeMap<String, NoulQuestion>,
     pub to_answer: Box<ToAnswer<T>>,
@@ -145,7 +147,7 @@ pub struct DecisionRequest<'a, T> {
     pub prompt: &'a str,
     /// The JSON schema of `T`, sent to the model to hold its answer to.
     pub schema: &'a Value,
-    /// A request without this fails on a System One model.
+    /// A request without this fails on a System One or Gemini Decision model.
     pub system_one: Option<SystemOneDecision<T>>,
     /// The most tokens an Ollama model may reply with. Defaults to a
     /// verdict's worth; a caller whose answer carries free text and URLs
@@ -188,23 +190,27 @@ async fn decide_inner<T: DeserializeOwned>(
     request: DecisionRequest<'_, T>,
     cancel: &CancellationToken,
 ) -> Result<T, LlmError> {
-    if let Some(target) = system_one_target_for(ctx, &selection.provider, &selection.model) {
+    let system_one = system_one_target_for(ctx, &selection.provider, &selection.model);
+    let gemini = gemini_decisions_target_for(ctx, &selection.provider, &selection.model);
+    let is_gemini = gemini.is_some();
+    if let Some(target) = system_one.or(gemini) {
         let Some(system_one) = request.system_one else {
             return Err(LlmError::Config(
-                "this decision can't be asked of a System One model".into(),
+                "this decision can't be asked of a System One or Gemini Decision model".into(),
             ));
         };
-        let probabilities = system_one_ask(
-            &ctx.http,
-            SystemOneRequest {
-                target: &target,
-                state: request.prompt,
-                questions: &system_one.questions,
-                timeout: DECISION_TIMEOUT,
-                cancel,
-            },
-        )
-        .await?;
+        let ask = SystemOneRequest {
+            target: &target,
+            state: request.prompt,
+            questions: &system_one.questions,
+            timeout: DECISION_TIMEOUT,
+            cancel,
+        };
+        let probabilities = if is_gemini {
+            gemini_decisions_ask(&ctx.http, ask).await?
+        } else {
+            system_one_ask(&ctx.http, ask).await?
+        };
         return Ok((system_one.to_answer)(&probabilities));
     }
 
