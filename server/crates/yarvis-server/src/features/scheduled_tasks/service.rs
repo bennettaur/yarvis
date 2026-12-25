@@ -210,6 +210,27 @@ pub async fn cancel_scheduled_task(db: &PgPool, session_id: Uuid, id: Uuid) -> s
     Ok(done.rows_affected() > 0)
 }
 
+/// Every chat's pending tasks and heads-down wake-ups, earliest due first, for
+/// the user's own list.
+pub async fn list_all_pending_scheduled_tasks(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTask>> {
+    sqlx::query_as("SELECT * FROM chat_scheduled_tasks WHERE status = 'pending' ORDER BY due_at")
+        .fetch_all(db)
+        .await
+}
+
+/// Cancels a pending task from any chat, for the user's own route. Never for an
+/// agent tool, which goes through [`cancel_scheduled_task`].
+pub async fn cancel_any_scheduled_task(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE chat_scheduled_tasks SET status = 'cancelled'
+         WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 /// Marks the due tasks fired and returns them, earliest due first.
 ///
 /// Fired before the turn runs, not after: a server that dies mid-turn then

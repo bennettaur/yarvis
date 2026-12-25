@@ -57,13 +57,13 @@ export function lazyPage<P extends object | undefined>(
 
 export const AgentFieldPanel = lazyPage(() => import("../field/AgentFieldPanel"));
 export const AlarmsPanel = lazyPage(() => import("../AlarmsPanel"));
+export const AutomationsPanel = lazyPage(() => import("../AutomationsPanel"));
 export const CalendarView = lazyPage(() => import("../calendar/CalendarView"));
 export const Dashboard = lazyPage(() => import("../Dashboard"));
 export const FactoryPanel = lazyPage(() => import("../factory/FactoryPanel"));
 export const IssuesPanel = lazyPage(() => import("../IssuesPanel"));
 export const MemoryPanel = lazyPage(() => import("../MemoryPanel"));
 export const OmniView = lazyPage(() => import("../omni/OmniView"));
-export const ScheduledJobsPanel = lazyPage(() => import("../ScheduledJobsPanel"));
 export const SessionsPanel = lazyPage(() => import("../SessionsPanel"));
 export const SettingsPanel = lazyPage(() => import("../SettingsPanel"));
 export const VoicePanel = lazyPage(() => import("../voice/VoicePanel"));
@@ -71,13 +71,13 @@ export const VoicePanel = lazyPage(() => import("../voice/VoicePanel"));
 export const PAGES = [
   AgentFieldPanel,
   AlarmsPanel,
+  AutomationsPanel,
   CalendarView,
   Dashboard,
   FactoryPanel,
   IssuesPanel,
   MemoryPanel,
   OmniView,
-  ScheduledJobsPanel,
   SessionsPanel,
   SettingsPanel,
   VoicePanel,

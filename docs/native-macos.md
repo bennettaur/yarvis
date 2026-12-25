@@ -229,8 +229,8 @@ Native:
   route (`GET`, `POST /routines`, `POST /routines/reload`,
   `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
   the whole list, which replaces the one shown. A routine's status
-  label (`routineStatus`), cadence and the summary line follow
-  `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
+  label (`routineStatus`), cadence and the summary line are in
+  `YarvisClient`; the web shows routines on its Automations page instead. Turning one on or off is a
   switch in the heads-down settings, not a file write, and the settings
   form doesn't send those switches. The form does send night shift
   and the pass limit as `null` to clear them, and `alwaysOn` only

@@ -1164,7 +1164,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   reaches the model fenced as the assistant's own note
   (`scheduled_tasks/message.rs`), on its own turn and every later one, since a
   typed turn runs the destructive tools without asking. And a chain is bounded
-  by an attempt counter that comes from the row, never from the model. Unlike
+  by an attempt counter that comes from the row, never from the model. The
+  agent's own cancel reaches only its chat's tasks; `/api/scheduled-tasks`
+  cancels any chat's and is the user's alone, never an agent tool. Unlike
   the memory jobs, a row is marked fired *before* its turn runs: a server that
   dies mid-turn loses one run rather than replaying it into the chat on every
   restart. A run that only schedules its next one (`parentId` points back at

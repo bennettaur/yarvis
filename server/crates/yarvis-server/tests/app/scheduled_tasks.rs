@@ -963,3 +963,76 @@ mod heads_down_wake_ups {
         assert!(refusal(result).contains("already has"));
     }
 }
+
+mod routes {
+    use axum::http::StatusCode;
+    use yarvis_server::auth::Scope;
+
+    use super::*;
+
+    const PATH: &str = "/api/scheduled-tasks";
+
+    #[tokio::test]
+    async fn list_every_chats_pending_tasks_soonest_first() {
+        let api = Api::new().await;
+        let db = api.db();
+        let later = schedule(
+            db,
+            ScheduleTaskInput {
+                delay_minutes: 30,
+                ..base(new_chat(db).await)
+            },
+        )
+        .await;
+        let wake = schedule(
+            db,
+            ScheduleTaskInput {
+                origin: ScheduledTaskOrigin::HeadsDown,
+                wakes_pass: true,
+                delay_minutes: 20,
+                ..base(new_chat(db).await)
+            },
+        )
+        .await;
+        // Already run, so no longer waiting.
+        schedule(db, base(new_chat(db).await)).await;
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        assert_eq!(
+            claim_due_scheduled_tasks(db, now, 5).await.unwrap().len(),
+            1
+        );
+
+        let (status, body) = api.get(PATH).await;
+        assert_eq!(status, StatusCode::OK);
+        let tasks = body["tasks"].as_array().unwrap();
+        let ids: Vec<_> = tasks.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [wake.id.to_string(), later.id.to_string()]);
+        assert_eq!(tasks[0]["wakesPass"], true);
+        assert_eq!(tasks[1]["prompt"], "are my PRs mergeable?");
+    }
+
+    #[tokio::test]
+    async fn cancel_a_task_once_so_it_never_runs() {
+        let api = Api::new().await;
+        let db = api.db();
+        let task = schedule(db, base(new_chat(db).await)).await;
+        let kept = schedule(db, base(new_chat(db).await)).await;
+        let path = format!("{PATH}/{}", task.id);
+
+        let read_only = api.token_with(&[Scope::Read]).await;
+        let (status, _) = api.call_as(Some(&read_only), "DELETE", &path, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body) = api.call("DELETE", &path, None).await;
+        assert_eq!((status, &body["cancelled"]), (StatusCode::OK, &json!(true)));
+        let now = Utc::now() + chrono::Duration::minutes(11);
+        let claimed = claim_due_scheduled_tasks(db, now, 5).await.unwrap();
+        assert_eq!(claimed.iter().map(|t| t.id).collect::<Vec<_>>(), [kept.id]);
+
+        // Neither a cancelled task nor one that ran can be cancelled.
+        for id in [task.id.to_string(), kept.id.to_string(), "nonsense".into()] {
+            let (status, _) = api.call("DELETE", &format!("{PATH}/{id}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        }
+    }
+}

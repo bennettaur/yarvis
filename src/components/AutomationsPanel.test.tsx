@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import { clearResourceCache } from "../lib/resourceCache";
-import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
+import { mountForInteraction, renderToHtml, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 const JOB = {
@@ -80,6 +80,11 @@ stubSidecarApi({
         status,
         headers: { "content-type": "application/json" },
       });
+    const other = otherSource(method, path);
+    if (other !== undefined && !(method !== "GET" && writeFailure)) {
+      if (typeof init?.body === "string") sent.push(JSON.parse(init.body));
+      return other === null ? json({ error: "disk on fire" }, 500) : json(other);
+    }
     if (method !== "GET" && !path.endsWith("/run")) {
       if (typeof init?.body === "string") sent.push(JSON.parse(init.body));
       if (saveGate) await saveGate;
@@ -134,7 +139,32 @@ stubSidecarApi({
   },
 });
 
-const ScheduledJobsPanel = (await import("./ScheduledJobsPanel")).default;
+/** What the other sources answer; null makes that one fail. */
+const EMPTY_SOURCES = {
+  routines: {
+    routines: [],
+    problems: [],
+    userDir: "/home/me/.yarvis/routines",
+    maxRoutinesPerPass: 2,
+  },
+  streams: [],
+  tasks: { tasks: [] },
+  headsDown: { run: null, lastPass: null, nextPassAt: null, passesToday: 0, maxPassesPerDay: null },
+  builtIn: { jobs: [] },
+};
+let sources: Record<keyof typeof EMPTY_SOURCES, unknown> = EMPTY_SOURCES;
+
+/** Answers the reads and writes of everything but the user's own jobs. */
+function otherSource(method: string, path: string): unknown {
+  if (path.startsWith("/api/heads-down/routines")) return sources.routines;
+  if (path.startsWith("/api/work-streams")) return method === "GET" ? sources.streams : {};
+  if (path.startsWith("/api/scheduled-tasks")) return sources.tasks;
+  if (path === "/api/heads-down") return sources.headsDown;
+  if (path === "/api/jobs") return sources.builtIn;
+  return undefined;
+}
+
+const AutomationsPanel = (await import("./AutomationsPanel")).default;
 
 afterEach(() => {
   clearResourceCache();
@@ -149,6 +179,7 @@ afterEach(() => {
   saveGate = null;
   running.clear();
   noJobs = false;
+  sources = EMPTY_SOURCES;
 });
 
 /** Clicks the first button whose label contains `label`. */
@@ -174,28 +205,25 @@ function type(host: HTMLElement, placeholder: string, value: string): void {
 
 const settle = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe("ScheduledJobsPanel", () => {
-  it("lists each job with its agent and when it next runs", async () => {
-    const text = textOf(await renderToHtml(createElement(ScheduledJobsPanel)));
-    expect(text).toContain("Morning sweep");
-    expect(text).toContain("Yarvis");
-    expect(text).toContain("Claude Code");
-    expect(text).toContain("next");
-  });
-
-  it("says a disabled job is paused rather than showing a next run", async () => {
-    const text = textOf(await renderToHtml(createElement(ScheduledJobsPanel)));
-    expect(text).toContain("paused");
-  });
-
-  it("shows nothing but the invitation until a job is picked", async () => {
-    const text = textOf(await renderToHtml(createElement(ScheduledJobsPanel)));
-    expect(text).toContain("Pick a job to see its runs");
-    expect(text).not.toContain("Run history");
+describe("AutomationsPanel", () => {
+  it("lists each job with when it next runs, and a disabled one under Off", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
+    try {
+      await waitFor(() => host.textContent?.includes("Repo audit") ?? false, "the jobs");
+      expect(row(host, "Morning sweep").textContent).toContain("Sep 22");
+      const off = [...host.querySelectorAll("details")].find((d) =>
+        d.textContent?.startsWith("Off (1)"),
+      );
+      expect(off?.textContent).toContain("Repo audit");
+      expect(off?.textContent).not.toContain("Morning sweep");
+      expect(host.textContent).not.toContain("Run history");
+    } finally {
+      unmount();
+    }
   });
 
   it("opens a job's editor and run history when it is selected", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       const jobButton = [...host.querySelectorAll("button")].find((b) =>
         b.textContent?.includes("Morning sweep"),
@@ -214,7 +242,7 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("runs a job on demand and reports the outcome", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       [...host.querySelectorAll("button")]
         .find((b) => b.textContent?.includes("Morning sweep"))
@@ -232,9 +260,9 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("creates a job from the editor", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
-      click(host, "New job");
+      click(host, "New");
       await settle(40);
       type(host, "Morning sweep", "Nightly audit");
       type(host, "What the agent should do", "check the release notes");
@@ -250,9 +278,9 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("refuses to submit a job with no prompt", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
-      click(host, "New job");
+      click(host, "New");
       await settle(40);
       type(host, "Morning sweep", "Nameless");
       await settle(40);
@@ -266,7 +294,7 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("saves an edit to an existing job", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       click(host, "Morning sweep");
       await settle();
@@ -279,7 +307,7 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("shows why a save was refused", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       click(host, "Morning sweep");
       await settle();
@@ -293,7 +321,7 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("asks twice before deleting a job", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       click(host, "Morning sweep");
       await settle();
@@ -309,7 +337,7 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("warns when a headless job is set to ask for nothing", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
       click(host, "Repo audit");
       await settle();
@@ -328,9 +356,9 @@ describe("ScheduledJobsPanel", () => {
   });
 
   it("offers the Claude Code fields once that backend is chosen", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
-      [...host.querySelectorAll("button")].find((b) => b.textContent === "New job")?.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "New")?.click();
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(host.textContent).toContain("Specialist");
 
@@ -347,9 +375,9 @@ describe("ScheduledJobsPanel", () => {
 
   // A decision specialist picks an option; it can't run a job's prompt.
   it("offers task specialists for a new job, never decision ones", async () => {
-    const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+    const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
     try {
-      [...host.querySelectorAll("button")].find((b) => b.textContent === "New job")?.click();
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "New")?.click();
       await new Promise((resolve) => setTimeout(resolve, 50));
       const offered = [...host.querySelectorAll("option")].map((o) => o.value);
       expect(offered).toContain("planner");
@@ -403,7 +431,7 @@ describe("the job list's search, menu and unsaved edits", () => {
   let unmount: () => void = () => {};
 
   beforeEach(async () => {
-    ({ host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel)));
+    ({ host, unmount } = await mountForInteraction(createElement(AutomationsPanel)));
     await waitFor(() => host.textContent?.includes("Repo audit") ?? false, "the jobs");
   });
   afterEach(() => unmount());
@@ -417,14 +445,14 @@ describe("the job list's search, menu and unsaved edits", () => {
   }
 
   it("filters the list by name or description", async () => {
-    type(host, "Search jobs", "audit");
+    type(host, "Search automations", "audit");
     await waitFor(() => !host.textContent?.includes("Morning sweep"), "the filter");
     expect(host.textContent).toContain("Repo audit");
-    expect(host.textContent).not.toContain("No jobs match your search.");
+    expect(host.textContent).not.toContain("Nothing matches your search.");
 
-    type(host, "Search jobs", "nothing like it");
+    type(host, "Search automations", "nothing like it");
     await waitFor(
-      () => host.textContent?.includes("No jobs match your search.") ?? false,
+      () => host.textContent?.includes("Nothing matches your search.") ?? false,
       "the empty state",
     );
   });
@@ -436,12 +464,12 @@ describe("the job list's search, menu and unsaved edits", () => {
       () => host.textContent?.includes("Discard unsaved changes?") ?? false,
       "the prompt",
     );
-    expect(host.textContent).toContain("Your edits to this job haven't been saved.");
+    expect(host.textContent).toContain("What you typed hasn't been saved.");
     button(host, "Keep editing").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "the prompt to go");
     expect(field(host, "What this job is for")?.value).toBe("edited");
 
-    button(host, "New job").click();
+    button(host, "New").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
     button(host, "Discard changes").click();
     await waitFor(() => host.textContent?.includes("Create job") ?? false, "a new job");
@@ -534,7 +562,7 @@ describe("the job list's search, menu and unsaved edits", () => {
   });
 
   it("keeps a new job open as a saved one, in the same fields", async () => {
-    button(host, "New job").click();
+    button(host, "New").click();
     await waitFor(() => host.textContent?.includes("Create job") ?? false, "a new job");
     type(host, "Morning sweep", "Evening sweep");
     type(host, "What the agent should do", "Read the mail");
@@ -592,10 +620,7 @@ describe("the job list's search, menu and unsaved edits", () => {
 
     writeFailure = null;
     button(host, "Delete for good?").click();
-    await waitFor(
-      () => host.textContent?.includes("Pick a job to see its runs") ?? false,
-      "the editor to close",
-    );
+    await waitFor(() => host.querySelectorAll("section").length === 1, "the editor to close");
   });
 
   it("reports a Delete that fails after the user moved on with the list", async () => {
@@ -640,7 +665,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     await editMorningSweep();
     row(host, "Morning sweep").click();
     // A prompt would be up before the search's own re-render.
-    type(host, "Search jobs", "sweep");
+    type(host, "Search automations", "sweep");
     await waitFor(() => !host.textContent?.includes("Repo audit"), "the filter");
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
     expect(field(host, "What this job is for")?.value).toBe("edited");
@@ -841,7 +866,6 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => host.textContent?.includes("Run history") ?? false, "the editor");
     await deleteFromMenu("Morning sweep");
     expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${JOB.id}`);
-    expect(host.textContent).toContain("Pick a job to see its runs");
     expect(host.textContent).not.toContain("Run history");
   });
 
@@ -873,16 +897,16 @@ describe("the job list's search, menu and unsaved edits", () => {
   });
 });
 
-it("says only that there are no jobs when the list is empty", async () => {
+it("says only that nothing is scheduled when every list is empty", async () => {
   noJobs = true;
-  const html = await renderToHtml(createElement(ScheduledJobsPanel));
-  expect(html).toContain("No scheduled jobs yet.");
-  expect(html).not.toContain("No jobs match your search.");
+  const html = await renderToHtml(createElement(AutomationsPanel));
+  expect(html).toContain("Nothing is scheduled yet.");
+  expect(html).not.toContain("Nothing matches your search.");
 });
 
 it("keeps a running job's own history when the user leaves it and comes back", async () => {
   running.add(JOB.id);
-  const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+  const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
   try {
     const history = () => host.querySelectorAll("section")[1]?.textContent ?? "";
     await waitFor(() => host.textContent?.includes("Repo audit") ?? false, "the jobs");
@@ -907,7 +931,7 @@ it("turns Run now back on once a scheduled run ends", async () => {
     every(fn, 5)) as typeof setInterval);
   const stopped = spyOn(globalThis, "clearInterval");
   running.add(PAUSED_JOB.id);
-  const { host, unmount } = await mountForInteraction(createElement(ScheduledJobsPanel));
+  const { host, unmount } = await mountForInteraction(createElement(AutomationsPanel));
   try {
     await waitFor(() => host.textContent?.includes("running") ?? false, "the running job");
     expect(button(await openMenu(host, "Morning sweep"), "Run now").disabled).toBe(false);
@@ -931,6 +955,321 @@ it("turns Run now back on once a scheduled run ends", async () => {
     fast.mockRestore();
     stopped.mockRestore();
   }
+});
+
+describe("the other kinds of automation", () => {
+  let host: HTMLElement;
+  let unmount: () => void = () => {};
+
+  const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  const ROUTINE = {
+    name: "triage",
+    description: "Sorts new issues",
+    everyMinutes: 45,
+    workingHoursOnly: false,
+    nightShift: "skip",
+    enabled: true,
+    enabledByDefault: true,
+    switchedTo: null,
+    once: false,
+    source: "user",
+    path: "/home/me/.yarvis/routines/triage.md",
+    tools: ["slack_read_channel"],
+    config: { channels: ["#eng", "#ops"] },
+    body: "Read the channels.",
+    lastDoneAt: null,
+    nextPass: true,
+    queued: false,
+    dueAt: soon(-10),
+    heldBy: null,
+  };
+  const WATCH = {
+    id: "w1",
+    kind: "watch",
+    title: "Release is out",
+    status: "active",
+    pausedAt: null,
+    watchCondition: "acme/web has a release tagged v2.4.0",
+    watchEveryMinutes: 180,
+    wakeAt: soon(60),
+    expiresAt: soon(6000),
+    waitingOn: "still v2.3.9",
+    links: [],
+    comments: [],
+  };
+  const TASK = {
+    id: "t1",
+    sessionId: "s1",
+    title: "**Check** CI",
+    prompt: "Look at [the run](https://evil.example/x)",
+    dueAt: soon(5),
+    createdAt: soon(-5),
+    wakesPass: false,
+  };
+  const SHIPPED = {
+    ...ROUTINE,
+    name: "notes",
+    source: "builtin",
+    path: null,
+    enabled: false,
+    enabledByDefault: false,
+  };
+  const ALL = {
+    routines: {
+      ...EMPTY_SOURCES.routines,
+      routines: [ROUTINE, SHIPPED],
+      problems: [{ path: "/home/me/.yarvis/routines/x.md", message: "'every' is required" }],
+    },
+    streams: [WATCH, { ...WATCH, id: "s1", kind: "work", title: "A ticket" }],
+    tasks: { tasks: [TASK] },
+    headsDown: {
+      ...EMPTY_SOURCES.headsDown,
+      run: { id: "r1", pausedAt: null, stopAt: null },
+      nextPassAt: soon(20),
+    },
+    builtIn: {
+      jobs: [
+        {
+          name: "nightly-recap",
+          description: "Writes the recap",
+          schedule: { kind: "interval", everyMs: 5 * 60_000 },
+          lastFinishedAt: soon(-60),
+          lastStatus: "error",
+          lastError: "no model",
+          running: false,
+          due: false,
+        },
+      ],
+    },
+  };
+
+  const open = async (answers: Partial<typeof sources> = {}) => {
+    sources = { ...ALL, ...answers };
+    ({ host, unmount } = await mountForInteraction(createElement(AutomationsPanel)));
+    await waitFor(
+      () =>
+        !host.textContent?.includes("Loading…") &&
+        host.textContent?.includes("Built-in jobs") === true,
+      "the lists",
+    );
+  };
+  afterEach(() => unmount());
+
+  const labelled = (label: string) => {
+    const found = host.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+    if (!found) throw new Error(`nothing labelled ${label}`);
+    return found;
+  };
+  const dialogButton = (label: string) =>
+    button(host.querySelector('[role="alertdialog"]') as HTMLElement, label);
+  const reads = (path: string) => requested.filter((r) => r === `GET ${path}`).length;
+
+  it("lists every kind once, with what each is, and built-in jobs folded below", async () => {
+    await open();
+    for (const [name, label] of [
+      ["**Check** CI", "Chat task"],
+      ["triage", "Routine"],
+      ["Release is out", "Watch"],
+      ["Morning sweep", "Job"],
+    ] as const) {
+      expect(row(host, name).textContent).toContain(label);
+    }
+    expect(host.textContent).not.toContain("A ticket");
+    expect(row(host, "Release is out").textContent).toContain("still v2.3.9");
+    expect(host.textContent).toContain("Off (2)");
+    expect(host.textContent).toContain("Built-in jobs (1), 1 failed");
+    expect(host.textContent).toContain("every 5m");
+    expect(host.textContent).toContain("'every' is required");
+    expect(host.textContent).not.toContain("Heads down is off");
+  });
+
+  it("shows one source's failure beside the rest, and retries only that one", async () => {
+    await open({ tasks: null });
+    expect(host.textContent).toContain("Couldn't load chat tasks:");
+    expect(host.textContent).toContain("triage");
+    const others = reads("/api/work-streams");
+    sources = ALL;
+    button(host, "Retry").click();
+    await waitFor(() => host.textContent?.includes("**Check** CI") ?? false, "the tasks");
+    expect(host.textContent).not.toContain("Couldn't load");
+    expect(reads("/api/work-streams")).toBe(others);
+  });
+
+  it("says once that heads down is off", async () => {
+    await open({ headsDown: EMPTY_SOURCES.headsDown });
+    expect(host.textContent).toContain("Heads down is off, so routines and watches won't run.");
+  });
+
+  it("shows a chat task's prompt as plain text, and cancels it once confirmed", async () => {
+    await open();
+    row(host, "**Check** CI").click();
+    await waitFor(() => host.textContent?.includes(TASK.prompt) ?? false, "the prompt");
+    expect(host.querySelector('a[href*="evil"]')).toBeNull();
+    // It can only be cancelled, so there is no switch.
+    expect(host.querySelector('[aria-label="**Check** CI is on"]')).toBeNull();
+
+    labelled("Cancel **Check** CI").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+    expect(requested.some((r) => r.startsWith("DELETE"))).toBe(false);
+    const before = reads("/api/scheduled-tasks");
+    dialogButton("Cancel").click();
+    await waitFor(() => reads("/api/scheduled-tasks") > before, "the list again");
+    expect(requested).toContain("DELETE /api/scheduled-tasks/t1");
+    expect(host.querySelectorAll("section")).toHaveLength(1);
+  });
+
+  it("turns each kind off from its row", async () => {
+    await open();
+    labelled("triage is on").click();
+    await waitFor(
+      () => requested.includes("PUT /api/heads-down/routines/triage/enabled"),
+      "the routine",
+    );
+    const watches = reads("/api/work-streams");
+    labelled("Release is out is on").click();
+    await waitFor(() => reads("/api/work-streams") > watches, "the watch");
+    expect(requested).toContain("PATCH /api/work-streams/w1");
+    const before = listReads();
+    labelled("Morning sweep is on").click();
+    await waitFor(() => listReads() > before, "the job");
+    expect(sent).toEqual([
+      { enabled: false },
+      { paused: true },
+      expect.objectContaining({ name: "Morning sweep", prompt: JOB.prompt, enabled: false }),
+    ]);
+  });
+
+  it("keeps the open job's other edits when its row is switched off", async () => {
+    await open();
+    row(host, "Morning sweep").click();
+    await waitFor(() => field(host, "What this job is for") !== null, "the editor");
+    type(host, "What this job is for", "edited");
+    const before = listReads();
+    labelled("Morning sweep is on").click();
+    await waitFor(() => listReads() > before, "the switch");
+    expect(sent[0]).toMatchObject({ description: JOB.description, enabled: false });
+    expect(field(host, "What this job is for")?.value).toBe("edited");
+    button(host, "Save changes").click();
+    await waitFor(() => listReads() > before + 1 && canSave(host), "the save");
+    expect(sent[1]).toMatchObject({ description: "edited", enabled: false });
+  });
+
+  it("deletes the user's own routine and drops a watch, but not a shipped routine", async () => {
+    await open();
+    expect(host.querySelector('[aria-label="Delete notes"]')).toBeNull();
+    labelled("Delete triage").click();
+    await waitFor(
+      () => host.textContent?.includes("This deletes /home/me") ?? false,
+      "the confirm",
+    );
+    dialogButton("Delete").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "it to close");
+    expect(requested).toContain("DELETE /api/heads-down/routines/triage");
+    labelled("Drop Release is out").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+    const before = reads("/api/work-streams");
+    dialogButton("Drop").click();
+    await waitFor(() => reads("/api/work-streams") > before, "the drop");
+    expect(sent).toEqual([{ status: "dropped" }]);
+  });
+
+  it("opens a routine's and a watch's detail", async () => {
+    await open();
+    row(host, "triage").click();
+    await waitFor(() => host.textContent?.includes("Read the channels.") ?? false, "the routine");
+    expect(host.textContent).toContain("every 45m, skip at night, not done in the last 30 days");
+    expect(host.textContent).toContain("channels: #eng, #ops");
+    expect(host.textContent).toContain("Tools: slack_read_channel");
+    row(host, "Release is out").click();
+    await waitFor(() => host.textContent?.includes(WATCH.watchCondition) ?? false, "the watch");
+    expect(host.textContent).toContain("every 3h until");
+    expect(host.textContent).not.toContain("Read the channels.");
+    row(host, "notes").click();
+    await waitFor(() => host.textContent?.includes("Ships turned off.") ?? false, "the shipped");
+  });
+
+  /** Opens New and picks a kind. */
+  async function openNew(kind: string) {
+    button(host, "New").click();
+    await waitFor(() => host.querySelector("fieldset") !== null, "the form");
+    [...host.querySelectorAll("fieldset label")]
+      .find((l) => l.textContent === kind)
+      ?.querySelector("input")
+      ?.click();
+  }
+
+  it("adds a one-off routine, and shows why one was refused", async () => {
+    await open();
+    await openNew("Routine");
+    await waitFor(() => field(host, "check-release") !== null, "the routine form");
+    type(host, "check-release", "check-release");
+    type(host, "One line", "Checks the release channel");
+    type(host, "slack_read_channel", "slack_read_channel, ");
+    type(host, "Read the #releases", "Tell me what shipped.");
+    const once = [...host.querySelectorAll<HTMLInputElement>('[name="routine-schedule"]')][1];
+    once?.click();
+    await waitFor(() => once?.checked === true, "once picked");
+
+    writeFailure = "name taken";
+    button(host, "Save routine").click();
+    await waitFor(() => host.textContent?.includes("name taken") ?? false, "the refusal");
+    writeFailure = null;
+    button(host, "Save routine").click();
+    await waitFor(() => host.querySelector("fieldset") === null, "the form to close");
+    expect(sent[sent.length - 1]).toEqual({
+      name: "check-release",
+      description: "Checks the release channel",
+      once: true,
+      tools: ["slack_read_channel"],
+      body: "Tell me what shipped.",
+    });
+  });
+
+  it("starts a watch, and asks before dropping what was typed", async () => {
+    await open();
+    await openNew("Watch");
+    await waitFor(() => field(host, "Release 2.4 is out") !== null, "the watch form");
+    type(host, "Release 2.4 is out", "Deploy done");
+    row(host, "triage").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+    dialogButton("Keep editing").click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "it to close");
+    type(host, "acme/web has", "acme/web deployed");
+    await waitFor(() => !button(host, "Start watching").disabled, "a complete watch");
+    const before = reads("/api/work-streams");
+    button(host, "Start watching").click();
+    await waitFor(() => reads("/api/work-streams") > before, "the list again");
+    expect(requested).toContain("POST /api/work-streams/quick-task");
+    expect(sent).toEqual([
+      {
+        kind: "watch",
+        title: "Deploy done",
+        focus: "acme/web deployed",
+        priority: "medium",
+        links: [],
+      },
+    ]);
+  });
+
+  it("reloads the routine files, and says when that fails", async () => {
+    await open();
+    sources = { ...ALL, routines: { ...ALL.routines, routines: [{ ...ROUTINE, name: "focus" }] } };
+    button(host, "Reload files").click();
+    await waitFor(() => host.textContent?.includes("focus") ?? false, "the reload");
+    expect(requested).toContain("POST /api/heads-down/routines/reload");
+    sources = { ...ALL, routines: null };
+    await waitFor(() => !button(host, "Reload files").disabled, "the button back");
+    button(host, "Reload files").click();
+    await waitFor(() => host.textContent?.includes("disk on fire") ?? false, "the failure");
+  });
+
+  it("runs a built-in job", async () => {
+    await open();
+    const before = reads("/api/jobs");
+    labelled("Run nightly-recap now").click();
+    await waitFor(() => host.textContent?.includes("nightly-recap: ok, done") ?? false, "the end");
+    await waitFor(() => reads("/api/jobs") > before, "the list again");
+  });
 });
 
 afterAll(resetSidecarApi);
