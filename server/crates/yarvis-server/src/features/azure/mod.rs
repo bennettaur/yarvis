@@ -54,23 +54,27 @@ pub async fn azure_credentials(
 pub async fn azure_client(
     state: &AppState,
 ) -> Result<Result<AzureDevOpsClient, AzureGate>, String> {
-    let (token, org_url) = azure_credentials(state).await?;
-    let Some(token) = token else {
-        return Ok(Err(AzureGate::MissingToken));
-    };
-    let Some(org_url) = org_url else {
-        return Ok(Err(AzureGate::MissingOrgUrl));
-    };
-    if !is_allowed_azure_org_url(&org_url) {
+    Ok(azure_client_for(state, &azure_credentials(state).await?))
+}
+
+/// The client for `credentials` already read, for a caller that also needs to
+/// know whose they are.
+pub fn azure_client_for(
+    state: &AppState,
+    (token, org_url): &(Option<String>, Option<String>),
+) -> Result<AzureDevOpsClient, AzureGate> {
+    let token = token.clone().ok_or(AzureGate::MissingToken)?;
+    let org_url = org_url.as_deref().ok_or(AzureGate::MissingOrgUrl)?;
+    if !is_allowed_azure_org_url(org_url) {
         // Missing values are the usual state for a GitHub-only setup; an
         // invalid one is a value the user did set, so it is worth a log line.
         tracing::warn!("[azure] invalid org URL: {org_url}");
-        return Ok(Err(AzureGate::InvalidOrgUrl));
+        return Err(AzureGate::InvalidOrgUrl);
     }
     let client = match state.forge.azure_transport() {
-        Some(transport) => AzureDevOpsClient::with_transport(token, &org_url, transport),
-        None => AzureDevOpsClient::new(token, &org_url),
+        Some(transport) => AzureDevOpsClient::with_transport(token, org_url, transport),
+        None => AzureDevOpsClient::new(token, org_url),
     };
     // Only fails on the org URL, which was checked above.
-    Ok(client.map_err(|_| AzureGate::InvalidOrgUrl))
+    client.map_err(|_| AzureGate::InvalidOrgUrl)
 }
