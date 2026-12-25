@@ -217,6 +217,54 @@ describe("ReposSection signed approvals", () => {
     expect(order).toEqual(["identity: app", "required: false", "identity: app", "required: true"]);
   });
 
+  it("asks for signatures again after turning them off answered with an error", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    pick(host, "user");
+    await waitFor(() => !signedBox(host), "the box gone");
+    signingFails = true;
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("signing change failed") ?? false, "the error");
+
+    signingFails = false;
+    pick(host, "app");
+    await waitFor(() => signedBox(host)?.checked === true, "the box still ticked");
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["required: false", "identity: app", "required: true"]);
+  });
+
+  it("holds the form still while a save runs", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubReposApi({
+      updateRepo: async (_id: string, input: UpdateRepoInput) => {
+        order.push(`identity: ${input.githubIdentity}`);
+        await held;
+        return REPO;
+      },
+    });
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    signedBox(host)?.click();
+    await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
+    // Clicked twice in one tick, before the form can be disabled.
+    button(host, "Save")?.click();
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save")?.closest("fieldset")?.disabled === true, "the hold");
+    expect(button(host, "Cancel")?.closest("fieldset")?.disabled).toBe(true);
+    release();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(order).toEqual(["identity: app", "required: false"]);
+    expect(button(host, "Edit")?.closest("fieldset")?.disabled).toBe(false);
+  });
+
   it("leaves the setting alone when it didn't change", async () => {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
     const { host } = await mountWithRepo();

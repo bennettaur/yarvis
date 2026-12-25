@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
@@ -150,6 +150,10 @@ export default function ReposSection() {
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
+  // One save at a time, with the form held still. A second one would compare
+  // against a signed approval setting the first is still changing.
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -180,6 +184,9 @@ export default function ReposSection() {
   }, []);
 
   const saveDraft = useCallback(async () => {
+    if (savingNow.current) return;
+    savingNow.current = true;
+    setSaving(true);
     try {
       if (!draft.cloneUrl.trim()) {
         setError("A clone URL is required.");
@@ -248,6 +255,9 @@ export default function ReposSection() {
       // clone URL against this list.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
     }
   }, [draft, refresh, repos]);
 
@@ -289,30 +299,32 @@ export default function ReposSection() {
 
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
 
-      {isEditing && (
-        <DraftEditor
-          draft={draft}
-          setDraft={setDraft}
-          onSave={() => void saveDraft()}
-          onCancel={cancelEdit}
-        />
-      )}
+      <fieldset disabled={saving} className="min-w-0">
+        {isEditing && (
+          <DraftEditor
+            draft={draft}
+            setDraft={setDraft}
+            onSave={() => void saveDraft()}
+            onCancel={cancelEdit}
+          />
+        )}
 
-      <div className="space-y-3">
-        {repos.length === 0 && !isEditing && (
-          <p className="text-xs text-zinc-500">No repositories registered.</p>
-        )}
-        {repos.map((r) =>
-          editingId === r.id ? null : (
-            <RepoCard
-              key={r.id}
-              repo={r}
-              onEdit={() => beginEdit(r)}
-              onDelete={() => void remove(r.id)}
-            />
-          ),
-        )}
-      </div>
+        <div className="space-y-3">
+          {repos.length === 0 && !isEditing && (
+            <p className="text-xs text-zinc-500">No repositories registered.</p>
+          )}
+          {repos.map((r) =>
+            editingId === r.id ? null : (
+              <RepoCard
+                key={r.id}
+                repo={r}
+                onEdit={() => beginEdit(r)}
+                onDelete={() => void remove(r.id)}
+              />
+            ),
+          )}
+        </div>
+      </fieldset>
     </section>
   );
 }

@@ -182,9 +182,13 @@ export default function FactoryPanel({
   const setConfig = async (next: FactoryConfig) => {
     let saved = false;
     await act(async () => {
-      await saveFactoryConfig(next);
-      saved = true;
-      await configRes.refresh();
+      try {
+        await saveFactoryConfig(next);
+        saved = true;
+      } finally {
+        // After an error too, since the server may still have saved it.
+        await configRes.refresh();
+      }
     });
     return saved;
   };
