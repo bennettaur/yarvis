@@ -138,6 +138,8 @@ Every ticket is queued on a line. A line is a named profile that says:
 - whether a checker reads the merged code of a run with several tickets
   (**Final check**), and whether you sign such a run off (**Sign-off**). See
   [the final check](#the-final-check);
+- where its tickets are also filed (**File tickets in**): nowhere, to start
+  with, or [a tracker](#tickets-in-a-tracker);
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
   see [Builder isolation](#builder-isolation)). **Host**, **Locked** and
@@ -487,6 +489,35 @@ on a line with a limit of 1.
 
 A split run's PRs say "Part of" the issue instead of closing it. Yarvis closes
 the issue when the run ends as merged.
+
+### Tickets in a tracker
+
+A run's tickets live in Yarvis. If other people follow the work somewhere else,
+set the line's **File tickets in** to **GitHub issues** or **Azure Boards**, and
+Yarvis files each ticket there once planning is done:
+
+- **GitHub issues** go in the repo the ticket changes. When the work came from
+  an issue in that repo, they say they are part of it.
+- **Azure Boards** work items go in the project you name, with the type and area
+  path you give. A run with several tickets gets an item of its own, with one
+  under it per ticket. This needs Azure DevOps set up in Settings.
+
+A run that builds one GitHub issue in one PR isn't filed, since that issue is
+already there. The run's page links to each item. When a ticket's PR is open,
+the item gets a link to it, and when it merges, Yarvis closes the item. A ticket
+that ends any other way, such as failed, cancelled or taken over by you, keeps
+its item open.
+
+A work item holds the ticket's text and criteria, or the whole description when
+the run has one ticket. So does an issue in a repo Yarvis knows is private. In
+any other repo the issue holds only the title and the criteria, which the PR
+shows too.
+
+Yarvis builds from its own copy, so editing an item changes nothing in the run.
+It tries to file each ticket once, and to add each link once. If filing fails,
+the run carries on and its page says why. A feeder leaves the issues Yarvis files
+this way alone. Building a ticket again keeps its item, but **Queue it again**
+starts a new run, which files a new one.
 
 ### The final check
 
@@ -1619,8 +1650,6 @@ The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
 - feeding tickets in from a tracker other than GitHub;
-- checking a split run's tickets together once they have all merged;
-- creating a split run's tickets in GitHub or Azure Boards;
 - checking the change in a test environment. There is no test environment
   playbook setting yet, so the PR reviewer reads the code and the diff and
   runs nothing;

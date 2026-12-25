@@ -289,6 +289,8 @@ export interface FactoryTicket {
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
+  /** The issue or work item it is filed as in its line's tracker. */
+  trackerUrl?: string | null;
   shipStage: ShipStage | null;
   /** As `FactoryRun.builderIsolation`. */
   builderIsolation: BuilderIsolation | null;

@@ -278,6 +278,9 @@ pub struct TicketSummary {
     pub workspace_id: Option<Uuid>,
     pub pr_number: Option<i32>,
     pub pr_url: Option<String>,
+    /// The issue or work item it is filed as in its line's tracker.
+    #[serde(default)]
+    pub tracker_url: Option<String>,
     pub ship_stage: Option<String>,
     /// [`FactoryTicket::builder_isolation`].
     pub builder_isolation: Option<String>,
@@ -554,6 +557,7 @@ impl TicketSummary {
             workspace_id: None,
             pr_number: None,
             pr_url: None,
+            tracker_url: None,
             ship_stage: None,
             builder_isolation: None,
             github_identity: None,
@@ -759,6 +763,7 @@ macro_rules! select_run {
                                 'criteria', COALESCE(a.criteria, '[]'::jsonb),
                                 'workspaceId', a.workspace_id,
                                 'prNumber', a.pr_number, 'prUrl', a.pr_url,
+                                'trackerUrl', a.tracker_url,
                                 'shipStage', a.ship_stage,
                                 'builderIsolation', a.builder_isolation,
                                 'githubIdentity', a.github_identity,
@@ -2176,10 +2181,12 @@ pub async fn replace_ticket_in(
     let ticket_id: Uuid = sqlx::query_scalar(
         "INSERT INTO factory_tickets
             (run_id, position, repo_id, criteria, repo_private, status,
-             number, title, scope, depends_on, expected_paths)
+             number, title, scope, depends_on, expected_paths,
+             tracker_kind, tracker_number, tracker_url, tracker_tried_at)
          SELECT run_id, (SELECT max(position) + 1 FROM factory_tickets WHERE run_id = $2),
                 repo_id, criteria, repo_private, 'build_queued',
-                number, title, scope, depends_on, expected_paths
+                number, title, scope, depends_on, expected_paths,
+                tracker_kind, tracker_number, tracker_url, tracker_tried_at
          FROM factory_tickets WHERE id = $1
          RETURNING id",
     )

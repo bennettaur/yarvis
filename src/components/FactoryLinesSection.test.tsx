@@ -3,7 +3,7 @@ import { createElement } from "react";
 import type { Repo } from "../lib/repos";
 import type { FactoryLine, Settings } from "../lib/settings";
 import { resetCore, stubCore } from "../test/coreApi";
-import { mountForInteraction, waitFor } from "../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import FactoryLinesSection from "./FactoryLinesSection";
@@ -241,6 +241,32 @@ describe("FactoryLinesSection", () => {
       gateB: "ask",
       finalCheck: "skip",
       gateC: "ask",
+    });
+    unmount();
+  });
+
+  it("files tickets in Azure Boards with the project and type the user gives", async () => {
+    stored.factoryLines = [SAVED];
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const field = (label: string) =>
+      host.querySelector<HTMLInputElement | HTMLSelectElement>(`[aria-label='${label}']`);
+    await waitFor(() => field("File tickets in") !== null, "the line");
+    expect(field("File tickets in")?.value).toBe("");
+    expect(field("Boards project")).toBeNull();
+    const kind = field("File tickets in") as HTMLSelectElement;
+    kind.value = "azureBoards";
+    kind.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => field("Boards project") !== null, "the project field");
+    typeInto(field("Boards project") as HTMLInputElement, "Portal");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0].tracker).toEqual({
+      kind: "azureBoards",
+      project: "Portal",
+      itemType: "Task",
     });
     unmount();
   });
