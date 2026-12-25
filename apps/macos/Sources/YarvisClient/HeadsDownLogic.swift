@@ -411,7 +411,7 @@ public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
     public let message = "Lets heads-down mode merge and deploy this commit without asking."
     public let headSha: String
     public let commitLabel: String
-    /// The commit's page on the PR. Nil when `headSha` isn't a commit's hash.
+    /// The commit's page. Nil when `headSha` isn't a commit's hash.
     public let commitUrl: URL?
 
     public var id: String { headSha }
@@ -422,7 +422,10 @@ public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
         self.headSha = headSha
         commitLabel = "View commit \(short)"
         let isHash = !headSha.isEmpty && headSha.allSatisfy { $0.isASCII && $0.isHexDigit }
-        commitUrl = isHash ? URL(string: "\(ship.url)/commits/\(headSha)") : nil
+        // Azure DevOps shows a commit under its repo, not under the PR.
+        let azurePr = ship.url.range(of: #"/pullrequest/\d+$"#, options: .regularExpression)
+        let page = azurePr.map { "\(ship.url[..<$0.lowerBound])/commit" } ?? "\(ship.url)/commits"
+        commitUrl = isHash ? URL(string: "\(page)/\(headSha)") : nil
     }
 }
 
