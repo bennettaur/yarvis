@@ -477,6 +477,8 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
         // for anything.
         super::app_identity::approve::dismiss_approval(state, ticket).await;
     }
+    // One in its final check has no open ticket to stop it by.
+    super::integration::cancel_check(state, db, id).await;
     tick_soon(state);
     Ok(true)
 }

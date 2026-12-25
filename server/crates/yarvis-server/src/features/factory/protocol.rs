@@ -392,7 +392,10 @@ pub fn resume_message(
         StepKind::Build => "build",
         StepKind::Refine => "refine",
         StepKind::Breakdown => "breakdown",
-        StepKind::CriteriaReview | StepKind::BreakdownReview | StepKind::PrReview => "review",
+        StepKind::CriteriaReview
+        | StepKind::BreakdownReview
+        | StepKind::PrReview
+        | StepKind::Integration => "review",
     };
     let mut message = if question {
         "The user answered your question in Yarvis.".to_string()

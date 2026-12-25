@@ -60,6 +60,13 @@ describe("columnOf and waitingOn", () => {
       "Checker reviewing tickets",
     ],
     ["at gate B", { stage: "gate_b" }, "gate_b", "Gate B"],
+    [
+      "in its final check",
+      { stage: "integration" },
+      "integration",
+      "Checker reading the merged code",
+    ],
+    ["at gate C", { stage: "gate_c" }, "gate_c", "Gate C"],
     ["starting a build", { stage: "build_queued" }, "building", "Starting the build"],
     ["building", { stage: "build" }, "building", "Builder working"],
     ["building with no stage", {}, "building", "Builder working"],

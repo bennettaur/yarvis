@@ -186,7 +186,8 @@ pub enum BreakdownMode {
     Always,
 }
 
-/// Whether the criteria checker reviews what the planner wrote.
+/// Whether a checker runs: the criteria checker on what the planner wrote, or
+/// the final check on the merged code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CriteriaReviewMode {
@@ -284,6 +285,14 @@ pub struct FactoryLine {
     /// line saved without it.
     #[serde(default, rename = "gateB", skip_serializing_if = "Option::is_none")]
     pub gate_b: Option<GateMode>,
+    /// Whether a checker reads the merged code once every ticket of a run with
+    /// several has merged. What it finds goes to the user at gate C whatever
+    /// the line says.
+    #[serde(default)]
+    pub final_check: CriteriaReviewMode,
+    /// Run gate C, where the user signs off a run with several tickets.
+    #[serde(default, rename = "gateC")]
+    pub gate_c: GateMode,
     #[serde(default)]
     pub criteria_review: CriteriaReviewMode,
     /// How many times the checker may send the criteria back to the planner,

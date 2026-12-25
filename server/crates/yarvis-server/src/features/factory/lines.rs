@@ -40,6 +40,8 @@ pub fn default_line(state: &AppState, repo_id: Uuid) -> Result<FactoryLine, Stri
         gate_a: GateMode::Ask,
         breakdown: Default::default(),
         gate_b: Some(GateMode::Ask),
+        final_check: CriteriaReviewMode::On,
+        gate_c: GateMode::Ask,
         criteria_review: CriteriaReviewMode::On,
         criteria_review_rounds: DEFAULT_CRITERIA_REVIEW_ROUNDS,
         fix_rounds: DEFAULT_FIX_ROUNDS,

@@ -213,12 +213,16 @@ describe("FactoryLinesSection", () => {
     const select = (label: string) =>
       host.querySelector<HTMLSelectElement>(`[aria-label='${label}']`);
     await waitFor(() => select("Split into tickets") !== null, "the line");
-    // Neither is set on the saved line.
+    // None of these is set on the saved line.
     expect(select("Split into tickets")?.value).toBe("whenTooBig");
     expect(select("Ticket approval")?.value).toBe(SAVED.gateA);
+    expect(select("Final check")?.value).toBe("on");
+    expect(select("Sign-off")?.value).toBe("auto");
     for (const [label, value] of [
       ["Split into tickets", "always"],
       ["Ticket approval", "ask"],
+      ["Final check", "skip"],
+      ["Sign-off", "ask"],
     ] as const) {
       const field = select(label);
       if (!field) throw new Error(`no ${label}`);
@@ -231,7 +235,13 @@ describe("FactoryLinesSection", () => {
     const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
       lines: FactoryLine[];
     };
-    expect(saved.lines[0]).toEqual({ ...SAVED, breakdown: "always", gateB: "ask" });
+    expect(saved.lines[0]).toEqual({
+      ...SAVED,
+      breakdown: "always",
+      gateB: "ask",
+      finalCheck: "skip",
+      gateC: "ask",
+    });
     unmount();
   });
 
