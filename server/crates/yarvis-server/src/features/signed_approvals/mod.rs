@@ -34,7 +34,7 @@ use crate::AppState;
 use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
 use crate::features::factory::app_identity::{app_bot_login, engine_client};
-use crate::features::factory::ship::factory_merge;
+use crate::features::factory::ship::{check_failed, factory_merge};
 use crate::features::json_body;
 use crate::security_keys::{
     AssertionBody, CEREMONY_TIMEOUT_MS, Ceremony, Page, begin_signing, finish_signing,
@@ -392,10 +392,7 @@ async fn held_back(
 ) -> Option<String> {
     match factory_refusal(state, owner, repo, number, head).await {
         Ok(why) => why.map(str::to_string),
-        Err(e) => Some(format!(
-            "couldn't check whether the factory is done with it: {}",
-            e.error
-        )),
+        Err(e) => Some(check_failed(&e)),
     }
 }
 

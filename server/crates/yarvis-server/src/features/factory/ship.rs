@@ -57,6 +57,7 @@ use super::store::{
     lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
+use crate::error::ApiError;
 use crate::features::attention::nav_target::pr_nav_target;
 use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
 use crate::features::attention::service::AttentionCategory;
@@ -599,7 +600,9 @@ pub struct FactoryMerge {
 ///
 /// A ticket has no PR number until its first build reports done, though the
 /// builder has opened the PR and linked it to the workspace by then. So a
-/// building ticket is matched by its workspace's linked PRs too.
+/// ticket without a number is matched by its workspace's linked PRs, which also
+/// covers a first build that was cancelled or failed. A PR the builder hasn't
+/// linked yet, or that was unlinked, isn't recognised.
 pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
@@ -620,7 +623,7 @@ pub async fn factory_merge(
          FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
          WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
            AND (t.pr_number = $3
-                OR (t.pr_number IS NULL AND t.status = 'build'
+                OR (t.pr_number IS NULL
                     AND EXISTS (SELECT 1 FROM workspace_repo_pr l
                                 JOIN workspace_repos wr ON wr.id = l.workspace_repo_id
                                 WHERE wr.workspace_id = t.workspace_id
@@ -646,6 +649,14 @@ pub async fn factory_merge(
         belongs: !tickets.is_empty(),
         refusal,
     })
+}
+
+/// Why a merge is refused when [`factory_merge`] itself failed.
+pub fn check_failed(e: &ApiError) -> String {
+    format!(
+        "couldn't check whether the factory is done with it: {}",
+        e.detail.as_deref().unwrap_or(&e.error)
+    )
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever

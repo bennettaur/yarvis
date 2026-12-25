@@ -479,15 +479,49 @@ async fn says_what_merged_before_a_refused_factory_pr() {
 }
 
 #[tokio::test]
-async fn stops_at_a_linked_factory_pr_whose_first_build_isnt_done() {
+async fn stops_only_at_the_linked_factory_pr_whose_first_build_isnt_done() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 4), "build", HEAD_4).await;
+    return_to_first_build(&api).await;
+    let body = merge_all(&api, both_prs()).await;
+    // The repo's other PR isn't the factory's, so it merges.
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    let reason = body["stopped"]["reason"].as_str().unwrap();
+    assert!(reason.contains("still building or reviewing"), "{reason}");
+    assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn a_pr_from_a_cancelled_first_build_still_needs_the_approve_scope() {
     let (api, fake) = setup(Some("ghp_test")).await;
     queue_github_with(&fake, "CLEAN", "CLEAN", false);
     add_factory_pr(&api, ("o", "r", 1), "build", HEAD_1).await;
     return_to_first_build(&api).await;
-    let body = merge_all(&api, both_prs()).await;
-    let reason = body["stopped"]["reason"].as_str().unwrap();
-    assert!(reason.contains("still building or reviewing"), "{reason}");
+    sqlx::query("UPDATE factory_tickets SET status = 'cancelled'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
+    let body = json!({ "prs": both_prs() });
+    let (_, refused) = api
+        .call_as(
+            Some(&chat),
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(body),
+        )
+        .await;
+    assert_eq!(
+        refused["stopped"]["reason"],
+        json!("merging a factory PR needs a device with the approve scope")
+    );
     assert!(merges(&fake).is_empty());
+    let merged = merge_all(&api, both_prs()).await;
+    assert_eq!(merged["stopped"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -14,11 +14,12 @@ interface SentRequest {
 
 const sent: SentRequest[] = [];
 let mergeReply: unknown = null;
-/** When set, the server refuses that request with this error. */
+/** When set, the server answers the merge or the queue request with this error. */
 let mergeFails: string | null = null;
 let queueFails: string | null = null;
 let holdMerge: Promise<void> | null = null;
 let releaseMerge = () => {};
+let holdQueue: Promise<void> | null = null;
 
 /** Keeps the next merge request open until `releaseMerge`. */
 function holdNextMerge() {
@@ -75,6 +76,7 @@ stubSidecarApi({
     sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
     const merge = path === "/api/github/merge-queue/merge";
     if (merge && holdMerge) await holdMerge;
+    if (!merge && holdQueue) await holdQueue;
     const error = merge ? mergeFails : queueFails;
     if (error) return new Response(JSON.stringify({ error }), { status: 500 });
     const body = merge ? mergeReply : queue;
@@ -91,6 +93,7 @@ beforeEach(() => {
   opened.length = 0;
   mergedCalls = 0;
   holdMerge = null;
+  holdQueue = null;
   mergeFails = null;
   queueFails = null;
   clearResourceCache();
@@ -227,6 +230,21 @@ describe("MergeQueueSection", () => {
     button(host, "Merge")?.click();
     await waitFor(() => (host.textContent ?? "").includes("GitHub is down"), "the error");
     expect(button(host, "Merge all 2")?.disabled).toBe(false);
+  });
+
+  it("shows the result before the queue has been read again", async () => {
+    mergeReply = { merged: [{ owner: "o", repo: "r", number: 1 }], stopped: null };
+    const host = await mount();
+    let releaseQueue = () => {};
+    holdQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+    button(host, "Merge all 2")?.click();
+    await waitFor(() => button(host, "Merge")?.disabled === false, "the confirmation");
+    button(host, "Merge")?.click();
+    await waitFor(() => (host.textContent ?? "").includes("Merged #1."), "the result");
+    expect(button(host, "Merging…")).toBeUndefined();
+    releaseQueue();
   });
 
   it("shows a finished run's result even when the queue can't load", async () => {

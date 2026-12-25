@@ -24,7 +24,7 @@ use crate::AppState;
 use crate::auth::{DeviceContext, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::features::events::{EventType, NewEvent, emit_event};
-use crate::features::factory::ship::factory_merge;
+use crate::features::factory::ship::{check_failed, factory_merge};
 use crate::features::pr::guides::retire_guide;
 use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
 use crate::features::review_workspaces::review_marks::mark_reviewed;
@@ -581,9 +581,7 @@ async fn refuse_factory_merge(
     head_sha: &str,
 ) -> Result<(), ApiError> {
     let db = state.db.pool()?;
-    let check = factory_merge(db, &pr.owner, &pr.repo, pr.number, head_sha)
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let check = factory_merge(db, &pr.owner, &pr.repo, pr.number, head_sha).await?;
     if check.belongs && !device.is_some_and(|d| d.has(Scope::Approve)) {
         return Err(ApiError::forbidden(
             "merging a factory PR needs a device with the approve scope",
@@ -879,10 +877,7 @@ async fn merge_queue_merge(
                         .await
             {
                 outcome = Err(if e.status.is_server_error() {
-                    format!(
-                        "couldn't check whether the factory is done with it: {}",
-                        e.error
-                    )
+                    check_failed(&e)
                 } else {
                     e.error
                 });
