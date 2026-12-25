@@ -4,7 +4,8 @@ import { prDetailKey } from "../../../lib/pr/cache";
 import type { PrDetail, PrRef } from "../../../lib/pr/types";
 import { primeCache } from "../../../lib/resourceCache";
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
-import { mountForInteraction, waitFor } from "../../../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../../../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
 import { type FileAnnotations, useFileAnnotations } from "./useFileAnnotations";
 
 const ref: PrRef = { provider: "github", owner: "acme", repo: "widgets", number: 7 };
@@ -32,7 +33,10 @@ afterEach(() => {
   unmount();
   latest = null;
 });
-afterAll(() => resetPrApi());
+afterAll(() => {
+  resetPrApi();
+  resetSidecarApi();
+});
 
 async function mount(canComment: boolean) {
   primeCache(prDetailKey(ref), { reviewThreads: [] } as unknown as PrDetail);
@@ -67,6 +71,34 @@ describe("useFileAnnotations.onLineAction", () => {
       latest?.onLineAction({ kind: "ask", side: "LEFT", startLine: 1, endLine: 1 }),
     );
     expect(latest?.notice).toBe("Questions are asked about the new version of the file.");
+  });
+
+  it("asks a question at the tab's commit, and shows why it was refused", async () => {
+    let asked: Record<string, unknown> | null = null;
+    stubSidecarApi({
+      sidecarFetch: async (path: string, init?: RequestInit) => {
+        if (path !== "/api/pr/insight") return new Response(JSON.stringify({ insights: [] }));
+        asked = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ error: "New commits were pushed" }), { status: 409 });
+      },
+    });
+    await mount(true);
+    await act(async () =>
+      latest?.onLineAction({ kind: "ask", side: "RIGHT", startLine: 2, endLine: 3 }),
+    );
+    await waitFor(() => host?.querySelector("textarea") != null, "the question box");
+    typeInto(host?.querySelector("textarea") as HTMLTextAreaElement, "why?");
+    const ask = () =>
+      Array.from(host?.querySelectorAll("button") ?? []).find(
+        (b) => b.textContent === "Ask" && !b.disabled,
+      );
+    await waitFor(() => ask() !== undefined, "the Ask button");
+    ask()?.click();
+    await waitFor(
+      () => (host?.textContent ?? "").includes("New commits were pushed"),
+      "the refusal",
+    );
+    expect(asked).toMatchObject({ headSha: "h", startLine: 2, endLine: 3, question: "why?" });
   });
 });
 

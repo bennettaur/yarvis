@@ -267,16 +267,17 @@ Native:
   to the provider. Keys: J and K for the next or previous file, N for
   the next unviewed one, V to mark the picked file viewed, Esc or ⌘[
   to go back. While the app is in front the open PR is read again every
-  minute, so checks and reviews update, and a new push reloads the
-  diff. A failed read has a Retry, and a view that couldn't be recorded
-  in Activity says so. The provider, list and open PR come back after a
-  relaunch.
+  minute, so checks and reviews update. After a push the diff, and what
+  you approve or merge, stays on the commit you are reading; a line under
+  the header says so and Load new commits (or the refresh button) brings
+  the rest in, though not over a comment you are writing. An Azure vote
+  covers the whole PR, and the line says so. When the diff's commit isn't
+  known, Approve and comments wait for Reload the diff. A failed read has
+  a Retry, and a view that couldn't be recorded in Activity says so. The
+  provider, list and open PR come back after a relaunch.
   - Not as on the web: no "?" questions about lines, and no guided
     review or flow diagram. Those are in a review workspace (Open in
     review workspace).
-  - Mac only for now: the list filter, the arrow keys and row context
-    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
-    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all

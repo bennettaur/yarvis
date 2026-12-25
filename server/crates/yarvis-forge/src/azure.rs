@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use self::api_types::*;
 use self::diff::build_patch;
+use crate::github::PrFilesAtHead;
 pub use crate::rest::{ClientError, Request, Response, Transport};
 use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
 use crate::types::pr::{
@@ -817,6 +818,35 @@ impl AzureDevOpsClient {
         Ok((base, head))
     }
 
+    /// `head` and the merge base of the push that brought it, cached briefly.
+    /// The target branch's own commit would show what landed there since as
+    /// edits this PR undoes.
+    async fn commit_pair_at(
+        &self,
+        r: &AzureRef,
+        head: &str,
+    ) -> Result<(Option<String>, Option<String>), ClientError> {
+        let key = format!("{}/{}/{}/{}@{head}", self.org, r.project, r.repo, r.pr_id);
+        let cached = COMMIT_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(_, _, at)| at.elapsed() < COMMIT_CACHE_TTL)
+            .map(|(base, _, _)| base.clone());
+        if let Some(base) = cached {
+            return Ok((Some(base), Some(head.to_string())));
+        }
+        let iteration = self.iteration_at(r, head).await?;
+        let Some(base) = commit_id(&iteration.common_ref_commit) else {
+            return Ok((self.commit_pair(r).await?.0, Some(head.to_string())));
+        };
+        COMMIT_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (base.clone(), head.to_string(), Instant::now()));
+        Ok((Some(base), Some(head.to_string())))
+    }
+
     /// The PR's head commit as Azure last merged it, or None before it has one.
     pub async fn head_sha(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
         Ok(self.commit_pair(r).await?.1)
@@ -1103,30 +1133,69 @@ impl AzureDevOpsClient {
 
     /// The changed files, without patches: those load one file at a time.
     pub async fn pr_files(&self, r: &AzureRef) -> Result<AllPrFiles, ClientError> {
-        let iterations: AzureList<AzureIteration> =
+        let listed = self.pr_files_at_head(r).await?;
+        Ok(AllPrFiles {
+            files: listed.files,
+            incomplete: listed.incomplete,
+        })
+    }
+
+    /// The PR's pushes, oldest first.
+    async fn iterations(&self, r: &AzureRef) -> Result<Vec<AzureIteration>, ClientError> {
+        let list: AzureList<AzureIteration> =
             self.get(&format!("{}/iterations", self.pr_base(r))).await?;
-        let Some(last) = iterations.into_vec().pop() else {
-            return Ok(AllPrFiles {
-                files: Vec::new(),
-                incomplete: false,
-            });
-        };
-        let url = format!("{}/iterations/{}/changes", self.pr_base(r), last.id);
+        Ok(list.into_vec())
+    }
+
+    /// The push that brought the PR to `head`: the latest one, when a
+    /// force-push went back to an earlier commit.
+    async fn iteration_at(&self, r: &AzureRef, head: &str) -> Result<AzureIteration, ClientError> {
+        self.iterations(r)
+            .await?
+            .into_iter()
+            .rfind(|it| commit_id(&it.source_ref_commit).as_deref() == Some(head))
+            .ok_or_else(|| {
+                ClientError::Refused(
+                    "Azure DevOps has no push of this pull request at the commit you were \
+                     viewing. Reload to review its current head."
+                        .into(),
+                )
+            })
+    }
+
+    /// What a push changes against the target branch, and whether the list
+    /// stops short of the last file.
+    async fn iteration_changes(
+        &self,
+        r: &AzureRef,
+        iteration: i64,
+    ) -> Result<(Vec<AzureChangeEntry>, bool), ClientError> {
+        let url = format!("{}/iterations/{iteration}/changes", self.pr_base(r));
         let mut entries = Vec::new();
         let mut skip = 0;
-        let mut incomplete = true;
         for _ in 0..MAX_CHANGE_PAGES {
             let page: AzureChanges = self.get(&format!("{url}?$top=2000&$skip={skip}")).await?;
             entries.extend(page.change_entries.unwrap_or_default());
             // Azure leaves `nextSkip` out, or sends 0, on the last page.
             match page.next_skip {
                 Some(next) if next > skip => skip = next,
-                _ => {
-                    incomplete = false;
-                    break;
-                }
+                _ => return Ok((entries, false)),
             }
         }
+        Ok((entries, true))
+    }
+
+    /// The changed files and the commit they belong to. An iteration is one
+    /// push, and names both, so a push landing mid-read can't mix them up.
+    pub async fn pr_files_at_head(&self, r: &AzureRef) -> Result<PrFilesAtHead, ClientError> {
+        let Some(last) = self.iterations(r).await?.pop() else {
+            return Ok(PrFilesAtHead {
+                head_sha: None,
+                files: Vec::new(),
+                incomplete: false,
+            });
+        };
+        let (entries, incomplete) = self.iteration_changes(r, last.id).await?;
         let files = entries
             .into_iter()
             .filter_map(|entry| {
@@ -1145,7 +1214,11 @@ impl AzureDevOpsClient {
                 })
             })
             .collect();
-        Ok(AllPrFiles { files, incomplete })
+        Ok(PrFilesAtHead {
+            head_sha: commit_id(&last.source_ref_commit),
+            files,
+            incomplete,
+        })
     }
 
     /// A file's full text at a commit; a missing path is empty.
@@ -1257,9 +1330,18 @@ impl AzureDevOpsClient {
         ))
     }
 
-    /// One file's unified diff between the PR's base and head commits.
-    pub async fn pr_file_diff(&self, r: &AzureRef, path: &str) -> Result<PrFile, ClientError> {
-        let (base, head) = self.commit_pair(r).await?;
+    /// One file's unified diff between the PR's base and head commits, or up
+    /// to `head` from the merge base it was pushed with.
+    pub async fn pr_file_diff(
+        &self,
+        r: &AzureRef,
+        path: &str,
+        head: Option<&str>,
+    ) -> Result<PrFile, ClientError> {
+        let (base, head) = match head {
+            Some(head) => self.commit_pair_at(r, head).await?,
+            None => self.commit_pair(r).await?,
+        };
         let filename = without_leading_slash(path).to_string();
         let (Some(base), Some(head)) = (base, head) else {
             return Ok(PrFile {
@@ -1348,7 +1430,20 @@ impl AzureDevOpsClient {
     /// Opens a comment thread on a line or range of the old or new file. A
     /// thread holds one side's start and end, so a range keeps to the side it
     /// ends on. Offsets are 1 because the caller knows lines, not columns.
-    pub async fn post_comment(&self, r: &AzureRef, input: &NewComment) -> Result<(), ClientError> {
+    ///
+    /// `viewed_head` is the commit the line was read at. Azure takes no commit,
+    /// so the thread names that commit's iteration, and Azure follows the line
+    /// from there. When it can't be named the comment isn't posted.
+    pub async fn post_comment(
+        &self,
+        r: &AzureRef,
+        input: &NewComment,
+        viewed_head: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let pinned_to = match viewed_head {
+            Some(head) => Some(self.thread_iteration(r, &input.path, head).await?),
+            None => None,
+        };
         let side = match input.side {
             Some(DiffSide::Left) => "left",
             _ => "right",
@@ -1366,11 +1461,14 @@ impl AzureDevOpsClient {
             format!("{side}FileEnd"),
             json!({ "line": input.line, "offset": 1 }),
         );
-        let thread = json!({
+        let mut thread = json!({
             "comments": [{ "content": input.body, "commentType": COMMENT_TYPE_TEXT }],
             "status": THREAD_STATUS_ACTIVE,
             "threadContext": context,
         });
+        if let Some(pinned_to) = pinned_to {
+            thread["pullRequestThreadContext"] = pinned_to;
+        }
         self.write(
             Method::POST,
             &format!("{}/threads", self.pr_base(r)),
@@ -1378,6 +1476,39 @@ impl AzureDevOpsClient {
             "post comment",
         )
         .await
+    }
+
+    /// The `pullRequestThreadContext` for a comment on `path` as it was at `head`.
+    async fn thread_iteration(
+        &self,
+        r: &AzureRef,
+        path: &str,
+        head: &str,
+    ) -> Result<Value, ClientError> {
+        let iteration = self.iteration_at(r, head).await?.id;
+        let path = without_leading_slash(path);
+        let (changes, _) = self.iteration_changes(r, iteration).await?;
+        let tracking_id = changes
+            .iter()
+            .find(|change| {
+                let changed = change.item.as_ref().and_then(|item| item.path.as_deref());
+                changed.map(without_leading_slash) == Some(path)
+            })
+            .and_then(|change| change.change_tracking_id)
+            .ok_or_else(|| {
+                ClientError::Refused(format!(
+                    "Azure DevOps doesn't list {path} among the changes at the commit you were \
+                     viewing, so the comment could land on the wrong line. Reload and try again."
+                ))
+            })?;
+        // The same iteration on both sides means the diff against the merge base.
+        Ok(json!({
+            "changeTrackingId": tracking_id,
+            "iterationContext": {
+                "firstComparingIteration": iteration,
+                "secondComparingIteration": iteration,
+            },
+        }))
     }
 
     /// Replies to a thread. With no `parent_comment_id` it answers the first

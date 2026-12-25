@@ -16,21 +16,14 @@ final class PrsDetailModel: PrProviderSource {
         didSet {
             guard detail.value != oldValue.value else { return }
             bar.detailChanged()
-            if detail.value?.headSha != oldValue.value?.headSha {
-                loadReviewMark()
-                // A push seen by the poll: the diff and GitHub's viewed set
-                // moved with it. The first read has nothing to reload.
-                if oldValue.value != nil {
-                    loadFiles(force: true)
-                    loadViewed()
-                }
-            }
+            if detail.value?.headSha != oldValue.value?.headSha { loadReviewMark() }
         }
     }
     private(set) var stack = Loaded<PrStack?>()
     private(set) var files = Loaded<PrFileSet>() {
         didSet {
             guard files.value != oldValue.value else { return }
+            diffCommit.loaded(files.value)
             let list = files.value?.files ?? []
             fileTree = buildFileTree(list.map(\.filename))
             fileOrder = prFileOrder(list)
@@ -41,6 +34,11 @@ final class PrsDetailModel: PrProviderSource {
             seedOpenFiles()
         }
     }
+    /// The commit the diff on screen is at, which a push doesn't move.
+    private var diffCommit = PrDiffCommit()
+    private(set) var loadingLatest = false
+    /// Why the PR's latest commits couldn't be loaded.
+    private(set) var loadLatestError: String?
     private(set) var reviewMark = Loaded<ProviderReviewMark>()
     /// Azure's patches, read as each file opens.
     private(set) var fileDiffs: [String: Loaded<PrFile>] = [:]
@@ -104,12 +102,19 @@ final class PrsDetailModel: PrProviderSource {
 
     // MARK: PrProviderSource
 
-    /// Reviews record the diff's commit, or the detail's where the provider
-    /// names none (Azure).
-    var seen: SeenCommits { SeenCommits(headSha: files.value?.headSha ?? detail.value?.headSha) }
+    var seen: SeenCommits { SeenCommits(headSha: diffCommit.head) }
+    var reviewRefusal: String? { diffCommit.reviewRefusal }
+
+    /// Says the PR was pushed to since the diff was read, or nil.
+    var newCommitsText: String? {
+        diffCommit.newCommitsText(shown: detail.value?.headSha, provider: ref.prProvider)
+    }
+    var loadLatestLabel: String? { diffCommit.loadLabel }
+    /// Whether the checks and reviews on screen are for newer commits than the diff.
+    var detailIsNewer: Bool { diffCommit.differs(from: detail.value?.headSha) }
 
     /// Merge takes only the diff's commit, and only when the diff holds every file.
-    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value) }
+    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value, provider: ref.prProvider) }
 
     func loadDetail(force: Bool = false) {
         let ref = ref
@@ -136,15 +141,76 @@ final class PrsDetailModel: PrProviderSource {
     func invalidateLastReview() { loadReviewMark() }
 
     /// The poll while the detail is on screen: the detail carries the checks
-    /// and reviews, the stack its layers' states. A new head reloads the diff.
+    /// and reviews, the stack its layers' states. A new head changes neither,
+    /// only `newCommitsText`.
     func refreshLive() {
-        loadDetail(force: true)
+        let ref = ref
+        let reading = diffCommit.head
+        loadInto(self, \.detail, force: true, client: client) { [self] client in
+            await admitPolled(try await client.prDetail(ref), reading: reading)
+        }
+    }
+
+    /// What to show for a polled detail. `reading` is the diff's commit when
+    /// the poll began; if the diff moved on since, the answer is dropped anyway.
+    private func admitPolled(_ polled: PrDetail, reading: String?) -> PrDetail {
+        guard diffCommit.head == reading else { return polled }
+        if let shown = detail.value, !diffCommit.admits(polled: polled.headSha, shown: shown.headSha) { return shown }
         loadStack(force: true)
+        return polled
     }
 
     func refreshProvider() {
-        refreshLive()
-        loadFiles(force: true)
+        guard files.value != nil else {
+            loadDetail(force: true)
+            loadStack(force: true)
+            loadFiles(force: true)
+            loadViewed()
+            return
+        }
+        // Keeps the diff under a comment being written, and still updates the rest.
+        if isWritingComment { refreshLive() } else { loadLatest() }
+    }
+
+    private var isWritingComment: Bool { isWritingComment(in: nil) }
+
+    private func isWritingComment(in path: String?) -> Bool {
+        ReviewAnnotationStore.of(self).isWriting(in: path, threads: detail.value?.reviewThreads ?? [])
+    }
+
+    /// Reads the detail and the files together, so the checks, the diff and
+    /// the commit a merge is pinned to move as one.
+    func loadLatest() {
+        let writing = "Post or cancel the comment you're writing first. Loading the diff again could lose it."
+        guard !isWritingComment else {
+            loadLatestError = writing
+            return
+        }
+        loadingLatest = true
+        loadLatestError = nil
+        let ref = ref
+        startRead("latest") { [self] in
+            do {
+                async let detailRead = client.prDetail(ref)
+                async let filesRead = client.prFiles(ref)
+                let (nextDetail, nextFiles) = try await (detailRead, filesRead)
+                guard !Task.isCancelled else { return }
+                if isWritingComment { loadLatestError = writing } else { show(nextDetail, nextFiles) }
+            } catch {
+                if Task.isCancelled { return }
+                loadLatestError = error.localizedDescription
+            }
+            loadingLatest = false
+        }
+    }
+
+    private func show(_ nextDetail: PrDetail, _ nextFiles: PrFileSet) {
+        // The same files land without a change to notice.
+        if nextFiles == files.value { diffCommit.loaded(nextFiles) }
+        // Through `loadInto`, so a read still running can't land over these.
+        loadInto(self, \.detail, force: true, client: client) { _ in nextDetail }
+        loadInto(self, \.files, force: true, client: client) { _ in nextFiles }
+        loadStack(force: true)
         loadViewed()
     }
 
@@ -234,9 +300,10 @@ final class PrsDetailModel: PrProviderSource {
         if let path = nextUnviewedFile(fileOrder, viewed: viewed, after: selectedFile) { jump(to: path) }
     }
 
-    /// V: marks the file last picked viewed, or unviewed.
+    /// V: marks the file last picked viewed, or unviewed. Not while a comment
+    /// is being written in it, since that folds the file and loses the text.
     func toggleSelectedViewed() {
-        guard let path = selectedFile, filesByPath[path] != nil else { return }
+        guard let path = selectedFile, filesByPath[path] != nil, !isWritingComment(in: path) else { return }
         toggleViewed(path)
     }
 
@@ -262,11 +329,12 @@ final class PrsDetailModel: PrProviderSource {
         fileDiffs[path] = pending
         let ref = ref
         let generation = diffGeneration
+        let sha = diffCommit.head
         let client = client
         startRead("diff:\(path)") { [self] in
             var next = Loaded<PrFile>()
             do {
-                next.value = try await client.prFileDiff(ref, file: file)
+                next.value = try await client.prFileDiff(ref, file: file, sha: sha)
             } catch {
                 if Task.isCancelled { return }
                 next.error = error.localizedDescription

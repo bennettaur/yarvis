@@ -22,6 +22,7 @@ import {
   useLineComments,
 } from "./LineComments";
 import { DiffBody } from "./PrFileDiffs";
+import { clearReplyDrafts } from "./useThreadActions";
 
 const sent: NewComment[] = [];
 /** Thread writes as the server receives them: method, path and body. */
@@ -106,6 +107,7 @@ function mount(line: number, side: DiffSide = "RIGHT") {
 let view: ReturnType<typeof mount>;
 
 beforeEach(() => {
+  clearReplyDrafts();
   sent.length = 0;
   threadWrites.length = 0;
   post = record;
@@ -447,6 +449,7 @@ describe("thread actions", () => {
         file: { ...file, patch },
         threads: [],
         expansion: fakeExpansion(patch),
+        headSha: "a".repeat(40),
       }),
     );
     try {
@@ -492,6 +495,7 @@ describe("thread actions", () => {
           file: { ...file, patch: diff },
           threads: [],
           expansion: fakeExpansion(diff),
+          headSha: "a".repeat(40),
         }),
       );
     }

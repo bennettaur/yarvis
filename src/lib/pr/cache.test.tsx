@@ -32,7 +32,6 @@ afterAll(() => {
 });
 
 const ref: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 7 };
-const ref70: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 70 };
 /** A second pull request, for moving a mounted hook from one key to another. */
 const otherRef: PrRef = { provider: "github", owner: "octo", repo: "repo", number: 8 };
 
@@ -43,9 +42,21 @@ function Probe({ subject }: { subject: PrRef | null }) {
   return createElement("span", null, data ? (data.draft ? "draft" : "open") : "loading");
 }
 
-function DiffProbe({ subject }: { subject: PrRef }) {
-  const { data } = usePrFileDiff(subject, { filename: "a.ts" } as PrFile, true);
-  return createElement("span", null, data ? "loaded" : "loading");
+// Azure, the provider whose patches are a request each.
+const azure7: PrRef = { provider: "azure", org: "o", project: "p", repo: "r", prId: 7 };
+const azure70: PrRef = { ...azure7, prId: 70 };
+
+function DiffProbe({
+  subject,
+  patch = null,
+  sha = null,
+}: {
+  subject: PrRef;
+  patch?: string | null;
+  sha?: string | null;
+}) {
+  const { data } = usePrFileDiff(subject, { filename: "a.ts", patch } as PrFile, sha, true);
+  return createElement("span", null, data ? (data.patch ?? "loaded") : "loading");
 }
 
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -215,14 +226,14 @@ describe("invalidatePrReview", () => {
   });
 
   it("refetches this PR's file diffs but not another PR's whose number starts the same", async () => {
-    const seven = mount(createElement(DiffProbe, { subject: ref }));
+    const seven = mount(createElement(DiffProbe, { subject: azure7 }));
     // #70 shares the "…#7" prefix, so a prefix without its trailing separator
     // would drop it too.
-    const seventy = mount(createElement(DiffProbe, { subject: ref70 }));
+    const seventy = mount(createElement(DiffProbe, { subject: azure70 }));
     await settle();
     expect(diffFetchCount).toBe(2);
 
-    invalidatePrReview(ref);
+    invalidatePrReview(azure7);
     await settle();
     expect(diffFetchCount).toBe(3);
 
@@ -230,5 +241,31 @@ describe("invalidatePrReview", () => {
       m.root.unmount();
       m.host.remove();
     }
+  });
+
+  it("asks for an Azure patch again when the file list is for another commit", async () => {
+    const { host, root } = mount(createElement(DiffProbe, { subject: azure7, sha: "old" }));
+    await settle();
+    const before = diffFetchCount;
+    root.render(createElement(DiffProbe, { subject: azure7, sha: "new" }));
+    await settle();
+    expect(diffFetchCount).toBe(before + 1);
+
+    root.unmount();
+    host.remove();
+  });
+
+  it("shows a GitHub file's own patch, so a reloaded list isn't drawn with the old one", async () => {
+    const { host, root } = mount(createElement(DiffProbe, { subject: ref, patch: "old" }));
+    await settle();
+    expect(host.textContent).toBe("old");
+
+    root.render(createElement(DiffProbe, { subject: ref, patch: "new" }));
+    await settle();
+    expect(host.textContent).toBe("new");
+    expect(diffFetchCount).toBe(0);
+
+    root.unmount();
+    host.remove();
   });
 });

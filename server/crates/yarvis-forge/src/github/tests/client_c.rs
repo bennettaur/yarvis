@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::github::client::{
     BaseBranchFacts, BranchRef, ChecksRollup, CommentPlacement, CommentReview, GithubClient,
-    Mergeability, ReviewEvent, ReviewLineComment, create_github_client,
+    Mergeability, ReviewEvent, ReviewLineComment, SubmittedReview, create_github_client,
 };
 use crate::github::endpoints::{GithubEndpoints, system_clock};
 use crate::github::errors::{ClientError, FailureReason};
@@ -579,13 +579,60 @@ async fn returns_the_submitted_reviews_node_id_and_the_commit_it_was_made_on() {
         json!({ "id": 9, "node_id": "PRR_9", "commit_id": commit }),
     )]);
     let review = gh
-        .submit_review("o", "r", 1, ReviewEvent::Approve, None)
+        .submit_review("o", "r", 1, ReviewEvent::Approve, None, None)
         .await
         .unwrap();
     assert_eq!(
         serde_json::to_value(&review).unwrap(),
         json!({ "nodeId": "PRR_9", "commitId": commit })
     );
+}
+
+/// The body and result of an approval GitHub answers with `status` and `reply`.
+async fn approve_at(
+    viewed_head: Option<&str>,
+    status: u16,
+    reply: Value,
+) -> (Vec<Value>, Result<SubmittedReview, ClientError>) {
+    let sent = Recorder::<HttpRequest>::default();
+    let seen = sent.clone();
+    let gh = client(move |request| {
+        seen.push(request);
+        response(status, reply.to_string())
+    });
+    let result = gh
+        .submit_review("o", "r", 1, ReviewEvent::Approve, None, viewed_head)
+        .await;
+    (sent.all().iter().map(body_json).collect(), result)
+}
+
+#[tokio::test]
+async fn puts_a_review_on_the_commit_the_reviewer_saw() {
+    let head = "a".repeat(40);
+    let (sent, _) = approve_at(Some(&head), 200, json!({})).await;
+    assert_eq!(
+        sent,
+        [json!({ "event": "APPROVE", "body": "", "commit_id": head })]
+    );
+}
+
+#[tokio::test]
+async fn names_no_commit_for_a_client_that_sent_none() {
+    let (sent, _) = approve_at(None, 200, json!({})).await;
+    assert_eq!(sent, [json!({ "event": "APPROVE", "body": "" })]);
+}
+
+#[tokio::test]
+async fn never_retries_a_review_whose_commit_github_refused() {
+    let head = "a".repeat(40);
+    let refusal = json!({
+        "message": "Validation Failed",
+        "errors": [{ "field": "commit_id", "code": "invalid" }],
+    });
+    let (sent, result) = approve_at(Some(&head), 422, refusal).await;
+    assert_eq!(sent.len(), 1);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("Reload to review"), "{error}");
 }
 
 #[tokio::test]
@@ -635,7 +682,7 @@ async fn posts_line_comments_together_as_one_comment_review_at_the_given_commit(
 async fn still_succeeds_when_the_submit_reply_has_no_readable_node_id() {
     let gh = client(|_| response(200, ""));
     let review = gh
-        .submit_review("o", "r", 1, ReviewEvent::Approve, None)
+        .submit_review("o", "r", 1, ReviewEvent::Approve, None, None)
         .await
         .unwrap();
     assert_eq!(
