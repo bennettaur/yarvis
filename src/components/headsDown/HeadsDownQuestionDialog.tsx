@@ -58,6 +58,8 @@ export default function HeadsDownQuestionDialog({
   const [allowError, setAllowError] = useState<AllowError | null>(null);
   // While the list reloads after an answer, the answered card is still on screen.
   const [reloading, setReloading] = useState(false);
+  const [cardDetail, setCardDetail] = useState<string | null>(null);
+  const noteCardDetail = useCallback((_id: string, detail: string) => setCardDetail(detail), []);
   const firstId = item ? headsDownQuestionId(item) : null;
   // Only the newest load may land, and none after the dialog closes or moves to another item.
   const loadSeq = useRef(0);
@@ -101,7 +103,8 @@ export default function HeadsDownQuestionDialog({
   // buttons wait on this rather than the whole card, which would drop the
   // focus from an answer being typed.
   const contentArmed = useArmed(
-    currentId && JSON.stringify([questions?.[0], error, allowError, [...workspaceNames]]),
+    currentId &&
+      JSON.stringify([questions?.[0], error, allowError, cardDetail, [...workspaceNames]]),
     armingMs ?? CARD_ARMING_MS,
   );
   const canDismiss = useArmed(item?.id ?? null, armingMs ?? 0);
@@ -194,6 +197,7 @@ export default function HeadsDownQuestionDialog({
                 if (!allowError) onSending?.(false);
                 void showNextQuestion(allowError);
               }}
+              onDetail={noteCardDetail}
             />
           </div>
         )}

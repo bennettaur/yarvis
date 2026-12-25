@@ -16,17 +16,17 @@ export function questionCardsKey(shown: {
   state: HeadsDownState | null;
   loadError: string | null;
   allowError: string | null;
-  /** The errors shown in the header and on the cards, by what they are on. */
-  cardErrors: Record<string, string | null>;
+  /** What the header and the cards show beyond the lists, such as an error or a tool's tags, by what it is on. */
+  cardDetails: Record<string, string | null>;
   workspaceNames: WorkspaceNames;
 }): string {
-  const { questions, state, loadError, allowError, cardErrors, workspaceNames } = shown;
+  const { questions, state, loadError, allowError, cardDetails, workspaceNames } = shown;
   return JSON.stringify([
     questions,
     state && [state.run, state.model],
     loadError,
     allowError,
-    cardErrors,
+    cardDetails,
     [...workspaceNames].sort(([a], [b]) => a.localeCompare(b)),
   ]);
 }

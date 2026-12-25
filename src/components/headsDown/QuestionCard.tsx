@@ -31,7 +31,7 @@ export default function QuestionCard({
   armed,
   onSending,
   onAnswered,
-  onError,
+  onDetail,
 }: {
   question: HeadsDownQuestion;
   /** False while a click may have been aimed at something else; the buttons wait for it. */
@@ -44,8 +44,12 @@ export default function QuestionCard({
    * then, so the caller shows it.
    */
   onAnswered: (allowError: AllowError | null) => void;
-  /** Told the error the card shows, or null for none, since showing one moves the cards below. */
-  onError?: (questionId: string, error: string | null) => void;
+  /**
+   * Told what the card shows beyond the question itself: its error and its
+   * tool's tags. They load or change later, and move this card's buttons and
+   * the cards below.
+   */
+  onDetail: (questionId: string, detail: string) => void;
 }) {
   const [answerText, setAnswerText] = useState("");
   const [directions, setDirections] = useState("");
@@ -53,8 +57,6 @@ export default function QuestionCard({
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
   const disabled = busy || !armed;
-
-  useEffect(() => onError?.(question.id, error), [onError, question.id, error]);
 
   const send = async (input: { choice?: string; answer?: string }) => {
     setBusy(true);
@@ -94,6 +96,9 @@ export default function QuestionCard({
     question.toolHash !== null &&
     (prompt.tool === undefined ||
       (prompt.tool !== null && prompt.current && effectiveRisk(prompt.tool) !== "high"));
+  // `canAllow` covers the tool loading, or turning out to be gone or changed.
+  const detail = JSON.stringify([error, prompt.tool, prompt.current, prompt.error, canAllow]);
+  useEffect(() => onDetail(question.id, detail), [onDetail, question.id, detail]);
 
   /** Approves this call, then lets heads-down mode call the tool without asking from now on. */
   const allowTool = async (inChatToo = false) => {
@@ -147,7 +152,7 @@ export default function QuestionCard({
           {JSON.stringify(question.toolArgs, null, 2)}
         </pre>
       )}
-      <PromptToolTags prompt={prompt} />
+      <PromptToolTags prompt={prompt} armed={armed} />
 
       <div className="mt-3 flex flex-wrap gap-2">
         {isApproval ? (

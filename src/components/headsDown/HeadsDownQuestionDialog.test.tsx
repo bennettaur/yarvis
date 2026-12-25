@@ -71,6 +71,8 @@ let failAllow = false;
 let workspaces: { id: string; name: string }[] = [];
 // When set, the next list request waits for it before answering.
 let nextListGate: Promise<void> | null = null;
+// When set, reading the tool waits for it before answering.
+let toolGate: Promise<void> | null = null;
 let listsRequested = 0;
 let listsAnswered = 0;
 const writes: { method: string; path: string; body: unknown }[] = [];
@@ -96,6 +98,7 @@ stubSidecarApi({
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     if (method !== "GET") writes.push({ method, path, body });
     if (failAllow && path === "/api/mcp/tools/consent") return json({ error: "disk full" }, 500);
+    if (method === "GET" && path.startsWith("/api/mcp/tools/")) await toolGate;
     const ofTool = toolApi.answer(path, init);
     if (ofTool) return ofTool;
     const answered = path.match(/^\/api\/heads-down\/questions\/([^/]+)\/(answer|dismiss)$/);
@@ -121,6 +124,7 @@ afterEach(() => {
   workspaces = [];
   invalidate(WORKSPACES_KEY);
   nextListGate = null;
+  toolGate = null;
   listsRequested = 0;
   listsAnswered = 0;
   writes.length = 0;
@@ -392,7 +396,10 @@ describe("HeadsDownQuestionDialog", () => {
     const host = await mount(150);
     const card = () => host.querySelector('[data-testid="heads-down-card"]');
     expect(card()?.hasAttribute("inert")).toBe(true);
-    await waitFor(() => card()?.hasAttribute("inert") === false, "the card to arm");
+    await waitFor(
+      () => !card()?.hasAttribute("inert") && !button(host, "Approve this call").disabled,
+      "the card to arm",
+    );
 
     button(host, "Approve this call").click();
     await waitFor(() => host.textContent?.includes(OLDER.question) ?? false, "the next question");
@@ -414,6 +421,25 @@ describe("HeadsDownQuestionDialog", () => {
     // Not inert, which would drop the focus from an answer being typed.
     expect(card()?.hasAttribute("inert")).toBe(false);
     await waitFor(() => !approve().disabled, "arming again");
+  });
+
+  it("holds the buttons again when the tool's risk and trust load above them", async () => {
+    let release = () => {};
+    toolGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    open = [CLICKED];
+    const host = await mount(300);
+    const approve = () => button(host, "Approve this call");
+    const trust = () => host.querySelector<HTMLInputElement>('[aria-label="Trust Notion"]');
+    await waitFor(() => !approve().disabled, "arming");
+    expect(trust()).toBeNull();
+
+    release();
+    await waitFor(() => trust() !== null, "the tags");
+    expect(approve().disabled).toBe(true);
+    expect(trust()?.disabled).toBe(true);
+    await waitFor(() => !approve().disabled && trust()?.disabled === false, "arming again");
   });
 
   it("ignores Escape and close clicks until armed when it opened on its own", async () => {

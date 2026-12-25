@@ -444,6 +444,7 @@ afterEach(() => {
   messageError = null;
   answerError = null;
   allowError = null;
+  toolApi.tool = promptTool("mcp:slack:post_message");
   questionsAnswer = [QUESTION, APPROVAL];
   allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
   reads.length = 0;
@@ -1019,6 +1020,18 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Where should I post the outage?");
     expect(option().disabled).toBe(true);
     await waitFor(() => !option().disabled, "the question to arm again");
+  });
+
+  it("holds every card's buttons when one card's tool tags change", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitForText(host, "Untrusted server");
+    await waitFor(() => !option().disabled, "arming");
+
+    buttonNamed(host, "Confirm").click();
+    await waitForText(host, "confirmed");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "arming again");
   });
 
   it("holds the question and work stream buttons until the page has stayed the same", async () => {
