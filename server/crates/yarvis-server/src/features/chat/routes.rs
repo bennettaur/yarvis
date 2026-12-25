@@ -23,13 +23,12 @@ use yarvis_llm::effort::ReasoningEffort;
 use yarvis_llm::error::{client_error, describe_error, error_detail};
 use yarvis_llm::registry::{available_providers, resolve_model};
 
-use super::agent::{AgentEvent, AgentTurnParams, ModelRef, run_agent_turn};
+use super::agent::{AgentEvent, AgentTurnParams, ModelRef, not_users_own, run_agent_turn};
 use super::config::{
     ChatConfig, MAX_COMPACT_AT_TOKENS, MAX_OUTPUT_TOKENS_CEILING, MAX_STEPS_CEILING,
     MAX_TOOL_RESULT_CHARS_CEILING, MIN_COMPACT_AT_TOKENS, get_chat_budget, get_chat_config,
     save_chat_config,
 };
-use super::meeting::is_meeting;
 use super::service::{
     ChatMessage, ChatSession, DeleteOutcome, Role, create_session, delete_session, get_messages,
     list_sessions, rewind_to_message,
@@ -381,19 +380,22 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
             ApiError::bad_request(client_error(&error)).with_detail(error_detail(&error))
         },
     )?;
-    let mut source = request.voice.then_some(MessageSource::Voice);
+    let mut user_metadata = request.voice.then(|| ChatMessageMetadata {
+        source: Some(MessageSource::Voice),
+        ..ChatMessageMetadata::default()
+    });
     // After the model resolves, so a request that can't run leaves the
     // history alone.
     if let Some(message_id) = request.rewind_to {
         let db = state.db.pool()?;
-        // Read here rather than asked of the client: sent again as typed,
-        // other people's speech would get the user's authority.
-        if get_messages(db, request.session_id)
-            .await?
+        // Read here rather than asked of the client, which could send it as typed.
+        let history = get_messages(db, request.session_id).await?;
+        let kept = history
             .iter()
-            .any(|m| m.id == message_id && is_meeting(m))
-        {
-            source = Some(MessageSource::Meeting);
+            .find(|m| m.id == message_id)
+            .and_then(not_users_own);
+        if kept.is_some() {
+            user_metadata = kept;
         }
         if !rewind_to_message(db, request.session_id, message_id).await? {
             return Err(ApiError::new(
@@ -431,10 +433,7 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
         model: request.model,
     });
     params.context = request.context;
-    params.user_metadata = source.map(|source| ChatMessageMetadata {
-        source: Some(source),
-        ..ChatMessageMetadata::default()
-    });
+    params.user_metadata = user_metadata;
     params.server_names = names;
     params.show_reasoning = request.reasoning;
     params.approval = Some(approval);

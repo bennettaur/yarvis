@@ -474,20 +474,30 @@ fn replay_messages(rows: &[ChatMessage]) -> Vec<Message> {
     messages
 }
 
-/// What the user typed, whose links they gave. One said in a meeting may be
-/// anyone's, and the assistant wrote a scheduled task's prompt.
+/// Whether a message with the user role is the user's own words. One said in a
+/// meeting may be anyone's, and the assistant wrote a scheduled task's prompt.
+fn is_users_own(source: Option<MessageSource>) -> bool {
+    !matches!(
+        source,
+        Some(MessageSource::Meeting | MessageSource::ScheduledTask)
+    )
+}
+
+/// What the user typed, whose links they gave.
 fn typed_messages(history: &[ChatMessage]) -> impl Iterator<Item = &str> {
     history
         .iter()
-        .filter(|m| {
-            let source = m.metadata().and_then(|d| d.source);
-            m.role == Role::User
-                && !matches!(
-                    source,
-                    Some(MessageSource::Meeting | MessageSource::ScheduledTask)
-                )
-        })
+        .filter(|m| m.role == Role::User && is_users_own(m.metadata().and_then(|d| d.source)))
         .map(|m| m.content.as_str())
+}
+
+/// The metadata a message keeps when it is sent again, if it isn't the user's
+/// own words. Sent as typed, it would get the user's authority.
+pub(super) fn not_users_own(message: &ChatMessage) -> Option<ChatMessageMetadata> {
+    message
+        .metadata()
+        .filter(|m| !is_users_own(m.source))
+        .cloned()
 }
 
 /// What a turn may do without asking, from where it came from.
@@ -647,7 +657,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         session_id,
         message,
         context,
-        user_metadata,
+        mut user_metadata,
         cancel,
         server_names,
         show_reasoning,
@@ -688,8 +698,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     let message_id = if let Some(i) = repeated {
         let row = history.remove(i);
         // Retrying it from a chat surface doesn't make it the user's words.
-        if is_meeting(&row) {
-            source = Some(MessageSource::Meeting);
+        if let Some(kept) = not_users_own(&row) {
+            source = kept.source;
+            user_metadata = Some(kept);
         }
         row.id
     } else {
@@ -781,7 +792,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     }
 
     // Every stored row counts, so a link from before a compaction still does.
-    let typed_now = (source != Some(MessageSource::Meeting)).then_some(message.as_str());
+    let typed_now = is_users_own(source).then_some(message.as_str());
     let user_urls = urls_in(typed_messages(&history).chain(typed_now));
 
     // A heads-down pass's approval hooks run their own review.

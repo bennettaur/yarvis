@@ -2166,6 +2166,33 @@ mod agent {
         }
 
         #[tokio::test]
+        async fn stays_a_scheduled_turn_when_its_prompt_is_retried_as_typed() {
+            let (api, session) = setup().await;
+            let params =
+                |model| scheduled_params(&api, model, session, 1, ScheduledTaskOrigin::Chat);
+            let first = params(ScriptedModel::new(vec![]));
+            add_message(
+                api.db(),
+                NewMessage {
+                    metadata: first.user_metadata.clone(),
+                    ..NewMessage::new(session, Role::User, first.message.clone())
+                },
+            )
+            .await
+            .unwrap();
+
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            let mut retry = params(model.clone());
+            retry.user_metadata = None;
+            run(retry).await;
+
+            let request = turn_request(&model);
+            assert!(!offered(&request).iter().any(|t| t == "create_task"));
+            let shown = format!("{:?}", request.messages.last().unwrap());
+            assert!(shown.contains("This is a scheduled task"), "{shown}");
+        }
+
+        #[tokio::test]
         async fn still_offers_the_write_tools_on_a_typed_turn() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -2792,42 +2819,53 @@ mod routes {
     }
 
     #[tokio::test]
-    async fn keeps_a_meeting_message_marked_when_it_is_sent_again() {
+    async fn keeps_a_message_the_user_didnt_write_marked_when_it_is_sent_again() {
+        use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+        use yarvis_server::features::chat::types::{
+            ChatMessageMetadata, MessageSource, ScheduledTaskMarker,
+        };
         let env = env().await;
         let provider = env
             .custom_provider("https://litellm.example.invalid/v1")
             .await;
-        let session = env.session().await;
-        let id = session.parse().unwrap();
-        use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
-
-        let said = NewMessage {
-            metadata: Some(ChatMessageMetadata {
-                source: Some(MessageSource::Meeting),
-                ..ChatMessageMetadata::default()
-            }),
-            ..NewMessage::new(id, Role::User, "archive it")
+        let meeting = ChatMessageMetadata {
+            source: Some(MessageSource::Meeting),
+            ..ChatMessageMetadata::default()
         };
-        let said = add_message(env.api.db(), said).await.unwrap();
-        env.api
-            .call(
-                "POST",
-                "/api/chat",
-                Some(json!({
-                    "sessionId": session,
-                    "message": "archive them",
-                    "provider": provider,
-                    "model": "gpt-4o",
-                    "rewindTo": said.id,
-                })),
-            )
-            .await;
-        let rows = get_messages(env.api.db(), id).await.unwrap();
-        assert_eq!(rows[0].content, "archive them");
-        assert_eq!(
-            rows[0].metadata().and_then(|m| m.source),
-            Some(MessageSource::Meeting)
-        );
+        let scheduled = ChatMessageMetadata {
+            source: Some(MessageSource::ScheduledTask),
+            scheduled_task: Some(ScheduledTaskMarker {
+                id: "t1".into(),
+                attempt: 1,
+                origin: ScheduledTaskOrigin::Chat,
+            }),
+            ..ChatMessageMetadata::default()
+        };
+        for metadata in [meeting, scheduled] {
+            let session = env.session().await;
+            let id = session.parse().unwrap();
+            let sent = NewMessage {
+                metadata: Some(metadata.clone()),
+                ..NewMessage::new(id, Role::User, "archive it")
+            };
+            let sent = add_message(env.api.db(), sent).await.unwrap();
+            env.api
+                .call(
+                    "POST",
+                    "/api/chat",
+                    Some(json!({
+                        "sessionId": session,
+                        "message": "archive them",
+                        "provider": provider,
+                        "model": "gpt-4o",
+                        "rewindTo": sent.id,
+                    })),
+                )
+                .await;
+            let rows = get_messages(env.api.db(), id).await.unwrap();
+            assert_eq!(rows[0].content, "archive them");
+            assert_eq!(rows[0].metadata(), Some(&metadata));
+        }
     }
 
     #[tokio::test]
