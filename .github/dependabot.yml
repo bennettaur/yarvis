@@ -1,10 +1,15 @@
 version: 2
+
+# The 7-day cooldowns match minimumReleaseAge in bunfig.toml and
+# global-min-publish-age in .cargo/config.toml. For the other package managers
+# they are the only wait.
 updates:
-  - package-ecosystem: npm
-    directory: /
+  - package-ecosystem: bun
+    directories:
+      - /
+      - /video
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
     cooldown:
       default-days: 7
     groups:
@@ -17,18 +22,17 @@ updates:
           - react-dom
           - "@types/react"
           - "@types/react-dom"
-      ai-sdk:
-        patterns:
-          - "@ai-sdk/*"
-          - ai
-      dev-dependencies:
-        dependency-type: development
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: cargo
-    directory: /src-tauri
+    directories:
+      - /server
+      - /src-tauri
     schedule:
       interval: weekly
-    open-pull-requests-limit: 10
     cooldown:
       default-days: 7
     groups:
@@ -36,9 +40,55 @@ updates:
         patterns:
           - tauri
           - tauri-*
-          - tauri-plugin-*
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # pyproject.toml holds setuptools below 81, which removed pkg_resources.
+      - dependency-name: setuptools
+        update-types:
+          - version-update:semver-major
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: gradle
+    directory: /apps/android
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: swift
+    directory: /apps/macos
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
