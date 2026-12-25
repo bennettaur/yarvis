@@ -47,9 +47,9 @@ class HiddenTextTest {
         fun links(text: String) = hiddenParts(text).size
 
         assertEquals("a stray bracket belongs to the label", 0, links("[see [bank.test$evil"))
-        assertEquals("a new line ends a label", 0, links("[bank\n.test$evil"))
+        assertEquals("a new line ends a label", 0, links("[\nbank.test$evil"))
         assertEquals("a bracket that closes no link starts over", 1, links("[x] [bank.test$evil"))
-        assertEquals("an empty label is no link", 1, links("[]() [bank.test$evil"))
+        assertEquals("an empty label is no link", 1, links("[](x[bank.test$evil"))
         assertEquals("a link with nowhere to go is skipped", 1, links("[bank.test]() [bank.test$evil"))
         assertEquals("every link is checked", 2, links("[bank.test$evil[bank.test$evil"))
     }

@@ -300,7 +300,7 @@ private fun FeedSkips(state: FactoryState) {
             if (skips.isEmpty()) continue
             Heading(line.name)
             for (skip in skips) {
-                Muted("#${skip.number} ${showInvisible(skip.title)} — ${skip.reason}",Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                Muted("#${skip.number} ${showInvisible(skip.title)} — ${skip.reason}", Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
             }
         }
     }

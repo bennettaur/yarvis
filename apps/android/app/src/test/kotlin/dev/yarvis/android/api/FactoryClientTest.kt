@@ -148,7 +148,7 @@ class FactoryClientTest {
             json(
                 200,
                 """{"runs":[{"id":"f1","repoOwner":"acme","repoName":"widget","sourceKind":"description","sourceTitle":"Ship it",
-                    "status":"pr_open","shippedHeadSha":"abc","tickets":[{"id":"t1","repoOwner":"acme","repoName":"widget",
+                    "status":"pr_open","shippedHeadSha":"abc","githubIdentity":"app","tickets":[{"id":"t1","repoOwner":"acme","repoName":"widget",
                     "status":"pr_open","githubIdentity":"app","shippedHeadSha":"def"}]}]}""",
             ),
         )
@@ -156,6 +156,7 @@ class FactoryClientTest {
         val run = client.factoryRuns().single()
 
         assertEquals("abc", run.shippedHeadSha)
+        assertEquals("app", run.githubIdentity)
         assertEquals("def", run.tickets.single().shippedHeadSha)
         assertEquals("app", run.tickets.single().githubIdentity)
     }

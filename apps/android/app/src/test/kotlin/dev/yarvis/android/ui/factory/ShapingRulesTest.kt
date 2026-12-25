@@ -102,5 +102,6 @@ class ShapingRulesTest {
         val longLine = "x".repeat(25_000)
         assertEquals(listOf(10_000, 10_000, 5_000), docChunks(longLine).map { it.length })
         assertEquals(longLine, docChunks(longLine).joinToString(""))
+        assertEquals("an emoji isn't cut in two", listOf(9_999, 3), docChunks("x".repeat(9_999) + "🎉x").map { it.length })
     }
 }

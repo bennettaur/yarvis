@@ -125,7 +125,18 @@ fun PlanDraft(plan: PlanReview) = PlanDraft(
 
 /** The doc in pieces of at most [CHUNK_LINES] lines and [CHUNK_CHARS] characters, since a phone screen can't lay out a very tall text in one go. */
 fun docChunks(doc: String): List<String> =
-    doc.split("\n").chunked(CHUNK_LINES) { it.joinToString("\n") }.flatMap { if (it.length > CHUNK_CHARS) it.chunked(CHUNK_CHARS) else listOf(it) }
+    doc.split("\n").chunked(CHUNK_LINES) { it.joinToString("\n") }.flatMap { if (it.length > CHUNK_CHARS) splitLong(it) else listOf(it) }
+
+private fun splitLong(text: String): List<String> = buildList {
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + CHUNK_CHARS, text.length)
+        // Not between the two halves of an emoji, which would show as two broken characters.
+        if (end < text.length && text[end - 1].isHighSurrogate()) end--
+        add(text.substring(start, end))
+        start = end
+    }
+}
 
 private const val CHUNK_LINES = 50
 

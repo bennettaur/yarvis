@@ -99,6 +99,26 @@ class StopOnSignOutTest {
         assertFalse(plan.state.value.accepted)
     }
 
+    /** Steers a run and the factory, each tap on a page of its own, and returns the names of what was sent. */
+    private fun steer(signOutFirst: Boolean): List<String> {
+        val runTaps = listOf<FactoryRunViewModel.() -> Unit>({ retry(ticket("t1")) }, { sendNote() }, { move(up = true) }, { togglePaused() })
+            .map { tap -> runPage().apply { setNote("use v2") } to tap }
+        val boardTaps = listOf<FactoryViewModel.() -> Unit>({ move(run(), up = true) }, { togglePaused() }, { saveTimeLimit() })
+            .map { tap -> factory().apply { editTimeLimit("90") } to tap }
+
+        signingOut.value = signOutFirst
+        for ((page, tap) in runTaps) page.tap()
+        for ((board, tap) in boardTaps) board.tap()
+        return api.writes.map { it.substringBefore(':') }
+    }
+
+    @Test
+    fun `steering a run or the factory isn't sent after sign-out starts`() = assertEquals(emptyList<String>(), steer(signOutFirst = true))
+
+    @Test
+    fun `steering a run or the factory is sent while signed in`() =
+        assertEquals(listOf("retry", "note", "move", "pause", "move", "config", "config"), steer(signOutFirst = false))
+
     @Test
     fun `the same taps are sent while signed in`() {
         val board = factory()
