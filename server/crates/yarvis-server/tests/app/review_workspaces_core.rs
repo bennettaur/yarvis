@@ -426,7 +426,7 @@ impl Env {
             .await
     }
 
-    fn set_setup_script(&self, script: Option<&str>) {
+    pub(crate) fn set_setup_script(&self, script: Option<&str>) {
         *self.knobs.setup_script.lock().unwrap() = script.map(str::to_string);
     }
 
@@ -2143,10 +2143,11 @@ async fn posts_the_accepted_drafts_together_with_the_edited_text_and_only_once()
         "/{ws}/prs/{pr}/drafts/{}",
         by_key(&list, "a")["id"].as_str().unwrap()
     );
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "This draft was already posted.");
 
     // The click recorded the review mark and the event.
     let (marks,): (i64,) =
@@ -2253,10 +2254,14 @@ async fn re_runs_on_a_new_head_move_drafts_and_keep_only_the_edited_ones_that_we
     );
     // A stale draft can only be dropped.
     let path = format!("/{ws}/prs/{pr}/drafts/{edited}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        body["error"],
+        "The latest verification no longer reports this finding, so its draft can only be dropped."
+    );
     let (status, _) = env
         .call("PATCH", &path, Some(json!({ "action": "drop" })))
         .await;
@@ -2450,6 +2455,82 @@ async fn asks_again_about_an_accepted_draft_whose_line_moved_and_wont_post_it() 
     assert!(env.poster.posts.lock().unwrap().is_empty());
 }
 
+fn shown(draft: &Value) -> Value {
+    json!({
+        "id": draft["id"],
+        "path": draft["path"],
+        "line": draft["line"],
+        "headSha": draft["headSha"],
+        "text": draft["editedBody"].as_str().or(draft["body"].as_str()),
+    })
+}
+
+#[tokio::test]
+async fn refuses_an_accept_or_a_post_of_a_draft_that_changed_since_it_was_shown() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let sync = |body: &'static str| {
+        sync_review_drafts(
+            &env.api.state,
+            &key,
+            SOURCE,
+            HEAD_A,
+            vec![draft("x", 3, body)],
+        )
+    };
+    sync("first").await.unwrap();
+    let first = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    let path = format!("/{ws}/prs/{pr}/drafts/{}", first["id"].as_str().unwrap());
+    let post = format!("/{ws}/prs/{pr}/drafts/post");
+
+    sync("second").await.unwrap();
+    for accept_first in [
+        json!({ "action": "accept", "shown": shown(&first) }),
+        json!({ "action": "accept", "body": "mine", "shown": shown(&first) }),
+    ] {
+        let (status, body) = env.call("PATCH", &path, Some(accept_first)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "This draft changed since it was shown, so it wasn't accepted. Read it again."
+        );
+    }
+    let second = by_key(&drafts(&env, &ws, &pr).await, "x").clone();
+    assert_eq!(
+        (&second["status"], &second["editedBody"]),
+        (&json!("open"), &Value::Null)
+    );
+
+    let accept_second = json!({ "action": "accept", "shown": shown(&second) });
+    let (status, _) = env.call("PATCH", &path, Some(accept_second)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    for stale in [json!([shown(&first)]), json!([])] {
+        let (status, body) = env
+            .call("POST", &post, Some(json!({ "shown": stale })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "The accepted drafts changed since they were shown, so nothing was posted. \
+             Check them, then post again."
+        );
+    }
+    for malformed in [json!("x"), json!({}), json!([{ "id": second["id"] }])] {
+        let (status, _) = env
+            .call("POST", &post, Some(json!({ "shown": malformed })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert!(env.poster.posts.lock().unwrap().is_empty());
+
+    let (status, result) = env
+        .call("POST", &post, Some(json!({ "shown": [shown(&second)] })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["posted"], 1);
+}
+
 #[tokio::test]
 async fn reopens_only_an_accepted_draft() {
     let env = Env::new().await;
@@ -2468,10 +2549,11 @@ async fn reopens_only_an_accepted_draft() {
         .unwrap()
         .to_string();
     let path = format!("/{ws}/prs/{pr}/drafts/{id}");
-    let (status, _) = env
+    let (status, body) = env
         .call("PATCH", &path, Some(json!({ "action": "reopen" })))
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "Only an accepted draft can be reopened.");
     env.call("PATCH", &path, Some(json!({ "action": "accept" })))
         .await;
     let (status, reopened) = env

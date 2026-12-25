@@ -100,6 +100,9 @@ final class ReviewPrModel {
         }
     }
     private(set) var insights = Loaded<[PrInsight]>()
+    private(set) var drafts = Loaded<ReviewDrafts>()
+    /// What `drafts` was last read for (`draftsKey`).
+    private var draftsReadFor: String?
 
     // Worked out once per answer rather than on every draw.
     /// The changed files as the nav's tree.
@@ -221,17 +224,45 @@ final class ReviewPrModel {
         load(\.insights, force: force) { try await $0.prInsights(ref) }
     }
 
+    /// Reads the drafts when their key moved on, or always with `force`.
+    func loadDrafts(force: Bool = false) {
+        let key = draftsKey(headSha: pr.headSha, checklist: checklist.value)
+        let force = force || key != draftsReadFor
+        draftsReadFor = key
+        let (ws, id) = (workspaceId, prId)
+        load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
+    }
+
+    /// Shows an answer at once, then reads the list again: a read already
+    /// running may have started before the answer was saved.
+    func draftAnswered(_ draft: ReviewDraft) {
+        if let i = drafts.value?.drafts.firstIndex(where: { $0.id == draft.id }) {
+            drafts.value?.drafts[i] = draft
+        }
+        loadDrafts(force: true)
+    }
+
+    /// Shows drafts just read at once, then reads again: another read may have
+    /// started since and got newer ones.
+    func setDrafts(_ latest: ReviewDrafts) {
+        drafts.value = latest
+        loadDrafts(force: true)
+    }
+
     /// After a comment, review or mark: the last review moved. The commits
     /// it marks as new reload once the new mark lands.
     func invalidateLastReview() {
         loadLastReview(force: true)
     }
 
-    /// The "↻" button: everything read from the provider again.
+    /// The "↻" button: everything read from the provider again, with the
+    /// verification results and drafts.
     func refreshProvider() {
         loadDetail(force: true)
         loadStatus(force: true)
         loadStack(force: true)
+        loadChecklist(force: true)
+        loadDrafts(force: true)
     }
 
     /// Replaces the insights after a local change, such as an answer arriving.

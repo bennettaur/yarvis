@@ -489,6 +489,10 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        public var envTemplate = ""
+        public var envPath = ""
+        /// As typed; "" keeps the file until archive.
+        public var envTtlMinutes = ""
 
         public init() {}
 
@@ -505,6 +509,9 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            envTemplate = r.envTemplate ?? ""
+            envPath = r.envPath ?? ""
+            envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
         }
     }
 
@@ -531,6 +538,11 @@ public enum ReposRules {
         if d.verificationChecks?.isEmpty == true {
             return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
         }
+        let ttl = trim(d.envTtlMinutes)
+        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
+        if !ttl.isEmpty && minutes == nil {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
         let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
@@ -542,7 +554,10 @@ public enum ReposRules {
             pullIssues: d.pullIssues,
             tracker: tracker,
             playbooks: playbooks,
-            verificationChecks: d.verificationChecks))
+            verificationChecks: d.verificationChecks,
+            envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
+            envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
+            envTtlMinutes: minutes))
     }
 
     // MARK: Terminals
@@ -686,5 +701,99 @@ public enum ReposRules {
         let preset = harnessPresets.first { $0.kind == kind } ?? harnessPresets[3]
         return HarnessDraft(id: harnessId(for: preset.label, taken: drafts.map(\.id) + stored.map(\.id)),
                             name: preset.label, kind: kind, command: preset.command)
+    }
+}
+
+// MARK: Disk space
+
+/// Mirrors `DiskSection.tsx`, except that a save keeps unsaved edits to the
+/// other fields, which the web resets.
+public enum DiskRules {
+    public static let help = "Each workspace builds in its own folders, so many agents at once can fill the disk. Below the warning line the attention bell tells you; below the pause line new agent sessions don't start until space recovers. Terminals always open."
+
+    /// How many of the largest build folders the scan lists.
+    public static let listedFolders = 15
+
+    public enum Level: Sendable, Equatable { case ok, warning, critical }
+
+    /// A volume's level against the thresholds; a zero threshold is off.
+    public static func level(_ availableBytes: Int64, _ thresholds: DiskStatus.Thresholds) -> Level {
+        if availableBytes < thresholds.criticalBytes { return .critical }
+        if availableBytes < thresholds.warningBytes { return .warning }
+        return .ok
+    }
+
+    public static func formatGb(_ bytes: Int64) -> String {
+        String(format: "%.1f GB", Double(bytes) / 1e9)
+    }
+
+    /// A whole number of GB, or nil for a blank field.
+    public static func parseGb(_ raw: String, label: String) -> Result<Int?, SettingsFormError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .success(nil) }
+        guard let number = Double(trimmed), let value = Int(exactly: number), value >= 0 else {
+            return .failure(SettingsFormError("\(label): enter a whole number of GB, or leave it blank for the default."))
+        }
+        return .success(value)
+    }
+
+    /// The shared Cargo folder to save; a blank field turns it off.
+    public static func cargoFolder(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The section's fields as typed. Each save adopts only its own fields, so
+    /// it keeps an unsaved edit to the others.
+    public struct Drafts: Sendable, Equatable {
+        public var warning = ""
+        public var critical = ""
+        public var sharedCargo = ""
+
+        public init() {}
+
+        public mutating func adoptThresholds(_ saved: CoreSettings) {
+            warning = saved.diskWarningFreeGb.map(String.init) ?? ""
+            critical = saved.diskCriticalFreeGb.map(String.init) ?? ""
+        }
+
+        public mutating func adoptSharedCargo(_ saved: CoreSettings) {
+            sharedCargo = saved.sharedCargoTargetDir ?? ""
+        }
+    }
+
+    private static func countLabel(_ n: Int) -> String {
+        "\(n) build folder\(n == 1 ? "" : "s")"
+    }
+
+    /// What one Clean click asks to delete, as the scan found it. The request
+    /// names only the workspaces; the server finds their folders again, so
+    /// what it removes can differ from the count and size shown here.
+    public struct CleanPlan: Sendable, Equatable {
+        public var folderCount: Int
+        public var bytes: Int64
+        public var workspaceIds: [String]
+
+        /// Takes every cleanable folder of the scan, listed or not.
+        public init(_ scan: BuildFolderScan) {
+            let cleanable = scan.folders.filter { $0.cleanReason != nil }
+            folderCount = cleanable.count
+            bytes = cleanable.reduce(0) { $0 + $1.bytes }
+            var seen = Set<String>()
+            workspaceIds = cleanable.map(\.workspaceId).filter { seen.insert($0).inserted }
+        }
+
+        public var buttonLabel: String {
+            "Clean \(DiskRules.countLabel(folderCount)) of archived or merged workspaces (\(DiskRules.formatGb(bytes)))"
+        }
+
+        public var confirmation: String {
+            "Delete \(DiskRules.countLabel(folderCount)) (\(DiskRules.formatGb(bytes))) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them."
+        }
+    }
+
+    public static func cleanNotice(_ outcome: CleanOutcome) -> String {
+        let failed = outcome.errors.isEmpty ? "" : " \(outcome.errors.count) couldn't be removed."
+        return "Removed \(countLabel(outcome.removed.count)), freeing \(formatGb(outcome.freedBytes)).\(failed)"
     }
 }

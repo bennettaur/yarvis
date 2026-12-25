@@ -67,7 +67,7 @@ const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// this long for it, so a stalled GitHub can't hold up its tick.
 const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
+/// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the memory jobs after it.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Caps one read at 500 reviews (5 pages of 100). A read that hits it reports

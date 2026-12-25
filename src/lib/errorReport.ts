@@ -27,14 +27,21 @@ const REDACTED = "[redacted]";
 /**
  * Each pattern and what replaces it, applied in order. Private keys and URL
  * passwords go first, so the generic `key=value` rule can't half-match them.
+ *
+ * A pattern that can start at every character of a long run, then scan the
+ * rest of it, takes minutes on a 100,000-character error with no spaces.
  */
 const REDACTIONS: [RegExp, string][] = [
+  // With no END line, everything after BEGIN may be the key.
   [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
     "[redacted private key]",
   ],
-  // A password in a URL: scheme://user:password@host
-  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/:@]+:[^\s/@]+@/gi, `$1${REDACTED}@`],
+  // An END line still here has no BEGIN, so everything before it may be the key.
+  [/^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/g, "[redacted private key]"],
+  // A password in a URL: scheme://user:password@host. It matches from the `://`,
+  // since a scheme could start at any letter.
+  [/(:\/\/)[^\s/:@]+:[^\s/@]+@/g, `$1${REDACTED}@`],
   [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
   // Tokens recognizable by their prefix: GitHub, OpenAI/Anthropic-style keys,
   // Slack, AWS access key ids, Google API keys, GitLab.
@@ -42,8 +49,13 @@ const REDACTIONS: [RegExp, string][] = [
     /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
     REDACTED,
   ],
-  // A JSON web token: three base64url segments, the first a JSON header.
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
+  // A JSON web token: three base64url segments, the first a JSON header. It
+  // starts at the front of a run and first checks that two more segments follow.
+  // `{8}` then `*`, not `{8,}`: the Mac's engine gives up on a long `{8,}`.
+  [
+    /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8})([A-Za-z0-9_-]*?)\beyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*/g,
+    `$1${REDACTED}`,
+  ],
   // A cookie header carries a session: drop the rest of the line.
   [/\b((?:set-)?cookie\s*:\s*)[^\n]+/gi, `$1${REDACTED}`],
   // A credential in a query string, such as an Azure SAS `sig`.
@@ -52,12 +64,20 @@ const REDACTIONS: [RegExp, string][] = [
     `$1${REDACTED}`,
   ],
   // A value named like a secret, as `name=value`, `name: value` or JSON.
-  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too.
+  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too. A `-` needs no
+  // place in the prefix, since a name can start right after one.
   [
-    /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
+    /\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
     `$1${REDACTED}`,
   ],
-  [/\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[email]"],
+  // An email address, but not a git remote's `git@host`. It starts only at the
+  // front of a run of address characters, and repeats because an address can
+  // follow another in the same run. The letter check keeps the git exception off
+  // `andré.git@host`, whose run starts after the `é`.
+  [
+    /(?<![A-Za-z0-9._%+-])(?!(?<![\p{L}\p{M}\p{N}_])[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+/gu,
+    "[email]",
+  ],
   // The user's name in a home directory path.
   [/(\/Users\/|\/home\/|[A-Z]:\\Users\\)[^/\\\s]+/g, "$1[user]"],
 ];
@@ -104,10 +124,51 @@ function fenced(text: string): string {
  */
 const safe = (text: string, max: number) => clip(redactSecrets(text), max);
 
+const KEY_START = "-----BEGIN PRIVATE KEY-----";
+
+const keyMarkers = (text: string) =>
+  text.match(/-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----/g) ?? [];
+
+/** Whether a private key starts in `text` and hasn't ended by the end of it. */
+function endsInsideKey(text: string): boolean {
+  const markers = keyMarkers(text);
+  return markers[markers.length - 1]?.startsWith("-----BEGIN") ?? false;
+}
+
+/**
+ * Consecutive pieces of the report, each redacted and clipped to its own cap. A
+ * private key can run over several log lines, and only the first says BEGIN, so
+ * a piece that starts inside a key is redacted as if it said so too.
+ */
+function safeParts(parts: { text: string; max: number }[]): string[] {
+  let insideKey = false;
+  return parts.map(({ text, max }) => {
+    const whole = insideKey ? KEY_START + text : text;
+    insideKey = endsInsideKey(whole);
+    return safe(whole, max);
+  });
+}
+
+/**
+ * The log lines, with a BEGIN put back when they open inside a private key. The
+ * report holds only the newest lines, so a key's BEGIN can be older than them.
+ */
+function withKeyStart(logLines: string[]): string[] {
+  const opensInsideKey = keyMarkers(logLines.join("\n"))[0]?.startsWith("-----END");
+  return opensInsideKey ? [KEY_START + logLines[0], ...logLines.slice(1)] : logLines;
+}
+
 /** The issue's title and Markdown body, redacted. */
 export function buildErrorReport(input: ErrorReportInput): { title: string; body: string } {
-  const firstLine = input.error.message.split("\n")[0].trim() || "Unknown error";
+  // Redacted whole, since only a later line may show that the first is in a key.
+  const firstLine = redactSecrets(input.error.message).split("\n")[0].trim() || "Unknown error";
   const title = safe(`Error report: ${firstLine}`, TITLE_CHARS);
+
+  const [message, detail, ...log] = safeParts([
+    { text: input.error.message, max: MESSAGE_CHARS },
+    { text: input.error.detail ?? "", max: DETAIL_CHARS },
+    ...withKeyStart(input.logLines).map((text) => ({ text, max: LOG_LINE_CHARS })),
+  ]);
 
   const sections = [
     "## What happened",
@@ -122,10 +183,10 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
     "",
     "### Message",
     "",
-    fenced(safe(input.error.message, MESSAGE_CHARS)),
+    fenced(message),
   ];
   if (input.error.detail) {
-    sections.push("", "### Details", "", fenced(safe(input.error.detail, DETAIL_CHARS)));
+    sections.push("", "### Details", "", fenced(detail));
   }
   sections.push("", "### Recent server log", "");
   if (input.logError) {
@@ -133,7 +194,7 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
   } else if (input.logLines.length === 0) {
     sections.push("_The server logged nothing at info level or above._");
   } else {
-    sections.push(fenced(input.logLines.map((line) => safe(line, LOG_LINE_CHARS)).join("\n")));
+    sections.push(fenced(log.join("\n")));
   }
   sections.push("", "_Filed from Yarvis's Report this error._");
 

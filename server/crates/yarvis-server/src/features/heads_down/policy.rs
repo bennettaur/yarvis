@@ -141,8 +141,9 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 /// name any PR. The review-scout specialist only reads, so it runs without
 /// asking unless the user's own definition of it grants tools that act
 /// unattended. Preparing a review clones and verifies a PR without running
-/// its code, only in a repo the user registered and within their verification
-/// budget, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past that asks.
+/// its code, only in a repo the user registered and within any verification
+/// budget they set, and at most [`MAX_PREPS_PER_PASS`] per pass: anything past
+/// that asks.
 async fn is_review_prep_call(
     state: &AppState,
     db: &PgPool,
