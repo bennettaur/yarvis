@@ -494,7 +494,7 @@ private fun RouteContent(
     }
 }
 
-private fun title(route: Route): String = when (route) {
+internal fun title(route: Route): String = when (route) {
     Route.ChatList, is Route.ChatThread -> "Chat"
     Route.WorkspaceList -> "Workspaces"
     is Route.Workspace -> route.name

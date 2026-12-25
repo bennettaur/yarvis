@@ -76,8 +76,8 @@ class NewWorkspaceViewModel(
             } catch (_: Exception) {
                 emptyList()
             }
-            val linked = listOfNotNull(task).filter { task -> open.none { it.id == task.id } }
-            _state.update { it.copy(tasks = linked + open) }
+            val missing = task?.takeIf { linked -> open.none { it.id == linked.id } }
+            _state.update { it.copy(tasks = listOfNotNull(missing) + open) }
         }
         viewModelScope.launch {
             // The agent picker is a choice, not a requirement: a config that

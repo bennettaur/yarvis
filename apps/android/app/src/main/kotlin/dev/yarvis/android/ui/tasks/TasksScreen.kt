@@ -99,7 +99,7 @@ fun TasksScreen(
                         }
                     }
                 } else {
-                    for (section in sections) taskSection(section, today, viewModel, onNewWorkspace)
+                    for (section in sections) taskSection(section, today, state.changing, viewModel, onNewWorkspace)
                 }
             }
         }
@@ -176,6 +176,7 @@ private fun scopeLabel(scope: TaskScope): String = when (scope) {
 private fun LazyListScope.taskSection(
     section: TaskSection,
     today: String,
+    changing: Set<String>,
     viewModel: TasksViewModel,
     onNewWorkspace: (task: UserTask, startWork: Boolean) -> Unit,
 ) {
@@ -192,6 +193,7 @@ private fun LazyListScope.taskSection(
             task = task,
             today = today,
             showOwner = section.showOwner,
+            changing = task.id in changing,
             onToggleDone = { viewModel.toggleDone(task) },
             onNewWorkspace = { startWork -> onNewWorkspace(task, startWork) },
             onDelete = { viewModel.askToDelete(task) },
@@ -230,6 +232,7 @@ private fun TaskRow(
     task: UserTask,
     today: String,
     showOwner: Boolean,
+    changing: Boolean,
     onToggleDone: () -> Unit,
     onNewWorkspace: (startWork: Boolean) -> Unit,
     onDelete: () -> Unit,
@@ -239,7 +242,8 @@ private fun TaskRow(
         Checkbox(
             checked = task.isDone,
             onCheckedChange = { onToggleDone() },
-            modifier = Modifier.semantics { contentDescription = if (task.isDone) "Reopen task" else "Mark complete" },
+            enabled = !changing,
+            modifier = Modifier.semantics { contentDescription = "${if (task.isDone) "Reopen task" else "Mark complete"}: ${task.title}" },
         )
         Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -261,7 +265,7 @@ private fun TaskRow(
                 }
             }
         }
-        TaskMenu(task, onNewWorkspace, onDelete)
+        TaskMenu(task, changing, onNewWorkspace, onDelete)
     }
 }
 
@@ -304,7 +308,7 @@ private fun TaskDetails(task: UserTask) {
 }
 
 @Composable
-private fun TaskMenu(task: UserTask, onNewWorkspace: (startWork: Boolean) -> Unit, onDelete: () -> Unit) {
+private fun TaskMenu(task: UserTask, changing: Boolean, onNewWorkspace: (startWork: Boolean) -> Unit, onDelete: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Actions for ${task.title}") }
@@ -319,7 +323,7 @@ private fun TaskMenu(task: UserTask, onNewWorkspace: (startWork: Boolean) -> Uni
                     onNewWorkspace(true)
                 })
             }
-            DropdownMenuItem(text = { Text("Delete task", color = MaterialTheme.colorScheme.error) }, onClick = {
+            DropdownMenuItem(text = { Text("Delete task", color = MaterialTheme.colorScheme.error) }, enabled = !changing, onClick = {
                 open = false
                 onDelete()
             })

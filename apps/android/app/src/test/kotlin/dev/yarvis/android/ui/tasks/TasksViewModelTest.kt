@@ -84,6 +84,63 @@ class TasksViewModelTest {
     }
 
     @Test
+    fun `a failed first load shows the error instead of loading, and the next one clears it`() = runTest {
+        api.loadFailure = IOException("offline")
+        val vm = viewModel()
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals("Couldn't load tasks: offline", vm.state.value.loadError)
+        assertFalse(vm.state.value.loading)
+
+        api.loadFailure = null
+        vm.refresh()
+        advanceUntilIdle()
+        assertNull(vm.state.value.loadError)
+        assertEquals(listOf("m"), vm.state.value.open?.map { it.id })
+    }
+
+    @Test
+    fun `a second tap on a task does nothing until its change and the reload are done`() = runTest {
+        val change = CompletableDeferred<Unit>()
+        val reload = CompletableDeferred<Unit>()
+        api.changeGate = change
+        api.openGates[TaskOwner.User] = reload
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        vm.toggleDone(mine)
+        assertEquals(setOf("m"), vm.state.value.changing)
+
+        change.complete(Unit)
+        advanceUntilIdle()
+        vm.toggleDone(mine)
+        vm.askToDelete(mine)
+        advanceUntilIdle()
+        assertEquals(listOf("complete:m"), api.calls.filter { it.endsWith(":m") })
+
+        reload.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.changing.isEmpty())
+        vm.askToDelete(mine)
+        advanceUntilIdle()
+        assertTrue("delete:m" in api.calls)
+    }
+
+    @Test
+    fun `a task whose change failed can be tapped again`() = runTest {
+        api.actionFailure = IOException("offline")
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.changing.isEmpty())
+
+        api.actionFailure = null
+        vm.toggleDone(mine)
+        advanceUntilIdle()
+        assertEquals(2, api.calls.count { it == "complete:m" })
+        assertNull(vm.state.value.actionError)
+    }
+
+    @Test
     fun `adding sends today's date for Today and none for This week, then clears the field`() = runTest {
         val vm = viewModel()
         vm.setNewTitle("  Write tests ")
