@@ -973,7 +973,9 @@ fn serializes_a_run_outcome_as_the_sidecar_did() {
 // config.test.ts
 
 mod config {
-    use yarvis_server::features::jobs::config::{JobConfig, get_job_config, save_job_config};
+    use yarvis_server::features::jobs::config::{
+        JobConfig, JobConfigUpdate, get_job_config, save_job_config,
+    };
     use yarvis_server::settings::SettingsStore;
 
     fn settings(dir: &tempfile::TempDir) -> SettingsStore {
@@ -987,6 +989,7 @@ mod config {
         assert_eq!(config, JobConfig::default());
         assert!(!config.cc_digest_enabled);
         assert!(config.cc_digest_project_dirs.is_empty());
+        assert!(!config.cc_digest_all_workspaces);
     }
 
     #[tokio::test]
@@ -995,15 +998,17 @@ mod config {
         let store = settings(&dir);
         let saved = save_job_config(
             &store,
-            JobConfig {
+            JobConfigUpdate {
                 cc_digest_enabled: true,
                 cc_digest_project_dirs: vec!["-Users-me-project".into()],
+                cc_digest_all_workspaces: Some(true),
             },
         )
         .await
         .unwrap();
         assert!(saved.cc_digest_enabled);
         assert_eq!(saved.cc_digest_project_dirs, vec!["-Users-me-project"]);
+        assert!(saved.cc_digest_all_workspaces);
         assert_eq!(get_job_config(&store).await.unwrap(), saved);
     }
 
@@ -1014,9 +1019,10 @@ mod config {
         for dirs in [["a"], ["b"]] {
             save_job_config(
                 &store,
-                JobConfig {
+                JobConfigUpdate {
                     cc_digest_enabled: true,
                     cc_digest_project_dirs: dirs.map(String::from).to_vec(),
+                    ..Default::default()
                 },
             )
             .await
@@ -1027,6 +1033,7 @@ mod config {
             JobConfig {
                 cc_digest_enabled: true,
                 cc_digest_project_dirs: vec!["b".into()],
+                cc_digest_all_workspaces: false,
             }
         );
     }
@@ -1744,7 +1751,11 @@ mod agent_job_routes {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body["config"],
-            json!({ "ccDigestEnabled": false, "ccDigestProjectDirs": [] })
+            json!({
+                "ccDigestEnabled": false,
+                "ccDigestProjectDirs": [],
+                "ccDigestAllWorkspaces": false,
+            })
         );
         let available = body["availableProjectDirs"].as_array().unwrap();
         assert_eq!(available.len(), 1);
@@ -1756,13 +1767,35 @@ mod agent_job_routes {
         let mut api = Api::new().await;
         let dir = tempfile::tempdir().unwrap();
         with_settings(&mut api, &dir);
-        let config = json!({ "ccDigestEnabled": true, "ccDigestProjectDirs": ["-Users-me-app"] });
+        let config = json!({
+            "ccDigestEnabled": true,
+            "ccDigestProjectDirs": ["-Users-me-app"],
+            "ccDigestAllWorkspaces": true,
+        });
         let (status, body) = api
             .call("PUT", "/api/jobs/config", Some(config.clone()))
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["config"], config);
         assert_eq!(api.get("/api/jobs/config").await.1["config"], config);
+    }
+
+    #[tokio::test]
+    async fn a_save_from_a_client_without_the_workspaces_choice_keeps_it() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        for (choice, enabled) in [(Some(true), true), (None, false)] {
+            let mut config = json!({ "ccDigestEnabled": enabled, "ccDigestProjectDirs": [] });
+            if let Some(choice) = choice {
+                config["ccDigestAllWorkspaces"] = json!(choice);
+            }
+            let (status, _) = api.call("PUT", "/api/jobs/config", Some(config)).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let config = &api.get("/api/jobs/config").await.1["config"];
+        assert_eq!(config["ccDigestEnabled"], false);
+        assert_eq!(config["ccDigestAllWorkspaces"], true);
     }
 
     #[tokio::test]

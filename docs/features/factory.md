@@ -1421,7 +1421,8 @@ Click a card to open the run's page. It shows:
 - the acceptance criteria, labelled as the planner's unless you accepted them
   with a shaped plan;
 - each step with its outcome, its summary, and **Open workspace** for the
-  workspace it ran in;
+  workspace it ran in (the workspace list can also
+  [group workspaces by run](workspaces.md#the-workspace-list));
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
   A note that a builder at work, or any session at all, hasn't been given yet

@@ -929,7 +929,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   never proof-read — which no stored preference may waive. That reasoning binds
   the stored consent too: a spoken turn ignores it and asks for every MCP tool,
   and a resync that finds a tool's description or schema changed resets it to
-  "ask", since consent was given for the tool as it was described then. Neither
+  "ask", since consent was given for the tool as it was described then. Heads-down
+  mode's consent is a second column (`unattended`) that resets with it, and
+  `reset_chat`/`reset_heads_down` remember what was lost until the user decides.
+  A bulk change (`set_tools_consent`) names tool ids with the content hash the
+  user was shown, never a filter, and allows a tool only when the hash still
+  matches. No agent tool sets consent. A server's tools are callable only once
+  the registry sync that resets consent has succeeded (`McpManager::offer`). In
+  heads-down mode the user's answer to an exact call outranks what they allowed
+  for its tool, and a call already waiting keeps waiting (`decide_call`). Neither
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model
@@ -1142,7 +1150,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   With always-on, a pass (and only a pass: `origin: "heads-down"`, no
   `scheduledTaskId`, attempt 0) also gets `wakePass` on `schedule_task`. That
   row (`wakes_pass`) is skipped by the `scheduled-tasks` job and claimed by the
-  next pass instead (`claim_due_wakes`, after the pass knows it will run). The
+  next pass instead (`claim_due_wakes`, after the pass knows it will run). It is
+  delivered only once a pass given it calls `finish_pass`. Until then later
+  passes get it again, counted before each one runs and capped by
+  `MAX_WAKE_DELIVERIES`, so a crash can't replay it forever. A pass whose model
+  never answered gives its count back. The user's answers and dismissals are delivered the same way, with no cap. The
   loop sleeps no later than the soonest one, but never under the shortest
   sleep, so wake-ups can't drive a pass a minute. The prompt reaches the pass
   fenced, as a reminder of what to look at rather than an instruction. At most

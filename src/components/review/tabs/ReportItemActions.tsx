@@ -237,7 +237,7 @@ export function ReportItemActions({
   const toggle = (next: NonNullable<typeof form>) => setForm(form === next ? null : next);
 
   return (
-    <div className="space-y-1">
+    <div data-review-item="finding" tabIndex={-1} className="space-y-1 outline-none">
       <div className="flex flex-wrap items-center gap-1.5">
         {poster &&
           located &&
@@ -292,6 +292,7 @@ export function ReportItemActions({
                 disabled={saving}
                 title={`${risk ? "A real risk, and one you accept." : "This is right."} ${FEEDBACK_PURPOSE}`}
                 className={BUTTON}
+                data-review-control="accept"
               >
                 {risk ? "Accept risk" : "Agree"}
               </button>
@@ -300,6 +301,7 @@ export function ReportItemActions({
                 onClick={() => toggle("reject")}
                 title={`This is wrong or not useful. ${FEEDBACK_PURPOSE}`}
                 className={BUTTON}
+                data-review-control="drop"
               >
                 Reject…
               </button>
@@ -309,6 +311,7 @@ export function ReportItemActions({
                   onClick={() => toggle("rerate")}
                   title={`Right, but rated too high or too low. ${FEEDBACK_PURPOSE}`}
                   className={BUTTON}
+                  data-review-control="edit"
                 >
                   Change rating…
                 </button>

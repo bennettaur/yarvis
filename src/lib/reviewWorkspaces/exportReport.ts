@@ -129,14 +129,16 @@ const opinionLine = (o: FindingOpinion | undefined) =>
     ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
     : null;
 
+const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
+
 function findingList(findings: readonly VerificationFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings
     .map((f) =>
       entry(
         `[${f.severity}] ${f.title}`,
-        `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail, opinionLine(f.secondOpinion)],
+        `${locationSuffix(f.path, f.line)}${noLineSuffix(f.noLine)}${alsoInSuffix(f.alsoIn)}`,
+        [f.detail, f.fix ? `Suggested fix: ${f.fix}` : null, opinionLine(f.secondOpinion)],
       ),
     )
     .join("\n");
@@ -279,7 +281,7 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
     const concerns = risk.concerns.map((c) =>
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
-        `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
+        `${locationSuffix(c.path, c.line)}${noLineSuffix(c.noLine)}${alsoInSuffix(c.alsoIn)}`,
         [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null, opinionLine(c.secondOpinion)],
       ),
     );

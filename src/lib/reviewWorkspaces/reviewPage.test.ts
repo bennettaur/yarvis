@@ -1,0 +1,678 @@
+import { describe, expect, it } from "bun:test";
+import type { MutationRun } from "./mutation";
+import { type ItemTarget, type ReviewPageInput, reviewPage } from "./reviewPage";
+import {
+  CHECK_LABEL,
+  type ChecklistItem,
+  type ChecklistRun,
+  DEFAULT_SECTIONS,
+  type EvidenceEntry,
+  type EvidenceItem,
+  type RepoCommand,
+  type ReportSection,
+  SECTION_LABEL,
+  type VerificationChange,
+  type VerificationClaim,
+  type VerificationFinding,
+  type VerificationReport,
+} from "./verification";
+
+const HEAD = "abc1234ffff";
+
+const run = (over: Partial<ChecklistRun> = {}): ChecklistRun => ({
+  id: "r",
+  status: "succeeded",
+  live: false,
+  headSha: HEAD,
+  current: true,
+  error: null,
+  costUsd: null,
+  startedAt: "",
+  finishedAt: null,
+  ...over,
+});
+const stale = run({ headSha: "0ld5678eeee", current: false });
+
+/** Every default check with a result at the head, but for those in `over`. */
+const items = (
+  over: Partial<Record<ReportSection, Partial<Pick<ChecklistItem, "latest" | "result">>>> = {},
+): ChecklistItem[] =>
+  DEFAULT_SECTIONS.map((section) => ({
+    section,
+    theme: "correctness",
+    label: SECTION_LABEL[section],
+    description: "",
+    latest: run(),
+    result: run(),
+    ...over[section],
+  }));
+
+const entry = (over: Partial<EvidenceEntry> = {}): EvidenceEntry => ({
+  source: "test",
+  title: "test: failed",
+  detail: "",
+  severity: "high",
+  path: null,
+  line: null,
+  url: null,
+  ...over,
+});
+const evidence = (over: Partial<EvidenceItem> = {}): EvidenceItem => ({
+  id: "ci-checks",
+  theme: "correctness",
+  label: "CI checks",
+  description: "",
+  summary: "All 4 passed",
+  tone: "good",
+  entries: [],
+  hiddenEntries: 0,
+  note: null,
+  ...over,
+});
+
+const finding = (title: string, over: Partial<VerificationFinding> = {}): VerificationFinding => ({
+  title,
+  detail: "d",
+  severity: "medium",
+  ...over,
+});
+const check = (...findings: VerificationFinding[]) => ({ status: "issues" as const, findings });
+const claim = (over: Partial<VerificationClaim> = {}): VerificationClaim => ({
+  claim: "Works offline",
+  source: "description",
+  status: "missing",
+  evidence: "e",
+  ...over,
+});
+const change = (over: Partial<VerificationChange> = {}): VerificationChange => ({
+  title: "c",
+  kind: "logic",
+  reach: "core",
+  evidence: "unproven",
+  sensitive: false,
+  count: 1,
+  check: "",
+  band: 2,
+  ...over,
+});
+const impact = (band: 2 | 4, changes: VerificationChange[]) => ({
+  band,
+  highestChangeBand: band,
+  load: 1,
+  raisedByVolume: 0,
+  counts: { passive: 0, reorganization: 0, addition: 0, removal: 0, interface: 0, logic: 1 },
+  changes,
+});
+const risk = (
+  over: Partial<NonNullable<VerificationReport["risk"]>> = {},
+): NonNullable<VerificationReport["risk"]> => ({
+  level: "low",
+  clientImpact: "Uploads fail",
+  mitigations: [],
+  concerns: [],
+  ...over,
+});
+const outlier = {
+  title: "Bump the timeout",
+  description: "",
+  risk: "low" as const,
+  cohesion: "outlier" as const,
+  question: "",
+  files: [{ path: "http.ts" }],
+};
+
+const clean: VerificationReport = {
+  mustRead: [],
+  coverage: { examined: 3, total: 3, skimmed: [], notExamined: [], laneGaps: [] },
+};
+
+const page = (report: Partial<VerificationReport> = {}, input: Partial<ReviewPageInput> = {}) =>
+  reviewPage({
+    report: { ...clean, ...report },
+    evidence: [evidence()],
+    items: items(),
+    defaultSections: DEFAULT_SECTIONS,
+    headSha: HEAD,
+    ...input,
+  });
+const titles = (list: readonly { title: string }[]) => list.map((i) => i.title);
+
+describe("the verdict", () => {
+  it("is ready only with every check clean at the head and CI passed", () => {
+    const ready = page();
+    expect(ready.verdict).toBe("ready");
+    expect(ready.ci).toEqual({ text: "CI: All 4 passed", tone: "good" });
+    expect(ready.ranAt).toBe("Checks ran at abc1234");
+    expect(ready.needsAnswer).toEqual([]);
+    expect(ready.notCovered).toEqual([]);
+  });
+
+  const mutation = {
+    status: "succeeded",
+    isCurrentHead: true,
+    summary: { verdict: "weak", survived: 5, valid: 8 },
+  } as MutationRun;
+  const mixed = { ...mutation, summary: { ...mutation.summary, verdict: "mixed" } } as MutationRun;
+  /** Each thing that can keep the verdict from ready, alone. */
+  const causes: [string, Partial<VerificationReport>, Partial<ReviewPageInput>][] = [
+    ["a high finding", { bugs: check(finding("x", { severity: "high" })) }, {}],
+    ["a medium finding", { quality: check(finding("x")) }, {}],
+    ["unfinished work", { claims: { items: [], gaps: [finding("x")] } }, {}],
+    ["a missing claim", { claims: { items: [claim()], gaps: [] } }, {}],
+    ["a partial claim", { claims: { items: [claim({ status: "partial" })], gaps: [] } }, {}],
+    ["a high risk", { risk: risk({ level: "high" }) }, {}],
+    ["a high impact", { risk: risk({ impact: impact(4, []) }) }, {}],
+    [
+      "an outlier with no question",
+      { changeMap: { intent: "", unmapped: [], themes: [outlier] } },
+      {},
+    ],
+    ["a simpler approach", { approach: { rating: "simpler", reason: "r", alternative: "a" } }, {}],
+    ["weak mutation testing", {}, { mutation }],
+    ["mixed mutation testing", {}, { mutation: mixed }],
+    [
+      "failing CI",
+      {},
+      { evidence: [evidence({ tone: "bad", summary: "1 failing", entries: [entry()] })] },
+    ],
+    ["failing CI with no entries", {}, { evidence: [evidence({ tone: "bad" })] }],
+    [
+      "a high code scanning alert",
+      {},
+      { evidence: [evidence(), evidence({ id: "code-scanning", entries: [entry()] })] },
+    ],
+    [
+      "a security bot's comment",
+      {},
+      {
+        evidence: [
+          evidence(),
+          evidence({ id: "security-bots", entries: [entry({ severity: "low" })] }),
+        ],
+      },
+    ],
+  ];
+  for (const [name, report, input] of causes) {
+    it(`keeps ${name} in view, whatever the reviewer or second opinion said`, () => {
+      const shown = page(report, { ...input, verdictOn: () => "rejected" });
+      expect(shown.verdict).not.toBe("ready");
+      expect(shown.needsAnswer).toHaveLength(1);
+    });
+  }
+
+  it("shows in the verdict line or under Not covered what no list item can say", () => {
+    const pending = page({}, { evidence: [evidence({ tone: "warn", summary: "2 running" })] });
+    expect(pending.verdict).toBe("unknown");
+    expect(pending.ci).toEqual({ text: "CI: 2 running", tone: "warn" });
+
+    const noCi = page({}, { evidence: null, evidenceNote: "CI results are for 0ld5678" });
+    expect(noCi.verdict).toBe("unknown");
+    expect(noCi.ci.tone).toBe("warn");
+    expect(noCi.notCovered.map((n) => n.text)).toEqual(["CI results are for 0ld5678"]);
+
+    for (const over of [
+      { latest: null, result: null },
+      { latest: run({ status: "failed", error: "boom" }), result: null },
+      { latest: run({ status: "running" }), result: null },
+      { latest: stale, result: stale },
+      { result: run({ incomplete: "1 changed file not read" }) },
+    ]) {
+      const gap = page({}, { items: items({ security: over }) });
+      expect(gap.verdict).toBe("unknown");
+      expect(gap.notCovered.map((n) => n.text).join()).toContain("Security");
+    }
+  });
+});
+
+describe("what folds", () => {
+  const disagree = { verdict: "disagree" as const, reason: "no" };
+
+  it("puts every item in one place", () => {
+    const shown = page({
+      bugs: check(finding("high", { severity: "high" }), finding("low", { severity: "low" })),
+      improvements: check(finding("idea", { severity: "high" })),
+      quality: check(finding("refuted", { severity: "low", secondOpinion: disagree })),
+      risk: risk({ concerns: [{ title: "unrated", detail: "" }] }),
+      claims: { items: [claim({ status: "verified" }), claim()], gaps: [] },
+    });
+    expect(titles(shown.needsAnswer)).toEqual(["high", "Works offline", "unrated"]);
+    expect(titles(shown.low)).toEqual(["low"]);
+    expect(titles(shown.followUps)).toEqual(["idea"]);
+    expect(titles(shown.settled)).toEqual(["refuted"]);
+    expect(shown.claims.map((c) => c.status)).toEqual(["verified"]);
+  });
+
+  it("never folds a malicious-intent or security finding", () => {
+    const low = (title: string, over: Partial<VerificationFinding> = {}) =>
+      finding(title, { severity: "low", secondOpinion: disagree, ...over });
+    const shown = page(
+      {
+        malice: check(low("m")),
+        security: check(low("s")),
+        quality: check(low("q", { alsoIn: ["security"] })),
+        improvements: check(low("i", { alsoIn: ["malice"] })),
+        risk: risk({ concerns: [low("r", { alsoIn: ["security"] })] }),
+      },
+      { verdictOn: () => "rejected" },
+    );
+    expect(titles(shown.needsAnswer).sort()).toEqual(["i", "m", "q", "r", "s"]);
+    expect([...shown.low, ...shown.followUps, ...shown.settled]).toEqual([]);
+  });
+
+  it("settles a rejected low finding, follow-up or risk concern, but not a refuted concern", () => {
+    const report = {
+      bugs: check(finding("low", { severity: "low" })),
+      improvements: check(finding("idea")),
+      risk: risk({ concerns: [finding("concern", { severity: "high", secondOpinion: disagree })] }),
+    };
+    expect(titles(page(report).needsAnswer)).toEqual(["concern"]);
+    const seen: ItemTarget[] = [];
+    const rejected = page(report, {
+      verdictOn: (target) => {
+        seen.push(target);
+        return "rejected";
+      },
+    });
+    expect(titles(rejected.settled)).toEqual(["concern", "idea", "low"]);
+    expect(rejected.needsAnswer).toEqual([]);
+    expect(seen.map((t) => [t.section, t.kind])).toEqual([
+      ["bugs", "finding"],
+      ["improvements", "finding"],
+      ["risk", "concern"],
+    ]);
+  });
+});
+
+describe("the list", () => {
+  it("puts the worst first, and safety first among equals", () => {
+    const shown = page(
+      {
+        quality: check(finding("quality high", { severity: "high" }), finding("quality medium")),
+        security: check(
+          finding("security low", { severity: "low" }),
+          finding("security high", { severity: "high" }),
+        ),
+        claims: { items: [claim({ status: "partial" })], gaps: [] },
+      },
+      { evidence: [evidence({ tone: "bad", entries: [entry()] })] },
+    );
+    expect(titles(shown.needsAnswer)).toEqual([
+      "security high",
+      "quality high",
+      "test: failed",
+      "quality medium",
+      "Works offline",
+      "security low",
+    ]);
+  });
+
+  it("names every check that found a problem, and whether a test runs its lines", () => {
+    const at = { path: "a.ts", line: 10 };
+    const [item, far] = page({
+      bugs: check(
+        finding("near", { ...at, alsoIn: ["concerns", "tests"] }),
+        finding("far", { path: "a.ts", line: 14 }),
+      ),
+      risk: risk({ impact: impact(2, [change({ path: "a.ts", line: 9 })]) }),
+    }).needsAnswer;
+    expect(item?.foundBy).toEqual(["Bugs", "Risk", "Test quality"]);
+    expect(item?.tests).toBe("No test runs these lines.");
+    expect(far?.tests).toBeUndefined();
+  });
+
+  it("says nothing about tests when the risk check read another commit", () => {
+    const shown = page(
+      {
+        bugs: check(finding("near", { path: "a.ts", line: 10 })),
+        risk: risk({ impact: impact(2, [change({ path: "a.ts", line: 10 })]) }),
+      },
+      { items: items({ risk: { result: stale } }) },
+    );
+    expect(shown.needsAnswer[0]?.tests).toBeUndefined();
+  });
+
+  it("lists an unmet claim on the finding about the same problem, and ranks it as a blocker", () => {
+    const covered = claim({ coveredBy: "bugs", path: "a.ts", line: 11 });
+    const shown = page({
+      bugs: check(
+        finding("elsewhere", { path: "a.ts", line: 90 }),
+        finding("same", { path: "a.ts", line: 10 }),
+      ),
+      claims: { items: [covered], gaps: [] },
+    });
+    expect(titles(shown.needsAnswer)).toEqual(["same", "elsewhere"]);
+    expect(shown.needsAnswer[0]?.claims).toEqual([covered]);
+    expect(shown.claims).toEqual([covered]);
+  });
+
+  it("lists a covered claim by itself when its finding is folded or can't be told", () => {
+    const covered = claim({ coveredBy: "bugs", path: "a.ts", line: 11 });
+    const folded = page({
+      bugs: check(finding("same", { path: "a.ts", line: 10, severity: "low" })),
+      claims: { items: [covered], gaps: [] },
+    });
+    expect(titles(folded.needsAnswer)).toEqual(["Works offline"]);
+    expect(folded.claims).toEqual([]);
+    // Line numbers from two commits can't be compared.
+    const older = page(
+      {
+        bugs: check(finding("same", { path: "a.ts", line: 10 })),
+        claims: { items: [covered], gaps: [] },
+      },
+      { items: items({ bugs: { result: stale } }) },
+    );
+    expect(titles(older.needsAnswer)).toEqual(["Works offline", "same"]);
+  });
+
+  it("keeps scanner alerts of any severity, says how many are missing, and leaves out CI annotations", () => {
+    const shown = page(
+      {},
+      {
+        evidence: [
+          evidence({
+            tone: "bad",
+            entries: [entry(), entry({ title: "expected 2", path: "a.test.ts", line: 3 })],
+          }),
+          evidence({
+            id: "code-scanning",
+            label: "Code scanning alerts",
+            entries: [entry({ title: "weak hash", severity: "info" })],
+            hiddenEntries: 7,
+          }),
+          evidence({ id: "coverage-bots", entries: [entry({ title: "82%" })] }),
+        ],
+      },
+    );
+    expect(titles(shown.needsAnswer)).toEqual([
+      "test: failed",
+      "Code scanning alerts: 7 more not shown here; read them on the PR.",
+      "weak hash",
+    ]);
+  });
+
+  it("says what in a passing CI holds the verdict", () => {
+    const passed = (over: Partial<EvidenceItem>) => page({}, { evidence: [evidence(over)] });
+    const lint = entry({ title: "lint warning", severity: "medium", path: "a.ts", line: 3 });
+    const warned = passed({ tone: "warn", entries: [lint, lint] });
+    expect(warned.verdict).toBe("unknown");
+    expect(titles(warned.needsAnswer)).toEqual([
+      "CI left 2 warnings, listed under Checks and scores",
+    ]);
+    const annotated = passed({ tone: "bad", entries: [{ ...lint, severity: "high" }] });
+    expect(annotated.needsAnswer.map((n) => [n.title, n.path, n.line])).toEqual([
+      ["lint warning", "a.ts", 3],
+    ]);
+    const cancelled = passed({
+      tone: "muted",
+      entries: [entry({ title: "deploy: cancelled", severity: "low" })],
+    });
+    expect(cancelled.verdict).toBe("unknown");
+    expect(cancelled.notCovered.map((n) => n.text)).toEqual([
+      "CI checks without a result: deploy: cancelled.",
+    ]);
+  });
+
+  it("marks a finding whose quoted code wasn't found, and puts it last among equals", () => {
+    const { needsAnswer } = reviewPage({
+      report: {
+        bugs: check(finding("No place", { noLine: true, fix: "Close it" }), finding("Placed")),
+      } as VerificationReport,
+      evidence: [evidence()],
+      items: items(),
+      headSha: HEAD,
+    });
+    expect(needsAnswer.map((n) => [n.title, n.noLine])).toEqual([
+      ["Placed", undefined],
+      ["No place", true],
+    ]);
+    expect(needsAnswer[1]?.target?.item.detail).toBe("d\nSuggested fix: Close it");
+
+    const low = { severity: "low" as const };
+    const shown = page({
+      bugs: check(finding("No place", { ...low, noLine: true }), finding("Placed", low)),
+    });
+    expect(shown.low.map((n) => n.title)).toEqual(["Placed", "No place"]);
+  });
+
+  it("keeps two identical findings apart", () => {
+    const shown = page({ bugs: check(finding("x"), finding("x")) });
+    expect(new Set(shown.needsAnswer.map((n) => n.id)).size).toBe(2);
+  });
+
+  it("marks what a check said about an older commit", () => {
+    const shown = page(
+      { bugs: check(finding("old")), tests: check(finding("new")) },
+      { items: items({ bugs: { result: stale } }) },
+    );
+    expect(shown.needsAnswer.map((n) => [n.title, n.current])).toEqual([
+      ["old", false],
+      ["new", true],
+    ]);
+    expect(shown.ranAt).toBe("Checks ran at abc1234, 1 check at an older commit");
+  });
+});
+
+describe("what to read", () => {
+  const read = (path: string, lines?: { start: number; end: number }) => ({
+    path,
+    reason: `${path}?`,
+    ...(lines && { lines }),
+  });
+
+  it("shows four, and keeps the rest with those a problem above is about", () => {
+    const shown = page({
+      mustRead: [
+        read("raised.ts", { start: 1, end: 20 }),
+        ...["a", "b", "c", "d", "e"].map((p) => read(p)),
+      ],
+      bugs: check(finding("x", { path: "raised.ts", line: 20 })),
+    });
+    expect(shown.reads.map((r) => r.path)).toEqual(["a", "b", "c", "d"]);
+    expect(shown.moreReads.map((m) => [m.entry.path, m.raisedAbove])).toEqual([
+      ["e", false],
+      ["raised.ts", true],
+    ]);
+  });
+
+  it("puts places that look off first, and never hides one behind a problem above", () => {
+    const flags = [{ note: "Inverted?" }];
+    const shown = page({
+      mustRead: [
+        ...["a", "b", "c", "d"].map((p) => read(p)),
+        { ...read("off.ts", { start: 1, end: 9 }), flags },
+      ],
+      bugs: check(finding("x", { path: "off.ts", line: 5 })),
+    });
+    expect(shown.reads.map((r) => r.path)).toEqual(["off.ts", "a", "b", "c"]);
+  });
+
+  it("keeps a place whose question no shown problem answers", () => {
+    const mustRead = [read("a.ts", { start: 1, end: 20 })];
+    const line = (n: number, severity: "low" | "medium" = "medium") =>
+      check(finding("x", { path: "a.ts", line: n, severity }));
+    expect(page({ mustRead, bugs: line(21) }).reads).toHaveLength(1);
+    expect(page({ mustRead, bugs: line(5, "low") }).reads).toHaveLength(1);
+    expect(page({ mustRead: [read("a.ts")], bugs: line(5) }).reads).toHaveLength(1);
+    // Line numbers from two commits can't be compared.
+    const mixed = page({ mustRead, bugs: line(5) }, { items: items({ bugs: { result: stale } }) });
+    expect(mixed.reads).toHaveLength(1);
+  });
+});
+
+describe("what isn't covered", () => {
+  const texts = (report: Partial<VerificationReport>, input: Partial<ReviewPageInput> = {}) =>
+    page(report, input).notCovered.map((n) => n.text);
+
+  it("says so when nothing has run, without naming every check", () => {
+    const none = reviewPage({
+      report: null,
+      evidence: null,
+      items: items().map((i) => ({ ...i, latest: null, result: null })),
+      defaultSections: DEFAULT_SECTIONS,
+      headSha: HEAD,
+    });
+    expect(none.verdict).toBe("unknown");
+    expect(none.anyResult).toBe(false);
+    expect(none.ranAt).toBe("No check has run");
+    expect(none.notCovered.map((n) => n.text)).toEqual(["No check has run on this PR yet."]);
+  });
+
+  it("names a check the verdict waits on that the repo didn't pick", () => {
+    const shown = page(
+      {},
+      { items: items({ security: { latest: null, result: null } }), defaultSections: ["bugs"] },
+    );
+    expect(shown.verdict).toBe("unknown");
+    expect(shown.notCovered.map((n) => n.text)).toEqual(["Never run: Security."]);
+  });
+
+  it("says what CI and the scanners couldn't read, even when the rest is ready", () => {
+    const scanning = (note: string) =>
+      evidence({ id: "code-scanning", label: "Code scanning alerts", tone: "muted", note });
+    const shown = page(
+      {},
+      { evidence: [evidence({ note: "Some checks are hidden." }), scanning("No access.")] },
+    );
+    expect(shown.notCovered.map((n) => n.text)).toEqual([
+      "CI checks: Some checks are hidden.",
+      "Code scanning alerts: No access.",
+    ]);
+    const azure = page(
+      {},
+      { evidence: [evidence(), scanning("This provider has no code scanning alerts.")] },
+    );
+    expect(azure.notCovered).toEqual([]);
+  });
+
+  it("groups failed, cancelled, running and older checks by why", () => {
+    const failed = { latest: run({ status: "failed" as const, error: "no key" }) };
+    expect(
+      texts(
+        {},
+        {
+          items: items({
+            bugs: failed,
+            tests: failed,
+            quality: { latest: run({ status: "cancelled" }) },
+            risk: { latest: run({ status: "running" }), result: null },
+            security: { result: stale },
+          }),
+        },
+      ),
+    ).toEqual([
+      "Still running: Risk.",
+      "Last run failed (no key): Bugs, Test quality.",
+      "Last run cancelled: Code quality.",
+      "Checked at 0ld5678, but the PR is now at abc1234: Security.",
+    ]);
+  });
+
+  it("lists unread files, and a check's own gaps once", () => {
+    const { notCovered } = page(
+      {
+        coverage: {
+          examined: 1,
+          total: 2,
+          skimmed: [],
+          notExamined: [{ path: "big.ts", reason: "too large" }],
+          laneGaps: [
+            { check: CHECK_LABEL.bugs, paths: ["a.ts"] },
+            { check: CHECK_LABEL.tests, paths: ["b.ts"] },
+          ],
+        },
+      },
+      { items: items({ bugs: { result: run({ incomplete: "1 changed file not read" }) } }) },
+    );
+    expect(notCovered.map((n) => [n.text, n.files?.map((f) => f.path)])).toEqual([
+      ["Bugs is incomplete: 1 changed file not read.", ["a.ts"]],
+      ["No check read 1 of the 2 changed files. Review it yourself.", ["big.ts"]],
+      ["Not examined by Test quality: 1 file.", ["b.ts"]],
+    ]);
+  });
+
+  it("moves a check's own failure note here, out of the low findings", () => {
+    const shown = page({
+      malice: check(finding("Check did not complete", { severity: "low" })),
+      risk: risk({ concerns: [{ title: "Check did not complete", detail: "" }] }),
+    });
+    expect(shown.notCovered.map((n) => n.text)).toEqual([
+      "Risk is incomplete: part of it failed.",
+      "Malicious intent is incomplete: part of it failed.",
+    ]);
+    expect([...shown.needsAnswer, ...shown.low]).toEqual([]);
+  });
+
+  it("covers old reports, a failed map or rating, unread tickets and steps left", () => {
+    expect(texts({ coverage: undefined })[0]).toContain("doesn't record which files");
+    expect(texts({ coverage: { unknown: true } })[0]).toContain("couldn't count which files");
+    expect(texts({ changeMap: { intent: "", themes: [], unmapped: ["a"] } })[0]).toContain(
+      "The change map grouped no files",
+    );
+    expect(texts({ approach: { rating: "unrated", reason: "r", alternative: "" } })).toEqual([
+      "Simpler approach not rated: r",
+    ]);
+    expect(texts({ claims: { items: [], gaps: [], ticketNotes: ["No access to X-1"] } })).toEqual([
+      "No access to X-1",
+    ]);
+    const skipped = [{ step: "s", reason: "r" }];
+    expect(texts({ playbookVerify: { status: "pass", findings: [], skipped } })).toEqual([
+      "Playbook verification: 1 step left for you, listed under Checks and scores.",
+    ]);
+    const mutation = { status: "failed", isCurrentHead: true, summary: null } as MutationRun;
+    expect(texts({}, { mutation })).toEqual(["Mutation testing: the last pass failed."]);
+  });
+
+  it("lists an incomplete check with the commands that gave no result, whatever else it found", () => {
+    const command = (status: RepoCommand["status"], ...argv: string[]): RepoCommand => ({
+      argv,
+      why: "",
+      status,
+      exitCode: null,
+      reason: null,
+      output: "",
+    });
+    const commands = [
+      command("passed", "bun", "test"),
+      command("couldnt-run", "bun", "run", "lint"),
+      command("not-run", "make", "e2e"),
+    ];
+    const gap =
+      "Repo verification is incomplete. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.";
+    for (const repoVerify of [
+      { status: "incomplete" as const, findings: [], commands },
+      { ...check(finding("A command failed")), commands },
+    ]) {
+      const p = page({ repoVerify });
+      expect(p.verdict).toBe("unknown");
+      expect(p.notCovered.map((g) => g.text)).toEqual([gap]);
+    }
+    const both = page(
+      { repoVerify: { status: "incomplete", findings: [], commands } },
+      {
+        items: [
+          {
+            ...items()[0],
+            section: "repoVerify",
+            label: SECTION_LABEL.repoVerify,
+            result: run({ incomplete: "1 file not read" }),
+          } as ChecklistItem,
+        ],
+      },
+    );
+    expect(both.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete: 1 file not read. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores.",
+    ]);
+    // The failed command's finding is listed under the check that reported it first.
+    const failed = page({
+      repoVerify: {
+        status: "incomplete",
+        findings: [],
+        commands: [command("failed", "bun", "test")],
+      },
+    });
+    expect(failed.verdict).toBe("unknown");
+    expect(failed.notCovered.map((g) => g.text)).toEqual([
+      "Repo verification is incomplete. Not every command passed; see Checks and scores.",
+    ]);
+  });
+});

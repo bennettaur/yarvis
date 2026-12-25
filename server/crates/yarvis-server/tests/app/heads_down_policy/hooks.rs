@@ -54,6 +54,63 @@ async fn turns_a_call_that_needs_the_user_into_an_approval_question_and_doesnt_r
     );
 }
 
+/// The user may not have read the waiting call, so allowing its tool must not
+/// run it, and asking again must not stack a second question.
+#[tokio::test]
+async fn a_waiting_call_repeated_after_its_tool_is_allowed_keeps_its_one_question() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let tool = "mcp:slack:post_message";
+    let waiting = json!({ "text": "hello" });
+    hooks.request("post-1", tool, waiting.clone()).await;
+    assert!(!approved(&api, "post-1").await);
+
+    allow_unattended(api.db(), tool).await;
+    hooks.request("post-2", tool, waiting.clone()).await;
+    assert!(!approved(&api, "post-2").await);
+    hooks
+        .request("post-3", tool, json!({ "text": "bye" }))
+        .await;
+    assert!(approved(&api, "post-3").await);
+
+    let questions: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, status::text FROM heads_down_questions")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].1, "open");
+    answer(api.db(), questions[0].0, "approve").await;
+    hooks.request("post-4", tool, waiting).await;
+    assert!(approved(&api, "post-4").await);
+    // Spent, or every later pass would be told to make the call again.
+    let unspent = "SELECT count(*) FROM heads_down_questions WHERE used_at IS NULL";
+    assert_eq!(count(api.db(), unspent).await, 0);
+}
+
+#[tokio::test]
+async fn denying_a_waiting_call_holds_though_its_tool_was_allowed() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+    let tool = "mcp:slack:post_message";
+    let waiting = json!({ "text": "hello" });
+    hooks.request("post-1", tool, waiting.clone()).await;
+    allow_unattended(api.db(), tool).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM heads_down_questions")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    answer(api.db(), id, "deny").await;
+    hooks.request("post-2", tool, waiting).await;
+    assert!(!approved(&api, "post-2").await);
+    hooks
+        .request("post-3", tool, json!({ "text": "bye" }))
+        .await;
+    assert!(approved(&api, "post-3").await);
+}
+
 #[tokio::test]
 async fn raises_the_merge_alert_for_a_merge_call_the_pass_didnt_announce_once_a_pass() {
     let api = Api::new().await;

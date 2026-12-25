@@ -1984,7 +1984,8 @@ New tables in the `public` schema:
 Changes to existing tables:
 
 - `work_streams.kind` gains `factory`.
-- `workspaces` gains `factory_run_id` (nullable), for grouping.
+- `workspaces` needs no column for grouping: the list reads each workspace's run
+  from `factory_runs.planning_workspace_id` and `factory_tickets.workspace_id`.
 - `repos` gains `gates jsonb`, `protected_paths jsonb` and `github_identity`
   (`user` or `app`, default `user`). The new playbook keys go in the existing
   `playbooks` jsonb.

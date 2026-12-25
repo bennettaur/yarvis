@@ -56,9 +56,11 @@ themselves, so each verdict has to name the evidence.
    - A review comment in `pr.md` asking for a change in what the code does that
      the code still doesn't make.
 
-   Each gap is a finding with `title` (at most 12 words), `detail` (at most 35
-   words), `severity` and `path` and head `line`. Use `high` for a broken main
-   path, `medium` for a gap to close before merge and `low` for the rest.
+   Each gap is a finding, as described below. Its `severity` is `high` for a
+   broken main path, `medium` for a gap to close before merge and `low` for the
+   rest.
+
+<!-- yarvis-review:findings -->
 
 Only what the PR says against what it does. Tests, performance, complexity,
 code comments, observability and code quality have their own checks; don't
@@ -82,7 +84,7 @@ Reply with one JSON object and nothing else:
     }
   ],
   "gaps": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 40 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 40, "quote": "…" }
   ]
 }
 ```

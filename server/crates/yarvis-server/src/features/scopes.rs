@@ -683,6 +683,16 @@ mod tests {
     }
 
     #[test]
+    fn allowing_tools_needs_admin() {
+        for (method, path) in [
+            (Method::PUT, "/api/mcp/tools/consent"),
+            (Method::PATCH, "/api/mcp/tools/mcp:s:t"),
+        ] {
+            assert_eq!(required_scope(&method, path), Scope::Admin);
+        }
+    }
+
+    #[test]
     fn looking_up_a_github_user_id_needs_admin() {
         assert_eq!(
             required_scope(&Method::GET, "/api/factory/github-user-id"),

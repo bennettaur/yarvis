@@ -99,7 +99,7 @@ keeps the run itself, with its focus and stop time.
 
 It works in passes. Each pass starts fresh, with no memory of the last one, so
 it reads where things stand from the work streams, your messages and answers,
-and a short note the last pass left. Then it goes through the open streams,
+and the last note a pass left. Then it goes through the open streams,
 most urgent first:
 
 - **A ticket with no workspace:** it starts work on it, which creates a
@@ -140,7 +140,8 @@ what the pass does still follows your words and the usual approval rules. A
 wake-up is at least 5 minutes out, never wakes it sooner than the shortest
 sleep after a pass, and up to 10 can wait at once. One that comes due while
 the run is paused, or once the daily pass limit is reached, runs on the first
-pass after that. A pass can also schedule a task that only looks and reports,
+pass after that. If the pass it woke fails or is stopped, the next ones get the
+reminder again, up to three passes in all. A pass can also schedule a task that only looks and reports,
 which reaches you through the attention bell (see
 [Scheduled tasks](assistant.md#scheduled-tasks)).
 
@@ -878,8 +879,9 @@ page instead.
 
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
-  situation, it goes with what you said. See
-  [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  situation, it goes with what you said. If your embeddings provider is down,
+  the answer still counts at once, and Yarvis keeps trying to save the decision.
+  See [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
 - **An approval** shows the exact call it wants to make, and the reason the
   pass gave for it. A call that sends something to a workspace's session
   says so and quotes the text it would send. Approving lets that call, with
@@ -887,7 +889,10 @@ page instead.
   Denying it means it won't ask about that call again while this run lasts.
   Before you deny, you can write what it should do instead in the box under
   the call; the next pass reads that as your directions. For an MCP tool you
-  can also press **Always allow this tool in heads-down mode**.
+  can also press **Always allow this tool in heads-down mode**, or **Always
+  allow in heads-down mode and chat**. To change several tools at once, use the
+  [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls: one
+  that is already waiting here still needs your answer.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP
@@ -913,7 +918,9 @@ approval next time, so it can't talk itself into more. Built-in actions, like
 archiving a workspace, always ask you.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
-recorded as a decision or a denial, so a later pass may ask again.
+recorded as a decision or a denial, so a later pass may ask again. The next
+pass is told you dismissed it, and a work stream that was waiting on you only
+for that goes back to active.
 
 ## Tell it something
 
@@ -1040,6 +1047,11 @@ its tool calls show when you open it, with the error. The next pass is told
 the error and the calls the failed one made, so it checks where things stand
 instead of starting over.
 
+Your answers and dismissals, and any wake-up that was due, aren't used up by a
+pass that didn't finish. The next pass gets them again (a wake-up up to three
+passes in all), marked as already shown, with the calls made since, so it checks
+what was done before acting on them twice.
+
 ## Pace and working hours
 
 On the page's **Settings** tab:
@@ -1069,8 +1081,9 @@ On the page's **Settings** tab:
   and merge at any time.
 - **Always on**, night shift, and the daily pass limit, described above.
 - The MCP tools it may use without asking. You add one from its approval
-  card and can remove it here. A tool whose description or schema changes has
-  to be allowed again, like auto-approval in the Tool manager.
+  card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
+  here or there. A tool whose description or schema changes has to be allowed
+  again.
 
 The guidance, pace, routines per pass, ship monitoring, working hours,
 always-on, night shift and pass limit are stored in

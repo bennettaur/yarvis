@@ -204,8 +204,9 @@ the message box. It shows one call at a time, with a count of how many are waiti
   and for a moment after a new call appears, so a keystroke meant for something
   else doesn't answer it.
 - **Arguments** shows exactly what the tool will be called with.
-- **Always allow** (MCP tools only) saves your consent for that tool, so it
-  stops asking.
+- **Always allow in chat** (MCP tools only) saves your consent for that tool, so
+  it stops asking in chat. **Always allow in chat and heads-down** also lets
+  [heads-down mode](heads-down.md) call it without asking.
 
 See [What it asks before doing](assistant.md#what-it-asks-before-doing) for
 which calls ask.

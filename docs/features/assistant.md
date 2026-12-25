@@ -32,8 +32,9 @@ The assistant works as soon as you have a database and an LLM provider (see
    find old memories by meaning. See
    [Configuration](../configuration.md#embeddings).
 6. **The transcript digest** (Settings → Assistant). It is off by default.
-   Turn it on and pick which Claude Code project directories it may read, so
-   the assistant learns what happened in your coding sessions. See
+   Turn it on and pick which Claude Code project directories it may read, or
+   all Yarvis workspaces, so the assistant learns what happened in your coding
+   sessions. See
    [What it can see](#what-it-can-see).
 
 ## A week with the assistant
@@ -497,15 +498,18 @@ Two ways to close the gap during the day:
   `take_note`. Ask the session to "note in Yarvis what you did and what's
   left", and the assistant can recall it immediately. See [MCP](mcp.md).
 - **Turn on the transcript digest.** Each night it summarizes new and grown
-  sessions from the project directories you allowed into `session-summary`
-  memories: what was worked on, the decisions made, and any feedback about
+  sessions from what you allowed (project directories you pick, or all Yarvis
+  workspaces) into `session-summary` memories: what was worked on, the decisions made, and any feedback about
   how an agent should behave.
 
 The digest is off by default for a reason. Transcripts often hold pasted
 secrets and other people's data, and summarizing them sends them to your LLM
 provider. The summaries are then stored as memories, which Claude Code
 sessions (over MCP) and the Telegram bot can read back. Only allow
-directories you're comfortable with.
+directories you're comfortable with. **All Yarvis workspaces, including new
+ones** also covers every workspace you create later, without asking again. See
+[Scheduled jobs](scheduled-jobs.md#the-transcript-digest) for what it leaves
+out.
 
 Asking about a workspace's activity is separate from the digest and doesn't
 need it turned on. When you ask, the assistant sends that workspace's latest
@@ -546,7 +550,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   before you approve.
 - **Creating a specialist** asks every time, since every later run of it
   follows the prompt you approve. Read all of it first.
-- **MCP tools** ask unless you set them to auto-approve in the Tool manager.
+- **MCP tools** ask unless you allowed them in chat, in the Tool manager or on
+  the approval bar.
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
@@ -557,8 +562,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   browser. It also asks when the task holds a link you didn't type and the
   specialist would open it on its own, as `deep-researcher` does.
 - **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
-  irreversible, the same list as spoken turns below, and auto-approved MCP
-  tools ask again too. The page may have been written to steer it.
+  irreversible, the same list as spoken turns below, and MCP tools you
+  allowed ask again too. The page may have been written to steer it.
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web

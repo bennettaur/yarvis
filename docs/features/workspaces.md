@@ -558,6 +558,14 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+The list is grouped by repo, and workspaces that share several repos get a
+group of their own. Once the list has a workspace a
+[factory](factory.md) run made, **Group by** appears above it. Pick **Factory
+run** to put each run's planning and build workspaces under one heading, newest
+run first. The heading is the ticket's title and its issue number, and clicking
+it opens the run's page. Workspaces that belong to no run stay grouped by repo
+below. This browser remembers the choice.
+
 A workspace with a linked pull request shows its number after the name, such as
 `#123`, both in the list and in the open workspace's header. With several, a PR
 on the workspace's own branch comes first, then an open one, then a merged one.

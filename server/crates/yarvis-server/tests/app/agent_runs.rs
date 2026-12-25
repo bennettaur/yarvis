@@ -29,8 +29,8 @@ use yarvis_agent_cli::plugins::PluginName;
 use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus};
 use yarvis_server::app;
 use yarvis_server::features::agent_runs::service::{
-    ClaudeRunOptions, Combine, FanOutBackend, FanOutRunOptions, OutputSpec, RunActivity, RunDeps,
-    RunPart, fail_interrupted_agent_runs, get_agent_run_events, prune_agent_run_events_at,
+    ClaudeRunOptions, Combine, FanOutBackend, FanOutRunOptions, OutputSpec, Recheck, RunActivity,
+    RunDeps, RunPart, fail_interrupted_agent_runs, get_agent_run_events, prune_agent_run_events_at,
     start_claude_fan_out_run, start_claude_run,
 };
 
@@ -676,6 +676,7 @@ fn fan_out_options(cwd: &Path, parts: Vec<RunPart>) -> FanOutRunOptions {
         },
         parts,
         part_schema: OutputSpec::of::<Count>(),
+        recheck: None,
         follow_up: None,
         combine: counts_combine(),
         output: OutputSpec::of::<Counts>(),
@@ -1051,6 +1052,130 @@ mod a_fan_out_run {
         asked.sort();
         let own = |i: usize, path: &str| (i, vec![path.to_string()]);
         assert_eq!(asked, [own(0, "/work/left.txt"), own(2, "/work/right.txt")]);
+    }
+
+    /// What a run of one part comes to when its answer 1 is sent back with the
+    /// note "recheck", which runs `again`, and which answers reached `settle`.
+    async fn rechecked(first: &str, again: String) -> (Value, Vec<(Value, Value)>, Vec<String>) {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let program = parts_fake(
+            &dir,
+            "fan-recheck",
+            &[("recheck", again), ("first", first.into())],
+        );
+        let settled: Arc<Mutex<Vec<(Value, Value)>>> = Arc::default();
+        let answered: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (seen, kept) = (settled.clone(), answered.clone());
+        let mut options = fan_out_options(&dir, vec![part("first")]);
+        options.recheck = Some(Recheck {
+            ask: Arc::new(|answer: &Value| {
+                (answer["count"] == 1).then(|| "recheck the count".to_string())
+            }),
+            settle: Arc::new(move |first: Value, second: Value| {
+                seen.lock().unwrap().push((first, second.clone()));
+                second
+            }),
+        });
+        options.finish_output = Some(Box::new(move |report, activity| {
+            let paths = activity.answered_reads.iter().map(|r| r.path.clone());
+            *kept.lock().unwrap() = paths.collect();
+            Ok(report)
+        }));
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        let settled = settled.lock().unwrap().clone();
+        let answered = answered.lock().unwrap().clone();
+        (outcome.output.unwrap(), settled, answered)
+    }
+
+    /// Shell printing an answer of `count` after reading `path`.
+    fn answering(count: i64, path: &str) -> String {
+        let result = result_line(json!({ "structured_output": { "count": count } }));
+        format!(
+            "printf '%s\\n' '{}' '{result}'",
+            read_line(&format!("toolu_{count}"), path)
+        )
+    }
+
+    #[tokio::test]
+    async fn sends_an_answer_back_once_with_what_is_wrong_and_settles_the_two() {
+        let first = answering(1, "/work/one.txt");
+        // Answers 1 again, which would be sent back were there no limit.
+        let (output, settled, answered) = rechecked(&first, answering(1, "/work/two.txt")).await;
+        assert_eq!(output, json!({ "counts": [1] }));
+        assert_eq!(settled, [(json!({ "count": 1 }), json!({ "count": 1 }))]);
+        // What it opened to put the answer right doesn't count as reviewed.
+        assert_eq!(answered, ["/work/one.txt"]);
+        let (output, ..) = rechecked(&first, answering(5, "/work/two.txt")).await;
+        assert_eq!(output, json!({ "counts": [5] }));
+        // One that holds up is left alone.
+        let (output, settled, _) = rechecked(&answering(3, "/work/one.txt"), "exit 1".into()).await;
+        assert_eq!((output, settled.len()), (json!({ "counts": [3] }), 0));
+    }
+
+    #[tokio::test]
+    async fn doesnt_send_back_an_answer_that_took_a_second_try_to_fit() {
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let tried = dir.join("tried");
+        // Fails the first time and answers 1, which would be sent back, the second.
+        let first = format!(
+            "if [ -e '{0}' ]; then {1}; else touch '{0}'; exit 1; fi",
+            tried.display(),
+            answering(1, "/work/one.txt")
+        );
+        let (output, settled, _) = rechecked(&first, answering(5, "/work/two.txt")).await;
+        assert_eq!((output, settled.len()), (json!({ "counts": [1] }), 0));
+    }
+
+    #[tokio::test]
+    async fn sends_back_a_follow_up_passs_answer_too() {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let program = parts_fake(
+            &dir,
+            "fan-recheck-follow",
+            &[
+                ("recheck", answering(5, "/work/three.txt")),
+                ("again", answering(1, "/work/two.txt")),
+                ("first", answering(3, "/work/one.txt")),
+            ],
+        );
+        let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let seen = asked.clone();
+        let mut options = fan_out_options(&dir, vec![part("first")]);
+        options.follow_up = Some(Arc::new(move |_, pass, reads| {
+            seen.lock()
+                .unwrap()
+                .push(reads.iter().map(|r| r.path.clone()).collect());
+            (pass == 0).then(|| part("again"))
+        }));
+        options.recheck = Some(Recheck {
+            ask: Arc::new(|answer: &Value| (answer["count"] == 1).then(|| "recheck it".into())),
+            settle: Arc::new(|_, second| second),
+        });
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(outcome.output, Some(json!({ "counts": [3, 5] })));
+        assert_eq!(
+            asked.lock().unwrap()[1],
+            ["/work/one.txt", "/work/two.txt"],
+            "the read made to put it right isn't counted"
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_the_first_answer_when_the_second_fails_or_takes_too_long() {
+        for again in ["exit 1", "sleep 60"] {
+            let first = answering(1, "/work/one.txt");
+            let (output, settled, _) = rechecked(&first, again.into()).await;
+            assert_eq!(output, json!({ "counts": [1] }), "{again}");
+            assert!(settled.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -15,10 +15,6 @@ use yarvis_db::Timestamp;
 
 use super::config::{HeadsDownConfig, start_of_local_day};
 use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
-use crate::features::memory::decisions::{DecisionDetail, decision_content, decision_query};
-use crate::features::memory::embedder::Embedder;
-use crate::features::memory::store::{MemoryStore, MemoryWrite};
-use crate::features::memory::{MemoryError, MemoryKind};
 use crate::features::work_streams::service::OPEN_STREAM_STATUSES;
 use crate::features::work_streams::types::{WorkStreamKind, WorkStreamStatus};
 
@@ -108,6 +104,9 @@ pub struct HeadsDownQuestion {
     pub answered_at: Option<Timestamp>,
     pub used_at: Option<Timestamp>,
     pub answered_by: Option<Answerer>,
+    /// When a pass was first given the user's reply to it.
+    #[serde(skip)]
+    pub shown_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
@@ -541,7 +540,8 @@ impl QuestionInput {
 
 /// Asks the user something, or returns the same question when it is already
 /// open, so a pass that asks again doesn't stack duplicates. An approval is
-/// the same question when it is for the same call.
+/// the same question when it is for the same call. Two streams asking the same
+/// words get a question each, since each waits on its own.
 pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<HeadsDownQuestion> {
     let args_hash = (input.kind == QuestionKind::Approval)
         .then(|| hash_args(input.tool_args.as_ref().unwrap_or(&Value::Null)));
@@ -560,10 +560,12 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
         _ => {
             sqlx::query_as(
                 "SELECT * FROM heads_down_questions
-                 WHERE status = 'open' AND kind = $1 AND question = $2",
+                 WHERE status = 'open' AND kind = $1 AND question = $2
+                   AND stream_id IS NOT DISTINCT FROM $3",
             )
             .bind(input.kind)
             .bind(&input.question)
+            .bind(input.stream_id)
             .fetch_optional(db)
             .await?
         }
@@ -634,20 +636,56 @@ pub async fn list_questions(
     .await
 }
 
-/// Answered by the user after `since`, oldest first: what the next pass has
-/// to act on.
-pub async fn answered_since(
+/// The most replies one pass is given; the rest wait for the next.
+const MAX_REPLIES_SHOWN: i64 = 20;
+
+/// What the user answered or dismissed after `since` that no finished pass has
+/// been given, oldest first.
+pub async fn undelivered_replies(
     db: &PgPool,
     since: DateTime<Utc>,
 ) -> sqlx::Result<Vec<HeadsDownQuestion>> {
     sqlx::query_as(
         "SELECT * FROM heads_down_questions
-         WHERE status = 'answered' AND answered_by IS DISTINCT FROM 'decision-model' AND answered_at > $1
-         ORDER BY answered_at",
+         WHERE status IN ('answered', 'dismissed') AND delivered_at IS NULL
+           AND answered_by IS DISTINCT FROM 'decision-model'
+           AND COALESCE(answered_at, dismissed_at) > $1
+         ORDER BY COALESCE(answered_at, dismissed_at) LIMIT $2",
     )
     .bind(since)
+    .bind(MAX_REPLIES_SHOWN)
     .fetch_all(db)
     .await
+}
+
+/// Records that a pass is being given these replies, before it runs, so the
+/// next one can tell they were shown even if the server dies.
+pub async fn mark_replies_shown(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE heads_down_questions SET shown_at = COALESCE(shown_at, now()) WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Takes back `mark_replies_shown` for a pass whose model never answered.
+pub async fn unmark_replies_shown(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query("UPDATE heads_down_questions SET shown_at = NULL WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Records that a pass given these replies finished, so no later one is.
+pub async fn mark_replies_delivered(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query("UPDATE heads_down_questions SET delivered_at = now() WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub struct AutoApprovalInput {
@@ -740,18 +778,14 @@ pub enum AnswerError {
     Refused(&'static str),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
-    #[error(transparent)]
-    Memory(#[from] MemoryError),
 }
 
-/// Records the user's answer and stores it as a decision memory, so the same
-/// question can be settled from it next time. Recorded here rather than by
-/// the model because this is the one place that knows the answer is the
-/// user's own.
+/// Records the user's answer and marks it to be saved as a decision memory
+/// (see `decision_memory`), so the same question can be settled from it next
+/// time. Marked here rather than by the model because this is the one place
+/// that knows the answer is the user's own.
 pub async fn answer_question(
     db: &PgPool,
-    memory: &MemoryStore,
-    embedder: &Embedder,
     id: Uuid,
     input: &AnswerInput,
 ) -> Result<HeadsDownQuestion, AnswerError> {
@@ -777,7 +811,8 @@ pub async fn answer_question(
         .filter(|a| !a.is_empty());
     let row: Option<HeadsDownQuestion> = sqlx::query_as(
         "UPDATE heads_down_questions
-         SET status = 'answered', choice = $2, answer = $3, answered_by = 'user', answered_at = now()
+         SET status = 'answered', choice = $2, answer = $3, answered_by = 'user', answered_at = now(),
+             decision_due_at = now()
          WHERE id = $1 AND status = 'open' RETURNING *",
     )
     .bind(id)
@@ -785,44 +820,65 @@ pub async fn answer_question(
     .bind(answer)
     .fetch_optional(db)
     .await?;
-    let Some(row) = row else {
-        return Err(AnswerError::Refused(NO_OPEN_QUESTION));
-    };
-
-    let detail = DecisionDetail {
-        situation: row.situation.clone().unwrap_or_default(),
-        question: row.question.clone(),
-        choice: row.choice.clone().unwrap_or_default(),
-        answer: row.answer.clone(),
-        action: row.action.clone(),
-    };
-    let Value::Object(metadata) = json!({ "decision": detail }) else {
-        unreachable!()
-    };
-    memory
-        .add(
-            embedder,
-            &decision_content(&detail),
-            MemoryWrite {
-                kind: Some(MemoryKind::Decision),
-                source_ref: Some(json!({ "type": "heads-down-question", "questionId": row.id })),
-                metadata: Some(metadata),
-                search_text: Some(decision_query(&detail.situation, &detail.question)),
-                ..MemoryWrite::default()
-            },
-        )
-        .await?;
-    Ok(row)
+    row.ok_or(AnswerError::Refused(NO_OPEN_QUESTION))
 }
 
+/// Puts a question away without an answer, for the user. A stream still
+/// waiting on one of its questions, with none left open, is active again.
 pub async fn dismiss_question(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let done = sqlx::query(
-        "UPDATE heads_down_questions SET status = 'dismissed' WHERE id = $1 AND status = 'open'",
+    let mut tx = db.begin().await?;
+    // Locked first, so dismissing a stream's last two questions at once can't
+    // leave each seeing the other still open.
+    sqlx::query(
+        "SELECT 1 FROM work_streams
+         WHERE id = (SELECT stream_id FROM heads_down_questions WHERE id = $1) FOR UPDATE",
     )
     .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    let dismissed: Option<Option<Uuid>> = sqlx::query_scalar(
+        "UPDATE heads_down_questions SET status = 'dismissed', dismissed_at = now()
+         WHERE id = $1 AND status = 'open' RETURNING stream_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(Some(stream_id)) = dismissed {
+        // ask_user parks a stream with the question as its reason, so any other
+        // reason, such as a failed ship stage, isn't the question's to clear.
+        sqlx::query(
+            "UPDATE work_streams s SET status = 'active', waiting_on = NULL, updated_at = now()
+             WHERE s.id = $1 AND s.status = 'waiting-on-user'
+               AND EXISTS (SELECT 1 FROM heads_down_questions q
+                           WHERE q.stream_id = s.id AND q.question = s.waiting_on)
+               AND NOT EXISTS (SELECT 1 FROM heads_down_questions q
+                               WHERE q.stream_id = s.id AND q.status = 'open')",
+        )
+        .bind(stream_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(dismissed.is_some())
+}
+
+/// Puts away every open question, and keeps every reply so far from later
+/// passes. Streams stay as they are: the user hasn't dismissed anything, so
+/// what each waits on still stands. Returns the questions put away.
+pub async fn put_away_questions(db: &PgPool) -> sqlx::Result<Vec<Uuid>> {
+    let dismissed = sqlx::query_scalar(
+        "UPDATE heads_down_questions SET status = 'dismissed', dismissed_at = now()
+         WHERE status = 'open' RETURNING id",
+    )
+    .fetch_all(db)
+    .await?;
+    sqlx::query(
+        "UPDATE heads_down_questions SET delivered_at = now()
+         WHERE status IN ('answered', 'dismissed') AND delivered_at IS NULL",
+    )
     .execute(db)
     .await?;
-    Ok(done.rows_affected() > 0)
+    Ok(dismissed)
 }
 
 /// Spends the user's approval for this exact call, if they gave one since
@@ -871,6 +927,18 @@ pub async fn denied_approval_exists(
     .await
 }
 
+/// Whether this exact call is waiting for the user's answer.
+pub async fn open_approval_exists(db: &PgPool, action: &str, args: &Value) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'open' AND action = $1 AND args_hash = $2)",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .fetch_one(db)
+    .await
+}
+
 /// Approvals answered since `since` and not yet spent: every pass is
 /// reminded of them, not only the one right after the answer.
 pub async fn unspent_approvals(
@@ -905,7 +973,7 @@ pub async fn list_unattended_tools(db: &PgPool) -> sqlx::Result<Vec<UnattendedTo
 
 pub async fn set_tool_unattended(db: &PgPool, id: &str, unattended: bool) -> sqlx::Result<bool> {
     let done = sqlx::query(
-        "UPDATE agent_tools SET unattended = $2, updated_at = now()
+        "UPDATE agent_tools SET unattended = $2, reset_heads_down = false, updated_at = now()
          WHERE id = $1 AND source = 'mcp'",
     )
     .bind(id)
@@ -1052,6 +1120,29 @@ pub async fn pass_tool_calls(
     Ok(rows.into_iter().flatten().flat_map(|j| j.0).collect())
 }
 
+/// Every tool call made by a run's passes that were still going at `since` or
+/// started after it, in order, but for those in `except`.
+pub async fn tool_calls_since(
+    db: &PgPool,
+    run_id: Uuid,
+    since: DateTime<Utc>,
+    except: &[Uuid],
+) -> sqlx::Result<Vec<ToolActivity>> {
+    let rows: Vec<Json<Vec<ToolActivity>>> = sqlx::query_scalar(
+        "SELECT m.tool_calls FROM chat_messages m
+         JOIN heads_down_passes p ON p.chat_session_id = m.session_id
+         WHERE p.run_id = $1 AND COALESCE(p.finished_at, 'infinity') >= $2
+           AND p.id <> ALL($3) AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
+         ORDER BY m.created_at",
+    )
+    .bind(run_id)
+    .bind(since)
+    .bind(except)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().flat_map(|j| j.0).collect())
+}
+
 /// Longest a failed call's error is kept in a pass's summary.
 const FAILED_CALL_CHARS: i32 = 300;
 
@@ -1131,6 +1222,26 @@ pub async fn last_finished_pass(db: &PgPool, run_id: Uuid) -> sqlx::Result<Optio
     .await
 }
 
+/// The notes a pass left for later ones.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct PassNotes {
+    pub notes: String,
+    /// When that pass started.
+    pub started_at: Timestamp,
+}
+
+/// The latest notes any pass of a run left. A pass that failed or had nothing
+/// to say leaves none, and doesn't make the ones before it stale.
+pub async fn last_pass_notes(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<PassNotes>> {
+    sqlx::query_as(
+        "SELECT notes, started_at FROM heads_down_passes WHERE run_id = $1 AND notes <> ''
+         ORDER BY started_at DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+}
+
 /// When the user last did something here: started the run, sent a message,
 /// or answered.
 pub async fn last_user_activity_at(db: &PgPool, run: &HeadsDownRun) -> sqlx::Result<DateTime<Utc>> {
@@ -1150,6 +1261,8 @@ pub async fn last_user_activity_at(db: &PgPool, run: &HeadsDownRun) -> sqlx::Res
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

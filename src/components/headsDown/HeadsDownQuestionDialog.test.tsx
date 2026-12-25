@@ -190,6 +190,25 @@ describe("HeadsDownQuestionDialog", () => {
     ]);
   });
 
+  it("allows the tool in chat too when asked, then approves the call", async () => {
+    open = [CLICKED];
+    const host = await mount();
+    button(host, "Always allow in heads-down mode and chat").click();
+    await waitFor(() => closed === 1, "the dialog to close");
+    expect(writes).toEqual([
+      {
+        method: "PATCH",
+        path: "/api/mcp/tools/mcp%3Aslack%3Apost_message",
+        body: { approval: "auto", headsDown: true },
+      },
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "approve" },
+      },
+    ]);
+  });
+
   it("denies an approval with the user's directions for the next pass", async () => {
     open = [
       {

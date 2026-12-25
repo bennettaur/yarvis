@@ -11,24 +11,30 @@
 //! Runs before the day rollup so its summaries are part of the day's
 //! material. Off until the user opts in: see the consent gate in the job.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::config::get_job_config;
+use super::digest_scope::WorkspaceFolders;
 use super::schedule::daily_at;
 use super::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
 use crate::features::agents::run::{RunSpecialist, run_specialist};
-use crate::features::cc::{TranscriptEntry, get_transcript, list_projects, list_session_files};
+use crate::features::cc::{
+    TranscriptEntry, get_transcript, list_projects, list_session_files, session_cwd,
+};
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::memory::MemoryKind;
 use crate::features::memory::embedder::{Embedder, choose_embedder};
 use crate::features::memory::store::{MemoryStore, MemoryWrite};
+use crate::features::offload::harness::HANDOFF_LEAD;
 
 /// Transcript modification times are fractional on APFS and the column is
 /// an integer. Both the write and the "unchanged since the last sweep" check
@@ -41,9 +47,16 @@ fn mtime_stamp(mtime_ms: f64) -> i64 {
     mtime_ms.floor() as i64
 }
 
-/// Sessions digested per run, so a first sweep over months of history is
-/// bounded.
-const MAX_SESSIONS_PER_RUN: usize = 12;
+/// Sessions summarized per run, newest first.
+const MAX_RECENT_PER_RUN: usize = 12;
+
+/// Then this many more, oldest first. Newest first alone would never reach an
+/// old session on days with a full batch of new ones, and Claude Code deletes
+/// old transcripts (after 30 days by default).
+const MAX_BACKLOG_PER_RUN: usize = 12;
+
+/// No summary starts after this long, so the last one ends within [`LEASE`].
+const START_WINDOW: Duration = Duration::from_secs(25 * 60);
 
 /// Ceiling on a digested section. The answer is model-composed from an
 /// untrusted transcript, and the `agent-feedback` section becomes a memory
@@ -135,6 +148,38 @@ struct Candidate {
     mtime_ms: f64,
 }
 
+/// Takes the next session to summarize from `queue`, which is newest first.
+/// `None` once the run's share is used up.
+fn next_candidate(queue: &mut VecDeque<Candidate>, summarized: usize) -> Option<Candidate> {
+    if summarized < MAX_RECENT_PER_RUN {
+        queue.pop_front()
+    } else if summarized < MAX_RECENT_PER_RUN + MAX_BACKLOG_PER_RUN {
+        queue.pop_back()
+    } else {
+        None
+    }
+}
+
+async fn ran_in(
+    folders: &WorkspaceFolders,
+    home: &Path,
+    project_dir: &str,
+    session_id: &str,
+) -> bool {
+    session_cwd(home, project_dir, session_id)
+        .await
+        .is_some_and(|cwd| folders.contains(Path::new(&cwd)))
+}
+
+/// Whether a model wrote the session's task. The digest reads user turns as
+/// the user's instructions, and nobody typed any here.
+fn is_offloaded_task(entries: &[TranscriptEntry]) -> bool {
+    entries
+        .iter()
+        .find(|entry| entry.role == "user")
+        .is_some_and(|entry| entry.text.trim_start().starts_with(HANDOFF_LEAD))
+}
+
 fn cc_session_digest_job() -> JobDefinition {
     JobDefinition {
         name: "cc-session-digest".into(),
@@ -159,14 +204,15 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
     // Consent gate. This is the one job that sends local data to an LLM
     // provider (transcripts hold whatever was pasted into a session), so it
     // does nothing until the user turns it on and names the projects it may
-    // read. An empty allowlist means none, not all.
+    // read, or chooses all Yarvis workspaces. An empty allowlist means none,
+    // not all.
     let config = get_job_config(&ctx.state.settings)
         .await
         .map_err(|e| e.to_string())?;
     if !config.cc_digest_enabled {
         return Ok(skipped("transcript digest is off (Settings → Assistant)"));
     }
-    if config.cc_digest_project_dirs.is_empty() {
+    if config.cc_digest_project_dirs.is_empty() && !config.cc_digest_all_workspaces {
         return Ok(skipped(
             "no project directories are allowed for the digest yet",
         ));
@@ -178,6 +224,14 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
         .collect();
     let db = ctx.state.db.pool().map_err(|e| e.to_string())?.clone();
     let home = ctx.state.claude_home.clone();
+    let workspaces = if config.cc_digest_all_workspaces {
+        let folders = WorkspaceFolders::load(&db, ctx.state.workspaces.root())
+            .await
+            .map_err(|e| e.to_string())?;
+        Some(folders)
+    } else {
+        None
+    };
 
     let seen: HashMap<String, i64> =
         sqlx::query_as("SELECT session_id, source_mtime_ms FROM cc_session_digests")
@@ -189,19 +243,32 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
 
     let mut candidates = Vec::new();
     let projects = list_projects(&home).await.map_err(|e| e.to_string())?;
-    for project in projects
-        .into_iter()
-        .filter(|p| allowed.contains(p.dir.as_str()))
-    {
-        let files = list_session_files(&home, &project.dir)
-            .await
-            .map_err(|e| e.to_string())?;
+    for project in projects {
+        let listed = allowed.contains(project.dir.as_str());
+        // The folders to check a session against, when its project isn't listed.
+        let folders = match &workspaces {
+            _ if listed => None,
+            Some(folders) => Some(folders),
+            None => continue,
+        };
+        let files = match list_session_files(&home, &project.dir).await {
+            Ok(files) => files,
+            Err(e) if listed => return Err(e.to_string()),
+            // Not a folder the user named, so it can't cost them the run.
+            Err(_) => continue,
+        };
         for file in files {
             // Re-summarize a session that grew: a resumed session's later half
             // is often where the work landed.
             if seen
                 .get(&file.session_id)
                 .is_some_and(|&previous| previous >= mtime_stamp(file.mtime_ms))
+            {
+                continue;
+            }
+            // Asked of each session: two directories can share a project name.
+            if let Some(folders) = folders
+                && !ran_in(folders, &home, &project.dir, &file.session_id).await
             {
                 continue;
             }
@@ -216,22 +283,24 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
         return Ok(skipped("no new sessions"));
     }
 
-    // Newest first: a first run covers what the user did yesterday before it
-    // works back through history.
     candidates.sort_by(|a, b| b.mtime_ms.total_cmp(&a.mtime_ms));
-    let total = candidates.len();
-    candidates.truncate(MAX_SESSIONS_PER_RUN);
+    let mut queue = VecDeque::from(candidates);
+    let started = Instant::now();
     let store = MemoryStore::new(db.clone());
     // Chosen on the first write, so a sweep of short sessions needs none.
     let mut embedder: Option<Embedder> = None;
-    let (mut written, mut skipped_count) = (0, 0);
+    // Skipped sessions cost no model call, so they don't count as summarized.
+    let (mut summarized, mut written, mut skipped_count) = (0, 0, 0);
 
-    for candidate in &candidates {
+    while started.elapsed() < START_WINDOW
+        && let Some(candidate) = next_candidate(&mut queue, summarized)
+    {
+        let candidate = &candidate;
         let entries = get_transcript(&home, &candidate.project_dir, &candidate.session_id)
             .await
             .unwrap_or_default();
         let material = transcript_material(&entries);
-        if material.chars().count() < MIN_TRANSCRIPT_CHARS {
+        if material.chars().count() < MIN_TRANSCRIPT_CHARS || is_offloaded_task(&entries) {
             // Recorded as digested anyway: an abandoned transcript won't grow,
             // and re-reading it every night costs a file read for nothing.
             match record_digest(&db, candidate, entries.len(), None).await {
@@ -244,6 +313,7 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
             skipped_count += 1;
             continue;
         }
+        summarized += 1;
         match digest_one(
             &ctx,
             &db,
@@ -270,8 +340,8 @@ async fn digest_sessions(ctx: JobContext) -> Result<JobResult, String> {
         }
     }
 
-    let remaining = total - candidates.len();
-    let mut detail = format!("digested {written} session(s), skipped {skipped_count} short one(s)");
+    let remaining = queue.len();
+    let mut detail = format!("digested {written} session(s), skipped {skipped_count}");
     if remaining > 0 {
         detail.push_str(&format!(", {remaining} left for tomorrow"));
     }
@@ -310,6 +380,10 @@ async fn digest_one(
     let run = run_specialist(&ctx.state, request).await?;
     let digest = parse_session_digest(&run.text);
     if digest.work.trim().is_empty() {
+        // Recorded, or it would take a place in every run from now on.
+        record_digest(db, candidate, entries.len(), None)
+            .await
+            .map_err(|e| e.to_string())?;
         return Ok(false);
     }
 
@@ -337,6 +411,7 @@ async fn digest_one(
             MemoryWrite {
                 kind: Some(MemoryKind::SessionSummary),
                 source_ref: Some(source_ref.clone()),
+                valid_from: Some(last_written(candidate)),
                 ..Default::default()
             },
         )
@@ -352,6 +427,7 @@ async fn digest_one(
                 MemoryWrite {
                     kind: Some(MemoryKind::AgentFeedback),
                     source_ref: Some(source_ref),
+                    valid_from: Some(last_written(candidate)),
                     ..Default::default()
                 },
             )
@@ -376,6 +452,13 @@ async fn digest_one(
     )
     .await;
     Ok(true)
+}
+
+/// When the session last wrote to its transcript, which can be weeks before
+/// its digest. The day rollup files the summary under this day.
+fn last_written(candidate: &Candidate) -> DateTime<Utc> {
+    let now = Utc::now();
+    DateTime::from_timestamp_millis(mtime_stamp(candidate.mtime_ms)).map_or(now, |t| t.min(now))
 }
 
 /// Marks a transcript digested at its current size.
@@ -413,6 +496,25 @@ pub fn jobs() -> Vec<JobDefinition> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_run_takes_the_newest_sessions_then_the_oldest() {
+        let mut queue: VecDeque<Candidate> = (0..40)
+            .rev()
+            .map(|day| Candidate {
+                project_dir: "p".into(),
+                session_id: day.to_string(),
+                mtime_ms: f64::from(day),
+            })
+            .collect();
+        let mut taken = Vec::new();
+        while let Some(next) = next_candidate(&mut queue, taken.len()) {
+            taken.push(next.mtime_ms as i32);
+        }
+        let expected: Vec<i32> = (28..40).rev().chain(0..12).collect();
+        assert_eq!(taken, expected);
+        assert_eq!(queue.len(), 16);
+    }
 
     // session digest parsing
 

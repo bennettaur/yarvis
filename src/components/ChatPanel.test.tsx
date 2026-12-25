@@ -51,6 +51,8 @@ let created = 0;
 let scripted: unknown[] = [];
 /** Turns parked on a `gate` event, oldest first. A test calls one to let that turn go on. */
 let gates: Array<() => void> = [];
+/** Bodies of the tool settings the approval bar saved. */
+let toolSettings: unknown[] = [];
 /** Bodies of every chat request, so a test can see what was re-sent. */
 let sent: Array<Record<string, unknown>> = [];
 /** What `/health` answers after a dropped stream, and how long it takes. */
@@ -106,6 +108,10 @@ stubSidecarApi({
       return json(session);
     }
     if (path === "/api/chat/sessions") return json(sessions);
+    if (path.startsWith("/api/mcp/tools/") && init?.method === "PATCH") {
+      toolSettings.push(JSON.parse(String(init.body)));
+      return json({});
+    }
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) {
       sessionRequests++;
@@ -654,6 +660,37 @@ describe("ChatPanel", () => {
     await settle(500);
 
     expect(sent.map((body) => body.context)).toEqual(["PR #18", "PR #18"]);
+  });
+
+  it("saves the consent the button names, in chat or in both", async () => {
+    for (const [name, saved] of [
+      ["Always allow in chat", { approval: "auto" }],
+      ["Always allow in chat and heads-down", { approval: "auto", headsDown: true }],
+    ] as const) {
+      toolSettings = [];
+      scripted = [
+        {
+          type: "tool_approval_request",
+          id: "call-1",
+          toolId: "mcp:server-uuid:search_pages",
+          name: "search_pages",
+          server: "Notion",
+          args: {},
+        },
+        { type: "hang" },
+      ];
+      const mounted = await mountForInteraction(createElement(ChatPanel));
+      unmount = mounted.unmount;
+      await say(mounted.host, "pull the notion doc");
+      const find = () =>
+        [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === name);
+      await waitFor(() => find() !== undefined && !find()?.disabled);
+      find()?.click();
+      await waitFor(() => toolSettings.length === 1);
+      expect(toolSettings).toEqual([saved]);
+      mounted.unmount();
+      unmount = null;
+    }
   });
 
   // The Omni Chat overlay covers this panel and carries an approval bar of its

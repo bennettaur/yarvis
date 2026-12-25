@@ -267,6 +267,16 @@ pub async fn get_transcript(
         .and_then(|result| result)
 }
 
+/// The directory a session ran in, as its transcript records it. `None` when
+/// the transcript can't be read or names none.
+pub async fn session_cwd(home: &Path, project_dir: &str, session_id: &str) -> Option<String> {
+    let file = session_path(home, project_dir, session_id).ok()?;
+    blocking(move || first_session_cwd(open_lines(&file).ok()?))
+        .await
+        .ok()
+        .flatten()
+}
+
 fn session_path(home: &Path, project_dir: &str, session_id: &str) -> io::Result<PathBuf> {
     let dir = child_of(&projects_dir(home), project_dir)?;
     // The id is vetted on its own: `.jsonl` appended to it is a plain name
