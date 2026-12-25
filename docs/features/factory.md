@@ -1490,6 +1490,18 @@ runs of the same priority. A run with several tickets is still one card, in the
 column of its ticket that is least far along. The card lists each ticket with
 its stage and its PR.
 
+A card says **Slower than usual** when the run, or one of its tickets, has been
+in its stage longer than every one that left that stage on the same line in the
+last 30 days. It takes at least five to compare with. Work you paused partway
+through a stage is never flagged, and doesn't count towards the times. It's a note to look, not a failure: nothing is stopped.
+
+**Where time goes**, under the board, lists each line's stages over the last 30
+days, slowest first: the time half of its work took less than, the longest, and
+how many times work went through. **Shipping** runs from the last PR review to
+the merge. **Waiting for your answer** counts every request, from asking to your
+answer, so it overlaps the stages those came from. If it is near the top, the
+line's gates may be asking more than you need.
+
 Click a card to open the run's page. It shows:
 
 - where the run is, with links to the issue, the PR and the ship stream
@@ -1581,6 +1593,21 @@ refused if the run had no line, or its line was deleted or no longer builds in
 that repo.
 
 To change work that is still going, leave the run a note instead.
+
+## Learning from corrections
+
+What you write at a gate or in answer to a question, your notes to runs, the
+problems you report, what the checkers and the PR reviewer send back, and why
+runs failed all stay with their runs.
+Two [heads-down routines](heads-down.md#routines), both off until you turn them
+on, read them:
+
+- **factory-retro**, weekly, looks for what those corrections have in common and
+  suggests changes that would have prevented them: to a repo's playbooks, a
+  line's settings, a repo's `AGENTS.md` or your Claude instructions. You get a
+  report to read. Nothing is changed for you.
+- **factory-note**, daily, leaves a note in the bell: what merged, what ended
+  another way, and what waits on you or on someone else.
 
 ## Asking the assistant
 

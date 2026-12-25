@@ -3,6 +3,7 @@ import {
   type FactoryRequest,
   type FactoryRun,
   hasManyTickets,
+  type SlowStay,
   ticketRef,
 } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
@@ -11,7 +12,9 @@ import {
   boardLanes,
   columnOf,
   NO_REQUESTS,
+  NO_SLOW,
   STATUS_CLASS,
+  slowNote,
   ticketClass,
   ticketLabel,
   waitingOn,
@@ -25,11 +28,14 @@ const COLUMNS_STYLE = {
 function RunCard({
   run,
   open,
+  slow,
   onOpen,
   move,
 }: {
   run: FactoryRun;
   open: FactoryRequest[];
+  /** Where the run, or a ticket of it, is taking longer than usual. */
+  slow: SlowStay[];
   onOpen: (runId: string) => void;
   /** Set on a queued run: moves it within its priority. */
   move?: { up: (() => void) | null; down: (() => void) | null };
@@ -55,6 +61,11 @@ function RunCard({
         >
           {waitingOn(run, open)}
         </span>
+        {slow.map((stay) => (
+          <span key={`${stay.ticketId}:${stay.stage}`} className="block text-amber-400">
+            Slower than usual: {slowNote(stay)}
+          </span>
+        ))}
       </button>
       {many ? (
         <ul aria-label="Tickets" className="mt-1 space-y-0.5 border-zinc-800 border-t pt-1">
@@ -132,6 +143,7 @@ export default function FactoryBoard({
   runs,
   lines,
   requests,
+  slow,
   busy,
   onOpen,
   onMove,
@@ -140,6 +152,8 @@ export default function FactoryBoard({
   lines: FactoryLine[];
   /** The open requests, from every run. */
   requests: FactoryRequest[];
+  /** What is taking longer than usual, from every run. */
+  slow: SlowStay[];
   busy: boolean;
   onOpen: (runId: string) => void;
   onMove: (runId: string, direction: "up" | "down") => void;
@@ -147,6 +161,10 @@ export default function FactoryBoard({
   const openFor = new Map<string, FactoryRequest[]>();
   for (const request of requests) {
     openFor.set(request.runId, [...(openFor.get(request.runId) ?? []), request]);
+  }
+  const slowFor = new Map<string, SlowStay[]>();
+  for (const stay of slow) {
+    slowFor.set(stay.runId, [...(slowFor.get(stay.runId) ?? []), stay]);
   }
   // The server only swaps a run with a neighbour of the same priority, so the
   // arrows are bounded the same way.
@@ -186,6 +204,7 @@ export default function FactoryBoard({
                         key={run.id}
                         run={run}
                         open={openFor.get(run.id) ?? NO_REQUESTS}
+                        slow={slowFor.get(run.id) ?? NO_SLOW}
                         onOpen={onOpen}
                         move={moveFor(run)}
                       />
