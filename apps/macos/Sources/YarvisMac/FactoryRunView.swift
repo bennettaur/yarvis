@@ -16,7 +16,8 @@ struct FactoryRunView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 10) {
                     Button("← Factory") { model.factory.openRunId = nil }.buttonStyle(.link)
-                    if model.refreshing { ProgressView().controlSize(.small) }
+                    // Always laid out, so a refresh doesn't move the cards under the pointer.
+                    ProgressView().controlSize(.small).opacity(model.refreshing ? 1 : 0)
                 }
                 if let detail = model.detail {
                     FactoryRunBody(model: model, detail: detail)
@@ -35,21 +36,29 @@ struct FactoryRunView: View {
 private struct FactoryRunBody: View {
     let model: FactoryRunModel
     let detail: FactoryRunDetail
+    @State private var notes: [String: FactoryCardNote] = [:]
 
     private var run: FactoryRun { detail.run }
     private var many: Bool { run.hasManyTickets }
 
-    /// With several repos, a ticket's own steps and requests show under it.
+    /// With several tickets, a ticket's own steps and requests show under it.
     private func forWholeRun(_ ticketId: String?) -> Bool { !many || ticketId == nil }
 
     var body: some View {
         header
-        FactoryRequestList(requests: detail.openRequests.filter { forWholeRun($0.ticketId) }, factory: model.factory) {
-            await model.reload()
-        }
-        if many {
-            ForEach(run.tickets) { ticket in
-                FactoryTicketSection(model: model, detail: detail, ticket: ticket)
+        if many || !detail.openRequests.isEmpty {
+            ArmedWhileUnchanged(shown: FactoryCardsShown(requests: detail.openRequests, notes: notes, run: run,
+                                                         above: [model.actionError, model.loadError])) { armed in
+                // One view, so the wait runs once rather than for each part.
+                VStack(alignment: .leading, spacing: 20) {
+                    FactoryRequestList(requests: detail.openRequests.filter { forWholeRun($0.ticketId) },
+                                       factory: model.factory, armed: armed, notes: $notes) { await model.reload() }
+                    if many {
+                        ForEach(run.tickets) { ticket in
+                            FactoryTicketSection(model: model, detail: detail, ticket: ticket, armed: armed, notes: $notes)
+                        }
+                    }
+                }
             }
         }
         if run.isLive { FactoryTellRun(model: model) }
@@ -119,12 +128,14 @@ private struct FactoryRunBody: View {
     }
 }
 
-/// One repo's part of a run with several: where it is, what it waits on the
-/// user for, its PR, and its own steps and reviews.
+/// One ticket of a run with several: where it is, what it waits on the user
+/// for, its PR, and its own steps and reviews.
 private struct FactoryTicketSection: View {
     let model: FactoryRunModel
     let detail: FactoryRunDetail
     let ticket: FactoryTicket
+    let armed: Bool
+    @Binding var notes: [String: FactoryCardNote]
 
     private var run: FactoryRun { detail.run }
 
@@ -137,6 +148,7 @@ private struct FactoryTicketSection: View {
                 if let mode = ticket.builderIsolation { FactoryIsolationTag(mode: mode) }
                 if ticket.status == .prOpen, let sha = ticket.shippedHeadSha { FactoryReviewedAt(sha: sha) }
                 Spacer()
+                if let url = ticket.trackerUrl { Button("Tracker item") { openExternal(url) }.buttonStyle(.link) }
                 if let url = ticket.prUrl { FactoryPrLink(url: url, number: ticket.prNumber) }
                 if ticket.shipStage != nil {
                     Button("Ship stream") { model.factory.app.section = .headsDown }
@@ -146,14 +158,23 @@ private struct FactoryTicketSection: View {
                         let (runId, ticketId) = (run.id, ticket.id)
                         model.act { try await $0.retryFactoryTicket(runId: runId, ticketId: ticketId) }
                     }
-                    .disabled(model.busy)
+                    .disabled(model.busy || !armed)
                 }
             }
             .font(.caption)
+            if let title = ticket.titleLine {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let scope = ticket.scope, !scope.isEmpty { Text(scope) }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
             if let error = ticket.error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
-            FactoryRequestList(requests: open, factory: model.factory) { await model.reload() }
+            FactoryRequestList(requests: open, factory: model.factory, armed: armed, notes: $notes) { await model.reload() }
             FactorySteps(steps: run.steps.filter { $0.ticketId == ticket.id }, app: model.factory.app)
             FactoryPrReviews(reviews: run.prReviews.filter { $0.ticketId == ticket.id }, offset: run.criteriaBefore(ticket))
         }
@@ -191,6 +212,7 @@ private struct FactoryCriteria: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let passed = run.gateALabel { Text(passed) }
+            if let passed = run.gateBLabel { Text(passed) }
             Text(run.criteriaHeading).foregroundStyle(.secondary)
             ForEach(run.criteriaGroups.filter { !$0.criteria.isEmpty }, id: \.start) { group in
                 if let name = group.name { Text(name).fontWeight(.medium) }
@@ -203,6 +225,12 @@ private struct FactoryCriteria: View {
             }
             if let notes = run.refineNotes, !notes.isEmpty {
                 (Text("The planner's notes: ").foregroundStyle(.secondary) + Text(notes)).textSelection(.enabled)
+            }
+            if !run.checksAfterMerge.isEmpty {
+                Text("What the planner says to check once everything has merged:").foregroundStyle(.secondary)
+                ForEach(Array(run.checksAfterMerge.enumerated()), id: \.offset) { _, check in
+                    FactoryBullet(lead: nil, text: check)
+                }
             }
         }
         .font(.callout)
@@ -290,7 +318,7 @@ private struct FactoryCriteriaReviews: View {
 }
 
 /// What the PR reviewer said each time. `offset` is how many of the page's
-/// criteria come before the reviewed repo's.
+/// criteria come before the reviewed ticket's.
 private struct FactoryPrReviews: View {
     let reviews: [FactoryPrReview]
     let offset: Int

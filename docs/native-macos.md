@@ -256,7 +256,9 @@ Native:
   `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and
   `FactoryRunPage.tsx`, and a stage or request purpose this build doesn't
   know still decodes. Approving a PR on a repo with `requireSignedApproval`
-  isn't sent from here, since only the web UI can sign it.
+  isn't sent from here, since only the web UI can sign it. The request cards
+  disable their buttons for a moment when anything they show or sit under
+  changes (`FactoryCardsShown`).
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -435,7 +437,7 @@ core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
 the app doesn't know reads as `unknown`, so a newer server doesn't fail the
 whole list. The board's and a run page's rules are in `FactoryBoard.swift` and
 `FactoryRunLogic.swift`, after the web's `board.ts`, `FactoryRequests.tsx` and
-`FactoryRunPage.tsx`. No page shows them yet.
+`FactoryRunPage.tsx`.
 
 ## What in the API gets in the way
 

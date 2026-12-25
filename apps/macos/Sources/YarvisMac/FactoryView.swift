@@ -39,6 +39,7 @@ struct FactoryPrLink: View {
 
 private struct FactoryBoardPage: View {
     @Bindable var model: FactoryModel
+    @State private var notes: [String: FactoryCardNote] = [:]
 
     var body: some View {
         ScrollView {
@@ -47,7 +48,14 @@ private struct FactoryBoardPage: View {
                 intro
                 lineCounts
                 FactoryQueueCard(model: model)
-                FactoryRequestList(requests: model.requests, factory: model) { await model.refresh() }
+                if !model.requests.isEmpty {
+                    ArmedWhileUnchanged(shown: FactoryCardsShown(requests: model.requests, notes: notes,
+                                                                 above: model.aboveCards)) { armed in
+                        FactoryRequestList(requests: model.requests, factory: model, armed: armed, notes: $notes) {
+                            await model.refresh()
+                        }
+                    }
+                }
                 ErrorLine(text: model.actionError)
                 ErrorLine(text: model.surroundingsError)
                 ErrorLine(text: model.loadError)
@@ -69,7 +77,8 @@ private struct FactoryBoardPage: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text("Factory").font(.title2.bold())
-            if model.refreshing { ProgressView().controlSize(.small) }
+            // Always laid out, so a refresh doesn't move the cards under the pointer.
+            ProgressView().controlSize(.small).opacity(model.refreshing ? 1 : 0)
             Spacer()
             if let config = model.config {
                 Text("Time limit (min)").foregroundStyle(.secondary)
@@ -85,7 +94,7 @@ private struct FactoryBoardPage: View {
     }
 
     private var intro: some View {
-        Text("Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a planner writes acceptance criteria, your line approves them or asks you to, then a builder writes the code in a workspace of its own and opens a draft PR. A PR reviewer checks it against the criteria and sends fixes back, then a ship stream carries it. It stays a draft until you mark it ready, and you merge it."
+        Text("Queue a GitHub issue, or describe work that has no issue, and the factory builds it: a planner writes acceptance criteria, your line approves them or asks you to, then a builder writes the code in a workspace of its own and opens a draft PR. A PR reviewer checks it against the criteria and sends fixes back, then a ship stream carries it. It stays a draft until you mark it ready and merge it, unless its line merges its own PRs."
             + (model.config?.paused == true ? " Paused: queued tickets wait until you resume." : ""))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -93,20 +102,21 @@ private struct FactoryBoardPage: View {
     }
 
     @ViewBuilder private var lineCounts: some View {
-        if let lines = model.lines {
-            if lines.isEmpty {
-                Text("Add a factory line in Settings → Repositories → Factory lines before queueing. A line says which repos it builds in, with which harness, and how many at once.")
-                    .foregroundStyle(.orange)
-            } else {
-                let summary = FactoryInFlightSummary(runs: model.runs ?? [], lines: lines, warningAt: model.warningAt)
-                FlowLayout(spacing: 14) {
-                    Text(summary.text).foregroundStyle(summary.isOver ? .orange : .primary)
-                    ForEach(summary.lines) { line in
-                        Text(line.text).foregroundStyle(line.isOver ? .orange : .secondary)
-                    }
+        if let summary = model.inFlight {
+            FlowLayout(spacing: 14) {
+                Text(summary.text).foregroundStyle(summary.isOver ? .orange : .primary)
+                ForEach(summary.lines) { line in
+                    Text(line.text).foregroundStyle(line.isOver ? .orange : .secondary)
                 }
-                .font(.caption)
             }
+            .font(.caption)
+        } else if model.hasNoLines {
+            Text("Add a factory line in Settings → Repositories → Factory lines before queueing. A line says which repos it builds in, with which harness, and how many at once.")
+                .foregroundStyle(.orange)
+        }
+        if model.unreadableLines > 0 {
+            Text("This version of the app can't read \(model.unreadableLines) of your factory lines.")
+                .foregroundStyle(.orange)
         }
     }
 }

@@ -20,14 +20,6 @@ extension FactoryRequest {
     public static let needsSignatureText =
         "This repo's factory PRs are approved with a security key. Security keys work in a browser, not in this app. Open Yarvis in your browser to approve it."
 
-    /// Changes whenever the cards for `requests` may have moved or say
-    /// something else. The server can add to an open request's body.
-    public static func armingKey(_ requests: [FactoryRequest]) -> String {
-        requests.map { r in
-            [r.id, r.title, r.sourceTitle, r.body ?? "", r.checkerNotes ?? ""] + r.options.map(\.label)
-        }.description
-    }
-
     public var isQuestion: Bool { kind == "question" }
 
     /// Gates A and B, where the user approves what the planner wrote.
@@ -82,6 +74,9 @@ extension FactoryRequest {
         ticketId != nil && (runTickets ?? 1) > 1 && options.contains { Self.endingOptions.contains($0.label) }
     }
 
+    /// Shown when more than one ticket waits on the answer.
+    public var holdsUpText: String? { holdsUp.flatMap { $0 > 1 ? "Holds up \($0) tickets" : nil } }
+
     /// Whether picking `option` approves the bot's PR, which some repos want signed.
     public func approvesPr(_ option: String?) -> Bool { purpose == .approvePr && option == Self.approveOption }
 
@@ -94,11 +89,43 @@ extension FactoryRequest {
     }
 }
 
+/// What a request's card says under its buttons after a click.
+public enum FactoryCardNote: Equatable, Sendable {
+    case needsSignature
+    case failed(String)
+}
+
+/// Everything that decides what the request cards say and where they sit. A
+/// click counts only once this has stayed the same for a moment. Text the user
+/// is typing is left out, since waiting again on every keystroke would keep
+/// the buttons off.
+public struct FactoryCardsShown: Equatable, Sendable {
+    var requests: [FactoryRequest]
+    /// By request id.
+    var notes: [String: FactoryCardNote]
+    /// The run whose page the cards are on, since its header and tickets sit above them.
+    var run: FactoryRun?
+    /// Anything else above the cards that can change height on its own.
+    var above: [String?]
+
+    public init(requests: [FactoryRequest], notes: [String: FactoryCardNote], run: FactoryRun? = nil, above: [String?]) {
+        self.requests = requests
+        self.notes = notes
+        self.run = run
+        self.above = above
+    }
+}
+
 // MARK: Notes
 
 public enum FactoryNote {
-    /// The server's `MAX_NOTE_CHARS`.
+    /// The server's `MAX_NOTE_CHARS`, which counts Unicode scalars.
     public static let maxChars = 2000
+
+    public static func clip(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.prefix(maxChars)))
+    }
+
     static let sent = "Sent to the running session, and saved on the run."
     /// The same words as `NOTE_SAVED` in the server's `factory/notes.rs`.
     static let saved =

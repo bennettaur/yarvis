@@ -23,6 +23,9 @@ final class FactoryModel {
     private(set) var repos: [Repo] = []
     /// Nil until Settings answered.
     private(set) var lines: [FactoryLine]?
+    /// Lines a newer server wrote in a shape this app can't read.
+    private(set) var unreadableLines = 0
+    var hasNoLines: Bool { lines?.isEmpty == true && unreadableLines == 0 }
     private(set) var warningAt: Int?
     private(set) var skips: [FactoryFeedSkip] = []
     private(set) var refreshing = false
@@ -99,6 +102,7 @@ final class FactoryModel {
             let loaded = try await (config, settings, repos)
             show(loaded.0)
             lines = loaded.1.factoryLines?.lines ?? []
+            unreadableLines = loaded.1.factoryLines?.unreadable.count ?? 0
             warningAt = loaded.1.factoryInFlightWarning
             self.repos = loaded.2
             skips = fedLines.isEmpty ? [] : try await client.factoryFeedSkips()
@@ -114,6 +118,19 @@ final class FactoryModel {
             timeLimit = String(config.buildTimeoutMinutes)
         }
         self.config = config
+    }
+
+    /// The counts above the board, once there are lines to count on.
+    var inFlight: FactoryInFlightSummary? {
+        guard let lines, !lines.isEmpty else { return nil }
+        return FactoryInFlightSummary(runs: runs ?? [], lines: lines, warningAt: warningAt)
+    }
+
+    /// The parts of the board page above the request cards that can change
+    /// height: the header, the intro, the counts and the form.
+    var aboveCards: [String?] {
+        [config.map { $0.paused ? "paused" : "running" }, lines.map { _ in "lines" }, inFlight?.text, form.kind.rawValue]
+            + (inFlight?.lines.map(\.text) ?? [])
     }
 
     /// The lines whose feeder may have passed over issues.
@@ -165,7 +182,10 @@ final class FactoryModel {
             return
         }
         next.buildTimeoutMinutes = minutes
+        let typed = timeLimit
         await act { show(try await client.saveFactoryConfig(next)) }
+        // Go back to the saved limit when the save failed, unless another was typed meanwhile.
+        if timeLimit == typed, let config { timeLimit = String(config.buildTimeoutMinutes) }
     }
 }
 
@@ -182,7 +202,7 @@ final class FactoryRunModel {
     private(set) var actionError: String?
 
     var note = "" {
-        didSet { if note.count > FactoryNote.maxChars { note = String(note.prefix(FactoryNote.maxChars)) } }
+        didSet { if note.unicodeScalars.count > FactoryNote.maxChars { note = FactoryNote.clip(note) } }
     }
     private(set) var sendingNote = false
     private(set) var noteResult: String?
@@ -247,9 +267,11 @@ final class FactoryRunModel {
         sendingNote = true
         noteError = nil
         noteResult = nil
+        let sent = note
         do {
-            noteResult = FactoryNote.outcome(delivered: try await client.tellFactoryRun(id: runId, text: note))
-            note = ""
+            noteResult = FactoryNote.outcome(delivered: try await client.tellFactoryRun(id: runId, text: sent))
+            // Anything typed while it was sending stays.
+            if note == sent { note = "" }
             await reload()
         } catch {
             noteError = error.localizedDescription

@@ -1,20 +1,25 @@
 import SwiftUI
 import YarvisClient
 
-/// The open requests: a session's question, an escalation, or gate A's
-/// criteria to approve.
+/// The open requests: a session's question, an escalation, or a gate where the
+/// user approves the plan or the merged work.
 struct FactoryRequestList: View {
     let requests: [FactoryRequest]
     let factory: FactoryModel
+    /// False for a moment after anything the page's cards show or sit under
+    /// changes, so none can take a click meant for what was there before.
+    let armed: Bool
+    /// By request id, and kept by the page, since a note moves the cards below it.
+    @Binding var notes: [String: FactoryCardNote]
     let onAnswered: () async -> Void
 
     var body: some View {
         if !requests.isEmpty {
-            let armingKey = FactoryRequest.armingKey(requests)
             VStack(alignment: .leading, spacing: 8) {
                 Text("Waiting on you (\(requests.count))").font(.headline)
                 ForEach(requests) { request in
-                    FactoryRequestCard(request: request, armingKey: armingKey, factory: factory, onAnswered: onAnswered)
+                    FactoryRequestCard(request: request, factory: factory, armed: armed, note: $notes[request.id],
+                                       onAnswered: onAnswered)
                 }
             }
         }
@@ -25,16 +30,15 @@ struct FactoryRequestList: View {
 /// that session's words, and shown as plain text.
 private struct FactoryRequestCard: View {
     let request: FactoryRequest
-    /// Every card's buttons go inert for a moment when any card changes, so
-    /// one that moved under the pointer can't take a click meant for another.
-    let armingKey: String
     let factory: FactoryModel
+    let armed: Bool
+    @Binding var note: FactoryCardNote?
     let onAnswered: () async -> Void
 
     @State private var text = ""
     @State private var busy = false
-    @State private var error: String?
-    @State private var needsSignature = false
+
+    private var waiting: Bool { !armed || busy }
 
     private var answer: String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,6 +50,7 @@ private struct FactoryRequestCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(request.title).fontWeight(.medium)
                 Text(request.sourceTitle).font(.caption).foregroundStyle(.secondary)
+                if let holdsUp = request.holdsUpText { Text(holdsUp).font(.caption).foregroundStyle(.orange) }
             }
             words(request.body, label: request.bodyLabel)
             words(request.checkerNotes, label: request.notesSpeaker)
@@ -57,10 +62,9 @@ private struct FactoryRequestCard: View {
                     ForEach(request.options, id: \.label) { option in
                         Button(option.label + (option.recommended ? " (recommended)" : "")) { send(option.label) }
                             .tint(option.recommended ? .accentColor : nil)
-                            .disabled(busy || (request.needsText(option.label) && answer == nil))
+                            .disabled(waiting || (request.needsText(option.label) && answer == nil))
                     }
                 }
-                .armedAfterAppearing(id: armingKey)
             }
             HStack {
                 TextField(request.notePlaceholder, text: $text)
@@ -72,15 +76,18 @@ private struct FactoryRequestCard: View {
                 if request.isQuestion {
                     Button("Send") { send(nil) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || answer == nil)
-                        .armedAfterAppearing(id: armingKey)
+                        .disabled(waiting || answer == nil)
                 }
             }
-            if needsSignature {
+            switch note {
+            case .needsSignature:
                 Text(FactoryRequest.needsSignatureText).font(.callout)
                 Button("Open in Browser") { factory.app.openInBrowser() }
+            case .failed(let error):
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            case nil:
+                EmptyView()
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
         }
         .headsDownCard(tint: .orange)
     }
@@ -95,24 +102,25 @@ private struct FactoryRequestCard: View {
     }
 
     private func send(_ choice: String?) {
-        guard !busy else { return }
+        // Return in the answer field comes here without passing a disabled button.
+        guard !waiting else { return }
         busy = true
-        error = nil
-        needsSignature = false
+        note = nil
+        let answer = answer
         Task {
             defer { busy = false }
             do {
                 // Read when the user approves, since the setting covers
                 // requests that were already waiting.
                 if request.approvesPr(choice), request.needsSignature(try await factory.client.repos()) {
-                    needsSignature = true
+                    note = .needsSignature
                     return
                 }
                 try await factory.client.answerFactoryRequest(id: request.id, choice: choice, answer: answer)
                 text = ""
                 await onAnswered()
             } catch {
-                self.error = error.localizedDescription
+                note = .failed(error.localizedDescription)
             }
         }
     }

@@ -323,23 +323,45 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(FactoryNote.outcome(delivered: true).hasPrefix("Sent to the running session"))
         #expect(FactoryNote.outcome(delivered: false).hasPrefix("Saved on the run."))
     }
-}
 
-@Suite struct FactoryRequestArmingTests {
-    @Test func reArmsWhenACardChangesInPlace() {
-        let open = request(.approvePr) { $0.body = "Approve abc1234?" }
-        let key = FactoryRequest.armingKey([open])
-        #expect(FactoryRequest.armingKey([open]) == key)
-        #expect(FactoryRequest.armingKey([request(.approvePr) { $0.body = "Approved on GitHub.\n\nApprove abc1234?" }]) != key)
-        #expect(FactoryRequest.armingKey([request(.approvePr) { $0.body = "Approve def5678?" }]) != key)
-        #expect(FactoryRequest.armingKey([open, request(.gate, id: "q2")]) != key)
-        #expect(FactoryRequest.armingKey([]) != key)
+    @Test func aNoteIsCutWhereTheServerWouldRefuseIt() {
+        let limit = String(repeating: "x", count: FactoryNote.maxChars)
+        #expect(FactoryNote.clip(limit) == limit)
+        #expect(FactoryNote.clip(limit + "y") == limit)
+        // One character on screen, but two to the server.
+        let accents = String(repeating: "e\u{301}", count: FactoryNote.maxChars)
+        #expect(FactoryNote.clip(accents).unicodeScalars.count == FactoryNote.maxChars)
     }
 
-    @Test func textMovingBetweenFieldsReArms() {
-        let inBody = request(.gate) { $0.body = "a\", \"b"; $0.checkerNotes = "" }
-        let split = request(.gate) { $0.body = "a"; $0.checkerNotes = "b" }
-        #expect(FactoryRequest.armingKey([inBody]) != FactoryRequest.armingKey([split]))
+    @Test func aRequestSaysHowMuchItHoldsUp() {
+        #expect(request(.gate) { $0.holdsUp = 3 }.holdsUpText == "Holds up 3 tickets")
+        #expect(request(.gate) { $0.holdsUp = 1 }.holdsUpText == nil)
+        #expect(request(.gate).holdsUpText == nil)
+    }
+}
+
+@Suite struct FactoryCardsShownTests {
+    private let open = request(.approvePr) { $0.body = "Approve abc1234?" }
+
+    private func shown(_ requests: [FactoryRequest]? = nil, notes: [String: FactoryCardNote] = [:],
+                       run shownRun: FactoryRun? = nil, above: [String?] = [nil]) -> FactoryCardsShown {
+        FactoryCardsShown(requests: requests ?? [open], notes: notes, run: shownRun ?? run(), above: above)
+    }
+
+    @Test func anythingACardSaysOrSitsUnderCounts() {
+        let changes = [
+            shown([request(.approvePr) { $0.body = "Approved on GitHub.\n\nApprove abc1234?" }]),
+            shown([request(.approvePr) { $0.body = "Approve abc1234?"; $0.options = [.init(label: "Approve", recommended: true)] }]),
+            shown([request(.approvePr) { $0.body = "Approve abc1234?"; $0.holdsUp = 2 }]),
+            shown([open, request(.gate, id: "q2")]),
+            shown([request(.gate, id: "q2"), open]),
+            shown(notes: ["q1": .needsSignature]),
+            shown(notes: ["q1": .failed("offline")]),
+            shown(run: run { $0.tickets = [ticket()] }),
+            shown(above: ["offline"]),
+        ]
+        #expect(changes.allSatisfy { $0 != shown() })
+        #expect(shown() == shown())
     }
 }
 

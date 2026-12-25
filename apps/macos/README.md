@@ -428,10 +428,10 @@ Native:
   description, the requests waiting on you, the board of runs by line and
   stage, and the issues feeders passed over. A run opens its page: its
   status, criteria, steps, reviews, metrics and timeline, a section per
-  repo for a run in several, Move up / Move down, Pause / Resume, Cancel,
+  ticket for a run with several, Move up / Move down, Pause / Resume, Cancel,
   Build it again, and a note for the run. Both read again every 10
-  seconds. Request buttons ignore clicks for a moment after a request
-  comes, goes or changes. A repo that needs a security key signature to approve its
+  seconds. Request buttons ignore clicks for a moment after anything the
+  cards show or sit under changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Start automatically with its notice, Use for voice, the models with Download, and the server output,
@@ -559,7 +559,9 @@ Native:
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane, the inline repo creator and grouping by
-factory run; voice in chat.
+factory run; on Factory, shaping, working through requests one at a time,
+the slower-than-usual notes and stage times, Report a problem, and the
+warnings about hidden text; voice in chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
