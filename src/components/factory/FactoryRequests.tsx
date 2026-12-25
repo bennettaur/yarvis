@@ -15,11 +15,13 @@ import {
   SEND_BACK_OPTION,
   STOP_RUN_OPTION,
 } from "../../lib/factory";
+import { showInvisible } from "../../lib/hiddenText";
 import { listRepos } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import type { ApprovalSignature } from "../../lib/securityKeys";
 import SignApprovalDialog from "../SignApprovalDialog";
 import { errorText, NO_REQUESTS } from "./board";
+import HiddenWarning from "./HiddenWarning";
 
 /** Run gates A and B, where the user approves what the planner wrote. */
 function isPlanGate(request: FactoryRequest): boolean {
@@ -47,6 +49,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   gate_c: "The final check says:",
   vague_refine: "The criteria checker says:",
   review_failed: "The criteria checker says:",
+  publish_failed: null,
   pr_review_unresolved: "The PR reviewer says:",
   pr_review_failed: "The PR reviewer says:",
   ship_stalled: null,
@@ -178,11 +181,13 @@ export function RequestCard({
   return (
     <li className="space-y-2 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3">
       <p className="text-sm font-medium text-zinc-100">{request.title}</p>
-      <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
+      <p className="text-xs text-zinc-500">{showInvisible(request.sourceTitle)}</p>
+      <HiddenWarning text={request.sourceTitle} subject="The ticket's title" />
       {request.body ? (
         <div className="space-y-1">
           {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
-          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
+          <HiddenWarning text={request.body} />
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">{showInvisible(request.body)}</p>
         </div>
       ) : null}
       {request.checkerNotes ? (
@@ -190,10 +195,17 @@ export function RequestCard({
           {NOTES_SPEAKER[request.purpose] ? (
             <p className="text-xs text-zinc-500">{NOTES_SPEAKER[request.purpose]}</p>
           ) : null}
-          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
+          <HiddenWarning text={request.checkerNotes} />
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">
+            {showInvisible(request.checkerNotes)}
+          </p>
         </div>
       ) : null}
       {endsOneTicket(request) ? <p className="text-xs text-zinc-400">{ENDS_ONE_TICKET}</p> : null}
+      <HiddenWarning
+        text={request.options.map((o) => o.label).join("\n")}
+        subject="The text on the buttons below"
+      />
       {request.options.length > 0 ? (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (
@@ -208,7 +220,7 @@ export function RequestCard({
               }`}
               onClick={() => void send(option.label)}
             >
-              {option.label}
+              {showInvisible(option.label)}
               {option.recommended ? " (recommended)" : ""}
             </button>
           ))}

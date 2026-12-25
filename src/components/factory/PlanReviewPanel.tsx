@@ -5,8 +5,9 @@ import {
   type PlanReview,
   type RepoPlan,
 } from "../../lib/factoryShaping";
-import { hiddenParts, showInvisible } from "../../lib/hiddenText";
+import { showInvisible } from "../../lib/hiddenText";
 import { errorText } from "./board";
+import HiddenWarning from "./HiddenWarning";
 
 const BUTTON =
   "rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600 disabled:opacity-50";
@@ -18,17 +19,6 @@ interface RepoDraft extends Omit<RepoPlan, "criteria"> {
   key: number;
   criteria: string;
   registered: string | null;
-}
-
-/** Says what a rendered page would hide in `text`. */
-function HiddenWarning({ text }: { text: string }) {
-  const hidden = hiddenParts(text);
-  if (hidden.length === 0) return null;
-  return (
-    <p role="alert" className="text-xs text-amber-400">
-      This has {hidden.join(", ")}.
-    </p>
-  );
 }
 
 function TextField({

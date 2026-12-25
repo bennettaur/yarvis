@@ -25,7 +25,7 @@ use rmcp::{Peer, RoleClient, ServiceExt};
 use serde_json::{Map, Value};
 use tokio::io::AsyncBufReadExt;
 use url::Url;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::{LineRedactor, redact_secrets};
 use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::types::ToolSpec;
 
@@ -466,8 +466,9 @@ fn stdio_process(
 fn log_stderr(server_name: String, stderr: tokio::process::ChildStderr) {
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
+        let mut redactor = LineRedactor::default();
         while let Ok(Some(line)) = lines.next_line().await {
-            tracing::info!("[mcp] {server_name}: {}", redact_secrets(&line));
+            tracing::info!("[mcp] {server_name}: {}", redactor.redact(&line));
         }
     });
 }

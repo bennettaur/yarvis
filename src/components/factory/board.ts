@@ -233,6 +233,7 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   gate_c: "Gate C",
   vague_refine: "Vague ticket",
   review_failed: "Plan check failed",
+  publish_failed: "Publish failed",
   pr_review_unresolved: "PR review",
   pr_review_failed: "PR review failed",
   ship_stalled: "Ship stream stalled",
