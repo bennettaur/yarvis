@@ -123,6 +123,12 @@ fun safeToShipQuestion(ship: WorkStreamShip, sha: String): String =
     "Mark ${ship.repo}#${ship.number} safe to ship at ${sha.take(7)}?\n\nLets heads-down mode merge and deploy this commit without asking."
 
 private val CommitHash = Regex("[0-9a-fA-F]+")
+private val AzurePr = Regex("/pullrequest/\\d+$")
 
 /** The commit's page on the PR. Null when [sha] isn't a commit's hash. */
-fun prCommitUrl(ship: WorkStreamShip, sha: String): String? = if (CommitHash.matches(sha)) "${ship.url}/commits/$sha" else null
+fun prCommitUrl(ship: WorkStreamShip, sha: String): String? = when {
+    !CommitHash.matches(sha) -> null
+    // Azure DevOps shows a commit under its repo, not under the PR.
+    AzurePr.containsMatchIn(ship.url) -> "${ship.url.replace(AzurePr, "/commit")}/$sha"
+    else -> "${ship.url}/commits/$sha"
+}

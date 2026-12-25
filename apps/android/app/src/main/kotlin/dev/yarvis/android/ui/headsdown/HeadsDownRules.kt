@@ -163,7 +163,7 @@ private val PrettyJson = Json { prettyPrint = true }
 
 /** What the web's hiddenText.ts lists, and the line separators, which would look like a line break of our own. */
 private val INVISIBLE = Regex(
-    "[\\p{Cf}\\x{7f}-\\x{9f}\\x{34f}\\x{115f}\\x{1160}\\x{17b4}\\x{17b5}\\x{180b}-\\x{180f}\\x{2028}\\x{2029}\\x{2800}" +
+    "[\\p{Cf}\\x{7f}-\\x{9f}\\x{34f}\\x{115f}\\x{1160}\\x{17b4}\\x{17b5}\\x{180b}-\\x{180f}\\x{2028}\\x{2029}\\x{2060}-\\x{206f}\\x{2800}" +
         "\\x{3164}\\x{fe00}-\\x{fe0e}\\x{ffa0}\\x{e0000}-\\x{e0fff}]",
 )
 

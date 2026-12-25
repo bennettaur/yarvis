@@ -121,6 +121,10 @@ class QuestionCardsTest {
             safeToShipQuestion(ship, "abc1234def"),
         )
         assertEquals("https://github.com/acme/api/pull/12/commits/abc1234def", prCommitUrl(ship, "abc1234def"))
+        assertEquals(
+            "https://dev.azure.com/acme/shop/_git/api/commit/abc1234def",
+            prCommitUrl(ship.copy(url = "https://dev.azure.com/acme/shop/_git/api/pullrequest/12"), "abc1234def"),
+        )
         assertNull(prCommitUrl(ship, "../../evil"))
         assertNull(prCommitUrl(ship, ""))
     }

@@ -72,6 +72,9 @@ class FakeHeadsDownApi : HeadsDownApi {
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
 
+    /** While set, reading a tool's rating waits on it. */
+    var ratingGate: CompletableDeferred<Unit>? = null
+
     /** While set, the status read waits on it. */
     var statusGate: CompletableDeferred<Unit>? = null
 
@@ -194,7 +197,10 @@ class FakeHeadsDownApi : HeadsDownApi {
         change("stop-allowing:$id")
         tools = tools.filterNot { it.id == id }
     }
-    override suspend fun mcpTool(id: String): RatedTool? = side(ratedTools[id])
+    override suspend fun mcpTool(id: String): RatedTool? {
+        ratingGate?.await()
+        return side(ratedTools[id])
+    }
     override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean {
         allowToolError?.let { throw it }
         change("allow:${tool.id}@${tool.contentHash}")

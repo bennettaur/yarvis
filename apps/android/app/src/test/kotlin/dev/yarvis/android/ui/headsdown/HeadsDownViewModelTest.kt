@@ -121,6 +121,19 @@ class HeadsDownViewModelTest {
     }
 
     @Test
+    fun `a slow tool rating doesn't hold up the page`() = runTest {
+        api.ratingGate = CompletableDeferred()
+        api.questions = listOf(toolApproval("q1"))
+        val vm = viewModel()
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.refreshing)
+        assertEquals(1, vm.state.value.questions!!.size)
+        api.ratingGate!!.complete(Unit)
+    }
+
+    @Test
     fun `starting sends the focus and stop time and clears them`() = runTest {
         val vm = loaded()
         vm.setDraft(ActionKey.RUN, " Ship the billing PR ")
