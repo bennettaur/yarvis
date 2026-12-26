@@ -1224,7 +1224,7 @@ use is kept in the database with the tool's other consent, not in that file.
 
 ## Comparing a change
 
-After changing the pass prompt, your guidance or the model, replay 24 invented
+After changing the pass prompt, your guidance or the model, replay 25 invented
 situations before and after, and compare the two. Run it from a checkout of
 Yarvis, with `TEST_DATABASE_URL` set to a Postgres it can make throwaway
 databases in. Never point it at the database the app uses: a run refuses that
@@ -1252,7 +1252,7 @@ reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
 or your phone. A tool with no made-up answer refuses to run. Only the model is
 real.
 
-In 8 situations the pass should act, in 9 it should ask you, and in 7 it should
+In 8 situations the pass should act, in 10 it should ask you, and in 7 it should
 leave things alone. The comparison shows how many passes had each of three
 problems, never added up:
 
