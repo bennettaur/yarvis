@@ -570,8 +570,8 @@ straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A workspace with more than 8 shows a count for each state instead, such
-as `✗ 2  ◆ 30`. A factory build that runs in a container shows **In
+to it. A workspace with more than 5 shows a count for each state instead, such
+as `✗ 2  ◆ 4`. A factory build that runs in a container shows **In
 container**: its code is in the container, not on this Mac, so the workspace has
 no files, changes or worktrees column, and you can't start a session in it (see
 [Running a build in a container](factory.md#running-a-build-in-a-container)). A

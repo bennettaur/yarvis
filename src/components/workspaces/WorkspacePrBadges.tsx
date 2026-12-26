@@ -1,8 +1,8 @@
 import { prGlanceBadge, prGlanceCounts } from "../../lib/prGlance";
 import type { WorkspaceSummaryPr } from "../../lib/workspaces";
 
-/** More badges than this would push the workspace's name off its row. */
-const MAX_PR_BADGES = 8;
+/** More badges than this are hard to read at a glance. */
+const MAX_PR_BADGES = 5;
 
 /**
  * One badge per PR in a workspace, for the list row beside the workspace
