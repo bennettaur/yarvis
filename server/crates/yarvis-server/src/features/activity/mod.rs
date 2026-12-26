@@ -148,7 +148,11 @@ async fn ingest_route(
         Ok(hook) => hook,
         Err(e) => return ApiError::bad_request(e).into_response(),
     };
-    state.activity.sessions.apply(session_key, &hook);
+    // Claude Code also sends its idle notification while a permission prompt
+    // sits unanswered. The turn isn't over then: it carries on once answered.
+    if !(hook.is_idle_prompt() && state.attention_permissions.has_pending(session_key)) {
+        state.activity.sessions.apply(session_key, &hook);
+    }
     // Nobody is watching the page, so skip the lookup.
     if !state.activity.has_subscribers() {
         return StatusCode::NO_CONTENT.into_response();

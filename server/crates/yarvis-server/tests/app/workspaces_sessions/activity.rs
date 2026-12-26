@@ -8,10 +8,13 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 use yarvis_server::features::activity::classify::ClaudeHook;
+use yarvis_server::features::attention::permissions::{NewPermissionRequest, PermissionDecision};
 use yarvis_server::features::attention::service::{
     AttentionCategory, AttentionKind, AttentionSource, NewAttention, create_attention,
 };
 use yarvis_server::features::cc::{RecentActivity, cc_project_dir_for};
+use yarvis_server::features::questions::contract::{QuestionContext, QuestionItem};
+use yarvis_server::features::questions::{AskQuestions, Asker, ask_questions};
 use yarvis_server::features::workspaces::activity::*;
 use yarvis_server::features::workspaces::agent_busy::*;
 
@@ -358,17 +361,213 @@ async fn reads_the_workspaces_hook_items_and_its_roots_transcript() {
 
 // ---- /workspaces/agent-activity ----
 
+const AGENT_SESSION: &str = "s-agent";
+
+fn activity_root(ws: Uuid) -> String {
+    format!("/tmp/yarvis-activity/{ws}")
+}
+
+async fn add_workspace(api: &Api, name: &str, status: &str) -> Uuid {
+    let ws = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO workspaces (id, name, slug, status, root_path)
+         VALUES ($1, $2, $2, $3::workspace_status, $4)",
+    )
+    .bind(ws)
+    .bind(name)
+    .bind(status)
+    .bind(activity_root(ws))
+    .execute(api.db())
+    .await
+    .unwrap();
+    ws
+}
+
+async fn register_session(api: &Api, ws: Uuid, key: &str, session: &str, pid: i32) {
+    sqlx::query(
+        "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(ws)
+    .bind(key)
+    .bind(session)
+    .bind(pid)
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+/// An active workspace with a live session in its agent tab, and that tab's
+/// session key.
+async fn running_agent(api: &Api) -> (Uuid, String) {
+    let ws = add_workspace(api, "agent", "active").await;
+    let key = format!("ws-claude:{ws}");
+    let me = i32::try_from(std::process::id()).unwrap();
+    register_session(api, ws, &key, AGENT_SESSION, me).await;
+    (ws, key)
+}
+
+fn report(api: &Api, key: &str, session: &str, mut hook: serde_json::Value) {
+    hook["session_id"] = session.into();
+    let hook = ClaudeHook::parse(hook.to_string().as_bytes()).unwrap();
+    api.state.activity.sessions.apply(key, &hook);
+}
+
+fn prompt_submitted() -> serde_json::Value {
+    serde_json::json!({ "hook_event_name": "UserPromptSubmit" })
+}
+
+/// What the indicator shows for `ws`; null is nothing.
+async fn shown(api: &Api, ws: Uuid) -> serde_json::Value {
+    let (status, body) = api.get("/api/workspaces/agent-activity").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    body[ws.to_string()].clone()
+}
+
 #[tokio::test]
-async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
+async fn shows_an_agent_as_working_only_during_a_turn() {
+    let api = Api::new().await;
+    let (ws, key) = running_agent(&api).await;
+    let report = |hook| report(&api, &key, AGENT_SESSION, hook);
+
+    report(serde_json::json!({ "hook_event_name": "SessionStart", "source": "resume" }));
+    assert!(shown(&api, ws).await.is_null());
+
+    report(prompt_submitted());
+    assert_eq!(shown(&api, ws).await, "working");
+    report(serde_json::json!({ "hook_event_name": "Stop" }));
+    assert!(shown(&api, ws).await.is_null());
+
+    // An interrupted turn fires no Stop.
+    report(prompt_submitted());
+    report(serde_json::json!({
+        "hook_event_name": "Notification", "notification_type": "idle_prompt",
+    }));
+    assert!(shown(&api, ws).await.is_null());
+}
+
+#[tokio::test]
+async fn shows_nothing_for_an_agent_that_has_reported_nothing() {
     let home = Home::new();
     let mut api = Api::new().await;
     api.state.claude_home = home.path();
+    let (ws, key) = running_agent(&api).await;
+    // As after a server restart: a transcript, but no hook since.
+    home.write_session(
+        &activity_root(ws),
+        AGENT_SESSION,
+        "{}\n",
+        Some(SystemTime::now()),
+    );
+    assert!(shown(&api, ws).await.is_null());
+
+    report(&api, &key, AGENT_SESSION, prompt_submitted());
+    assert_eq!(shown(&api, ws).await, "working");
+}
+
+#[tokio::test]
+async fn ignores_another_session_working_in_the_same_folder() {
+    let home = Home::new();
+    let mut api = Api::new().await;
+    api.state.claude_home = home.path();
+    let (ws, key) = running_agent(&api).await;
+    let me = i32::try_from(std::process::id()).unwrap();
+    let pane = format!("{key}/tab/pane");
+    register_session(&api, ws, &pane, "s-pane", me).await;
+    report(
+        &api,
+        &key,
+        AGENT_SESSION,
+        serde_json::json!({ "hook_event_name": "Stop" }),
+    );
+    report(&api, &pane, "s-pane", prompt_submitted());
+    home.write_session(
+        &activity_root(ws),
+        "s-pane",
+        "{}\n",
+        Some(SystemTime::now()),
+    );
+    assert!(shown(&api, ws).await.is_null());
+}
+
+#[tokio::test]
+async fn shows_a_held_permission_prompt_as_waiting_until_it_is_answered() {
+    let api = Api::new().await;
+    let (ws, key) = running_agent(&api).await;
+    report(&api, &key, AGENT_SESSION, prompt_submitted());
+    let store = &api.state.attention_permissions;
+    // No pending attention item, as once the user has seen it.
+    let parked = store
+        .park(NewPermissionRequest {
+            session_key: key.clone(),
+            workspace_id: Some(ws.to_string()),
+            workspace_name: None,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::Map::new(),
+            cwd: None,
+            permission_mode: None,
+            last_reply: None,
+            last_prompt: None,
+        })
+        .unwrap();
+    assert_eq!(shown(&api, ws).await, "blocked");
+    let (_, sessions) = api.get("/api/workspaces/live-sessions").await;
+    assert_eq!(sessions[0]["blocked"], true);
+    assert!(
+        store.has_pending(&key),
+        "reading must not answer the prompt"
+    );
+
+    let allow = PermissionDecision::Allow {
+        updated_input: None,
+    };
+    assert!(store.decide(&parked.info.id, allow));
+    assert_eq!(shown(&api, ws).await, "working");
+}
+
+#[tokio::test]
+async fn shows_a_question_as_waiting_only_while_the_agent_waits_for_the_answer() {
+    let api = Api::new().await;
+    let (ws, key) = running_agent(&api).await;
+    report(&api, &key, AGENT_SESSION, prompt_submitted());
+    let question = ask_questions(
+        api.db(),
+        AskQuestions {
+            from: Asker::CodingAgent,
+            session_key: Some(key.clone()),
+            workspace_id: Some(ws),
+            context: QuestionContext {
+                task: "Pick a database".into(),
+                reason: None,
+            },
+            questions: vec![QuestionItem {
+                question: "Which one?".into(),
+                header: None,
+                options: None,
+                multi_select: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    // Asked without waiting, so the agent carries on.
+    assert_eq!(shown(&api, ws).await, "working");
+
+    let waiter = api.state.questions.register(question.id);
+    assert_eq!(shown(&api, ws).await, "blocked");
+    drop(waiter);
+    assert_eq!(shown(&api, ws).await, "working");
+}
+
+#[tokio::test]
+async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
+    let api = Api::new().await;
     let me = i32::try_from(std::process::id()).unwrap();
     // No process has a pid this high, so its registration reads as gone.
     let dead = i32::MAX;
 
     // name, status, registered session key suffix ("" is the agent tab), pid,
-    // and whether its transcript was just written.
+    // and whether it is in the middle of a turn.
     let cases = [
         ("working", "active", "", me, true),
         ("blocked", "active", "", me, false),
@@ -378,33 +577,12 @@ async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
         ("archived", "archived", "", me, true),
     ];
     let mut ids = std::collections::HashMap::new();
-    for (name, status, suffix, pid, fresh) in cases {
-        let ws = Uuid::new_v4();
-        let root = format!("/tmp/yarvis-activity/{ws}");
-        sqlx::query(
-            "INSERT INTO workspaces (id, name, slug, status, root_path)
-             VALUES ($1, $2, $2, $3::workspace_status, $4)",
-        )
-        .bind(ws)
-        .bind(name)
-        .bind(status)
-        .bind(&root)
-        .execute(api.db())
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(ws)
-        .bind(format!("ws-claude:{ws}{suffix}"))
-        .bind(Uuid::new_v4().to_string())
-        .bind(pid)
-        .execute(api.db())
-        .await
-        .unwrap();
-        if fresh {
-            home.write_session(&root, "s-1", "{}\n", Some(SystemTime::now()));
+    for (name, status, suffix, pid, in_turn) in cases {
+        let ws = add_workspace(&api, name, status).await;
+        let key = format!("ws-claude:{ws}{suffix}");
+        register_session(&api, ws, &key, AGENT_SESSION, pid).await;
+        if in_turn {
+            report(&api, &key, AGENT_SESSION, prompt_submitted());
         }
         ids.insert(name, ws);
     }

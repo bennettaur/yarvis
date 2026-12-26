@@ -9,7 +9,7 @@
 //! the one thing that can act on it. The attention item the route also
 //! raises is the durable record.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -286,6 +286,14 @@ impl PendingPermissions {
             .collect();
         held.sort_by_key(|p| p.seq);
         held.into_iter().map(|p| p.info.clone()).collect()
+    }
+
+    /// The sessions with a request still waiting.
+    pub fn waiting_sessions(&self) -> HashSet<String> {
+        self.lock()
+            .values()
+            .map(|p| p.info.session_key.clone())
+            .collect()
     }
 
     /// Whether any request from a session is still waiting.
