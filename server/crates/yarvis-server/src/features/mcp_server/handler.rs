@@ -688,6 +688,7 @@ impl Call {
         let (store, embedder) = self.memory().await?;
         let options = MemorySearchOptions {
             as_of,
+            match_words: true,
             ..MemorySearchOptions::default()
         };
         let results = store

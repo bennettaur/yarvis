@@ -3,7 +3,8 @@ import Foundation
 // MARK: - Memories (server `memory/routes.rs`)
 
 /// One stored memory. Search hits also carry `score`, split into
-/// `similarity` (how well the text matched) and `strength` (how fresh it is).
+/// `similarity` (how close the text is), `wordMatch` (the share of the query's
+/// words it holds, if any) and `strength` (how fresh it is).
 public struct MemoryRecord: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
     public var content: String
@@ -18,11 +19,12 @@ public struct MemoryRecord: Decodable, Sendable, Identifiable, Equatable {
     public var validity: String
     public var score: Double?
     public var similarity: Double?
+    public var wordMatch: Double?
     public var strength: Double?
 
     public init(id: String, content: String, kind: String, metadata: JSONValue? = nil, createdAt: String = "",
                 validFrom: String = "", validUntil: String? = nil, validity: String = "current",
-                score: Double? = nil, similarity: Double? = nil, strength: Double? = nil) {
+                score: Double? = nil, similarity: Double? = nil, wordMatch: Double? = nil, strength: Double? = nil) {
         self.id = id
         self.content = content
         self.kind = kind
@@ -33,6 +35,7 @@ public struct MemoryRecord: Decodable, Sendable, Identifiable, Equatable {
         self.validity = validity
         self.score = score
         self.similarity = similarity
+        self.wordMatch = wordMatch
         self.strength = strength
     }
 
@@ -45,7 +48,8 @@ public struct MemoryRecord: Decodable, Sendable, Identifiable, Equatable {
     /// The hover text on a hit's match score.
     public var scoreBreakdown: String? {
         guard let similarity, let strength else { return nil }
-        return "\(percent(similarity))% similar · \(percent(strength))% strength"
+        let words = wordMatch.map { " · \(percent($0))% of words" } ?? ""
+        return "\(percent(similarity))% similar\(words) · \(percent(strength))% strength"
     }
 }
 

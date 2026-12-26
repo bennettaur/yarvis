@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { renderToHtml, textOf } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 const BASE = {
@@ -46,6 +46,11 @@ const MEMORIES = [
   },
 ];
 
+const HITS = [
+  { ...MEMORIES[3], id: "h1", score: 0.7, similarity: 0.4, wordMatch: 1, strength: 1 },
+  { ...MEMORIES[3], id: "h2", score: 0.3, similarity: 0.3, strength: 1 },
+];
+
 stubSidecarApi({
   getHealth: async () => ({
     status: "ok",
@@ -61,9 +66,13 @@ stubSidecarApi({
   }),
   getDbHealth: async () => ({ configured: true, reachable: true }),
   streamSSE: async function* streamSSE() {},
-  sidecarFetch: async () =>
+  sidecarFetch: async (path: string) =>
     new Response(
-      JSON.stringify({ items: MEMORIES, total: MEMORIES.length, limit: 50, offset: 0 }),
+      JSON.stringify(
+        path.startsWith("/api/memory/search")
+          ? HITS
+          : { items: MEMORIES, total: MEMORIES.length, limit: 50, offset: 0 },
+      ),
       {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -101,6 +110,24 @@ describe("MemoryLibrary", () => {
     const openEnded = lineFor(text, "The user prefers dark mode");
     expect(openEnded).not.toContain("until");
     expect(openEnded).not.toContain("expired");
+  });
+
+  it("splits a hit's match score, naming the words only when some matched", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(MemoryLibrary));
+    try {
+      const field = host.querySelector<HTMLInputElement>('[aria-label="Search memories"]');
+      if (!field) throw new Error("no search field");
+      typeInto(field, "dark mode");
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      const scores = () => [...host.querySelectorAll('span[title$="strength"]')];
+      await waitFor(() => scores().length === 2, "the search results");
+      expect(scores().map((s) => s.getAttribute("title"))).toEqual([
+        "40% similar · 100% of words · 100% strength",
+        "30% similar · 100% strength",
+      ]);
+    } finally {
+      unmount();
+    }
   });
 });
 

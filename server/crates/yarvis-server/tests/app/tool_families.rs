@@ -401,6 +401,22 @@ mod memory {
     }
 
     #[tokio::test]
+    async fn recall_finds_a_memory_by_a_word_its_embedding_misses() {
+        let api = Api::new().await;
+        add(
+            &api,
+            "Samantha owns billing",
+            MemoryWrite {
+                search_text: Some("zebra".into()),
+                ..MemoryWrite::default()
+            },
+        )
+        .await;
+        let result = call(&new_turn(&api), "recall", json!({ "query": "Samantha" })).await;
+        assert!(result["results"][0]["score"].as_f64().unwrap() > 0.0);
+    }
+
+    #[tokio::test]
     async fn recall_as_of_a_past_time_finds_a_memory_corrected_since() {
         let api = Api::new().await;
         let back_then = Utc::now() - Duration::days(10);

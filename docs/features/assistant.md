@@ -434,14 +434,23 @@ corrected memory can still come back for a question about the past; to get rid
 of one for good, ask the assistant to forget it. Day summaries and activity
 summaries count as holding from the start of the period they describe.
 
+### How memory search ranks
+
+Search looks for memories that mean something close to your question, and for
+ones that hold its words. The words matter most for names and ticket keys: "what
+do I know about Samantha" finds the memories that name Samantha, even when their
+meaning isn't close to the question. Rare words count for more than common ones,
+and words like "what" and "about" don't count. Case doesn't matter, but the word
+has to be the same: "Sam" doesn't find "Samantha" this way.
+
 Search also favours memories that were written or confirmed recently. A memory
 nobody has confirmed in a long time ranks a little lower than an equally good
 match that is fresh, but it never drops out. How fast that happens depends on
 the kind: activity summaries fade within weeks, preferences and decisions over
 years. Each confirmation slows it down. Memory → Memories shows a memory's
 window and whether it has expired. Hover over a search result's match score to
-see how much comes from the text matching and how much from how long it has
-gone unconfirmed.
+see how much comes from the meaning, how much from matching words, and how much
+from how long it has gone unconfirmed.
 
 ### The activity log
 

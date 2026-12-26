@@ -315,6 +315,7 @@ fn recall(ctx: Ctx) -> Arc<dyn Tool> {
                 let options = MemorySearchOptions {
                     kinds: input.kinds.unwrap_or_default(),
                     as_of,
+                    match_words: true,
                     ..MemorySearchOptions::default()
                 };
                 let results = store

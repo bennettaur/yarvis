@@ -1054,6 +1054,192 @@ mod validity_and_decay {
     }
 }
 
+/// Recall by the words in a memory. Memories here are embedded from unrelated
+/// text, so similarity alone never finds them.
+mod word_search {
+    use super::*;
+
+    async fn setup() -> (Api, MemoryStore) {
+        let api = Api::new().await;
+        let store = MemoryStore::new(api.db().clone());
+        (api, store)
+    }
+
+    fn unrelated_vector() -> MemoryWrite {
+        MemoryWrite {
+            search_text: Some("zebra".into()),
+            ..MemoryWrite::default()
+        }
+    }
+
+    async fn add(store: &MemoryStore, content: &str, write: MemoryWrite) -> uuid::Uuid {
+        store.add(&Embedder::Hash, content, write).await.unwrap().id
+    }
+
+    fn by_words() -> MemorySearchOptions {
+        MemorySearchOptions {
+            match_words: true,
+            ..MemorySearchOptions::default()
+        }
+    }
+
+    async fn search(
+        store: &MemoryStore,
+        query: &str,
+        options: MemorySearchOptions,
+    ) -> Vec<MemoryRecord> {
+        store
+            .search(&Embedder::Hash, query, 5, &options)
+            .await
+            .unwrap()
+    }
+
+    /// The memories a search matched by at least one word, best first.
+    async fn matched(
+        store: &MemoryStore,
+        query: &str,
+        options: MemorySearchOptions,
+    ) -> Vec<uuid::Uuid> {
+        search(store, query, options)
+            .await
+            .iter()
+            .filter(|h| h.word_match.is_some())
+            .map(|h| h.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn finds_a_name_or_a_ticket_key_the_nearest_memories_miss() {
+        let (_api, store) = setup().await;
+        // More near misses than the vector search reads. No number here may
+        // share a hash bucket with a query word, as 44 does with "abc-123".
+        let near = (0..40)
+            .map(|n| MemoryInput {
+                content: format!("notes about the meeting, part {n}"),
+                write: MemoryWrite::default(),
+            })
+            .collect();
+        store.add_many(&Embedder::Hash, near).await.unwrap();
+        let sam = add(&store, "Samantha owns billing", unrelated_vector()).await;
+        let ticket = add(&store, "ABC-123 is blocked on legal", unrelated_vector()).await;
+
+        for (query, expected) in [("about Samantha", sam), ("notes about abc-123", ticket)] {
+            let nearest = search(&store, query, MemorySearchOptions::default()).await;
+            assert!(!ids(&nearest).contains(&expected), "{query}");
+            assert!(nearest.iter().all(|h| h.word_match.is_none()));
+
+            let hits = search(&store, query, by_words()).await;
+            assert_eq!(hits.len(), 5);
+            assert_eq!(hits[0].id, expected, "{query}");
+            assert_eq!(hits[0].similarity, Some(0.0));
+        }
+    }
+
+    #[tokio::test]
+    async fn finds_every_memory_that_holds_the_name() {
+        let (_api, store) = setup().await;
+        let mut expected = vec![
+            add(&store, "Samantha owns billing", unrelated_vector()).await,
+            add(&store, "the offsite is run by Samantha", unrelated_vector()).await,
+            add(&store, "Samantha's team is on call", unrelated_vector()).await,
+        ];
+        add(&store, "Priya owns search", unrelated_vector()).await;
+
+        let mut found = matched(&store, "What do I know about Samantha?", by_words()).await;
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
+    #[tokio::test]
+    async fn weighs_a_rare_word_above_a_common_one() {
+        let (_api, store) = setup().await;
+        for n in 0..4 {
+            add(&store, &format!("deploy {n} went out"), unrelated_vector()).await;
+        }
+        let sam = add(&store, "Sam is on call", unrelated_vector()).await;
+
+        let hits = search(&store, "what did Sam deploy", by_words()).await;
+        assert_eq!(hits[0].id, sam);
+        assert!(hits[0].word_match > hits[1].word_match);
+        assert!(hits[0].word_match < Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_filters_of_the_search_it_adds_to() {
+        let (_api, store) = setup().await;
+        let start = Utc::now() - ms(10 * DAY);
+        let old = add(
+            &store,
+            "Samantha owns billing",
+            MemoryWrite {
+                valid_from: Some(start),
+                ..unrelated_vector()
+            },
+        )
+        .await;
+        let new = store
+            .supersede(
+                &Embedder::Hash,
+                old,
+                "Samantha owns search",
+                unrelated_vector(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let note = add(
+            &store,
+            "ask Samantha",
+            MemoryWrite {
+                kind: Some(MemoryKind::Note),
+                ..unrelated_vector()
+            },
+        )
+        .await;
+
+        let current = matched(&store, "Samantha", by_words()).await;
+        assert!(!current.contains(&old));
+        assert_eq!(current.len(), 2);
+        let notes = MemorySearchOptions {
+            kinds: vec![MemoryKind::Note],
+            ..by_words()
+        };
+        assert_eq!(matched(&store, "Samantha", notes).await, [note]);
+        let back_then = MemorySearchOptions {
+            as_of: Some(start + ms(DAY)),
+            ..by_words()
+        };
+        assert_eq!(matched(&store, "Samantha", back_then).await, [old]);
+        assert!(current.contains(&new));
+    }
+
+    #[tokio::test]
+    async fn matches_nothing_by_words_that_carry_no_meaning_or_by_punctuation() {
+        let (_api, store) = setup().await;
+        add(&store, "what the team is about", unrelated_vector()).await;
+        for query in ["what is it about?", "!! & | :* ( \\ '", " "] {
+            assert!(
+                matched(&store, query, by_words()).await.is_empty(),
+                "{query}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn saves_a_memory_too_long_to_index_whole_and_finds_it_by_its_start() {
+        let (_api, store) = setup().await;
+        // Distinct words, past the 1MB Postgres allows in one tsvector.
+        let mut long = String::from("Samantha");
+        for n in 0..200_000 {
+            long.push_str(&format!(" word{n}"));
+        }
+        let id = add(&store, &long, unrelated_vector()).await;
+        assert_eq!(matched(&store, "Samantha", by_words()).await, [id]);
+    }
+}
+
 mod ranking {
     use super::*;
     use yarvis_server::features::memory::ranking::*;
@@ -1110,6 +1296,7 @@ mod ranking {
         MemoryScoreInput {
             kind: MemoryKind::Fact,
             similarity: 0.8,
+            word_match: 0.0,
             valid_from: days_ago(1.0),
             valid_until,
             confirmed_at: now(),
@@ -1126,11 +1313,27 @@ mod ranking {
     }
 
     #[test]
+    fn raises_a_score_by_its_word_match_without_passing_a_perfect_one() {
+        let scored = |similarity, word_match| {
+            let input = MemoryScoreInput {
+                similarity,
+                word_match,
+                ..input(None)
+            };
+            score_memory(&input, now(), now()).score
+        };
+        assert!(close(scored(0.4, 1.0), 0.4 + 0.6 * WORD_WEIGHT));
+        assert!(close(scored(0.4, 0.5), 0.4 + 0.3 * WORD_WEIGHT));
+        assert!(close(scored(1.0, 1.0), 1.0));
+    }
+
+    #[test]
     fn judges_validity_at_the_instant_asked_about_but_decay_from_now() {
         let score = score_memory(
             &MemoryScoreInput {
                 kind: MemoryKind::Fact,
                 similarity: 1.0,
+                word_match: 0.0,
                 valid_from: days_ago(10.0),
                 valid_until: Some(days_ago(5.0)),
                 confirmed_at: days_ago(half_life_days(MemoryKind::Fact)),
@@ -1694,6 +1897,7 @@ mod knowledge {
             validity: Validity::Current,
             score: None,
             similarity: None,
+            word_match: None,
             strength: None,
         }
     }
@@ -2398,6 +2602,7 @@ mod routes {
         let hits = hits.as_array().unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["id"], created["id"]);
+        assert_eq!(hits[0]["wordMatch"], 1.0);
         for field in ["score", "similarity", "strength"] {
             assert!(hits[0][field].is_number(), "{field}");
         }

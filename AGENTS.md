@@ -1585,8 +1585,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     recall, flagged and ranked lower, because the agent can only re-check a
     claim it can see. A correction closes the old claim's window where the
     replacement starts, which is what lets `asOf` answer for the past. Recall
-    ranks by similarity scaled by a strength that decays from the last
-    confirmation (`memory/ranking.rs`). Strength is computed at query time, so
+    ranks by similarity, raised by the query's words a memory holds, scaled by
+    a strength that decays from the last confirmation (`memory/ranking.rs`).
+    Only recall matches words (`match_words`): decision precedents and
+    replacement checks compare similarity with fixed thresholds. Strength is computed at query time, so
     nothing rewrites rows on a timer, and only an explicit confirmation resets
     it. Being retrieved does not count, since every top-k hit would reinforce
     itself.
