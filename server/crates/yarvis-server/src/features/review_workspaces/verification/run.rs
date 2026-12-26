@@ -23,6 +23,7 @@ use crate::features::agent_runs::service::{
     RunActivity, RunDeps, RunPart, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
+use crate::features::fencing::{keeping_nonces, nonces_made};
 use crate::features::lib::keyed_lock::KeyedLock;
 use crate::features::pr::models::{
     RunChoice, VerificationModel, VerificationRunConfig, get_verification_run_config,
@@ -34,7 +35,7 @@ use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
 };
 use crate::features::review_workspaces::checklist::{
-    ReplayRuns, first_pass_at_head, first_pass_in_replay,
+    ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
 };
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
@@ -58,6 +59,7 @@ use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
+use crate::pty::hmac_sha256_hex;
 
 use super::answer::MAX_REPO_COMMANDS;
 use super::blind_side::BlindSide;
@@ -70,6 +72,7 @@ use super::report::{
     findings_key, is_grouped, parse_report, report_schema, section_answer_schema,
     with_command_results,
 };
+use super::reuse::{Earlier, LookedAt, Places, REUSE_VERSION, given};
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
     REPLAY_RUN_KIND, REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection,
@@ -181,8 +184,12 @@ impl VerificationDeps for DefaultVerificationDeps {
 pub struct StartedCheck {
     pub section: ReportSection,
     pub run_id: Uuid,
-    /// True when a run writing this section was already going and nothing new started.
+    /// True when nothing new started: a run writing this section was already going, or its
+    /// last result is shown again.
     pub existing: bool,
+    /// Its last result still holds, since nothing it read has changed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -193,7 +200,8 @@ pub struct FailedCheck {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StartedVerification {
-    /// One per section that started or joined a run, in report order.
+    /// One per section that started or joined a run, or whose last result still holds, in
+    /// report order.
     pub runs: Vec<StartedCheck>,
     /// Sections whose run couldn't start. The others still run, so a failure
     /// part way through doesn't leave runs going that nobody follows.
@@ -213,6 +221,8 @@ pub struct StartVerificationOptions {
     pub harness: Option<String>,
     /// The user asked for this run, rather than review prep starting it.
     pub user_asked: bool,
+    /// Run even where nothing the section read has changed since its last result.
+    pub fresh: bool,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -265,6 +275,17 @@ pub(super) struct RunHarness {
     pub id: String,
     pub kind: HarnessKind,
     pub deps: RunDeps,
+}
+
+/// What tells a harness from an earlier setup of it. Its environment can hold secrets, so only a
+/// hash under this server's own key goes in: with one set, checks run again after a restart.
+fn harness_about(state: &AppState, harness: &RunHarness) -> Value {
+    let RunDeps { program, env, .. } = &harness.deps;
+    let env = (!env.is_empty()).then(|| {
+        let key = &state.session_tokens.signing_key;
+        hmac_sha256_hex(key, &format!("review-harness:{}", json!(env)))
+    });
+    json!({ "id": harness.id, "kind": harness.kind, "program": program, "env": env })
 }
 
 /// The run dependencies for `harness`: the configured Claude Code build for
@@ -465,6 +486,8 @@ struct RunInputs<'a> {
     repo: RepoVerificationSettings,
     /// Set when this is a replay, which is stored apart from the PR's report.
     replay: Option<ReplayTag>,
+    /// The PR's last results. `None` for a replay, whose results are never shown again.
+    earlier: Option<Earlier>,
 }
 
 /// What a replay's runs are found by, and what it ran with.
@@ -503,6 +526,9 @@ pub async fn start_verification(
     let with_checks = sections.iter().any(|s| second_opinion::is_judged(*s));
     let _guard = PR_LOCK.lock(&first.ref_key).await;
 
+    // Before the row, so a checkout that starts right after it is read counts.
+    let checkouts = &state.review_workspaces.checkouts;
+    let checkouts = checkouts.count(&first.worktree_path);
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let head_sha = require_checkout(state.workspaces.root(), &pr)?;
     let running = running_sections(db, &pr.ref_key).await?;
@@ -516,6 +542,7 @@ pub async fn start_verification(
                 section,
                 run_id: *run_id,
                 existing: true,
+                reused: false,
             });
         } else if let Some(refusal) = repo_section_refusal(section, &repo) {
             first_error.get_or_insert_with(|| ReviewWorkspaceError::conflict(refusal));
@@ -597,9 +624,17 @@ pub async fn start_verification(
         } else {
             None
         };
+        let results = if options.fresh {
+            HashMap::new()
+        } else {
+            earlier_runs(db, &pr.ref_key).await?
+        };
+        let ready = ready_from(state, pr.clone(), review_deps).await?;
+        let earlier = Some(Earlier::new(ready, checkouts, results).await);
         let inputs = RunInputs {
             state,
             review_deps,
+            earlier,
             choice: options.choice,
             harness,
             second_opinion,
@@ -620,12 +655,19 @@ pub async fn start_verification(
             .into_iter()
             .partition(|s| *s == ReportSection::Claims);
         for section in others.into_iter().chain(ledger) {
-            match start_section_run(&inputs, section).await {
-                Ok((run_id, _)) => runs.push(StartedCheck {
-                    section,
-                    run_id,
-                    existing: false,
-                }),
+            match keeping_nonces(start_section_run(&inputs, section)).await {
+                Ok(start) => {
+                    let (run_id, reused) = match start {
+                        SectionStart::Started(run_id, _) => (run_id, false),
+                        SectionStart::Reused(run_id) => (run_id, true),
+                    };
+                    runs.push(StartedCheck {
+                        section,
+                        run_id,
+                        existing: reused,
+                        reused,
+                    });
+                }
                 Err(e) => {
                     let error = safe_message(&e);
                     tracing::error!(
@@ -763,14 +805,22 @@ fn unread_by_blind_reader(blind: &BlindSide) -> FollowUp {
 struct RunRecord {
     audit: ReportAudit,
     volumes: Vec<ReadVolume>,
+    looked_at: Option<LookedAt>,
+}
+
+enum SectionStart {
+    /// The task ends once the run's row is complete.
+    Started(Uuid, JoinHandle<()>),
+    /// Nothing the section read has changed since this run.
+    Reused(Uuid),
 }
 
 /// Starts one section's run, with a context folder of its own that goes when
-/// the run ends. The task ends once the run's row is complete.
+/// the run ends, unless its last result still holds.
 async fn start_section_run(
     inputs: &RunInputs<'_>,
     section: ReportSection,
-) -> ReviewResult<(Uuid, JoinHandle<()>)> {
+) -> ReviewResult<SectionStart> {
     let RunInputs {
         state,
         pr,
@@ -878,6 +928,38 @@ async fn start_section_run(
         None => material.task.clone(),
     };
 
+    // Repo verification also runs commands, whose results depend on more than what it read.
+    let earlier = inputs.earlier.as_ref();
+    let earlier = earlier.filter(|_| section != ReportSection::RepoVerify);
+    let mut keeping = None;
+    if let Some((earlier, files)) = earlier.and_then(|e| Some((e, e.files()?))) {
+        let about = json!({
+            "version": REUSE_VERSION,
+            "format": RUN_FORMAT,
+            "files": files,
+            "harness": harness_about(state, harness),
+            "model": model,
+            "effort": run.effort,
+            "prompts": PluginName::YarvisReview.files(),
+            "schema": section_answer_schema(section, &material.limits),
+            "judges": second_opinion.map(|s| s.first_pass.run_ids()),
+        });
+        let given = given(
+            &context_dir,
+            &task,
+            head_sha,
+            section,
+            &nonces_made(),
+            &about,
+        )
+        .map_err(ReviewWorkspaceError::internal)?;
+        let holds = earlier.holding(state.db.pool()?, section, &given).await?;
+        if let Some(run_id) = holds {
+            return Ok(SectionStart::Reused(run_id));
+        }
+        keeping = Some(earlier.keeping(given));
+    }
+
     let limits = ReportLimits {
         checkout_dir: Some(pr.worktree_path.clone()),
         ..material.limits.clone()
@@ -973,7 +1055,20 @@ async fn start_section_run(
                     Some(&lanes),
                 )
             });
-            record.lock().expect("run record lock").volumes = counted.volumes;
+            let blind = ledger.as_ref().map(|l| (l.blind.checkout(), l.given()));
+            let mut places = Places {
+                checkouts: vec![&cwd],
+                given: vec![&context_str],
+            };
+            if let Some((copy, given)) = &blind {
+                places.checkouts.push(copy);
+                places.given.extend(given.iter().map(String::as_str));
+            }
+            {
+                let mut record = record.lock().expect("run record lock");
+                record.volumes = counted.volumes;
+                record.looked_at = Some(LookedAt::of(activity, &places));
+            }
             if let Some(given) = &given {
                 let at = Where {
                     cwd: &cwd,
@@ -1033,7 +1128,7 @@ async fn start_section_run(
 
     // The run id isn't known until the run starts, so the command runner reads it from here.
     let run_id_cell: Arc<OnceCell<Uuid>> = Arc::new(OnceCell::new());
-    let after_answer: Option<AfterAnswer> = (section == ReportSection::RepoVerify).then(|| {
+    let run_commands: Option<AfterAnswer> = (section == ReportSection::RepoVerify).then(|| {
         let state = (*state).clone();
         let pr = pr.clone();
         let head_sha = head_sha.clone();
@@ -1062,6 +1157,28 @@ async fn start_section_run(
                 Ok(report)
             }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
         }) as AfterAnswer
+    });
+    let db = state.db.pool()?.clone();
+    // Before the run ends, so a start right after it finds what it needs to keep the result.
+    let after_answer = run_commands.or_else(|| {
+        let keeping = keeping?;
+        let checkouts = state.review_workspaces.checkouts.clone();
+        let db = db.clone();
+        let run_id_cell = run_id_cell.clone();
+        let record = record.clone();
+        Some(Box::new(move |report: Value, _| {
+            Box::pin(async move {
+                let looked_at = record.lock().expect("run record lock").looked_at.take();
+                if let Some(looked_at) = looked_at
+                    && let Some(meta) = keeping.meta(&checkouts, &looked_at).await
+                    && let Some(run_id) = run_id_cell.get()
+                    && let Err(e) = merge_meta(&db, *run_id, meta).await
+                {
+                    tracing::error!("[verification] a result can't be kept: {e}");
+                }
+                Ok(report)
+            }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
+        }) as AfterAnswer)
     });
 
     let is_claude = harness.kind == HarnessKind::ClaudeCode;
@@ -1194,7 +1311,6 @@ async fn start_section_run(
         .map_err(ReviewWorkspaceError::internal)?;
     let _ = run_id_cell.set(handle.id);
 
-    let db = state.db.pool()?.clone();
     let run_id = handle.id;
     let prevention = inputs.replay.is_none().then(|| PreventionRun {
         state: (*state).clone(),
@@ -1226,7 +1342,7 @@ async fn start_section_run(
                 c.skimmed.len()
             );
         }
-        let RunRecord { audit, volumes } =
+        let RunRecord { audit, volumes, .. } =
             std::mem::take(&mut *record.lock().expect("run record lock"));
         if let Err(e) = record_read_volumes(&db, run_id, &volumes).await {
             tracing::error!("[verification] could not record the read volumes: {e}");
@@ -1239,7 +1355,7 @@ async fn start_section_run(
             tokio::spawn(prevention.after_section());
         }
     });
-    Ok((run_id, recorded))
+    Ok(SectionStart::Started(run_id, recorded))
 }
 
 /// One past PR to run sections on again, from what was kept about it.
@@ -1291,6 +1407,7 @@ pub async fn run_replay_sections(
         settings: input.settings,
         repo: input.repo,
         replay: Some(input.tag.clone()),
+        earlier: None,
     };
     let (last, first): (Vec<ReportSection>, Vec<ReportSection>) = sections
         .iter()
@@ -1343,7 +1460,8 @@ async fn run_to_the_end(
     let mut running = Vec::new();
     for section in sections {
         match start_section_run(inputs, *section).await {
-            Ok((_, recorded)) => running.push(recorded),
+            Ok(SectionStart::Started(_, recorded)) => running.push(recorded),
+            Ok(SectionStart::Reused(_)) => {}
             Err(e) => failed.push(FailedCheck {
                 section: *section,
                 error: safe_message(&e),

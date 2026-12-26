@@ -260,7 +260,7 @@ pub struct SectionOutcomes {
     pub started: Vec<ReportSection>,
     /// Already had a run going, which they joined.
     pub running: Vec<ReportSection>,
-    /// Already had a result for the PR's current head.
+    /// Already had a result for the PR's current head, or one that still holds there.
     pub current: Vec<ReportSection>,
     /// Their run couldn't start.
     pub failed: Vec<ReportSection>,
@@ -275,9 +275,12 @@ pub struct Ran {
     pub workspace_id: Uuid,
     pub pr_id: Uuid,
     pub run_ids: Vec<Uuid>,
-    /// Those started or still running whose findings the second opinion judges.
+    /// Those started, still running or reused whose findings the second opinion judges.
     #[serde(skip)]
     pub judged_run_ids: Vec<Uuid>,
+    /// How many of `sections.current` have a result from an earlier commit that still holds.
+    #[serde(skip)]
+    pub reused: usize,
     pub sections: SectionOutcomes,
 }
 
@@ -505,6 +508,12 @@ async fn start_report(
         .filter_map(|item| item.latest.as_ref().map(|run| run.id))
         .collect();
 
+    let from_earlier = |item: &&&ChecklistItem| {
+        let result = item.result.as_ref();
+        result.is_some_and(|run| run.reused_from.is_some())
+    };
+    let kept = current.iter().filter(from_earlier).count();
+
     if pending.is_empty() {
         let mut run_ids = running_ids.clone();
         run_ids.extend(
@@ -519,6 +528,7 @@ async fn start_report(
             pr_id,
             run_ids,
             judged_run_ids,
+            reused: kept,
             sections: outcomes,
         };
         return Ok(if running.is_empty() {
@@ -568,6 +578,7 @@ async fn start_report(
             sections: Some(pending),
             choice: options.choice,
             user_asked: options.user_asked,
+            fresh: options.rerun,
             ..StartVerificationOptions::default()
         },
     )
@@ -575,28 +586,32 @@ async fn start_report(
     // Only follow runs this call started. One already going was started by an
     // earlier ask, which follows it, or from the tab, where the user is watching.
     let fresh: Vec<_> = started.runs.iter().filter(|r| !r.existing).collect();
-    if (!fresh.is_empty() || !started.failed.is_empty()) && !options.quiet {
+    let judged = judged_runs(&started);
+    let notify = !fresh.is_empty() || !started.failed.is_empty();
+    if (notify || !judged.is_empty()) && !options.quiet {
         let state = state.clone();
         let deps = deps.clone();
         let pr = pr.clone();
         let run_ids: Vec<Uuid> = fresh.iter().map(|r| r.run_id).collect();
         let kickoffs = state.review_workspaces.kickoffs.clone();
-        let checks = kickoffs.awaited(pr.clone(), judged_runs(&started), run_ids.clone());
+        let checks = kickoffs.awaited(pr.clone(), judged, run_ids.clone());
         let not_started = started.failed.len();
         kickoffs.in_background(async move {
             // The bell waits for it, since it decides what the report folds.
             second_opinion_after(&state, &deps, checks, &|| false, &|_| {}).await;
-            notify_when_done(&state, &pr, &run_ids, not_started).await;
+            if notify {
+                notify_when_done(&state, &pr, &run_ids, not_started).await;
+            }
         });
     }
     outcomes.started = fresh.iter().map(|r| r.section).collect();
-    outcomes.running.extend(
-        started
-            .runs
-            .iter()
-            .filter(|r| r.existing)
-            .map(|r| r.section),
-    );
+    let (reused, joined): (Vec<_>, Vec<_>) = started
+        .runs
+        .iter()
+        .filter(|r| r.existing)
+        .partition(|r| r.reused);
+    outcomes.running.extend(joined.iter().map(|r| r.section));
+    outcomes.current.extend(reused.iter().map(|r| r.section));
     outcomes.failed = started.failed.iter().map(|f| f.section).collect();
     let mut run_ids = running_ids;
     run_ids.extend(started.runs.iter().map(|r| r.run_id));
@@ -609,13 +624,18 @@ async fn start_report(
         pr_id,
         run_ids,
         judged_run_ids,
+        reused: if options.rerun { 0 } else { kept } + reused.len(),
         sections: outcomes,
     };
-    Ok(if fresh.is_empty() {
-        KickoffResult::AlreadyRunning(ran)
-    } else {
-        KickoffResult::Started(ran)
-    })
+    Ok(
+        if fresh.is_empty() && ran.sections.running.is_empty() && ran.sections.failed.is_empty() {
+            KickoffResult::Exists(ran)
+        } else if fresh.is_empty() {
+            KickoffResult::AlreadyRunning(ran)
+        } else {
+            KickoffResult::Started(ran)
+        },
+    )
 }
 
 fn is_running(item: &ChecklistItem) -> bool {
@@ -625,17 +645,18 @@ fn is_running(item: &ChecklistItem) -> bool {
 }
 
 /// Whether an item's result still stands. A second opinion also goes out of date
-/// when a check it judges has run again, even on the same commit.
+/// when the results it judged aren't the ones that stand now.
 fn is_current(item: &ChecklistItem, all: &[ChecklistItem]) -> bool {
     let Some(run) = item.result.as_ref().filter(|run| run.current) else {
         return false;
     };
     item.section != ReportSection::SecondOpinion
-        || !all
-            .iter()
-            .filter(|other| is_judged(other.section))
-            .filter_map(|other| other.result.as_ref())
-            .any(|other| other.started_at > run.started_at)
+        || run.judged.as_ref().is_some_and(|judged| {
+            let shown = all.iter().filter(|other| is_judged(other.section));
+            let shown = shown.filter_map(|other| other.result.as_ref());
+            let shown = shown.filter(|other| other.current);
+            *judged == shown.map(|other| other.id.to_string()).collect()
+        })
 }
 
 fn dedupe(ids: &mut Vec<Uuid>) {
@@ -747,11 +768,10 @@ pub async fn follow_to_end(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// The runs this start began whose findings the second opinion judges.
+/// The runs this start began or reused whose findings the second opinion judges.
 pub fn judged_runs(started: &StartedVerification) -> Vec<Uuid> {
-    let fresh = started.runs.iter().filter(|r| !r.existing);
-    fresh
-        .filter(|r| is_judged(r.section))
+    let ours = started.runs.iter().filter(|r| !r.existing || r.reused);
+    ours.filter(|r| is_judged(r.section))
         .map(|r| r.run_id)
         .collect()
 }

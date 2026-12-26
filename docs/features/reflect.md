@@ -29,8 +29,10 @@ period that had a report from the checks. Only a merge made in Yarvis counts,
 since Yarvis isn't told of the others. Each PR is counted at every commit you
 reviewed or answered something on since your decision before it, with what the
 checks had said by then. A commit an earlier decision counted isn't counted
-again, so merging what you had already approved adds nothing. A problem reported
-on several commits counts once, with your newest answer.
+again, so merging what you had already approved adds nothing. A result
+[reused](review-workspaces.md#kept-results) on a later commit counts there too, with the
+answers you gave it on either. A problem reported on several commits counts once, with your
+newest answer.
 
 | Column | Meaning |
 | --- | --- |
@@ -64,7 +66,8 @@ made. If a PR's comments couldn't all be read, the report is made without them
 and names the PR. **Try again** adds them later, but doesn't ask for suggestions
 again.
 
-The cost is what the checks on those commits cost, for information. It includes
+The cost is what the checks on those commits cost, for information. A reused result's cost
+counts once, with the first decision made on it. It includes
 looking for ways to stop a finding recurring, which counts nowhere else in the
 report.
 

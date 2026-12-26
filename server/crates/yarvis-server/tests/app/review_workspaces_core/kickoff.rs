@@ -665,6 +665,52 @@ async fn rings_one_error_bell_not_ready_when_one_check_of_several_fails() {
 }
 
 #[tokio::test]
+async fn a_report_whose_checks_read_nothing_new_is_kept_and_rings_no_bell() {
+    let k = KickoffEnv::new().await;
+    k.release();
+    k.kick(KickoffOptions::default()).await;
+    k.wait_for_go_ahead().await;
+    use ReportSection::{ChangeMap, Summary};
+    let both = || confirmed(Some(vec![Summary, ChangeMap]));
+    k.kick(both()).await;
+    let kickoffs = &k.env.api.state.review_workspaces.kickoffs;
+    kickoffs.settled().await;
+    k.clear_attention().await;
+
+    let head = k.env.remote.merge_main_into_pr("guide.md", "# Guide\n");
+    let (ws, pr): (Uuid, Uuid) =
+        sqlx::query_as("SELECT workspace_id, id FROM review_workspace_prs")
+            .fetch_one(k.env.api.db())
+            .await
+            .unwrap();
+    k.env
+        .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+        .await;
+    let moved = || async {
+        let row = k.env.pr_row(&pr.to_string()).await;
+        row["headSha"] == json!(head) && row["worktreeStatus"] == "ready"
+    };
+    k.env.until("the refresh", moved).await;
+
+    let kept = k.kick(both()).await;
+    assert!(matches!(kept, KickoffResult::Exists(_)), "{kept:?}");
+    assert_eq!(ran(&kept).sections.current, vec![Summary, ChangeMap]);
+    kickoffs.settled().await;
+    assert_eq!(k.runs().await.len(), 2);
+    assert!(k.attention().await.is_empty());
+
+    let again = KickoffOptions {
+        rerun: true,
+        ..both()
+    };
+    assert_eq!(
+        ran(&k.kick(again).await).sections.started,
+        vec![Summary, ChangeMap]
+    );
+    k.finish().await;
+}
+
+#[tokio::test]
 async fn prices_the_go_ahead_for_the_sections_about_to_run_leaving_out_current_ones() {
     let k = KickoffEnv::new().await;
     k.kick(KickoffOptions::default()).await;

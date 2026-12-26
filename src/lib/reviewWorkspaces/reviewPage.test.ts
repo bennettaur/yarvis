@@ -790,6 +790,16 @@ describe("the list", () => {
     ]);
     expect(shown.ranAt).toBe("Checks ran at abc1234");
   });
+
+  it("says which commit reused results are from", () => {
+    const kept = (reusedFrom: string) => ({ result: run({ headSha: reusedFrom, reusedFrom }) });
+    const ranAt = (over: Parameters<typeof items>[0]) => page({}, { items: items(over) }).ranAt;
+    const one = { bugs: kept("0ld5678eeee"), tests: kept("0ld5678eeee") };
+    expect(ranAt(one)).toBe("Checks hold at abc1234, 2 reused from 0ld5678");
+    expect(ranAt({ ...one, risk: kept("1111111eeee") })).toBe(
+      "Checks hold at abc1234, 3 reused from earlier commits",
+    );
+  });
 });
 
 describe("what to read", () => {

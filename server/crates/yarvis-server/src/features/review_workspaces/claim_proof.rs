@@ -915,7 +915,7 @@ pub async fn start_claim_proof(
     if request.head_sha != head_sha {
         return Err(conflict("the pull request has moved; look at it again"));
     }
-    let claims = newest_claims(db, &pr.ref_key)
+    let claims = newest_claims(db, &pr.ref_key, &head_sha)
         .await?
         .filter(|claims| claims.run_id == request.claims_run_id.to_string())
         .ok_or_else(|| conflict("the claims have changed; look at them again"))?;

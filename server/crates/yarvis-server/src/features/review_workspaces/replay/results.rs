@@ -114,6 +114,8 @@ mod tests {
             agreed: true,
             sections: Vec::new(),
             updated_at: Timestamp::now(),
+            run_id: None,
+            head_sha: "aaa".into(),
         }
     }
 

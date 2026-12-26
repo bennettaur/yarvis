@@ -279,7 +279,7 @@ The page says each thing once, worst first, so what you must answer is all in
 one place. From the top:
 
 1. **The verdict**, why it isn't ready, what CI says, which commit the checks
-   ran at, and one sentence on what the PR is for:
+   ran at or were reused from, and one sentence on what the PR is for:
    - **Changes needed** when CI fails, a scanner raised a high alert, a claim
      is missing or contradicted, or a check found something high.
    - **Ready** when CI passed, the default checks have run on this commit, and
@@ -364,7 +364,8 @@ the PR's current head. Those are the checks picked for the repo under
 every check but the flow diagram, the second opinion, which starts by itself
 after them, and the repo's own checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
 what that result cost, whether that result is from an older head, and whether
-its last run failed or was cancelled. A failed or cancelled run leaves the
+its last run failed or was cancelled. **Run picked** leaves out a check that
+[has nothing new to read](#kept-results). A failed or cancelled run leaves the
 check's last good result in place. While checks run, the tab checks on them
 every few seconds, and **Cancel** on a running check's row stops it. A check
 another Yarvis instance is running says so, and can't be started twice. If
@@ -892,6 +893,34 @@ What the checks are told is kept when you add the PR, so both runs get the same:
   files the first report counted is refused.
 - The PR has to still be in a review workspace when you add it. Yarvis knows
   about reverts it has recorded, not about later fixes, so pick those yourself.
+
+### Kept results
+
+When a PR moves to a new commit, by a rebase or a merge of its base branch for
+example, a check whose input is the same doesn't run again. Its last result counts for
+the new commit, and its row says **reused from** and the commit it ran on. The same goes
+for **Run picked**, review prep, the queue and the assistant. The page says how many
+picked checks weren't run, and **Run anyway**, there or on a check's row, runs them.
+
+A result is kept only when all of these are as they were:
+
+- The PR's diff, title and description, and the tickets the check was given. Ticking a
+  box in the description counts only for the claims and risk checks.
+- The CI results, for the risk and playbook checks, and the review comments, for those two,
+  the claims and the simpler approach. The other checks aren't given these.
+- Every file its agents opened in the checkout, and everything their searches would find
+  there. The check runs again if a file it looked for now exists, or if Yarvis can't tell
+  what a search would find. It also runs again if it looked where the checkout has files
+  git doesn't track, such as installed dependencies, or if a submodule changed.
+- The check's model, effort, harness (its program and environment too) and instructions.
+
+A check whose last run failed, was cancelled or left something out runs again, and so does
+one whose checkout was refreshed while it ran. On a harness with environment variables,
+checks run once more after Yarvis's server restarts. Repo
+verification always does, since it runs commands, and so does any check on an OpenCode or
+Pi harness once the PR's files have changed, since those don't say what they searched for.
+The [second opinion](#second-opinion) is kept when every result it judged was. A claim's
+test proof isn't: it is for one commit.
 
 ### Second opinion
 

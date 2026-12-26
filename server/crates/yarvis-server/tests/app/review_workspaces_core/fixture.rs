@@ -144,6 +144,11 @@ impl TestRemote {
         write(work, path, content);
         sh(work, &["add", "-A"]);
         sh(work, &["commit", "-q", "-m", &format!("update {path}")]);
+        self.publish_pr()
+    }
+
+    pub fn publish_pr(&self) -> String {
+        let work = &self.work;
         let sha = sh(work, &["rev-parse", "HEAD"]).trim().to_string();
         sh(work, &["checkout", "-q", "main"]);
         let bare = self.bare.to_string_lossy().into_owned();
