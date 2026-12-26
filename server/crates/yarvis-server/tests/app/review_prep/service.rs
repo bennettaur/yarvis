@@ -360,7 +360,13 @@ async fn adds_the_flow_diagram_on_a_big_pr_and_starts_no_guided_review() {
     assert!(body.contains("Big PR ("), "{body}");
     assert!(body.contains("the flow diagram ran too."), "{body}");
     assert!(!body.contains("walkthrough"), "{body}");
-    let asked = fake_github.seen();
+    // The checks may ask whether the repo is private, so only reads of the PR count.
+    let mut asked = fake_github.seen();
+    asked.retain(|s| {
+        s.body["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("pullRequest(number:$number)"))
+    });
     assert!(asked.is_empty(), "{asked:?}");
 }
 
