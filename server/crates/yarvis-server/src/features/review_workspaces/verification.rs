@@ -568,7 +568,7 @@ pub struct VerificationSize {
     pub truncated: Vec<String>,
     /// Lockfiles and generated, vendored or minified files, which the agents only skim.
     pub skimmed: Vec<String>,
-    /// [`checks_cost_usd`] for the default sections.
+    /// [`Self::cost_of`] the default sections.
     pub estimated_cost_usd: f64,
     /// About what one section's run costs on each model: agents reading every
     /// file plus a fixed overhead. Effort isn't counted.
@@ -584,6 +584,9 @@ pub struct VerificationSize {
     #[serde(serialize_with = "budget_or_zero")]
     pub budget_usd: Option<f64>,
     pub over_budget: bool,
+    /// Whether the second opinion runs by itself after the checks it judges.
+    #[serde(skip)]
+    pub second_opinion_follows: bool,
 }
 
 /// What the checklist says the agents won't read whole, and the size and cost
@@ -623,15 +626,7 @@ pub fn verification_size(
             )
         })
         .collect();
-    let estimated_cost_usd = checks_cost_usd(
-        &check_cost_usd,
-        &summary_extra_usd,
-        &ledger_extra_usd,
-        &section_models,
-        &default_sections(),
-        None,
-    );
-    VerificationSize {
+    let mut size = VerificationSize {
         files: files.len(),
         changed_lines,
         large: changed_lines > LARGE_PR_CHANGED_LINES || files.len() > LARGE_PR_FILES,
@@ -646,26 +641,38 @@ pub fn verification_size(
             .filter(|f| !f.binary && skimmed.contains(&f.path))
             .map(|f| f.path.clone())
             .collect(),
-        estimated_cost_usd,
+        estimated_cost_usd: 0.0,
         check_cost_usd,
         summary_extra_usd,
         ledger_extra_usd,
         section_models,
         budget_usd: settings.max_budget_usd,
-        over_budget: over_budget(estimated_cost_usd, settings.max_budget_usd),
-    }
+        over_budget: false,
+        second_opinion_follows: settings.second_opinion.enabled,
+    };
+    size.estimated_cost_usd = size.cost_of(&default_sections(), None);
+    size.over_budget = over_budget(size.estimated_cost_usd, size.budget_usd);
+    size
 }
 
 impl VerificationSize {
     /// About what running `sections` costs, each as its own run: each on its
     /// own model, or all but the second opinion on `model` when the run picked one.
+    /// Counts the second opinion that follows them.
     pub fn cost_of(&self, sections: &[ReportSection], model: Option<VerificationModel>) -> f64 {
+        let mut sections = sections.to_vec();
+        if self.second_opinion_follows
+            && sections.iter().any(|s| second_opinion::is_judged(*s))
+            && !sections.contains(&ReportSection::SecondOpinion)
+        {
+            sections.push(ReportSection::SecondOpinion);
+        }
         checks_cost_usd(
             &self.check_cost_usd,
             &self.summary_extra_usd,
             &self.ledger_extra_usd,
             &self.section_models,
-            sections,
+            &sections,
             model,
         )
     }
@@ -865,7 +872,11 @@ mod tests {
             sections,
             harness: None,
             harness_models: BTreeMap::new(),
-            second_opinion: SecondOpinionConfig::default(),
+            // Off, so an estimate is of the sections it names alone.
+            second_opinion: SecondOpinionConfig {
+                enabled: false,
+                harness: None,
+            },
         }
     }
 
@@ -973,6 +984,21 @@ mod tests {
             sized.estimated_cost_usd,
             sized.cost_of(&default_sections(), None)
         );
+    }
+
+    #[test]
+    fn size_counts_the_second_opinion_that_follows_a_check_it_judges() {
+        let mut settings = config(None, BTreeMap::new());
+        let files = [f("src/a.ts", 2_000, false)];
+        let off = size(&files, &[], &[], &settings);
+        settings.second_opinion.enabled = true;
+        let on = size(&files, &[], &[], &settings);
+        let opus = on.check_cost_usd[&VerificationModel::Opus];
+        let added = |sections: &[S]| on.cost_of(sections, None) - off.cost_of(sections, None);
+        assert!(close(added(&[S::Tests]), opus));
+        assert!(close(on.estimated_cost_usd - off.estimated_cost_usd, opus));
+        assert!(close(added(&[S::Flow]), 0.0));
+        assert!(close(added(&[S::Tests, S::SecondOpinion]), 0.0));
     }
 
     #[test]

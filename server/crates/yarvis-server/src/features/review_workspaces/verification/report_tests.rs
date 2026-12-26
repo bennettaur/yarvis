@@ -1278,6 +1278,19 @@ fn tells_the_same_problem_from_a_different_one_at_the_same_place() {
 }
 
 #[test]
+fn what_the_reviewer_agreed_with_is_known_by_its_file_and_title_wherever_it_is() {
+    let item =
+        |path: &str, line: u64, title: &str| json!({ "path": path, "line": line, "title": title });
+    let agreed = item("a.ts", 4, "Typo");
+    assert!(alike(&item("a.ts", 90, "Typo"), &agreed));
+    assert!(!alike(&item("b.ts", 4, "Typo"), &agreed));
+    assert!(!alike(
+        &item("a.ts", 4, "The lock is never released"),
+        &agreed
+    ));
+}
+
+#[test]
 fn paths_are_made_relative_to_the_checkout_before_must_reads_are_matched_and_duplicates_found() {
     let root = "/work/checkout";
     let picked = ReportLimits {
@@ -1863,6 +1876,26 @@ fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
     // One pass's own findings both stay, and the more severe copy wins.
     assert_eq!(kept, [(12, "high"), (90, "medium"), (11, "low")]);
 
+    // Whichever wins, it stays a possible security problem when one of them was.
+    for (first, again) in [("low", "high"), ("high", "low")] {
+        let copy = |severity: &str, security: Value| {
+            let mut copy = finding("saveFeedback drops the second save", 10, severity);
+            copy["security"] = security;
+            json!({ "status": "issues", "findings": [copy] })
+        };
+        let security = |of: [Value; 2]| {
+            let [a, b] = of;
+            let answers = [copy(first, a), copy(again, b)];
+            combine_section_answers(ReportSection::Bugs, &answers, &[false, false])["bugs"]
+                ["findings"][0]["security"]
+                .clone()
+        };
+        assert_eq!(security([json!(true), json!(false)]), true);
+        assert_eq!(security([json!(false), json!(true)]), true);
+        assert_ne!(security([Value::Null, json!(false)]), false);
+        assert_eq!(security([json!(false), json!(false)]), false);
+    }
+
     let risk = |title: &str| {
         json!({
             "level": "low", "clientImpact": "", "mitigations": [], "concerns": [],
@@ -1896,7 +1929,9 @@ fn asks_every_finding_gap_and_concern_for_its_place_quote_and_fix() {
         (ReportSection::Risk, "concerns"),
     ] {
         let required = required(section, list);
-        for key in ["title", "detail", "fix", "path", "line", "quote"] {
+        for key in [
+            "title", "detail", "fix", "path", "line", "quote", "security",
+        ] {
             let times = required.iter().filter(|r| *r == key).count();
             assert_eq!(times, 1, "{section:?} {key}: {required:?}");
         }

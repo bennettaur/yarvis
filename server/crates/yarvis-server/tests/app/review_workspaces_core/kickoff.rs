@@ -477,7 +477,7 @@ async fn starts_once_confirmed_joins_the_running_checks_and_rings_the_bell_when_
 }
 
 #[tokio::test]
-async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_judged_runs_again() {
+async fn a_second_opinion_is_refused_while_off_and_follows_a_check_it_judges_before_the_bell() {
     let k = KickoffEnv::new().await;
     k.release();
     k.kick(KickoffOptions::default()).await;
@@ -496,7 +496,8 @@ async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_j
         vec![ReportSection::SecondOpinion]
     );
     let settled = || k.runs_settled();
-    k.env.until("the tests run", settled).await;
+    let kickoffs = &k.env.api.state.review_workspaces.kickoffs;
+    kickoffs.settled().await;
 
     k.verification.second_opinion.store(true, Ordering::SeqCst);
     let first = k.kick(second()).await;
@@ -510,9 +511,23 @@ async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_j
         ..confirmed(Some(vec![ReportSection::Tests]))
     })
     .await;
-    k.env.until("the tests to run again", settled).await;
-    let again = k.kick(second()).await;
-    assert!(matches!(again, KickoffResult::Started(_)), "{again:?}");
+    kickoffs.settled().await;
+    let runs = k.runs().await;
+    let sections: Vec<&Value> = runs.iter().map(|r| &r.2["sections"][0]).collect();
+    assert_eq!(
+        sections,
+        ["tests", "secondOpinion", "tests", "secondOpinion"]
+    );
+    let (bell_was_last,): (bool,) = sqlx::query_as(
+        "SELECT bool_and(coalesce(finished_at <= (SELECT max(created_at) FROM attention_items), \
+         false)) FROM agent_runs",
+    )
+    .fetch_one(k.env.api.db())
+    .await
+    .unwrap();
+    assert!(bell_was_last);
+    let kept = k.kick(second()).await;
+    assert!(matches!(kept, KickoffResult::Exists(_)), "{kept:?}");
     k.finish().await;
 }
 

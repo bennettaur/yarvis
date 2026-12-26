@@ -122,7 +122,7 @@ impl Verify {
     /// Returns the head the checks ran at.
     async fn verified_then_pushed(&self, sections: &[&str]) -> (String, String, String) {
         let (ws, pr, _) = self.ready().await;
-        self.run_to_end(&ws, &pr, sections).await;
+        self.first_pass(&ws, &pr, sections).await;
         let head = self.head_sha(&pr).await;
         let pushed = self
             .env
@@ -248,6 +248,7 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
         side["report"]["tests"]["findings"][0]["secondOpinion"]["verdict"], "disagree",
         "{side}"
     );
+    assert_eq!(side["report"]["tests"]["findings"][0]["folded"], true);
     assert!(compared["prs"][0]["sides"][1].is_null());
 
     // Done under this label, and still to do under another.

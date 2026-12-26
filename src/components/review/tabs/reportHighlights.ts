@@ -24,7 +24,7 @@ export interface FileNote {
 /**
  * The report's findings, risk concerns and must-read flags that cite a line of
  * `path`, in line order. One with no line has nowhere to go in the diff, so it
- * stays in the report alone.
+ * stays in the report alone, as does one the second opinion disproved.
  */
 export function fileNotes(report: VerificationReport | null, path: string): FileNote[] {
   if (!report) return [];
@@ -35,7 +35,7 @@ export function fileNotes(report: VerificationReport | null, path: string): File
     }
   }
   for (const c of report.risk?.concerns ?? []) {
-    if (c.path === path && c.line) {
+    if (c.path === path && c.line && !c.folded) {
       notes.push({ source: "Risk", title: c.title, detail: c.detail, line: c.line });
     }
   }
@@ -51,7 +51,7 @@ export function fileNotes(report: VerificationReport | null, path: string): File
     }
   }
   for (const g of report.claims?.gaps ?? []) {
-    if (g.path === path && g.line) {
+    if (g.path === path && g.line && !g.folded) {
       notes.push({
         source: "Unfinished work",
         title: g.title,
@@ -63,7 +63,7 @@ export function fileNotes(report: VerificationReport | null, path: string): File
   }
   for (const key of VERIFICATION_CHECKS) {
     for (const f of report[key]?.findings ?? []) {
-      if (f.path === path && f.line) {
+      if (f.path === path && f.line && !f.folded) {
         notes.push({
           source: CHECK_LABEL[key],
           title: f.title,

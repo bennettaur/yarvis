@@ -221,12 +221,22 @@ pub struct VerificationRunConfig {
 
 /// The check that challenges the others' findings. Its model and effort are
 /// its section's override, like any check's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SecondOpinionConfig {
+    /// On unless the user switched it off.
     pub enabled: bool,
     /// The harness it runs with, by id; `None` uses the checks' own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+}
+
+impl Default for SecondOpinionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            harness: None,
+        }
+    }
 }
 
 pub(crate) const VERIFICATION_SETTINGS_KEY: &str = "prVerification";
@@ -279,6 +289,11 @@ fn harness_models_from(stored: Option<&Value>) -> BTreeMap<String, HarnessModels
         .collect()
 }
 
+/// Whether the user switched the second opinion on or off, or `None` when they never did.
+fn second_opinion_switch(stored: Option<&Value>) -> Option<bool> {
+    stored?.get("secondOpinion")?.get("enabled")?.as_bool()
+}
+
 /// The stored settings over the defaults. A field that no longer validates (a
 /// hand edit, an alias since dropped) falls back to its default rather than
 /// failing every run. A `model` stored before sections had their own is ignored.
@@ -299,10 +314,8 @@ fn verification_config_from(stored: Option<&Value>) -> VerificationRunConfig {
         harness: harness_id(field("harness")),
         harness_models: harness_models_from(field("harnessModels")),
         second_opinion: SecondOpinionConfig {
-            enabled: second_opinion
-                .and_then(|s| s.get("enabled"))
-                .and_then(Value::as_bool)
-                .unwrap_or_default(),
+            enabled: second_opinion_switch(stored)
+                .unwrap_or(SecondOpinionConfig::default().enabled),
             harness: harness_id(second_opinion.and_then(|s| s.get("harness"))),
         },
     }
@@ -366,7 +379,17 @@ pub async fn save_verification_run_config(
             if let Some(harness) = input.second_opinion_harness {
                 next.second_opinion.harness = harness;
             }
-            (SectionUpdate::Save(as_section(&next)), next)
+            let mut section = as_section(&next);
+            // Saving another setting mustn't store the default as the user's own choice.
+            if input
+                .second_opinion_enabled
+                .or(second_opinion_switch(current.as_ref()))
+                .is_none()
+                && let Some(second) = section["secondOpinion"].as_object_mut()
+            {
+                second.remove("enabled");
+            }
+            (SectionUpdate::Save(section), next)
         })
         .await
 }

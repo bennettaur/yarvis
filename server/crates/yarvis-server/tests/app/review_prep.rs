@@ -24,7 +24,9 @@ use yarvis_git::{GitFuture, GitRunOptions, GitRunResult, GitRunner};
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
 use yarvis_server::features::pr::guide_run::GuideKickoff;
-use yarvis_server::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
+use yarvis_server::features::pr::models::{
+    RunChoice, SecondOpinionConfig, VerificationModel, VerificationRunConfig,
+};
 use yarvis_server::features::pr::tickets::{LinkedTickets, TicketedPr};
 use yarvis_server::features::pr::types::{PrDetail, PrRef};
 use yarvis_server::features::review_prep::State as PrepState;
@@ -84,6 +86,7 @@ fn report() -> Value {
         "bugs": pass,
         "improvements": pass,
         "approach": { "rating": "no-simpler", "reason": "Fits.", "alternative": "" },
+        "secondOpinion": { "status": "pass", "findings": [], "verdicts": [] },
         "flow": { "title": "Flow", "explanation": "How it runs.", "mermaid": "flowchart TD\n  a --> b" },
     })
 }
@@ -98,6 +101,11 @@ fn all_on_haiku() -> VerificationRunConfig {
             .iter()
             .map(|s| (section_name(*s), haiku))
             .collect(),
+        // Off, so a test's checks aren't followed by one more run.
+        second_opinion: SecondOpinionConfig {
+            enabled: false,
+            harness: None,
+        },
         ..VerificationRunConfig::default()
     }
 }
@@ -394,7 +402,11 @@ impl PrepEnv {
         let program = fake_claude(
             fake.path(),
             "claude",
-            &format!("input=$(cat)\n{hold}\n{}", print_agent_answer(fake.path())),
+            // The second opinion takes a while, so a test sees whether it was waited for.
+            &format!(
+                "input=$(cat)\n{hold}\ncase \"$*\" in *second-opinion*) sleep 1;; esac\n{}",
+                print_agent_answer(fake.path())
+            ),
         );
         let failing_program = fake_claude(
             fake.path(),

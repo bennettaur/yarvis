@@ -430,20 +430,22 @@ describe("what folds", () => {
     const shown = page({
       bugs: check(finding("high", { severity: "high" }), finding("low", { severity: "low" })),
       improvements: check(finding("idea", { severity: "high" })),
-      quality: check(finding("refuted", { severity: "low", secondOpinion: disagree })),
+      quality: check(finding("disproved", { secondOpinion: disagree, folded: true })),
+      performance: check(finding("disputed", { secondOpinion: disagree })),
       risk: risk({ concerns: [{ title: "unrated", detail: "" }] }),
       claims: { items: [claim({ status: "verified" }), claim()], gaps: [] },
     });
-    expect(titles(shown.needsAnswer)).toEqual(["high", "Works offline", "unrated"]);
+    expect(titles(shown.needsAnswer)).toEqual(["high", "Works offline", "disputed", "unrated"]);
     expect(titles(shown.low)).toEqual(["low"]);
     expect(titles(shown.followUps)).toEqual(["idea"]);
-    expect(titles(shown.settled)).toEqual(["refuted"]);
+    expect(titles(shown.disproved)).toEqual(["disproved"]);
+    expect(shown.disproved[0]?.opinion).toEqual(disagree);
     expect(shown.claims.map((c) => c.status)).toEqual(["verified"]);
   });
 
   it("never folds a malicious-intent or security finding", () => {
     const low = (title: string, over: Partial<VerificationFinding> = {}) =>
-      finding(title, { severity: "low", secondOpinion: disagree, ...over });
+      finding(title, { severity: "low", secondOpinion: disagree, folded: true, ...over });
     const shown = page(
       {
         malice: check(low("m")),
@@ -455,10 +457,19 @@ describe("what folds", () => {
       { verdictOn: () => "rejected" },
     );
     expect(titles(shown.needsAnswer).sort()).toEqual(["i", "m", "q", "r", "s"]);
-    expect([...shown.low, ...shown.followUps, ...shown.settled]).toEqual([]);
+    const { low: lows, followUps, disproved, rejected } = shown;
+    expect([...lows, ...followUps, ...disproved, ...rejected]).toEqual([]);
   });
 
-  it("settles a rejected low finding, follow-up or risk concern, but not a refuted concern", () => {
+  it("leaves a disproved finding out of the verdict and its reasons", () => {
+    const report = (folded?: true) => ({ bugs: check(finding("b", { folded })) });
+    expect(page(report()).verdict).toBe("unknown");
+    expect(page(report()).reasons).toHaveLength(1);
+    expect(page(report(true)).verdict).toBe("ready");
+    expect(page(report(true)).reasons).toEqual([]);
+  });
+
+  it("settles a rejected low finding, follow-up or risk concern, but not a disputed concern", () => {
     const report = {
       bugs: check(finding("low", { severity: "low" })),
       improvements: check(finding("idea")),
@@ -472,7 +483,7 @@ describe("what folds", () => {
         return "rejected";
       },
     });
-    expect(titles(rejected.settled)).toEqual(["concern", "idea", "low"]);
+    expect(titles(rejected.rejected)).toEqual(["concern", "idea", "low"]);
     expect(rejected.needsAnswer).toEqual([]);
     expect(seen.map((t) => [t.section, t.kind])).toEqual([
       ["bugs", "finding"],

@@ -129,13 +129,18 @@ const alsoInSuffix = (alsoIn: string[] | undefined) => {
 
 const opinionLine = (o: FindingOpinion | undefined) =>
   o
-    ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
+    ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}${o.quote ? ` ${code(o.quote)}` : ""}`
     : null;
 
 const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
 
-function findingList(findings: readonly VerificationFinding[]): string {
-  if (findings.length === 0) return "No findings.";
+const DISPROVED_HEADING = "Disproved by the second opinion";
+
+/** The findings in view; one the second opinion disproved is listed under its own heading. */
+function findingList(all: readonly VerificationFinding[]): string {
+  const findings = all.filter((f) => !f.folded);
+  if (all.length === 0) return "No findings.";
+  if (findings.length === 0) return `None left: see "${DISPROVED_HEADING}".`;
   return findings
     .map((f) =>
       entry(
@@ -294,8 +299,9 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
     });
     parts.push(`Mitigations:\n\n${mitigations.join("\n")}`);
   }
-  if (risk.concerns.length > 0) {
-    const concerns = risk.concerns.map((c) =>
+  const inView = risk.concerns.filter((c) => !c.folded);
+  if (inView.length > 0) {
+    const concerns = inView.map((c) =>
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
         `${locationSuffix(c.path, c.line)}${noLineSuffix(c.noLine)}${alsoInSuffix(c.alsoIn)}`,
@@ -373,6 +379,31 @@ function coverageSection(coverage: VerificationReport["coverage"]): string {
   return parts.join("\n\n");
 }
 
+/** What the second opinion disproved, each with its reason and the line it cites. */
+function disprovedSection(report: VerificationReport): string | null {
+  const lists = [
+    { label: "Unfinished work", items: report.claims?.gaps ?? [] },
+    { label: "Risk", items: report.risk?.concerns ?? [] },
+    ...VERIFICATION_CHECKS.map((key) => ({
+      label: CHECK_LABEL[key],
+      items: report[key]?.findings ?? [],
+    })),
+  ];
+  const entries = lists.flatMap(({ label, items }) =>
+    items
+      .filter((f) => f.folded)
+      .map((f) =>
+        entry(
+          `[${f.severity}] ${label}: ${f.title}`,
+          `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
+          [f.detail, opinionLine(f.secondOpinion)],
+        ),
+      ),
+  );
+  if (entries.length === 0) return null;
+  return `## ${DISPROVED_HEADING}\n\nThese don't count towards the decision.\n\n${entries.join("\n")}`;
+}
+
 function reportSections(report: VerificationReport): (string | null)[] {
   return [
     summarySection(report),
@@ -380,6 +411,7 @@ function reportSections(report: VerificationReport): (string | null)[] {
     claimsSection(report.claims),
     riskSection(report.risk),
     ...checkSections(report),
+    disprovedSection(report),
     approachSection(report.approach),
     flowSection(report.flow),
     coverageSection(report.coverage),

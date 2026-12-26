@@ -141,13 +141,15 @@ export function useVerificationChecklist(
  * results, so a push or a finished check reads them again: the server brings
  * them in line with the report on every read.
  */
+export const draftsPrefix = (prId: string) => `${reviewWorkspacePrefix(prId)}drafts:`;
+
 export function draftsKey(
   prId: string,
   headSha: string | null,
   checklist: VerificationChecklist | null,
 ): string {
   const results = checklist?.items.map((i) => i.result?.id ?? "").join(",") ?? "";
-  return `${reviewWorkspacePrefix(prId)}drafts:${headSha ?? ""}:${results}`;
+  return `${draftsPrefix(prId)}${headSha ?? ""}:${results}`;
 }
 
 export function useReviewDrafts(

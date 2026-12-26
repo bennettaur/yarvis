@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { type RunChoice, VERIFICATION_SETTINGS_KEY } from "../../../lib/pr/models";
 import type { NewComment, SeenCommits } from "../../../lib/pr/types";
-import { invalidate, primeCache } from "../../../lib/resourceCache";
+import { cachedFetch, invalidate, primeCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { changedFilesKey } from "../../../lib/reviewWorkspaces/cache";
 import {
@@ -32,7 +32,7 @@ import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../../test/reviewCommentsApi";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
-import { evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
+import { draftsKey, evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
 import type { TabContext, TabSpec } from "./types";
 import VerificationTab, { findingPoster, resultVerdict } from "./VerificationTab";
 
@@ -112,6 +112,7 @@ beforeEach(() => {
 let unmount = () => {};
 afterEach(() => {
   unmount();
+  resetPrApi();
   resetReviewApi();
   resetSidecarApi();
 });
@@ -332,8 +333,87 @@ describe("VerificationTab", () => {
       },
     ];
     const host = await mount(checklist({ items: answered(report), report }));
-    await waitFor(() => foldTitles(host).includes("Refuted or rejected (1)"), "the fold");
+    await waitFor(() => foldTitles(host).includes("Rejected (1)"), "the fold");
     expect(foldTitles(host).join()).not.toContain("Low findings");
+  });
+
+  const disproved = {
+    title: "Mocks the cache",
+    detail: "d",
+    severity: "medium" as const,
+    path: "src/cache.test.ts",
+    line: 4,
+    secondOpinion: {
+      verdict: "disagree" as const,
+      reason: "It uses the real one.",
+      path: "src/cache.test.ts",
+      line: 9,
+      quote: "const cache = new Cache();",
+    },
+  };
+  const reportWith = (folded?: true): VerificationReport => ({
+    ...goodReport,
+    tests: { status: "issues", findings: [{ ...disproved, folded }] },
+    secondOpinion: {
+      ...check,
+      unjudged: 0,
+      ranOn: { harness: "claude", model: "opus" },
+      sameModelSections: [],
+      tally: { agree: 0, disagree: 1, unsure: 0, outdated: 0 },
+    },
+  });
+  const withDisproved = (folded?: true) => {
+    const report = reportWith(folded);
+    return checklist({ items: answered(report), report });
+  };
+
+  it("folds what the second opinion disproved with its reason, and brings one back on request", async () => {
+    invalidate("");
+    const host = await mount(withDisproved(true));
+    const title = "Disproved by the second opinion (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.includes("Disproved"),
+    );
+    expect(fold?.textContent).toContain("It uses the real one.");
+    expect(fold?.textContent).toContain("src/cache.test.ts:9");
+    expect(fold?.textContent).toContain("const cache = new Cache();");
+    expect(fold?.textContent).not.toContain("Post to PR");
+    expect(fold?.textContent).not.toContain("Reject…");
+
+    // As a diff open beside this tab holds them.
+    const drafts = draftsKey(pr.id, pr.headSha, withDisproved(true));
+    primeCache(drafts, "read while it was folded");
+    reread = withDisproved();
+    button(host, "Bring back")?.click();
+    await waitFor(() => !foldTitles(host).join().includes("Disproved"), "the finding in view");
+    expect(savedFeedback.map((f) => [f.section, f.verdict])).toEqual([["tests", "accepted"]]);
+    expect(await cachedFetch(drafts, async () => "read again")).toBe("read again");
+    expect(host.querySelector('section[aria-label="Needs an answer"]')?.textContent).toContain(
+      "Mocks the cache",
+    );
+  });
+
+  it("puts a finding back in view once a review the reviewer had ticked it for is sent", async () => {
+    invalidate("");
+    stubPrApi({ applyReviewAction: async () => {}, postPrComment: async () => ({ ok: true }) });
+    const host = await mount(withDisproved());
+    button(host, "Request changes")?.click();
+    const box = () =>
+      host.querySelector('input[aria-label="Include Mocks the cache"]') as HTMLInputElement | null;
+    await waitFor(() => !!box(), "the draft");
+    box()?.click();
+    reread = withDisproved(true);
+    invalidate(verificationKey(pr.id));
+    const isFolded = () => foldTitles(host).join().includes("Disproved");
+    await waitFor(isFolded, "the fold");
+
+    reread = withDisproved();
+    button(host, "Request changes (1)")?.click();
+    await waitFor(() => !isFolded(), "the finding in view");
+    expect(savedFeedback.map((f) => [f.runId, f.section, f.action])).toEqual([
+      [withDisproved().items.find((i) => i.section === "tests")?.result?.id, "tests", "posted-pr"],
+    ]);
   });
 
   it("copies the whole report as Markdown", async () => {
@@ -738,29 +818,33 @@ describe("VerificationTab", () => {
     expect(pick(host, "Performance").checked).toBe(false);
   });
 
-  it("re-reads the checklist while a check runs, and stops once none is", async () => {
+  it("re-reads the checklist until the second opinion that follows the checks has ended", async () => {
     let reads = 0;
     const report: VerificationReport = { mustRead: [], tests: check };
+    const done = { tests: { latest: run(), result: run() } };
+    const second = run({ status: "running", live: true });
     stubReviewApi({
       verificationChecklist: async () => {
         reads++;
-        return checklist({ items: { tests: { latest: run(), result: run() } }, report });
+        if (reads < 3) return { ...checklist({ items: done, report }), secondOpinionPending: true };
+        if (reads > 3) return checklist({ items: done, report });
+        const items = { ...done, secondOpinion: { latest: second } };
+        return { ...checklist({ items, report }), secondOpinionPending: true };
       },
     });
     const host = await mount(
       checklist({ items: { tests: { latest: run({ status: "running", live: true }) } } }),
     );
-    // Past one polling interval, the row shows the run's result.
-    await waitFor(
-      () => textOf(row(host, "Test quality").innerHTML).includes("Pass"),
-      "the finished check",
-      8_000,
-    );
+    const says = (text: string) => textOf(row(host, "Second opinion").innerHTML).includes(text);
+    await waitFor(() => says("Starts when the checks finish"), "the pending second opinion", 8_000);
+    // Nothing runs on the first two reads, and it still shows up on the third.
+    await waitFor(() => says("Running"), "the second opinion", 12_000);
+    await waitFor(() => says("Not run"), "the read after it ended", 8_000);
     const settled = reads;
-    // Nothing is running any more, so another interval passes with no read.
+    // Nothing more is to come, so another interval passes with no read.
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(reads).toBe(settled);
-  }, 15_000);
+  }, 35_000);
 
   it("shows what each check's last run cost", async () => {
     const host = await mount(
@@ -905,6 +989,14 @@ describe("findingPoster", () => {
 describe("resultVerdict", () => {
   const finding = (severity: "high" | "medium" | "low") => ({ title: "t", detail: "d", severity });
   const base: VerificationReport = { mustRead: [] };
+
+  it("leaves what the second opinion disproved out of a check's count", () => {
+    const folded = { ...finding("medium"), folded: true as const };
+    const bugs = (...findings: (typeof folded | ReturnType<typeof finding>)[]) =>
+      resultVerdict("bugs", { ...base, bugs: { status: "issues", findings } });
+    expect(bugs(folded, finding("medium"))).toEqual({ text: "1 finding", tone: "warn" });
+    expect(bugs(folded)).toEqual({ text: "1 disproved", tone: "good" });
+  });
 
   it("sums up a second opinion, which is clean only when it settled everything", () => {
     const second = (

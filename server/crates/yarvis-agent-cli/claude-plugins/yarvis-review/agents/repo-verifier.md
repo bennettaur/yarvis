@@ -85,7 +85,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }
+    { "title": "…", "detail": "…", "severity": "low", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…", "security": false }
   ],
   "commands": [{ "argv": ["bun", "test"], "why": "AGENTS.md: the tests must pass before merging." }],
   "skipped": [{ "step": "Run make verify", "reason": "Not a command Yarvis can run." }]

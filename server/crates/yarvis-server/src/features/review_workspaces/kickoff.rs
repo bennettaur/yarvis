@@ -17,6 +17,7 @@ use serde_json::json;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::agent_context::VERIFICATION_RUN_TIMEOUT;
 use super::checklist::{ChecklistItem, verification_checklist};
 use super::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, WORKSPACE_ACTIVE,
@@ -24,10 +25,13 @@ use super::service::{
     review_deps,
 };
 use super::verification::run::{
-    DefaultVerificationDeps, StartVerificationOptions, VerificationDeps, start_verification,
+    DefaultVerificationDeps, StartVerificationOptions, StartedVerification, VerificationDeps,
+    start_verification,
 };
 use super::verification::second_opinion::is_judged;
-use super::verification::{ReportSection, VerificationSize, normalize_sections};
+use super::verification::{
+    ReportSection, VERIFICATION_RUN_KIND, VerificationSize, normalize_sections,
+};
 use crate::AppState;
 use crate::features::agent_runs::service::get_agent_run_summary;
 use crate::features::attention::service::{
@@ -112,9 +116,11 @@ pub struct Kickoffs {
     /// The options each background wait will start with, by PR. A later ask
     /// replaces them, so the sections or re-run it names aren't lost.
     checkout_waits: Arc<Mutex<HashMap<String, KickoffOptions>>>,
-    /// Checkout waits and completion bells still going, so tests can wait
-    /// them out.
+    /// Checkout waits, second opinions waiting on their checks and completion
+    /// bells still going, so tests can wait them out.
     background: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// How many second opinions wait on their checks or run, by PR.
+    awaited: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl Kickoffs {
@@ -122,6 +128,23 @@ impl Kickoffs {
         self.checkout_waits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The checks just started on `pr`, for [`second_opinion_after`]. Made before the start is
+    /// answered, so the first checklist read already says a second opinion is on its way.
+    pub fn awaited(&self, pr: ReviewWorkspacePr, run_ids: Vec<Uuid>) -> AwaitedChecks {
+        let mut awaited = self.awaited.lock().unwrap_or_else(|e| e.into_inner());
+        *awaited.entry(pr.ref_key.clone()).or_default() += 1;
+        AwaitedChecks {
+            pr,
+            run_ids,
+            awaited: self.awaited.clone(),
+        }
+    }
+
+    pub fn expects_second_opinion(&self, ref_key: &str) -> bool {
+        let awaited = self.awaited.lock().unwrap_or_else(|e| e.into_inner());
+        awaited.contains_key(ref_key)
     }
 
     fn in_background(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -218,6 +241,9 @@ pub struct Ran {
     pub workspace_id: Uuid,
     pub pr_id: Uuid,
     pub run_ids: Vec<Uuid>,
+    /// Those started or still running whose findings the second opinion judges.
+    #[serde(skip)]
+    pub judged_run_ids: Vec<Uuid>,
     pub sections: SectionOutcomes,
 }
 
@@ -439,6 +465,12 @@ async fn start_report(
         .filter_map(|item| item.latest.as_ref().map(|run| run.id))
         .collect();
 
+    let mut judged_run_ids: Vec<Uuid> = running
+        .iter()
+        .filter(|item| is_judged(item.section))
+        .filter_map(|item| item.latest.as_ref().map(|run| run.id))
+        .collect();
+
     if pending.is_empty() {
         let mut run_ids = running_ids.clone();
         run_ids.extend(
@@ -447,10 +479,12 @@ async fn start_report(
                 .filter_map(|item| item.result.as_ref().map(|run| run.id)),
         );
         dedupe(&mut run_ids);
+        dedupe(&mut judged_run_ids);
         let ran = Ran {
             workspace_id,
             pr_id,
             run_ids,
+            judged_run_ids,
             sections: outcomes,
         };
         return Ok(if running.is_empty() {
@@ -509,16 +543,17 @@ async fn start_report(
     let fresh: Vec<_> = started.runs.iter().filter(|r| !r.existing).collect();
     if (!fresh.is_empty() || !started.failed.is_empty()) && !options.quiet {
         let state = state.clone();
+        let deps = deps.clone();
         let pr = pr.clone();
         let run_ids: Vec<Uuid> = fresh.iter().map(|r| r.run_id).collect();
+        let kickoffs = state.review_workspaces.kickoffs.clone();
+        let checks = kickoffs.awaited(pr.clone(), judged_runs(&started));
         let not_started = started.failed.len();
-        state
-            .review_workspaces
-            .kickoffs
-            .clone()
-            .in_background(async move {
-                notify_when_done(&state, &pr, &run_ids, not_started).await;
-            });
+        kickoffs.in_background(async move {
+            // The bell waits for it, since it decides what the report folds.
+            second_opinion_after(&state, &deps, checks, &|| false, &|_| {}).await;
+            notify_when_done(&state, &pr, &run_ids, not_started).await;
+        });
     }
     outcomes.started = fresh.iter().map(|r| r.section).collect();
     outcomes.running.extend(
@@ -532,10 +567,14 @@ async fn start_report(
     let mut run_ids = running_ids;
     run_ids.extend(started.runs.iter().map(|r| r.run_id));
     dedupe(&mut run_ids);
+    let judged = started.runs.iter().filter(|r| is_judged(r.section));
+    judged_run_ids.extend(judged.map(|r| r.run_id));
+    dedupe(&mut judged_run_ids);
     let ran = Ran {
         workspace_id,
         pr_id,
         run_ids,
+        judged_run_ids,
         sections: outcomes,
     };
     Ok(if fresh.is_empty() {
@@ -672,6 +711,255 @@ pub async fn follow_to_end(state: &AppState, run_id: Uuid) {
     if let Some(mut events) = state.agent_runs.registry.follow(&run_id.to_string()) {
         while events.recv().await.is_some() {}
     }
+}
+
+/// The runs this start began whose findings the second opinion judges.
+pub fn judged_runs(started: &StartedVerification) -> Vec<Uuid> {
+    let fresh = started.runs.iter().filter(|r| !r.existing);
+    fresh
+        .filter(|r| is_judged(r.section))
+        .map(|r| r.run_id)
+        .collect()
+}
+
+/// How a run ended. One this server runs is followed to its end, which its
+/// own timeout bounds. One another instance runs is polled; if that instance
+/// died, the row stays `running` and this gives up after a run's longest time.
+pub async fn run_end(state: &AppState, id: Uuid, poll: Duration) -> ReviewResult<String> {
+    follow_to_end(state, id).await;
+    let deadline = Instant::now() + VERIFICATION_RUN_TIMEOUT;
+    loop {
+        let status = get_agent_run_summary(state.db.pool()?, id)
+            .await?
+            .map_or_else(|| "missing".to_string(), |run| run.status);
+        if status != "running" || Instant::now() > deadline {
+            return Ok(status);
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// Checks started together, which a second opinion follows. While one is held, the PR's
+/// checklist says a second opinion is on its way.
+pub struct AwaitedChecks {
+    pr: ReviewWorkspacePr,
+    run_ids: Vec<Uuid>,
+    awaited: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl Drop for AwaitedChecks {
+    fn drop(&mut self) {
+        let mut awaited = self.awaited.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = awaited.get_mut(&self.pr.ref_key) {
+            *count -= 1;
+            if *count == 0 {
+                awaited.remove(&self.pr.ref_key);
+            }
+        }
+    }
+}
+
+/// Set in the meta of the runs a second opinion waits for, so a restart can pick it up.
+/// Its value is the same for all that started together.
+const AWAITED_KEY: &str = "awaitsSecondOpinion";
+
+/// Waits for `checks` to end, then runs the second opinion on everything the PR's checks
+/// found, to its end. `on_runs` is called with its run, so the caller can cancel it. None
+/// starts when it is off, the user cancelled any of `checks`, or nothing is left to judge.
+pub async fn second_opinion_after(
+    state: &AppState,
+    deps: &KickoffDeps,
+    checks: AwaitedChecks,
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+    on_runs: &(dyn Fn(&[Uuid]) + Send + Sync),
+) {
+    if checks.run_ids.is_empty() {
+        return;
+    }
+    if let Err(e) = mark_awaited(state, &checks.run_ids, true).await {
+        tracing::error!("[verification] a restart would lose this second opinion: {e}");
+    }
+    if let Err(e) = judge_when_done(state, deps, &checks, is_cancelled, on_runs).await {
+        tracing::error!("[verification] could not start the second opinion: {e}");
+    }
+    if let Err(e) = mark_awaited(state, &checks.run_ids, false).await {
+        tracing::error!("[verification] could not clear a second opinion's mark: {e}");
+    }
+}
+
+/// Sets or takes off [`AWAITED_KEY`]. Only on this instance's runs, since it is the one
+/// that resumes them.
+async fn mark_awaited(state: &AppState, run_ids: &[Uuid], awaited: bool) -> ReviewResult<()> {
+    let sql = if awaited {
+        "UPDATE agent_runs SET meta = meta || jsonb_build_object($1::text, $2::text) \
+         WHERE id = ANY($3) AND instance = $4"
+    } else {
+        "UPDATE agent_runs SET meta = meta - $1::text \
+         WHERE meta->>$1 = $2 AND id = ANY($3) AND instance = $4"
+    };
+    sqlx::query(sql)
+        .bind(AWAITED_KEY)
+        .bind(run_ids[0].to_string())
+        .bind(run_ids)
+        .bind(&state.instance.name)
+        .execute(state.db.pool()?)
+        .await?;
+    Ok(())
+}
+
+async fn judge_when_done(
+    state: &AppState,
+    deps: &KickoffDeps,
+    checks: &AwaitedChecks,
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+    on_runs: &(dyn Fn(&[Uuid]) + Send + Sync),
+) -> ReviewResult<()> {
+    let ends = checks
+        .run_ids
+        .iter()
+        .map(|id| run_end(state, *id, deps.poll));
+    for end in futures_util::future::join_all(ends).await {
+        if end? == "cancelled" {
+            return Ok(());
+        }
+    }
+    // Twice, since a second opinion already going may have started before these checks ended.
+    for _ in 0..2 {
+        let items = items_once_checked(state, deps, &checks.pr, is_cancelled).await?;
+        let settings = deps.verification.settings().await;
+        let settings = settings.map_err(ReviewWorkspaceError::internal)?;
+        if is_cancelled() || !settings.second_opinion.enabled || !needs_second_opinion(&items) {
+            return Ok(());
+        }
+        let started = start_verification(
+            state,
+            checks.pr.workspace_id,
+            checks.pr.id,
+            deps.review.as_ref(),
+            deps.verification.as_ref(),
+            StartVerificationOptions {
+                sections: Some(vec![ReportSection::SecondOpinion]),
+                ..StartVerificationOptions::default()
+            },
+        )
+        .await?;
+        let Some(run) = started.runs.first() else {
+            return Ok(());
+        };
+        on_runs(&[run.run_id]);
+        // A stop that came just before `on_runs` had no run to cancel.
+        if is_cancelled() {
+            state.agent_runs.registry.cancel(&run.run_id.to_string());
+        }
+        let end = run_end(state, run.run_id, deps.poll).await?;
+        if !run.existing || end == "cancelled" {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// The PR's checklist once no check the second opinion judges is running, whoever started
+/// it, or once `is_cancelled`.
+async fn items_once_checked(
+    state: &AppState,
+    deps: &KickoffDeps,
+    pr: &ReviewWorkspacePr,
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> ReviewResult<Vec<ChecklistItem>> {
+    let registry = &state.agent_runs.registry;
+    loop {
+        let items = verification_checklist(
+            state,
+            pr.workspace_id,
+            pr.id,
+            deps.review.as_ref(),
+            deps.verification.as_ref(),
+            |id| registry.is_live(&id.to_string()),
+        )
+        .await?
+        .items;
+        let running: Vec<Uuid> = items
+            .iter()
+            .filter(|i| is_judged(i.section) && is_running(i))
+            .filter_map(|i| i.latest.as_ref().map(|run| run.id))
+            .collect();
+        if running.is_empty() || is_cancelled() {
+            return Ok(items);
+        }
+        let stopped = async {
+            while !is_cancelled() {
+                tokio::time::sleep(deps.poll).await;
+            }
+        };
+        let ends = running.iter().map(|id| run_end(state, *id, deps.poll));
+        tokio::select! {
+            ends = futures_util::future::join_all(ends) => {
+                for end in ends {
+                    // Its instance died, so it never ends.
+                    if end? == "running" {
+                        return Ok(items);
+                    }
+                }
+            }
+            () = stopped => {}
+        }
+    }
+}
+
+/// Whether the checks have results at the PR's head that no second opinion has judged,
+/// and none is still running.
+fn needs_second_opinion(items: &[ChecklistItem]) -> bool {
+    let judged = || items.iter().filter(|i| is_judged(i.section));
+    items
+        .iter()
+        .any(|i| i.section == ReportSection::SecondOpinion && !is_current(i, items))
+        && !judged().any(is_running)
+        && judged().any(|i| i.result.as_ref().is_some_and(|run| run.current))
+}
+
+/// Picks up the second opinions this instance was waiting to start, or running, when it stopped.
+pub async fn resume_second_opinions(state: &AppState) {
+    let waiting: ReviewResult<Vec<(Uuid, Uuid, Vec<Uuid>)>> = async {
+        Ok(sqlx::query_as(
+            "SELECT p.workspace_id, p.id, array_agg(r.id) FROM agent_runs r \
+             JOIN review_workspace_prs p ON p.id::text = r.meta->>'prId' \
+             WHERE r.kind = $1 AND r.instance = $2 AND r.meta->>$3 IS NOT NULL \
+             GROUP BY p.workspace_id, p.id, r.meta->>$3",
+        )
+        .bind(VERIFICATION_RUN_KIND)
+        .bind(&state.instance.name)
+        .bind(AWAITED_KEY)
+        .fetch_all(state.db.pool()?)
+        .await?)
+    }
+    .await;
+    let waiting = waiting.unwrap_or_else(|e| {
+        tracing::error!("[verification] could not look for second opinions to resume: {e}");
+        Vec::new()
+    });
+    for (workspace_id, pr_id, run_ids) in waiting {
+        let pr = match state.db.pool() {
+            Ok(db) => get_review_pr(db, workspace_id, pr_id).await,
+            Err(e) => Err(e.into()),
+        };
+        match pr {
+            Ok(pr) => {
+                let checks = state.review_workspaces.kickoffs.awaited(pr, run_ids);
+                second_opinion_in_background(state, KickoffDeps::for_state(state), checks);
+            }
+            Err(e) => tracing::error!("[verification] could not load an interrupted PR: {e}"),
+        }
+    }
+}
+
+/// [`second_opinion_after`] for checks nobody waits on.
+pub fn second_opinion_in_background(state: &AppState, deps: KickoffDeps, checks: AwaitedChecks) {
+    let kickoffs = state.review_workspaces.kickoffs.clone();
+    let state = state.clone();
+    kickoffs.in_background(async move {
+        second_opinion_after(&state, &deps, checks, &|| false, &|_| {}).await;
+    });
 }
 
 /// Rings the bell once every run this module started has ended; whoever

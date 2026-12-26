@@ -21,7 +21,7 @@ use crate::features::review_workspaces::checklist::stored_report_for;
 use crate::features::review_workspaces::drafts::{ReviewDraft, decided_drafts_since};
 use crate::features::review_workspaces::feedback::{FeedbackSince, ReportFeedback, feedback_since};
 use crate::features::review_workspaces::verification::CHECK_SECTIONS;
-use crate::features::review_workspaces::verification::report::Report;
+use crate::features::review_workspaces::verification::report::{Report, is_folded};
 
 /// How far apart two lines in one file can be and still count as the same spot.
 const LINE_WINDOW: i64 = 5;
@@ -52,6 +52,9 @@ pub struct Flag {
     pub line: Option<i64>,
     /// Whether a comment landed on the same file near the same line.
     pub matched: bool,
+    /// The second opinion disproved it, so the report folded it away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,7 +167,7 @@ pub struct ReviewReflection {
     pub prs: Vec<ReflectedPr>,
     /// Verified PRs only: comments on spots no flag covers.
     pub unmatched_comments: usize,
-    /// Verified PRs only: flags with no comment of the user's near them.
+    /// Verified PRs only: flags with no comment of the user's near them, without the folded ones.
     pub flags_without_comment: usize,
     /// What the user did with drafted comments in the window, on any PR.
     pub draft_outcomes: Vec<DraftOutcome>,
@@ -513,6 +516,7 @@ pub fn flags_of(report: Option<&Report>) -> Vec<Flag> {
                 path: text("path").map(str::to_string),
                 line: item.get("line").and_then(Value::as_i64),
                 matched: false,
+                folded: is_folded(item),
             });
         }
     };
@@ -634,7 +638,7 @@ fn totals(prs: &[ReflectedPr]) -> (usize, usize) {
             .count(),
         verified()
             .flat_map(|p| &p.flags)
-            .filter(|f| !f.matched)
+            .filter(|f| !f.matched && !f.folded)
             .count(),
     )
 }

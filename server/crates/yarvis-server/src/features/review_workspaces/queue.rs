@@ -9,20 +9,18 @@
 //! section across instances.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::agent_context::VERIFICATION_RUN_TIMEOUT;
 use super::kickoff::{
-    ConfirmReason, KickoffDeps, KickoffOptions, KickoffResult, follow_to_end,
-    kick_off_verification_with, short_pr_name,
+    ConfirmReason, KickoffDeps, KickoffOptions, KickoffResult, kick_off_verification_with, run_end,
+    second_opinion_after, short_pr_name,
 };
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
 use super::verification::{REPORT_SECTIONS, ReportSection, default_sections};
 use crate::AppState;
-use crate::features::agent_runs::service::get_agent_run_summary;
 use crate::features::attention::service::{
     AttentionCategory, AttentionKind, AttentionSource, NewAttention, create_attention,
 };
@@ -44,7 +42,7 @@ pub fn verification_preset(name: &str) -> Option<Vec<ReportSection>> {
         // What runs when nothing is picked and the repo has no checks of its own set.
         "standard" => Some(default_sections()),
         // Every section that can start together, the flow diagram included. The
-        // second opinion judges the others' results, so it can't be one of them.
+        // second opinion judges the others' results, so it follows them by itself.
         "full" => Some(
             REPORT_SECTIONS
                 .into_iter()
@@ -304,8 +302,8 @@ fn confirm_note(reason: ConfirmReason) -> &'static str {
 }
 
 /// Starts a PR's checks quietly (no bell of their own), waiting for its
-/// checkout first if it needs one, and returns once they have ended. A PR
-/// that needs the user's go-ahead isn't started. `on_runs` is called with the
+/// checkout first if it needs one, and returns once they and the second opinion
+/// on them have ended. A PR that needs the user's go-ahead isn't started. `on_runs` is called with the
 /// runs it waits on, so the caller can cancel them.
 pub async fn verify_and_wait(
     state: &AppState,
@@ -372,6 +370,13 @@ pub async fn verify_and_wait(
         KickoffResult::WaitingForCheckout { .. } => unreachable!("the loop above waits it out"),
     };
     on_runs(&ran.run_ids);
+    // A PR removed meanwhile gets no second opinion, but its checks still count.
+    if let Ok(pr) = get_review_pr(state.db.pool()?, ran.workspace_id, ran.pr_id).await {
+        let kickoffs = &state.review_workspaces.kickoffs;
+        let checks = kickoffs.awaited(pr, ran.judged_run_ids);
+        // One that fails folds nothing, so the report is still whole without it.
+        second_opinion_after(state, deps, checks, is_cancelled, on_runs).await;
+    }
     let mut statuses = Vec::new();
     for id in &ran.run_ids {
         statuses.push(run_end(state, *id, deps.poll).await?);
@@ -391,23 +396,6 @@ pub async fn verify_and_wait(
             Some(&format!("{failed} of {total} checks didn't finish.")),
         )
     })
-}
-
-/// How a run ended. One this server runs is followed to its end, which its
-/// own timeout bounds. One another instance runs is polled; if that instance
-/// died, the row stays `running` and this gives up after a run's longest time.
-async fn run_end(state: &AppState, id: Uuid, poll: Duration) -> ReviewResult<String> {
-    follow_to_end(state, id).await;
-    let deadline = Instant::now() + VERIFICATION_RUN_TIMEOUT;
-    loop {
-        let status = get_agent_run_summary(state.db.pool()?, id)
-            .await?
-            .map_or_else(|| "missing".to_string(), |run| run.status);
-        if status != "running" || Instant::now() > deadline {
-            return Ok(status);
-        }
-        tokio::time::sleep(poll).await;
-    }
 }
 
 fn state_text(state: QueueItemState) -> &'static str {

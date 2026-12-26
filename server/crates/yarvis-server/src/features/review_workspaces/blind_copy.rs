@@ -52,7 +52,7 @@ static DATA: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid pattern")
 });
 /// What a comment opens with in most languages. A `//` after a colon is an address.
-static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[^:])//|/\*|<!--|(^|\s)(#|--|;;|\*)(\s|$)|(^|\s)#[A-Z]").expect("valid pattern")
 });
 

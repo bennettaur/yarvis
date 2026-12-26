@@ -20,7 +20,7 @@ use super::review_marks::mark_reviewed;
 use super::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, get_review_pr, review_diff,
 };
-use super::verification::report::is_unmet_claim;
+use super::verification::report::{is_folded, is_unmet_claim};
 use super::verification::{CHECK_SECTIONS, ReportSection};
 use crate::AppState;
 use crate::features::azure::azure_credentials;
@@ -70,6 +70,9 @@ pub struct ReviewDraft {
     pub status: String,
     /// `accepted`, `edited` or `dropped`.
     pub outcome: Option<String>,
+    /// Whether the reviewer ever accepted it, which stays when new code reopens it.
+    #[serde(skip)]
+    pub agreed: bool,
     pub stale: bool,
     pub posted_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -85,7 +88,7 @@ const ACCEPTED: &str = "accepted";
 /// undecided, since the reviewer never saw it that way. One the reviewer
 /// dropped or posted is left alone, so it isn't offered again. A draft no
 /// longer reported is deleted while untouched, and marked stale once the
-/// reviewer edited or accepted it, so their work isn't lost.
+/// reviewer edited or accepted it, so their work isn't lost, nor what they agreed with.
 pub async fn sync_review_drafts(
     state: &AppState,
     ref_key: &str,
@@ -154,10 +157,10 @@ async fn sync_locked(
                 .execute(&mut *tx)
                 .await?;
             }
-            None if row.status == OPEN && row.edited_body.is_none() => {
+            None if row.status == OPEN && row.edited_body.is_none() && !row.agreed => {
                 sqlx::query(
                     "DELETE FROM review_drafts \
-                     WHERE id = $1 AND status = 'open' AND edited_body IS NULL",
+                     WHERE id = $1 AND status = 'open' AND edited_body IS NULL AND NOT agreed",
                 )
                 .bind(row.id)
                 .execute(&mut *tx)
@@ -217,6 +220,33 @@ pub async fn decided_drafts_since(
     .bind(limit)
     .fetch_all(db)
     .await
+}
+
+/// What the reviewer accepted from a PR's verification drafts, posted or not.
+pub async fn agreed_drafts(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<Value>> {
+    let rows: Vec<(String, String, String, i32)> = sqlx::query_as(
+        "SELECT source_key, title, path, line FROM review_drafts \
+         WHERE ref_key = $1 AND source = $2 AND agreed",
+    )
+    .bind(ref_key)
+    .bind(VERIFICATION_DRAFT_SOURCE)
+    .fetch_all(db)
+    .await?;
+    let agreed = rows
+        .into_iter()
+        .filter(|(key, ..)| drafted_from(key).is_some())
+        .map(|(_, title, path, line)| json!({ "title": title, "path": path, "line": line }));
+    Ok(agreed.collect())
+}
+
+/// The section whose problem a draft was made from. `None` for a must-read
+/// flag or a claim, which aren't findings.
+pub fn drafted_from(source_key: &str) -> Option<String> {
+    match source_key.split(':').next()? {
+        "flag" | "claim" => None,
+        "gap" => Some("claims".into()),
+        section => Some(section.into()),
+    }
 }
 
 /// Mentions as plain text: a zero-width space after the `@` keeps GitHub from
@@ -338,11 +368,16 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// The items the second opinion's disproof didn't fold.
+fn in_view<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    items(value, key).iter().filter(|item| !is_folded(item))
+}
+
 /// A draft for each must-read flag, risk concern, unmet claim, unfinished
 /// piece of work and check finding in `report` that cites a line. The same
 /// set the diff's report strip lists. A claim a finding already covers
 /// (`coveredBy`) gets none, and a finding other sections also reported names
-/// them in its label, so one problem is one draft.
+/// them in its label, so one problem is one draft. A folded one gets none.
 pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     let mut drafts = Vec::new();
     let mut add = |kind: &str, item: Cited, label: &str| {
@@ -398,7 +433,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
         }
     }
     let risk_label = checklist_entry(ReportSection::Risk).label;
-    for concern in items(&report["risk"], "concerns") {
+    for concern in in_view(&report["risk"], "concerns") {
         // Older reports have a concern's fix and drafts made without it, which
         // putting it in the comment would reopen. No older finding has one.
         let concern = Cited {
@@ -426,13 +461,13 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
             );
         }
     }
-    for gap in items(&report["claims"], "gaps") {
+    for gap in in_view(&report["claims"], "gaps") {
         add("gap", Cited::finding(gap), GAP_LABEL);
     }
     for section in CHECK_SECTIONS {
         let key = section.as_str();
         let label = checklist_entry(section).label;
-        for finding in items(&report[key], "findings") {
+        for finding in in_view(&report[key], "findings") {
             add(key, Cited::finding(finding), label);
         }
     }
@@ -579,7 +614,7 @@ pub async fn answer_review_draft(
     };
     // `edited_body` is only written by an accept; `$5` says whether to.
     sqlx::query_as(
-        "UPDATE review_drafts SET status = $2, outcome = $3, \
+        "UPDATE review_drafts SET status = $2, outcome = $3, agreed = $2 = 'accepted', \
            edited_body = CASE WHEN $5 THEN $4 ELSE edited_body END, updated_at = now() \
          WHERE id = $1 AND status IN ('open', 'accepted') RETURNING *",
     )

@@ -102,6 +102,7 @@ export function ReportItemActions({
   canPost = true,
   risk = false,
   ratings,
+  folded = false,
   stop = true,
 }: {
   /** The report section whose run the item came from. */
@@ -124,6 +125,8 @@ export function ReportItemActions({
   risk?: boolean;
   /** The ratings a reviewer can move the item to; absent when it has none. */
   ratings?: readonly FeedbackRating[];
+  /** The second opinion disproved it, so all there is to say is that it was right after all. */
+  folded?: boolean;
   /** Whether the next and previous shortcuts stop here; false inside another stop, or on what isn't an item. */
   stop?: boolean;
 }) {
@@ -293,6 +296,17 @@ export function ReportItemActions({
                 Undo
               </button>
             </span>
+          ) : folded ? (
+            <button
+              type="button"
+              onClick={() => void submitVerdict({ verdict: "accepted" }).catch(() => {})}
+              disabled={saving}
+              title={`The second opinion is wrong: this is right. ${FEEDBACK_PURPOSE}`}
+              className={BUTTON}
+              data-review-control="accept"
+            >
+              Bring back
+            </button>
           ) : (
             <fieldset
               aria-label="Was this right?"

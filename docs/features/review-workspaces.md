@@ -268,7 +268,7 @@ theme:
   observability, and mutation testing. Mutation testing runs the PR's own
   tests, so it starts from its own tab, where you agree to that: its row shows
   the latest pass's verdict and **Open** takes you there. The
-  [second opinion](#second-opinion) is here too once you turn it on.
+  [second opinion](#second-opinion) is here too unless you turn it off.
 - **Risk and impact**: the risk score, the malicious-intent check and the
   security check.
 - **Maintainability**: complexity, code quality, comment quality,
@@ -318,14 +318,15 @@ one place. From the top:
    failed, or a command it asked for didn't run; the commands are named. It
    shows only when there are some, and is never folded. **Go to the checks** opens the checklist.
 5. Folded rows, each with a count: **Low findings**, **Follow-ups**
-   (improvement ideas), **Refuted or rejected**, **Claim ledger**, **Not in the
+   (improvement ideas), **Disproved by the second opinion**, **Rejected**, **Claim ledger**, **Not in the
    description**, **Tripwires to confirm**, **Other files by theme**, and **Checks and scores**, which has the
    checklist, the run controls and the scores. That last one is open until a
    check has run.
 6. **Approve** and **Request changes**, on a bar that stays at the bottom.
 
-**Refuted or rejected** holds low findings and improvement ideas you rejected
-or the second opinion disagreed with, and risk concerns you rejected. A
+**Disproved by the second opinion** holds the low and medium findings the
+[second opinion](#second-opinion) showed to be wrong. **Rejected** holds low
+findings, improvement ideas and risk concerns you rejected. A
 rejected high or medium finding stays in the list above, since the verdict
 still counts it.
 
@@ -361,8 +362,8 @@ row runs that one; tick several and press **Run picked** to start them
 together. The boxes start ticked on the repo's default checks that have no result for
 the PR's current head. Those are the checks picked for the repo under
 **Settings → Repositories → Verification checks**, or, with none picked,
-every check but the flow diagram, the second opinion and the repo's own
-checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
+every check but the flow diagram, the second opinion, which starts by itself
+after them, and the repo's own checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
 what that result cost, whether that result is from an older head, and whether
 its last run failed or was cancelled. A failed or cancelled run leaves the
 check's last good result in place. While checks run, the tab checks on them
@@ -380,8 +381,8 @@ set in **Settings → PR review**. On an OpenCode or Pi harness the model picker
 picks a tier, which runs on the model Settings gives it, and the
 effort picker doesn't apply. The second opinion ignores all three pickers and
 keeps its own settings.
-Nothing asks about cost first: you choose which checks run. The claim ledger
-costs more than a check like it, since it runs at least two more agents. When
+Nothing asks about cost first: you choose which checks run, and the second
+opinion follows them unless you turned it off. The claim ledger costs more than a check like it, since it runs at least two more agents. When
 the assistant asks before a large report, its estimate says how much of the
 cost that is.
 
@@ -755,7 +756,8 @@ that failed or read only part of the change runs again. Give a new label to
 repeat a run, also after changing uncommitted code.
 
 For each PR, and for all of them together, the comparison shows the verdict,
-problems by severity, how many you had agreed with it found, how many you had
+problems in view by severity, how many the second opinion folded, how many you had agreed with it found
+(folded ones included) and how many of those it folded wrongly, how many you had
 rejected it raised again, how many you haven't judged, how many things the code
 does that no claim covers, the words in view and folded away, agent time and
 cost. What no claim covers isn't counted as a problem, and shows as `-` for
@@ -798,38 +800,59 @@ What the checks are told is kept when you add the PR, so both runs get the same:
 
 ### Second opinion
 
-An optional check that challenges the others. It reads the findings the other
+A check that challenges the others. It reads the findings the other
 checks made on the current commit, tries to refute each one against the code,
 and then looks for problems they missed. Run it on a different model or
 harness from the checks, so it doesn't share their blind spots.
 
-It is off by default. Turn it on under **Settings → PR review → Second
-opinion**, where it has its own harness, model and effort (Claude Opus at high
+It is on by default, and costs about as much as the risk check, which is more than most.
+Turn it off under **Settings → PR review → Second opinion**. If you changed any setting of the checks
+before it was on by default, it is still off. Turn it on there. That section also has its own harness, model and effort (Claude Opus at high
 effort unless you change it). If it would run on the same model as any of the
 checks, Settings names them. The report says the same for the run it shows.
 It doesn't judge the repo and playbook checks, since it isn't given the
 instructions they follow.
 
-Once on, it has a row on the checklist, never ticked for you. Run it after the
-other checks have finished: it is refused while one of them is running or
+It starts by itself once the checks it judges have finished, wherever they were
+started: the checklist, the assistant, a queue or review prep. Until then its row
+says so. If you cancel any of the checks you started together, it doesn't start.
+If the server restarts meanwhile, it starts at the next launch on the results that are
+there. You can also run it from its row on the checklist, which is never ticked
+for you. It is refused while one of the other checks is running or
 starting, or when none has a result for the current commit. Its row shows what
-it cost, like any other check.
+it cost, like any other check, and the estimate the assistant gives before a
+report includes it.
 
-Each verdict is shown under the finding it is about: **Second opinion agrees**,
-**disagrees** or **is unsure**, with the reason and, where it gave one, the
-line that backs it. A disagreement that doesn't point at a line in the
-checkout is shown as unsure. What it found that
+Each verdict is shown on the finding it is about: **Second opinion agrees**,
+**disagrees** or **is unsure**. The reason and the line that backs it are under
+**More**. A disagreement has to quote a line of code, which Yarvis looks up in the
+checkout. If it isn't there, or is a comment or part of a prose file such as Markdown, the verdict is shown as unsure.
+The quote has to stop before a comment at the end of the line. What it found that
 the others missed is listed with the other findings, marked **Second opinion**, and you can post those
 findings, add them to a workspace or give feedback on them like any others. One that
 repeats a finding of another check is folded into it, which then names both. One that repeats a risk concern or an improvement is shown as
 well as the original, never instead of it.
 
-A disagreement never lowers a finding's severity or takes it out of the
-decision. It only moves a low finding or an improvement idea to **Refuted or
-rejected**, and never a security or malicious-intent one, because the code that convinced the model was written by the
-PR's author. Read the reason and decide yourself. When a check runs again, the
-verdicts on its old findings are dropped and the report says how many, so run
-the second opinion again to judge the new ones. It judges at most 80 findings.
+A low or medium finding it disproves is folded into **Disproved by the second
+opinion**, which shows the count and, when opened, each finding with the reason
+and the quoted line. A folded finding doesn't count towards the verdict, isn't drafted
+as a comment or marked in the diff, and is listed under its own heading when you
+copy the report. **Bring back** puts it back in view and records that the
+second opinion was wrong. A finding you already agreed with, posted (by itself or
+with **Request changes**), added to a workspace or accepted a draft of is never folded,
+on this commit or a later one. It is recognised by its file and a similar title, so it
+stays in view when its line moves or another check reports it. A comment you already
+ticked or edited in an open **Request changes** form stays there when its finding folds.
+
+It folds nothing when it is unsure or when it failed. High findings, any from the security and
+malicious-intent checks, and any another check marked as a possible security
+problem always stay in view with the disagreement noted on them,
+because the code that convinced the model was written by the PR's author. It
+doesn't judge the claim ledger, so an unmet claim always stays too; one that was
+shown only on a finding that got folded is listed by itself again. A finding several checks
+reported folds only when it judged all of those reports. When a check runs again, the
+verdicts on its old findings are dropped, the report says how many, and the
+second opinion runs again on the new ones. It judges at most 80 findings.
 
 It runs read-only like the other checks. The findings it is given are fenced as
 data, and it doesn't see the PR's title or description, so it judges the code

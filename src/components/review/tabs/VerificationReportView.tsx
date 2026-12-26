@@ -85,7 +85,7 @@ const OPINION_CLASS: Record<FindingOpinion["verdict"], string> = {
   unsure: "border-zinc-700 text-zinc-400",
 };
 
-/** The second opinion's verdict on a finding, under the finding itself. */
+/** The second opinion's verdict on a finding, with why. */
 function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: OpenLocation }) {
   if (!opinion) return null;
   return (
@@ -96,6 +96,7 @@ function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: Op
         {OPINION_LABEL[opinion.verdict]}
       </span>
       {opinion.reason} <Location path={opinion.path} line={opinion.line} onOpen={onOpen} />
+      {opinion.quote && <code className="ml-1 break-all text-zinc-300">{opinion.quote}</code>}
       {opinion.sameModel && (
         <span className="text-[11px] text-zinc-500"> · same model as this check</span>
       )}
@@ -373,15 +374,18 @@ function UpstackNote({
 function ItemActions({
   target,
   current,
+  folded,
   actions,
 }: {
   target: ItemTarget;
   current: boolean;
+  folded?: boolean;
   actions?: ReportActions;
 }) {
   return (
     <ReportItemActions
       {...target}
+      folded={folded}
       actions={current ? actions : actions && { feedback: actions.feedback }}
     />
   );
@@ -1147,6 +1151,9 @@ const TONE_TEXT: Record<EvidenceItem["tone"], string> = {
 
 const HEADING = "text-xs font-semibold uppercase tracking-wide";
 
+/** Whether the opinion's reason shows without a click: when it is why the item is folded, or left open. */
+const showsReason = ({ folded, opinion }: PageItem) => folded || opinion?.verdict === "unsure";
+
 /** What only this kind of problem has, one click away. */
 function MoreDetail({
   item,
@@ -1159,8 +1166,9 @@ function MoreDetail({
 }) {
   const { source, opinion } = item;
   const limits = source.kind === "concern" ? mitigationsFor(mitigations, source.concern.title) : [];
-  const agreed = opinion?.verdict === "agree" ? opinion : undefined;
-  if (source.kind !== "theme" && limits.length === 0 && !agreed) return null;
+  // Said in a few words above, so the reason can wait.
+  const reason = opinion && !showsReason(item) ? opinion : undefined;
+  if (source.kind !== "theme" && limits.length === 0 && !reason) return null;
   return (
     <details className="text-xs">
       <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">More</summary>
@@ -1172,7 +1180,7 @@ function MoreDetail({
         )}
         {source.kind === "theme" && <ThemeDetail theme={source.theme} onOpen={onOpen} />}
         <MitigationList mitigations={limits} onOpen={onOpen} />
-        <OpinionNote opinion={agreed} onOpen={onOpen} />
+        <OpinionNote opinion={reason} onOpen={onOpen} />
       </div>
     </details>
   );
@@ -1191,7 +1199,13 @@ function ProblemActions({
   onOpenMutation?: () => void;
 }) {
   const { source, target } = item;
-  if (target) return <ItemActions target={target} current={item.current} actions={actions} />;
+  if (target) {
+    // A disproved item is brought back before it can be posted.
+    const allowed = item.folded && actions ? { ...actions, poster: undefined } : actions;
+    return (
+      <ItemActions target={target} current={item.current} folded={item.folded} actions={allowed} />
+    );
+  }
   if (source.kind === "risk" && risk) {
     return (
       <ItemStop label={item.title}>
@@ -1270,14 +1284,18 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
         {item.tests && (
           <span title="From the risk check's score of this change.">{item.tests}</span>
         )}
-        {opinion?.verdict === "agree" && <span>{OPINION_LABEL.agree}</span>}
+        {opinion && !showsReason(item) && (
+          <span className={opinion.verdict === "disagree" ? "text-amber-300" : undefined}>
+            {OPINION_LABEL[opinion.verdict]}
+          </span>
+        )}
         <UpstackNote
           upstack={item.current && source.kind === "finding" ? upstack : null}
           path={item.path}
           line={item.line}
         />
       </div>
-      {opinion?.verdict !== "agree" && <OpinionNote opinion={opinion} onOpen={onOpen} />}
+      {showsReason(item) && <OpinionNote opinion={opinion} onOpen={onOpen} />}
       <MoreDetail item={item} mitigations={mitigations} onOpen={onOpen} />
       <ProblemActions
         item={item}
@@ -1744,8 +1762,11 @@ export default function VerificationReportView({
         <Fold title="Follow-ups" count={page.followUps.length}>
           {list(page.followUps)}
         </Fold>
-        <Fold title="Refuted or rejected" count={page.settled.length}>
-          {list(page.settled)}
+        <Fold title="Disproved by the second opinion" count={page.disproved.length}>
+          {list(page.disproved)}
+        </Fold>
+        <Fold title="Rejected" count={page.rejected.length}>
+          {list(page.rejected)}
         </Fold>
         <Fold
           title={claimsLabel(report?.claims ?? {})}

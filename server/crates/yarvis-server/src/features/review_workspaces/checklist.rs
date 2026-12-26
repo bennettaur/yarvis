@@ -13,13 +13,15 @@ use yarvis_db::Timestamp;
 
 use super::claim_proof::{ClaimProofRun, attach_claim_proof};
 use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
+use super::feedback::agreed_items;
 use super::patch_files::PATCH_LIMITS;
 use super::service::{
     DiffFacts, PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr,
     review_diff_facts, safe_message,
 };
 use super::verification::report::{
-    CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, cross_check,
+    AGREED_KEY, CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, alike, cross_check,
+    findings_key,
 };
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
@@ -213,7 +215,7 @@ pub struct VerificationChecklist {
     /// The PR's head now.
     pub head_sha: Option<String>,
     pub themes: Vec<ChecklistThemeInfo>,
-    /// In report order. The second opinion is left out until it is turned on or has run.
+    /// In report order. The second opinion is left out while it is off and has never run.
     pub items: Vec<ChecklistItem>,
     /// `None` until some section has a result.
     pub report: Option<Report>,
@@ -224,6 +226,9 @@ pub struct VerificationChecklist {
     pub named_tickets: Vec<String>,
     /// The sections the PR's repo runs when none are picked.
     pub default_sections: Vec<ReportSection>,
+    /// Set while the second opinion waits to start by itself, or runs, on this server.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub second_opinion_pending: bool,
     /// The newest run of the shown claims' tests. Its results are on the claims.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claim_proof: Option<ClaimProofRun>,
@@ -300,6 +305,34 @@ pub struct SectionAnswer {
     pub report: Report,
 }
 
+/// Marks what the reviewer agreed with in `answers`, at this head or an earlier one, so
+/// the second opinion folds none of it. A replay skips this: it measures what would have folded.
+async fn mark_agreed(
+    db: &PgPool,
+    ref_key: &str,
+    answers: &mut [SectionAnswer],
+) -> sqlx::Result<()> {
+    if !answers
+        .iter()
+        .any(|a| a.section == ReportSection::SecondOpinion)
+    {
+        return Ok(());
+    }
+    let agreed = agreed_items(db, ref_key).await?;
+    // Every section's, since another check may be the one to report it next time.
+    for answer in answers {
+        let items = findings_key(answer.section)
+            .and_then(|key| answer.report.get_mut(answer.section.as_str())?.get_mut(key))
+            .and_then(Value::as_array_mut);
+        for item in items.into_iter().flatten() {
+            if agreed.iter().any(|a| alike(item, a)) {
+                item[AGREED_KEY] = true.into();
+            }
+        }
+    }
+    Ok(())
+}
+
 impl SectionAnswer {
     fn of(section: ReportSection, row: &RunRow, report: &Report) -> Self {
         Self {
@@ -327,13 +360,14 @@ pub async fn newest_claims(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<Se
 pub async fn stored_report_for(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<Report>> {
     let rows = verification_run_rows(db, ref_key).await?;
     let results = newest_answers(db, &rows).await?;
-    let answers: Vec<SectionAnswer> = REPORT_SECTIONS
+    let mut answers: Vec<SectionAnswer> = REPORT_SECTIONS
         .into_iter()
         .filter_map(|section| {
             let (row, report) = results.get(&section)?;
             Some(SectionAnswer::of(section, row, report))
         })
         .collect();
+    mark_agreed(db, ref_key, &mut answers).await?;
     let head = newest(&answers).and_then(|a| a.head_sha.clone());
     Ok(assemble_report(&answers, head.as_deref()))
 }
@@ -368,7 +402,7 @@ pub async fn verification_checklist(
         .settings()
         .await
         .is_ok_and(|s| s.second_opinion.enabled);
-    let (items, answers) = checklist_items(
+    let (items, mut answers) = checklist_items(
         db,
         &rows,
         pr.head_sha.as_deref(),
@@ -376,6 +410,10 @@ pub async fn verification_checklist(
         is_live,
     )
     .await?;
+
+    mark_agreed(db, &pr.ref_key, &mut answers).await?;
+    let kickoffs = &state.review_workspaces.kickoffs;
+    let second_opinion_pending = second_opinion_on && kickoffs.expects_second_opinion(&pr.ref_key);
 
     let size = if pr.status == PR_READY {
         // A cached read once the PR has been opened. A failure only costs the notices.
@@ -411,13 +449,14 @@ pub async fn verification_checklist(
         size,
         named_tickets: last_named_tickets(&rows),
         default_sections,
+        second_opinion_pending,
         claim_proof,
     })
 }
 
 /// Every section with its latest run and newest result among `rows`, and the
-/// answers those results make. The second opinion is left out until it is
-/// turned on or has run.
+/// answers those results make. The second opinion is left out while it is off
+/// and has never run.
 async fn checklist_items(
     db: &PgPool,
     rows: &[RunRow],
@@ -523,12 +562,17 @@ pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result
         return Ok(None);
     };
     let rows = verification_run_rows(db, &pr.ref_key).await?;
-    report_from(db, &rows, head_sha).await
+    report_from(db, &pr.ref_key, &rows, head_sha).await
 }
 
-async fn report_from(db: &PgPool, rows: &[RunRow], head_sha: &str) -> sqlx::Result<Option<Report>> {
+async fn report_from(
+    db: &PgPool,
+    ref_key: &str,
+    rows: &[RunRow],
+    head_sha: &str,
+) -> sqlx::Result<Option<Report>> {
     let answers = newest_answers(db, rows).await?;
-    let current: Vec<SectionAnswer> = REPORT_SECTIONS
+    let mut current: Vec<SectionAnswer> = REPORT_SECTIONS
         .into_iter()
         .filter_map(|section| {
             let (row, report) = answers.get(&section)?;
@@ -536,6 +580,7 @@ async fn report_from(db: &PgPool, rows: &[RunRow], head_sha: &str) -> sqlx::Resu
                 .then(|| SectionAnswer::of(section, row, report))
         })
         .collect();
+    mark_agreed(db, ref_key, &mut current).await?;
     Ok(assemble_report(&current, Some(head_sha)))
 }
 
@@ -583,7 +628,12 @@ async fn first_pass_from(
             },
         );
     }
-    Ok(assemble_report(&answers, Some(head_sha)).map(|report| FirstPass::new(&report, runs)))
+    let answered: Report = answers
+        .iter()
+        .flat_map(|a| section_of(&a.report, a.section))
+        .collect();
+    Ok(assemble_report(&answers, Some(head_sha))
+        .map(|report| FirstPass::new(&report, &answered, runs)))
 }
 
 /// What the PR's own verification runs left behind for one head.
@@ -611,7 +661,7 @@ pub async fn recorded_head(
     let (Some(first), Some(head_sha), 1) = (rows.last(), heads.iter().next(), heads.len()) else {
         return Ok(None);
     };
-    let changed_files = report_from(db, &rows, head_sha)
+    let changed_files = report_from(db, ref_key, &rows, head_sha)
         .await?
         .and_then(|r| serde_json::from_value(r.get("coverage")?.clone()).ok())
         .and_then(|c| match c {
@@ -962,6 +1012,7 @@ pub fn merge_coverage(coverages: &[Option<StoredCoverage>]) -> Option<StoredCove
 mod tests {
     use super::*;
     use crate::features::review_workspaces::verification::REPORT_SECTIONS;
+    use crate::features::review_workspaces::verification::report::{JUDGED_KEY, is_folded};
 
     #[test]
     fn every_section_has_its_own_label() {
@@ -1230,6 +1281,189 @@ mod tests {
         assert_eq!(kept["secondOpinion"]["verdict"], "agree");
         assert_eq!(kept["alsoIn"], json!(["quality", "secondOpinion"]));
         assert_eq!(findings(&report, "secondOpinion"), 0);
+    }
+
+    /// What the second opinion says of the quality check's finding, with `over` merged in.
+    fn opinion(over: Value) -> Value {
+        let mut opinion = json!({ "verdict": "disagree", "reason": "r", "path": "src/a.ts", "line": 9, "quote": "b();" });
+        for (key, value) in over.as_object().unwrap() {
+            opinion[key] = value.clone();
+        }
+        opinion
+    }
+
+    /// A finding of a run the second opinion judged and disproved.
+    fn disproved() -> Value {
+        let judged = json!({
+            JUDGED_KEY: true, "security": false, "secondOpinion": opinion(json!({})),
+        });
+        with(finding(), judged)
+    }
+
+    /// The report of `section` answering `found`, which already carries its opinion.
+    fn judged(answers: &[(ReportSection, Value)]) -> Report {
+        let answers: Vec<SectionAnswer> = answers
+            .iter()
+            .map(|(section, found)| {
+                let body = json!({ "status": "issues", "findings": [found] });
+                answer(*section, "h1", json!({ section.as_str(): body }), 0)
+            })
+            .collect();
+        assemble_report(&answers, Some("h1")).unwrap()
+    }
+
+    fn with(mut item: Value, over: Value) -> Value {
+        for (key, value) in over.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        item
+    }
+
+    #[test]
+    fn folds_only_a_low_or_medium_finding_disproved_with_a_line() {
+        use ReportSection::{Malice, Quality, RepoVerify, Security};
+        let folds = |section: ReportSection, over: Value| {
+            let report = judged(&[(section, with(disproved(), over))]);
+            is_folded(&report[section.as_str()]["findings"][0])
+        };
+        assert!(folds(Quality, json!({})));
+        assert!(folds(Quality, json!({ "severity": "low" })));
+
+        assert!(!folds(Quality, json!({ "severity": "high" })));
+        assert!(!folds(Quality, json!({ "severity": null })));
+        assert!(!folds(Quality, json!({ "title": CHECK_FAILED_TITLE })));
+        for over in [
+            json!({ "verdict": "unsure" }),
+            json!({ "verdict": "agree" }),
+            json!({ "line": null }),
+            json!({ "path": null }),
+            json!({ "quote": null }),
+        ] {
+            assert!(
+                !folds(Quality, json!({ "secondOpinion": opinion(over.clone()) })),
+                "{over}"
+            );
+        }
+        for section in [Security, Malice, RepoVerify] {
+            assert!(!folds(section, json!({})), "{section:?}");
+        }
+        for security in [json!(true), Value::Null] {
+            assert!(!folds(Quality, json!({ "security": security })));
+        }
+        // Not the model's to say.
+        let claimed = json!({ "secondOpinion": null, "folded": true });
+        assert!(!folds(Quality, claimed));
+    }
+
+    #[test]
+    fn a_problem_another_check_reported_too_folds_only_when_no_copy_forbids_it() {
+        use ReportSection::{Improvements, Quality, RepoVerify, Security, Tests};
+        let disproved = disproved();
+        let shown = |section: ReportSection, over: Value| {
+            let other = with(disproved.clone(), over);
+            let report = judged(&[(Quality, disproved.clone()), (section, other)]);
+            let lists = [Quality, section].map(|s| report[s.as_str()]["findings"].clone());
+            let items: Vec<Value> = lists
+                .iter()
+                .flat_map(|l| l.as_array().unwrap().clone())
+                .collect();
+            assert_eq!(items.len(), 1, "{items:?}");
+            !is_folded(&items[0])
+        };
+        assert!(!shown(Tests, json!({})));
+        assert!(shown(Security, json!({})));
+        // Its copy is the one dropped, unlike those above.
+        assert!(shown(RepoVerify, json!({})));
+        let agrees = json!({ "secondOpinion": opinion(json!({ "verdict": "agree" })) });
+        assert!(shown(Improvements, agrees));
+        assert!(shown(Tests, json!({ "severity": "high" })));
+        assert!(shown(
+            Tests,
+            json!({ "secondOpinion": opinion(json!({ "verdict": "agree" })) })
+        ));
+        assert!(shown(Tests, json!({ "security": true })));
+        assert!(shown(Tests, json!({ "security": null })));
+    }
+
+    #[test]
+    fn a_finding_folds_only_when_every_report_of_it_is_of_a_run_that_was_judged() {
+        use ReportSection::{Quality, Tests};
+        let mut run_again = disproved();
+        run_again.as_object_mut().unwrap().remove(JUDGED_KEY);
+        let folds = |quality: &Value, tests: &Value| {
+            let report = judged(&[(Quality, quality.clone()), (Tests, tests.clone())]);
+            let kept = &report["tests"]["findings"][0];
+            assert_eq!(kept["alsoIn"], json!(["quality"]));
+            assert!(kept.get(JUDGED_KEY).is_none());
+            is_folded(kept)
+        };
+        assert!(folds(&disproved(), &disproved()));
+        assert!(!folds(&run_again, &disproved()));
+        assert!(!folds(&disproved(), &run_again));
+    }
+
+    #[test]
+    fn a_folded_finding_takes_no_must_read_flag_away() {
+        let flags = |found: Value| {
+            let summary = json!({ "summary": "s", "mustRead": [{
+                "path": "src/a.ts", "reason": "r", "flags": [{ "note": "b is never read", "line": 2 }],
+            }] });
+            let quality = json!({ "quality": { "status": "issues", "findings": [found] } });
+            let answers = [
+                answer(ReportSection::Summary, "h1", summary, 0),
+                answer(ReportSection::Quality, "h1", quality, 0),
+            ];
+            let report = assemble_report(&answers, Some("h1")).unwrap();
+            report["mustRead"][0]["flags"]
+                .as_array()
+                .map_or(0, Vec::len)
+        };
+        assert_eq!(flags(finding()), 0);
+        assert_eq!(flags(disproved()), 1);
+    }
+
+    #[test]
+    fn what_the_reviewer_agreed_with_is_never_folded() {
+        let disproved = disproved();
+        let agreed = with(disproved.clone(), json!({ AGREED_KEY: true }));
+        for answers in [
+            vec![(ReportSection::Quality, agreed.clone())],
+            vec![
+                (ReportSection::Quality, disproved.clone()),
+                (ReportSection::Tests, agreed.clone()),
+            ],
+            vec![
+                (ReportSection::Quality, agreed),
+                (ReportSection::Tests, disproved),
+            ],
+        ] {
+            let report = judged(&answers);
+            let shown: Vec<&Value> = ["quality", "tests"]
+                .iter()
+                .filter_map(|key| report.get(*key)?["findings"].get(0))
+                .collect();
+            assert_eq!(shown.len(), 1);
+            assert!(!is_folded(shown[0]));
+            assert!(shown[0].get(AGREED_KEY).is_none());
+        }
+    }
+
+    #[test]
+    fn a_partial_claim_shown_on_a_folded_finding_stands_on_its_own_again() {
+        let report = |found: Value| {
+            let claims = json!({ "claims": { "items": [{
+                "claim": "b is never read", "source": "description", "status": "partial",
+                "evidence": "e", "path": "src/a.ts", "line": 2,
+            }], "gaps": [] } });
+            let quality = json!({ "quality": { "status": "issues", "findings": [found] } });
+            let answers = [
+                answer(ReportSection::Claims, "h1", claims, 0),
+                answer(ReportSection::Quality, "h1", quality, 0),
+            ];
+            assemble_report(&answers, Some("h1")).unwrap()["claims"]["items"][0].clone()
+        };
+        assert_eq!(report(finding())["coveredBy"], "quality");
+        assert!(report(disproved()).get("coveredBy").is_none());
     }
 
     #[test]

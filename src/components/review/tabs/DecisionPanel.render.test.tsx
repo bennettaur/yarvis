@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
-import type { FeedbackInput } from "../../../lib/reviewWorkspaces/feedback";
+import { type FeedbackInput, feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -304,6 +304,89 @@ describe("DecisionPanel", () => {
     button(host, "Request changes (2)").click();
     await waitFor(() => reviews.length > 0, "the verdict");
     expect(comments).toHaveLength(2);
+  });
+
+  it("keeps a posted finding, gap and concern under the key each has on the page", async () => {
+    const at = { detail: "d", severity: "high" as const, path: "src/users.ts" };
+    const raised: VerificationReport = {
+      ...report,
+      changeMap: undefined,
+      claims: { items: [], gaps: [{ title: "Gap", ...at, line: 31 }] },
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at, line: 32, fix: "Fix it." }] },
+      risk: {
+        level: "high",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at, line: 33 }],
+      },
+    };
+    stubReview({ failVerdict: true });
+    const { host } = await mount({ report: raised });
+    button(host, "Request changes").click();
+    await waitFor(() => !!button(host, "Request changes (3)"), "the drafted comments");
+    button(host, "Request changes (3)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("GitHub said no"), "the error");
+    // Bugs and risk have no current result here, so they go in the summary, which wasn't sent.
+    expect(recorded.map((r) => r.item.title)).toEqual(["Gap"]);
+
+    stubReview();
+    button(host, "Request changes (3)").click();
+    await waitFor(() => recorded.length === 3, "the ones in the summary");
+    expect(recorded.map((r) => [r.runId, r.kind, r.action])).toEqual([
+      ["run-claims", "gap", "posted-pr"],
+      ["run-bugs", "finding", "posted-pr"],
+      ["run-risk", "concern", "posted-pr"],
+    ]);
+    // The key the finding has on the page, where it reads as posted.
+    const onPage = pageOf(raised).needsAnswer.find((i) => i.target?.item.title === "Bug")?.target;
+    expect(recorded[1]?.itemKey).toBe(feedbackItemKey("finding", onPage!.item));
+    expect(recorded[1]?.item.detail).toBe(onPage!.item.detail);
+  });
+
+  it("keeps a comment the reviewer ticked or edited when its finding folds, and drops the rest", async () => {
+    stubReview();
+    const reportWith = (folded?: true): VerificationReport => ({
+      mustRead: [],
+      bugs: {
+        status: "issues",
+        findings: ["Ticked", "Edited", "Untouched"].map((title) => ({
+          title,
+          detail: "d",
+          severity: "medium",
+          folded,
+        })),
+      },
+    });
+    const panel = (r: VerificationReport) =>
+      createElement(DecisionPanel, {
+        prRef,
+        seen,
+        page: pageOf(r),
+        report: r,
+        evidence: green,
+        currentSections: new Set(["bugs"]),
+      });
+    const mounted = await mountForInteraction(panel(reportWith()));
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const box = (title: string) =>
+      host.querySelector(`input[aria-label="Include ${title}"]`) as HTMLInputElement | null;
+    button(host, "Request changes").click();
+    await waitFor(() => !!box("Untouched"), "the drafts");
+    box("Ticked")?.click();
+    box("Edited")?.click();
+    await waitFor(() => !!field(host, "Comment on Edited"), "the comment to edit");
+    typeInto(field(host, "Comment on Edited"), "My words.");
+    box("Edited")?.click();
+    await waitFor(() => !field(host, "Comment on Edited"), "it to be unticked");
+
+    mounted.rerender(panel(reportWith(true)));
+    await waitFor(() => !box("Untouched"), "the untouched one to go");
+    expect(box("Ticked")?.checked).toBe(true);
+    expect(box("Edited")?.checked).toBe(false);
+    expect(textOf(host.innerHTML)).toContain("disproved by the second opinion");
+    box("Edited")?.click();
+    await waitFor(() => field(host, "Comment on Edited")?.value === "My words.", "their words");
   });
 
   it("sends nothing while the PR is still being cloned", async () => {

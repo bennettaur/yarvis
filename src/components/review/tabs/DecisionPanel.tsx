@@ -76,7 +76,8 @@ function ApproveForm({
  *
  * Ticks and edits are kept by each comment's id, which names what it is about,
  * so they stay with their comment when the report refreshes underneath; a
- * comment that arrives later starts ticked or not by its own default.
+ * comment that arrives later starts ticked or not by its own default. One the
+ * reviewer ticked or edited stays when the second opinion disproves its finding.
  */
 function RequestChangesForm({
   drafts,
@@ -94,19 +95,20 @@ function RequestChangesForm({
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [typedSummary, setTypedSummary] = useState<string | null>(null);
   const isPicked = (d: DraftComment) => ticks[d.id] ?? d.pickedByDefault;
-  const chosen = drafts.filter(isPicked).map((d) => ({ ...d, body: edits[d.id] ?? d.body }));
+  const shown = drafts.filter((d) => !d.folded || ticks[d.id] || d.id in edits);
+  const chosen = shown.filter(isPicked).map((d) => ({ ...d, body: edits[d.id] ?? d.body }));
   // Drafted from what is ticked until the reviewer edits it.
   const summary = typedSummary ?? reviewSummary(chosen);
 
   return (
     <div className="space-y-2">
-      {drafts.length === 0 && (
+      {shown.length === 0 && (
         <p className="text-xs text-zinc-400">
           The report has nothing to raise. Say what needs changing in the summary below.
         </p>
       )}
       <ul className="space-y-2">
-        {drafts.map((d) => (
+        {shown.map((d) => (
           <li key={d.id} className="space-y-1 text-xs">
             <label className="flex items-center gap-2">
               <input
@@ -126,6 +128,7 @@ function RequestChangesForm({
               ) : (
                 <span className="text-[11px] text-zinc-500">in the summary</span>
               )}
+              {d.folded && <span className="text-amber-300">disproved by the second opinion</span>}
               {posted.has(d.id) && <span className="text-emerald-400">posted</span>}
             </label>
             {isPicked(d) && !posted.has(d.id) && (

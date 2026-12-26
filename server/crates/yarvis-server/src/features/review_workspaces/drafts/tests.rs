@@ -176,6 +176,7 @@ fn row(id: Uuid, path: &str, line: i32, edited: Option<&str>) -> ReviewDraft {
         edited_body: edited.map(str::to_string),
         status: ACCEPTED.into(),
         outcome: None,
+        agreed: false,
         stale: false,
         posted_at: None,
         created_at: now,

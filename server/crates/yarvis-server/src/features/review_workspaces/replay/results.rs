@@ -8,6 +8,8 @@ use sqlx::PgPool;
 use super::{ReplayPr, replay_set};
 use crate::features::reflections::gather::{Flag, flags_of, same_spot};
 use crate::features::review_workspaces::checklist::ReplayedReport;
+use crate::features::review_workspaces::drafts::drafted_from;
+use crate::features::review_workspaces::feedback::{FeedbackAction, agreed_by_feedback};
 use crate::features::review_workspaces::verification::report::{
     CHECK_FAILED_TITLE, similar_titles,
 };
@@ -35,6 +37,8 @@ struct Side {
     replayed: ReplayedReport,
     /// For each of the PR's known problems, whether this replay reported it.
     reported: Vec<bool>,
+    /// For each known problem, whether the second opinion folded every copy it reported.
+    folded: Vec<bool>,
     /// Problems it reported that the user has said nothing about.
     unjudged: usize,
 }
@@ -95,10 +99,16 @@ fn side_of(replayed: ReplayedReport, known: &[Known], left_out: &[Known]) -> Sid
     let mut flags = flags_of(replayed.report.as_ref());
     // Says a check couldn't run, not that the PR has a problem.
     flags.retain(|f| f.title != CHECK_FAILED_TITLE);
+    let reports =
+        |k: &Known| -> Vec<&Flag> { flags.iter().filter(|f| is_same_problem(k, f)).collect() };
     Side {
-        reported: known
+        reported: known.iter().map(|k| !reports(k).is_empty()).collect(),
+        folded: known
             .iter()
-            .map(|k| flags.iter().any(|f| is_same_problem(k, f)))
+            .map(|k| {
+                let found = reports(k);
+                !found.is_empty() && found.iter().all(|f| f.folded)
+            })
             .collect(),
         unjudged: flags
             .iter()
@@ -126,7 +136,8 @@ fn alike(known: &Known, (title, path, line): (&str, Option<&str>, Option<i64>)) 
 /// feedback on the report and the comments they drafted from it. Several runs
 /// at one head report a problem again, so only its newest answer counts.
 async fn known_answers(db: &PgPool, pr: &ReplayPr) -> sqlx::Result<Vec<Known>> {
-    type Feedback = (String, Value, Option<String>, Option<String>, Value);
+    type Actions = sqlx::types::Json<Vec<FeedbackAction>>;
+    type Feedback = (String, Value, Option<String>, Option<String>, Actions);
     let feedback: Vec<Feedback> = sqlx::query_as(
         "SELECT section, item, verdict, rating, actions FROM verification_feedback \
          WHERE ref_key = $1 AND head_sha = $2 AND kind IN ('finding', 'gap', 'concern') \
@@ -152,7 +163,7 @@ async fn known_answers(db: &PgPool, pr: &ReplayPr) -> sqlx::Result<Vec<Known>> {
                 title: text("title")?,
                 path: text("path"),
                 line: item.get("line").and_then(Value::as_i64),
-                agreed: agreed_by_feedback(verdict.as_deref(), rating.as_deref(), &actions)?,
+                agreed: agreed_by_feedback(verdict.as_deref(), rating.as_deref(), &actions.0)?,
                 sections: vec![section],
             })
         });
@@ -175,36 +186,6 @@ async fn known_answers(db: &PgPool, pr: &ReplayPr) -> sqlx::Result<Vec<Known>> {
         }
     }
     Ok(known)
-}
-
-/// The section whose problem a draft was made from. `None` for a must-read
-/// flag or a claim, which aren't among the problems a replay is counted by.
-fn drafted_from(source_key: &str) -> Option<String> {
-    match source_key.split(':').next()? {
-        "flag" | "claim" => None,
-        "gap" => Some("claims".into()),
-        section => Some(section.into()),
-    }
-}
-
-/// `None` when the feedback doesn't say either way. Posting a problem to the
-/// PR, or taking it into a workspace to fix, is agreeing with it.
-fn agreed_by_feedback(
-    verdict: Option<&str>,
-    rating: Option<&str>,
-    actions: &Value,
-) -> Option<bool> {
-    match verdict {
-        Some("rejected") => Some(false),
-        Some("rerated") => Some(rating != Some("none")),
-        Some(_) => Some(true),
-        None => actions
-            .as_array()?
-            .iter()
-            .filter_map(|a| a.get("action")?.as_str())
-            .any(|a| a == "posted-pr" || a == "added-workspace")
-            .then_some(true),
-    }
 }
 
 #[cfg(test)]
@@ -231,6 +212,7 @@ mod tests {
             path: path.map(str::to_string),
             line,
             matched: false,
+            folded: false,
         }
     }
 
@@ -276,29 +258,26 @@ mod tests {
     }
 
     #[test]
-    fn feedback_says_agreed_rejected_or_nothing() {
-        let none = json!([]);
-        assert_eq!(
-            agreed_by_feedback(Some("accepted"), None, &none),
-            Some(true)
-        );
-        assert_eq!(
-            agreed_by_feedback(Some("rejected"), None, &none),
-            Some(false)
-        );
-        assert_eq!(
-            agreed_by_feedback(Some("rerated"), Some("low"), &none),
-            Some(true)
-        );
-        assert_eq!(
-            agreed_by_feedback(Some("rerated"), Some("none"), &none),
-            Some(false)
-        );
-        let did = |action: &str| json!([{ "action": action, "at": "2026-03-01T09:00:00Z" }]);
-        assert_eq!(
-            agreed_by_feedback(None, None, &did("posted-pr")),
-            Some(true)
-        );
-        assert_eq!(agreed_by_feedback(None, None, &did("asked")), None);
+    fn a_known_problem_counts_as_found_when_folded_and_as_folded_only_when_every_copy_is() {
+        let replayed = ReplayedReport {
+            report: json!({
+                "bugs": { "findings": [
+                    { "title": "Token is logged", "folded": true },
+                    { "title": "Slow loop", "folded": true },
+                ] },
+                "risk": { "concerns": [{ "title": "Slow loop" }] },
+            })
+            .as_object()
+            .cloned(),
+            items: Vec::new(),
+            cost_usd: 0.0,
+            run_seconds: 0,
+            models: Default::default(),
+            setups: Vec::new(),
+        };
+        let known = ["Token is logged", "Slow loop", "Never found"].map(|t| known(t, None, None));
+        let side = side_of(replayed, &known, &[]);
+        assert_eq!(side.reported, [true, true, false]);
+        assert_eq!(side.folded, [true, false, false]);
     }
 }
