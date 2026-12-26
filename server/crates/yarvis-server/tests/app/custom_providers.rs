@@ -1473,24 +1473,30 @@ mod connection_tests {
     }
 
     #[tokio::test]
-    async fn uses_the_providers_own_tags_for_a_model_the_saved_catalogue_lacks() {
+    async fn uses_the_providers_own_tags_for_a_model_the_saved_catalogue_lacks_or_disables() {
         let env = env().await;
         let proxy = serve(|_, _| json_reply(json!({ "text": "hello" }))).await;
-        let models = json!([{ "id": "m1", "capabilities": ["stt"] }]);
+        let models = json!([
+            { "id": "m1", "capabilities": ["stt"] },
+            { "id": "off", "capabilities": ["stt"] },
+        ]);
         let id = provider_at(&env, &proxy, "openai", "/v1", models).await;
         let provider = format!("custom:{id}");
         env.api
             .state
             .settings
             .with_section("providerModels", move |_: Option<Value>| {
-                let rows = json!({ provider: [{
-                    "modelId": "m2", "capabilities": ["chat"], "enabled": true, "sortOrder": 0,
-                }]});
+                let rows = json!({ provider: [
+                    { "modelId": "m2", "capabilities": ["chat"], "enabled": true, "sortOrder": 0 },
+                    { "modelId": "off", "capabilities": ["chat"], "enabled": false, "sortOrder": 1 },
+                ]});
                 (SectionUpdate::Save(rows), ())
             })
             .unwrap();
-        let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
-        only_check(&body, "transcription");
+        for model in ["m1", "off"] {
+            let (_, body) = test_model(&env, &id, json!({ "model": model })).await;
+            only_check(&body, "transcription");
+        }
     }
 
     #[tokio::test]

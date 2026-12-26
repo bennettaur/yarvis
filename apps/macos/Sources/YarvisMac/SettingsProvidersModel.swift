@@ -195,12 +195,14 @@ final class ProvidersTabModel {
             do {
                 if let id = d.id {
                     try await client.updateCustomProvider(id: id, input)
-                    let edited = Self.testKey(id, "")
-                    modelTests = modelTests.filter { !$0.key.hasPrefix(edited) }
                 } else {
                     try await client.createCustomProvider(input)
                 }
                 await load()
+                if let id = d.id {
+                    let edited = Self.testKey(id, "")
+                    modelTests = modelTests.filter { !$0.key.hasPrefix(edited) }
+                }
                 draft = nil
             } catch {
                 customError = error.localizedDescription
@@ -227,8 +229,12 @@ final class ProvidersTabModel {
         defer { modelTestsRunning.remove(key) }
         modelTests[key] = nil
         customError = nil
+        func saved() -> CustomProvider? { customProviders.first { $0.id == providerId } }
+        let tested = saved()
         do {
-            modelTests[key] = try await client.testCustomProviderModel(id: providerId, model: model)
+            let checks = try await client.testCustomProviderModel(id: providerId, model: model)
+            // An edit saved while the checks ran makes them about the old settings.
+            if saved() == tested { modelTests[key] = checks }
         } catch {
             customError = error.localizedDescription
         }

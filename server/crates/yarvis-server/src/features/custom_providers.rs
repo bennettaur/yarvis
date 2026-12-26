@@ -907,8 +907,9 @@ pub(crate) fn llm_provider(row: &CustomProviderRow) -> Result<CustomProvider, Ll
     })
 }
 
-/// Which checks fit a model's tags and this provider's API. The tags come from the saved catalogue rows, else from the
-/// provider's own list, as they do wherever a model is picked. A model in
+/// Which checks fit a model's tags and this provider's API. The tags come from
+/// the saved catalogue rows. A model those leave out or disable goes by the
+/// provider's own list, since every model in it has a Test button. One in
 /// neither is tested as a chat model, what a new one starts as.
 fn model_checks(
     row: &CustomProviderRow,
@@ -997,8 +998,9 @@ async fn test_provider_model(
     ModelTestResult { checks: results }
 }
 
-/// Sends one short prompt the way a chat turn would. Retries are off: this is a diagnostic the user is
-/// watching, so it should show the first failure, not wait out a backoff.
+/// Sends one short prompt the way a chat turn would. Retries are off: this is
+/// a diagnostic the user is watching, so it should show the first failure, not
+/// wait out a backoff.
 async fn chat_reply(
     context: &Result<ProviderContext, LlmError>,
     selection: &ModelSelection,

@@ -458,7 +458,8 @@ Each saved provider has two tests, run with its saved URL and credentials:
   reachable but answers in a shape Yarvis can't read fails here, with the
   details. A model that only does something else, such as `tts` or `embed`,
   has no test. The checks go by the tags saved under **Models** when that list
-  has the model, while the button goes by the tags in the provider form.
+  has the model enabled, while the button goes by the tags in the provider
+  form.
 
 ### Effort level
 

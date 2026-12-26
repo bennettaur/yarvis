@@ -622,7 +622,7 @@ function isDone<T>(result: T | "running" | null | undefined): result is T {
  * Whether to offer a test, going by the provider's own tags. There is none for
  * a model that only speaks or embeds, nor for speech-to-text on an API with no
  * audio endpoint. The server picks the checks by the tags saved under Models
- * when that list has the model, so it can still answer that it has none.
+ * when that list has the model enabled, so it can still answer that it has none.
  */
 function canTest(apiKind: CustomProviderApiKind, model: CustomProviderModel): boolean {
   if (apiKind === "systemone") return true;

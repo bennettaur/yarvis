@@ -255,7 +255,7 @@ public enum ProvidersRules {
     /// Whether to offer a test, going by the provider's own tags. There is none
     /// for a model that only speaks or embeds, nor for speech-to-text on an API
     /// with no audio endpoint. The server picks the checks by the tags saved
-    /// under Models when that list has the model, so it can still refuse.
+    /// under Models when that list has the model enabled, so it can still refuse.
     public static func canTest(_ model: CustomProviderModel, apiKind: String) -> Bool {
         if apiKind == "systemone" { return true }
         let servesSpeech = apiKind == "openai" || apiKind == "openai-chat"

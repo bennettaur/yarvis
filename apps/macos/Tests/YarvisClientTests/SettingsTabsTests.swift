@@ -72,7 +72,7 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         let r = try sent(id)
         #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test-model")
         #expect(r.body == .object(["model": .string("m")]))
-        #expect(StubProtocol.recorded(id).first?.0.timeoutInterval == 4 * 60)
+        #expect(StubProtocol.recorded(id).first?.0.timeoutInterval == YarvisClient.modelTestTimeout)
         #expect(checks.map(ProvidersRules.checkLine) == ["Chat: answered in 12 ms · “OK”",
                                                           "Speech to text: transcription failed (404)"])
     }

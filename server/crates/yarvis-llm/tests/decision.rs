@@ -483,7 +483,6 @@ async fn ollama_caps_the_reply_at_a_verdicts_length_unless_the_caller_allows_mor
         &pick,
         DecisionRequest {
             ollama_max_tokens: Some(1024),
-            max_retries: None,
             ..request(&schema, None)
         },
     )
