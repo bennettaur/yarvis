@@ -710,8 +710,27 @@ Yarvis:
   hidden, and the assistant tells you when a page tried this,
 - marks the whole page as untrusted data the assistant must not follow.
 
+Those checks match known patterns. If you have a [decision model](#decision-specialists),
+turn on **Check web pages the assistant reads** under **Settings → Tools & MCP →
+Decision model** to have it judge each page too. It says whether the page looks
+like a prompt injection or a malicious page, such as phishing or a scam. A
+flagged page is still read. The assistant tells you about the warning, and the
+tool call in the chat is marked **Possible prompt injection** or **Possibly
+malicious page**.
+
+- It is asked about the text the assistant is given, in several calls when the
+  page is long, and about the first 5,000 characters of what the page hid.
+- It is told the site's name and the page's title. Links in the text go with it,
+  and those can repeat the page's address.
+- Its answer only adds a warning. A page it finds nothing in keeps any warning
+  from the pattern checks, and is still marked as untrusted.
+- Without a clear answer within 8 seconds, the page is read with the other
+  checks alone, and the tool result says `"check":"unanswered"`.
+- Search results, and pages read from your own Chrome, aren't sent to it.
+
 This is a screen, not a guarantee. Text hidden by a stylesheet, or colored to
-match its background, still comes through, and the flagging is pattern-based.
+match its background, still comes through, and either kind of check can miss an
+attack or flag a harmless page.
 Fetching a link you typed doesn't ask. Any other link asks first, and so does
 anything irreversible for the rest of the turn (see
 [What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
@@ -838,6 +857,7 @@ The shipped specialists:
 | `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 | `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
+| `web-page-check` | A decision specialist. Says whether a web page looks like a prompt injection or a malicious page. | The assistant and `deep-researcher` when they read a page, when **Check web pages the assistant reads** is on |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
 | `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
@@ -999,8 +1019,8 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses five of them, under **Settings → Tools & MCP → Decision model**.
-Every use is off by default. Two have an on/off switch:
+The app uses six of them, under **Settings → Tools & MCP → Decision model**.
+Every use is off by default. Three have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
   or `complexity` gets a tier from `complexity-router`, based on the task it
@@ -1012,14 +1032,19 @@ Every use is off by default. Two have an on/off switch:
   the name, so when a delegation needs your approval (on a spoken turn, say)
   the prompt shows which specialist will run. If none clearly fits, the
   assistant is asked to name one.
+- **Check web pages the assistant reads.** `web-page-check` says whether a page
+  looks like a prompt injection or a malicious page. See
+  [Reading web pages](#reading-web-pages).
 
-A specialist that acts unattended (Settings marks it) is left out of both of these. It
+A specialist that acts unattended (Settings marks it) is left out of the first two. It
 is never picked, so it runs only when the assistant names it, and never
 routed, so it keeps the default chat model. It reads text other people wrote
 while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
-Both send the task text, or the job's prompt, to the decision model's provider.
+Those two send the task text, or the job's prompt, to the decision model's
+provider. The page check sends the page's text, title and
+site name.
 
 Apart from these uses, a decision model you have set up also rates the
 [risk of MCP tools](mcp.md#risk-and-trust). That has no switch, since it can
@@ -1073,7 +1098,7 @@ assistant saved a memory on that turn itself, or whether the older memory was
 replaced later. The counts at the top cover the last 30 days. A record goes when
 the item, message or memory it is about is deleted.
 
-You can override any of the five with a file of the same name, or turn one off
+You can override any of the six with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks
 the saved model once, so you can check how it answers first. It can run a
 decision specialist or instructions you type there.

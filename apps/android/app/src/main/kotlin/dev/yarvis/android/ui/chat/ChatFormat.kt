@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.chat
 
+import dev.yarvis.android.api.ToolActivity
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -47,5 +48,19 @@ fun relativeTime(iso: String, now: Instant, zone: ZoneId = ZoneId.systemDefault(
         ago.toDays() < 2 -> "yesterday"
         ago.toDays() < 7 -> "${ago.toDays()} days ago"
         else -> dateFormat.format(then.atZone(zone))
+    }
+}
+
+/**
+ * What the decision model flagged on a page this call read, or null. The server writes the verdict first, so
+ * it survives the cut a stored result gets. An MCP server's tool may share the name, so only the built-in one counts.
+ */
+fun pageFlag(call: ToolActivity): String? {
+    if (call.name != "read_web_page" || call.server != null || call.status != "ok") return null
+    val result = call.result ?: return null
+    return when {
+        result.startsWith("{\"check\":\"injection\"") -> "Possible prompt injection"
+        result.startsWith("{\"check\":\"malicious\"") -> "Possibly malicious page"
+        else -> null
     }
 }

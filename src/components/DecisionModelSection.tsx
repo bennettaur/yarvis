@@ -250,6 +250,26 @@ export default function DecisionModelSection() {
           </span>
         </label>
 
+        <label className="flex items-start gap-2 text-sm text-zinc-300">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={config.checkWebPages}
+            disabled={!selection}
+            onChange={(e) => void save({ checkWebPages: e.target.checked })}
+          />
+          <span>
+            Check web pages the assistant reads
+            <span className="block text-xs text-zinc-600">
+              When the assistant fetches a web page, the decision model says whether it looks like a
+              prompt injection or a malicious page. A flagged page is still read, with a warning to
+              you and the assistant. This only adds to the built-in checks, and a page it finds
+              nothing in can still be unsafe. The page's text, title and site name are sent to the
+              decision model, in several calls for a long page, which can take up to 8 seconds.
+            </span>
+          </span>
+        </label>
+
         <ModeSetting
           title="Keep unimportant notifications quiet"
           mode={config.triageAttention}
