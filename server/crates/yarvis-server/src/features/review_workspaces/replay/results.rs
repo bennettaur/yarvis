@@ -148,11 +148,12 @@ pub async fn known_answers(db: &PgPool, ref_key: &str, head_sha: &str) -> sqlx::
         Option<String>,
         Option<String>,
         Actions,
+        Option<Timestamp>,
         Timestamp,
     );
     let feedback: Vec<Feedback> = sqlx::query_as(
-        "SELECT section, item, verdict, rating, actions, updated_at FROM verification_feedback \
-         WHERE ref_key = $1 AND head_sha = $2 AND kind IN ('finding', 'gap', 'concern') \
+        "SELECT section, item, verdict, rating, actions, verdict_at, updated_at \
+         FROM verification_feedback WHERE ref_key = $1 AND head_sha = $2 AND kind IN ('finding', 'gap', 'concern') \
          ORDER BY updated_at DESC",
     )
     .bind(ref_key)
@@ -167,20 +168,24 @@ pub async fn known_answers(db: &PgPool, ref_key: &str, head_sha: &str) -> sqlx::
     .bind(head_sha)
     .fetch_all(db)
     .await?;
-    let feedback =
-        feedback
-            .into_iter()
-            .filter_map(|(section, item, verdict, rating, actions, updated_at)| {
-                let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
-                Some(Known {
-                    title: text("title")?,
-                    path: text("path"),
-                    line: item.get("line").and_then(Value::as_i64),
-                    agreed: agreed_by_feedback(verdict.as_deref(), rating.as_deref(), &actions.0)?,
-                    sections: vec![section],
-                    updated_at,
-                })
-            });
+    let feedback = feedback.into_iter().filter_map(
+        |(section, item, verdict, rating, actions, verdict_at, updated_at)| {
+            let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
+            Some(Known {
+                title: text("title")?,
+                path: text("path"),
+                line: item.get("line").and_then(Value::as_i64),
+                agreed: agreed_by_feedback(
+                    verdict.as_deref(),
+                    verdict_at,
+                    rating.as_deref(),
+                    &actions.0,
+                )?,
+                sections: vec![section],
+                updated_at,
+            })
+        },
+    );
     let drafts =
         drafts.into_iter().map(
             |(source_key, title, path, line, outcome, updated_at)| Known {

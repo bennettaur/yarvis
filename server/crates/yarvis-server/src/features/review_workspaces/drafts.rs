@@ -368,7 +368,7 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// The items the second opinion's disproof didn't fold.
+/// The items neither the second opinion's disproof nor the reviewer's rejection folded.
 fn in_view<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     items(value, key).iter().filter(|item| !is_folded(item))
 }

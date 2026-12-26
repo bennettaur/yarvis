@@ -1,7 +1,11 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
-import { type FeedbackInput, feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
+import {
+  type FeedbackInput,
+  feedbackItemKey,
+  type RejectedBefore,
+} from "../../../lib/reviewWorkspaces/feedback";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -345,7 +349,7 @@ describe("DecisionPanel", () => {
 
   it("keeps a comment the reviewer ticked or edited when its finding folds, and drops the rest", async () => {
     stubReview();
-    const reportWith = (folded?: true): VerificationReport => ({
+    const reportWith = (folded?: true, rejectedBefore?: RejectedBefore): VerificationReport => ({
       mustRead: [],
       bugs: {
         status: "issues",
@@ -354,6 +358,7 @@ describe("DecisionPanel", () => {
           detail: "d",
           severity: "medium",
           folded,
+          rejectedBefore,
         })),
       },
     });
@@ -385,6 +390,9 @@ describe("DecisionPanel", () => {
     expect(box("Ticked")?.checked).toBe(true);
     expect(box("Edited")?.checked).toBe(false);
     expect(textOf(host.innerHTML)).toContain("disproved by the second opinion");
+    mounted.rerender(panel(reportWith(true, { reason: "no", answers: [], folds: true })));
+    await waitFor(() => textOf(host.innerHTML).includes("you rejected this"), "why it folded");
+    expect(textOf(host.innerHTML)).not.toContain("disproved by");
     box("Edited")?.click();
     await waitFor(() => field(host, "Comment on Edited")?.value === "My words.", "their words");
   });

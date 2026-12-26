@@ -52,7 +52,7 @@ pub struct Flag {
     pub line: Option<i64>,
     /// Whether a comment landed on the same file near the same line.
     pub matched: bool,
-    /// The second opinion disproved it, so the report folded it away.
+    /// The second opinion disproved it or the user rejected it, so the report folded it away.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
 }

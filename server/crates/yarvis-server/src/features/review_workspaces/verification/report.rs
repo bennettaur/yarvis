@@ -8,10 +8,10 @@
 //! reading more than it must. The answer types in [`super::answer`] parse what
 //! an agent wrote; everything after works on the JSON they produce.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::answer::*;
@@ -344,21 +344,40 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
         }
     }
 
-    for (list_at, (list, items)) in lists.iter_mut().enumerate() {
+    let mut rejections = Vec::new();
+    let mut all_rejected = HashSet::new();
+    for (list_at, (found_in, items)) in lists.iter_mut().enumerate() {
         for (item_at, item) in items.iter_mut().enumerate() {
             let of_item = copies
                 .iter()
                 .filter(|(kept_list, kept_item, _)| (*kept_list, *kept_item) == (list_at, item_at));
             let copies: Vec<&Value> = of_item.map(|(.., copy)| copy).collect();
-            mark_disproved(item, *list, &copies);
+            let reports = std::iter::once(&*item).chain(copies.iter().copied());
+            let of_each: Vec<Vec<Rejection>> = reports
+                .map(|r| {
+                    let said = list(r, REJECTED_KEY).iter();
+                    said.filter_map(|r| Rejection::deserialize(r).ok())
+                        .collect()
+                })
+                .collect();
+            if of_each
+                .iter()
+                .all(|said| said.iter().any(Rejection::same_title))
+            {
+                all_rejected.insert((list_at, item_at));
+            }
+            let said = of_each.into_iter().flatten().filter(|r| !r.as_copy);
+            rejections.extend(said.map(|r| ((list_at, item_at), r)));
+            mark_disproved(item, *found_in, &copies);
         }
     }
+    mark_rejected(&mut lists, rejections, &all_rejected);
 
     let mut result = Report::new();
     if let Some(claims) = report.get("claims").filter(|c| c.is_object()) {
         let mut claims = claims.clone();
         if let Some(items) = claims.get_mut("items").and_then(Value::as_array_mut) {
-            // A disproved finding is folded, so it covers no claim: the claim would be out of view too.
+            // A folded finding covers no claim: the claim would be out of view too.
             let kept = lists
                 .iter()
                 .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)));
@@ -456,7 +475,11 @@ pub const AGREED_KEY: &str = "agreed";
 /// Set on an item of a run the second opinion judged. Taken off again here.
 pub const JUDGED_KEY: &str = "judged";
 
-/// Whether the second opinion's disproof takes `item` out of view.
+/// Set on an item to the reviewer's rejections that match it, each a [`Rejection`]. Taken off
+/// again here.
+pub const REJECTED_KEY: &str = "rejections";
+
+/// Whether the second opinion's disproof or the reviewer's rejection takes `item` out of view.
 pub fn is_folded(item: &Value) -> bool {
     item.get("folded").and_then(Value::as_bool) == Some(true)
 }
@@ -472,38 +495,150 @@ fn mark_disproved(item: &mut Value, found_in: FindingList, copies: &[&Value]) {
     let agreed = was_agreed(item) || copies.iter().any(|copy| was_agreed(copy));
     let judged = was_judged(item) && copies.iter().all(|copy| was_judged(copy));
     if let Some(item) = item.as_object_mut() {
-        for key in ["folded", AGREED_KEY, JUDGED_KEY] {
+        for key in [
+            "folded",
+            "rejectedBefore",
+            AGREED_KEY,
+            JUDGED_KEY,
+            REJECTED_KEY,
+        ] {
             item.remove(key);
         }
     }
-    let may_fold = |list: FindingList| {
-        let section = list.section();
-        is_judged(section) && !matches!(section, ReportSection::Malice | ReportSection::Security)
-    };
-    let also_in = list(item, "alsoIn");
     let disproved = item.get("secondOpinion").is_some_and(|opinion| {
         // The verdict was stored as unsure when its line wasn't there (`FirstPass::resolve`).
         str_field(opinion, "verdict") == Some("disagree")
             && placed(opinion).is_some()
             && str_field(opinion, "quote").is_some()
     });
-    // One with no severity of its own isn't known to be low or medium.
-    let minor = str_field(item, "severity")
-        .and_then(Severity::parse)
-        .is_some_and(|s| s != Severity::High);
     if disproved
-        && minor
         && !agreed
         && judged
-        && may_fold(found_in)
-        && KEEP_ORDER
-            .into_iter()
-            .filter(|l| also_in.iter().any(|key| key == l.key()))
-            .all(may_fold)
-        && str_field(item, "title") != Some(CHECK_FAILED_TITLE)
+        && may_fold(item, found_in)
+        && reported_by(item, found_in).all(|list| is_judged(list.section()))
     {
         item["folded"] = true.into();
     }
+}
+
+/// The lists that reported `item`: the one it is kept in, then those a copy was dropped from.
+fn reported_by(item: &Value, found_in: FindingList) -> impl Iterator<Item = FindingList> {
+    let also_in = list(item, "alsoIn");
+    let copied = move |l: &FindingList| also_in.iter().any(|key| key == l.key());
+    std::iter::once(found_in).chain(KEEP_ORDER.into_iter().filter(copied))
+}
+
+/// Whether `item` is one that may go out of view at all: low or medium, and not reported
+/// by a security or malicious-intent check.
+fn may_fold(item: &Value, found_in: FindingList) -> bool {
+    // One with no severity of its own isn't known to be low or medium.
+    let severity = str_field(item, "severity").and_then(Severity::parse);
+    severity.is_some_and(|s| s != Severity::High)
+        && reported_by(item, found_in).all(|list| {
+            !matches!(
+                list.section(),
+                ReportSection::Malice | ReportSection::Security
+            )
+        })
+        && str_field(item, "title") != Some(CHECK_FAILED_TITLE)
+}
+
+/// A rejection of the reviewer's that matches an item, as [`REJECTED_KEY`] holds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rejection {
+    pub likeness: Likeness,
+    /// How each finding of this title that the reviewer rejected along with it was rated.
+    pub covers: Vec<Option<Severity>>,
+    /// The item is like a copy that was merged into the rejected one, not like that one.
+    pub as_copy: bool,
+    /// The feedback, a [`Rejected`](crate::features::review_workspaces::feedback::Rejected).
+    pub answer: Value,
+}
+
+impl Rejection {
+    fn same_title(&self) -> bool {
+        self.likeness > Likeness::Similar
+    }
+}
+
+/// Sets `rejectedBefore` on each item a rejection matches: the reviewer's reason, and the
+/// answers to clear to take it back. The closest rejection decides, then the newest. It folds
+/// the item (`folds`) when it was of the same finding, or of the same title with no more
+/// findings matching now than were rejected then, counting all of them and also only those rated
+/// at least as high as the item. The item must also be one that [`may_fold`] and not a possible
+/// security problem.
+/// `all_rejected` has the items the reviewer rejected under this title, along with every dropped
+/// copy: under its own title, or as one the rejected card named. So none folds along with a
+/// problem they never answered, or agreed with.
+fn mark_rejected(
+    lists: &mut [(FindingList, Vec<Value>)],
+    mut rejections: Vec<((usize, usize), Rejection)>,
+    all_rejected: &HashSet<(usize, usize)>,
+) {
+    let id = |r: &Rejection| r.answer["id"].to_string();
+    let mut closest: HashMap<String, Likeness> = HashMap::new();
+    for (_, r) in &rejections {
+        let best = closest.entry(id(r)).or_insert(r.likeness);
+        *best = r.likeness.max(*best);
+    }
+    rejections.retain(|(_, r)| closest[&id(r)] == r.likeness);
+    // Two checks' copies of one problem match the same rejection.
+    let mut seen = HashSet::new();
+    rejections.retain(|(at, r)| seen.insert((*at, id(r))));
+
+    let ratings: Vec<Vec<Severity>> = lists
+        .iter()
+        .map(|(_, items)| items.iter().map(severity_rank).collect())
+        .collect();
+
+    for (list_at, (found_in, items)) in lists.iter_mut().enumerate() {
+        for (item_at, item) in items.iter_mut().enumerate() {
+            let of_item = rejections
+                .iter()
+                .filter(|(at, _)| *at == (list_at, item_at));
+            let mut held: Vec<&Rejection> = of_item.map(|(_, r)| r).collect();
+            held.sort_by_key(|r| std::cmp::Reverse((r.likeness, r.answer["at"].as_str())));
+            let Some(first) = held.first() else {
+                continue;
+            };
+            let matching = rejections.iter().filter(|(_, r)| id(r) == id(first));
+            let matching: Vec<Severity> = matching.map(|((l, i), _)| ratings[*l][*i]).collect();
+            // `Severity` orders High first, so less is more severe.
+            let as_high = |rated: &Severity| *rated <= ratings[list_at][item_at];
+            let now = matching.iter().filter(|rated| as_high(rated)).count();
+            let then = first.covers.iter().flatten().filter(|rated| as_high(rated));
+            let folds = all_rejected.contains(&(list_at, item_at))
+                && first.same_title()
+                && matching.len() <= first.covers.len()
+                && now <= then.count()
+                && item["security"] == false
+                && may_fold(item, *found_in);
+            // One that is only similar may be about another finding, so it isn't taken back here.
+            let same = held.iter().filter(|r| r.same_title());
+            let answers = same.map(|r| {
+                let part = |key: &str| r.answer[key].clone();
+                json!({
+                    "runId": part("runId"), "section": part("section"), "kind": part("kind"),
+                    "itemKey": part("itemKey"), "item": part("item"),
+                })
+            });
+            let mut before = json!({
+                "reason": first.answer["reason"],
+                "answers": answers.collect::<Vec<_>>(),
+            });
+            if folds {
+                before["folds"] = true.into();
+                item["folded"] = true.into();
+            }
+            item["rejectedBefore"] = before;
+        }
+    }
+}
+
+/// Whether the reviewer's rejection is what folded `item`.
+fn is_rejected(item: &Value) -> bool {
+    item.get("rejectedBefore")
+        .is_some_and(|before| before["folds"] == true)
 }
 
 /// Sets `coveredBy` on an unmet claim to the first list holding a finding in
@@ -638,8 +773,9 @@ pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
             .chain(gaps)
             .chain(high_changes)
             .chain(findings)
-            // A folded one is out of view, so the flag is what is left to read.
-            .filter(|c| !is_folded(c))
+            // A disproved one is out of view, so the flag is what is left to read. One the
+            // reviewer rejected takes its flag along: they have read it.
+            .filter(|c| !is_folded(c) || is_rejected(c))
             .map(|c| Cited {
                 path: str_field(c, "path"),
                 line: line_field(c),
@@ -1292,6 +1428,46 @@ pub fn alike(a: &Value, b: &Value) -> bool {
     let title = |v| str_field(v, "title").unwrap_or_default().to_string();
     let (x, y) = (title(a), title(b));
     str_field(a, "path") == str_field(b, "path") && (x == y || similar_titles(&x, &y))
+}
+
+/// How closely an item matches one the reviewer answered, closest last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Likeness {
+    /// Its title is about the same thing.
+    Similar,
+    SameTitle,
+    /// The very finding they answered, in the run they answered it on.
+    SameFinding,
+}
+
+/// Whether two items in the same file have one title, but for its case, quoting and spacing.
+pub fn same_title(a: &Value, b: &Value) -> bool {
+    let plain = |v| {
+        let title = str_field(v, "title").unwrap_or_default().to_lowercase();
+        let title = title.replace(['`', '"', '\''], "");
+        let words: Vec<&str> = title.split_whitespace().collect();
+        words.join(" ").trim_end_matches('.').to_string()
+    };
+    str_field(a, "path") == str_field(b, "path") && plain(a) == plain(b)
+}
+
+/// How closely `item` matches what the reviewer `answered`. Lines count only against what was
+/// on the page then: within `same_run` they tell findings of one title apart, and one from
+/// another check that was `beside` it has to be a copy of it. A later commit moves them.
+pub fn likeness(item: &Value, answered: &Value, same_run: bool, beside: bool) -> Option<Likeness> {
+    let titled = same_title(item, answered);
+    if same_run {
+        return (titled && line_field(item) == line_field(answered))
+            .then_some(Likeness::SameFinding);
+    }
+    if beside && !same_item(item, answered) {
+        return None;
+    }
+    if titled {
+        Some(Likeness::SameTitle)
+    } else {
+        alike(item, answered).then_some(Likeness::Similar)
+    }
 }
 
 /// Whether two answers report the same thing: the same place, or neither with

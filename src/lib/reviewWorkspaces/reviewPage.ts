@@ -7,7 +7,8 @@
  * What may be folded is a safety rule. Malicious-intent and security findings,
  * and anything that keeps the verdict from being ready, always stay in view,
  * and a rejection doesn't change that. The one exception is what the server
- * marked `folded`: a low or medium finding the second opinion disproved.
+ * marked `folded`: a low or medium finding the second opinion disproved or the
+ * reviewer rejected, on this run or an earlier one.
  */
 
 import {
@@ -19,7 +20,13 @@ import {
   type Suggestion,
   withFix,
 } from "./decision";
-import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
+import type {
+  FeedbackItem,
+  FeedbackKind,
+  FeedbackRating,
+  FeedbackVerdict,
+  RejectedBefore,
+} from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
@@ -180,8 +187,9 @@ export interface PageItem {
   /** False when its check last answered at an older commit, whose lines may have moved. */
   current: boolean;
   opinion?: FindingOpinion;
-  /** The second opinion's disproof took it out of view. */
+  /** The second opinion's disproof or the reviewer's rejection took it out of view. */
   folded?: true;
+  rejectedBefore?: RejectedBefore;
   /** Whether tests cover the place, where the risk check scored a change there. */
   tests?: string;
   /** Unmet claims about this same problem. */
@@ -237,7 +245,7 @@ export interface ReviewPage {
   followUps: PageItem[];
   /** Disproved by the second opinion: they don't count towards the verdict. */
   disproved: PageItem[];
-  /** Rejected by the reviewer, where that may fold them. */
+  /** Rejected by the reviewer, on this run or an earlier one, where that may fold them. */
   rejected: PageItem[];
   /** The rest of the claims: verified, can't tell, and unmet ones shown on a problem above. */
   claims: VerificationClaim[];
@@ -513,6 +521,7 @@ function problem(
     current,
     opinion: f.secondOpinion,
     folded: f.folded,
+    rejectedBefore: f.rejectedBefore,
     source,
     target,
   };
@@ -873,12 +882,9 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   /** The fold a finding, gap or concern may go in, or null when it has to stay in view. */
   const foldFor = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]): Fold | null => {
     if (isSafety(section, alsoIn)) return null;
-    const rejected = !!draft.target && verdictOn?.(draft.target) === "rejected";
-    if (draft.folded) return "disproved";
-    if (FOLLOW_UP_CHECKS.has(section)) return rejected ? "rejected" : "followUps";
-    if (draft.severity === "low") return rejected ? "rejected" : "low";
-    // A risk concern doesn't hold the verdict, so the reviewer's rejection settles it.
-    return draft.source.kind === "concern" && rejected ? "rejected" : null;
+    if (draft.folded) return draft.rejectedBefore?.folds ? "rejected" : "disproved";
+    if (FOLLOW_UP_CHECKS.has(section)) return "followUps";
+    return draft.severity === "low" ? "low" : null;
   };
   const route = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]) => {
     const fold = foldFor(draft, section, alsoIn);
@@ -1074,7 +1080,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
 
   // One the reviewer rejected, or the second opinion folded away, isn't worth preventing.
   const preventable = [...needs, ...folds.low, ...folds.followUps].filter(
-    (i) => i.target && verdictOn?.(i.target) !== "rejected",
+    (i) => i.target && !i.rejectedBefore?.answers.length && verdictOn?.(i.target) !== "rejected",
   );
   for (const suggestion of input.prevention ?? []) {
     // Its findings come most severe first, so it shows once, on the worst one in view.

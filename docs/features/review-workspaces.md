@@ -318,17 +318,17 @@ one place. From the top:
    failed, or a command it asked for didn't run; the commands are named. It
    shows only when there are some, and is never folded. **Go to the checks** opens the checklist.
 5. Folded rows, each with a count: **Low findings**, **Follow-ups**
-   (improvement ideas), **Disproved by the second opinion**, **Rejected**, **Claim ledger**, **Not in the
+   (improvement ideas), **Disproved by the second opinion**, **You rejected this before**, **Claim ledger**, **Not in the
    description**, **Tripwires to confirm**, **Other files by theme**, and **Checks and scores**, which has the
    checklist, the run controls and the scores. That last one is open until a
    check has run.
 6. **Approve** and **Request changes**, on a bar that stays at the bottom.
 
 **Disproved by the second opinion** holds the low and medium findings the
-[second opinion](#second-opinion) showed to be wrong. **Rejected** holds low
-findings, improvement ideas and risk concerns you rejected. A
-rejected high or medium finding stays in the list above, since the verdict
-still counts it.
+[second opinion](#second-opinion) showed to be wrong. **You rejected this
+before** holds the low and medium findings, improvement ideas and risk concerns
+you [rejected](#telling-the-report-what-it-got-wrong), on this run or an earlier
+one.
 
 On a GitHub PR with another stacked on it, the checklist also reads what the
 PR directly above changes in this one. While that PR is built on this one's
@@ -672,10 +672,38 @@ what you did with the item (posted it to the PR, on its own or with **Request
 changes**, added it to the workspace, asked about it). Yarvis also keeps when
 you first had each check's results on screen, the flow diagram's on its own tab,
 so an item you left alone can be told from one you never saw. It doesn't keep
-that for mutation testing. A re-run's items start fresh. The [review
+that for mutation testing. The [review
 reflection](heads-down.md) reads all of it each week to see which checks are
 noise and which find what you would have flagged. Removing the PR or archiving
 the workspace keeps it, since it is about the checks rather than the PR.
+
+**A rejection holds when the checks run again.** A low or medium finding, piece
+of unfinished work or risk concern you rejected goes under **You rejected this
+before**, with your reason, now and on later commits. There it doesn't count
+towards the verdict and isn't drafted as a comment or marked in the diff.
+**Undo** puts it back in view and takes back every rejection of it.
+
+It is recognised by its file and title, wherever in the file it is, so it stays folded
+when the code around it has changed. These don't fold for a rejection. They stay where
+they would be without it (a low one under **Low findings**), with **You rejected this
+before** and your reason on them:
+
+- High findings, any from the security and malicious-intent checks, and any that
+  a check marked as a possible security problem or didn't rate.
+- One rated higher than when you rejected it. Of several with the same title, one folds only
+  when you rejected as many rated at least as high as it.
+- Findings with the same title, when there are more of them than you rejected, or when
+  you rejected one and left another. Any of them could be the one you left.
+- One that several checks reported, when one of the reports wasn't there when you rejected it,
+  or is worded differently now.
+
+One in the same file whose title is only similar never folds either. It says **You
+rejected one like this before**.
+
+If you agreed with it later, posted it or added it to a workspace, that counts
+instead of the rejection, and so does accepting a comment drafted from it at any time.
+Agreeing with one whose title is only similar doesn't. Dropping a drafted comment isn't a rejection. Your other answers don't
+carry over to a re-run.
 
 No file is left out to save room. Each changed file's diff is given to the
 agents on its own, and each check is told to read every one in its area (the
@@ -889,7 +917,8 @@ copy the report. **Bring back** puts it back in view and records that the
 second opinion was wrong. A finding you already agreed with, posted (by itself or
 with **Request changes**), added to a workspace or accepted a draft of is never folded,
 on this commit or a later one. It is recognised by its file and a similar title, so it
-stays in view when its line moves or another check reports it. A comment you already
+stays in view when its line moves or another check reports it. If you
+[reject](#telling-the-report-what-it-got-wrong) it afterwards, it folds as rejected. A comment you already
 ticked or edited in an open **Request changes** form stays there when its finding folds.
 
 It folds nothing when it is unsure or when it failed. High findings, any from the security and

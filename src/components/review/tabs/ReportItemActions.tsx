@@ -7,7 +7,9 @@ import {
   type FeedbackKind,
   type FeedbackRating,
   feedbackItemKey,
+  type RejectedBefore,
   type ReportFeedback,
+  rejectionNote,
 } from "../../../lib/reviewWorkspaces/feedback";
 import type { ItemTarget } from "../../../lib/reviewWorkspaces/reviewPage";
 import type { ReportSection, Severity } from "../../../lib/reviewWorkspaces/verification";
@@ -103,6 +105,7 @@ export function ReportItemActions({
   risk = false,
   ratings,
   folded = false,
+  rejectedBefore,
   stop = true,
 }: {
   /** The report section whose run the item came from. */
@@ -125,8 +128,9 @@ export function ReportItemActions({
   risk?: boolean;
   /** The ratings a reviewer can move the item to; absent when it has none. */
   ratings?: readonly FeedbackRating[];
-  /** The second opinion disproved it, so all there is to say is that it was right after all. */
+  /** It is out of view, so all there is to say is that it was right after all. */
   folded?: boolean;
+  rejectedBefore?: RejectedBefore;
   /** Whether the next and previous shortcuts stop here; false inside another stop, or on what isn't an item. */
   stop?: boolean;
 }) {
@@ -142,6 +146,7 @@ export function ReportItemActions({
   const judge = feedback && runId ? { feedback, runId } : null;
   const itemKey = feedbackItemKey(kind, item);
   const shown = judge?.feedback.get(section, judge.runId, itemKey);
+  const said = shown?.verdict ? shown.reason : rejectedBefore?.reason;
   const { path, line } = place;
   const poster = canPost && path && line ? actions?.poster : undefined;
   const ask = path ? actions?.ask : undefined;
@@ -195,12 +200,12 @@ export function ReportItemActions({
     );
   };
 
-  /** Saves a verdict; rethrows so a form can keep what was typed. */
-  const submitVerdict = async (change: VerdictChange) => {
+  /** Saves what a button or form says; rethrows so a form can keep what was typed. */
+  const submit = async (send: () => Promise<void>) => {
     setSaving(true);
     setError(null);
     try {
-      await save(change);
+      await send();
       setForm(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -209,6 +214,17 @@ export function ReportItemActions({
       setSaving(false);
     }
   };
+
+  const submitVerdict = (change: VerdictChange) => submit(() => save(change));
+
+  /** Takes back this verdict and the earlier rejections, since any one left would match again. */
+  const undo = () =>
+    submit(async () => {
+      const earlier = rejectedBefore?.answers ?? [];
+      for (const answer of earlier) await judge?.feedback.save({ ...answer, verdict: null });
+      const cleared = earlier.some((a) => a.runId === judge?.runId && a.itemKey === itemKey);
+      if (shown?.verdict && !cleared) await save({ verdict: null });
+    });
 
   const submitQuestion = async (question: string) => {
     if (!ask || !path) return;
@@ -281,22 +297,35 @@ export function ReportItemActions({
             Ask a follow-up
           </button>
         )}
-        {judge &&
-          (shown?.verdict ? (
-            <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+        {judge && (shown?.verdict || rejectedBefore) && (
+          <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+            {shown?.verdict ? (
               <span className={VERDICT_CLASS[shown.verdict]}>{verdictText(shown, risk)}</span>
-              {shown.reason && <span className="text-zinc-500">“{shown.reason}”</span>}
+            ) : (
+              // The fold's own title says it.
+              rejectedBefore &&
+              !rejectedBefore.folds && (
+                <span className={VERDICT_CLASS.rejected}>{rejectionNote(rejectedBefore)}</span>
+              )
+            )}
+            {said && <span className="text-zinc-500">“{said}”</span>}
+            {(shown?.verdict || !!rejectedBefore?.answers.length) && (
               <button
                 type="button"
-                onClick={() => void submitVerdict({ verdict: null }).catch(() => {})}
+                onClick={() => void undo().catch(() => {})}
                 disabled={saving}
                 title="Take back what you said. Anything posted stays posted."
                 className="text-sky-400 hover:text-sky-300 disabled:opacity-60"
               >
                 Undo
               </button>
-            </span>
-          ) : folded ? (
+            )}
+          </span>
+        )}
+        {judge &&
+          !shown?.verdict &&
+          !rejectedBefore?.folds &&
+          (folded ? (
             <button
               type="button"
               onClick={() => void submitVerdict({ verdict: "accepted" }).catch(() => {})}

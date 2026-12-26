@@ -205,6 +205,37 @@ describe("a problem several sections reported", () => {
     expect(before).toContain("Risk kept");
   });
 
+  it("lists what the reviewer rejected before under its own heading, and says so on one in view", () => {
+    const answer = { runId: "r", section: "bugs", kind: "finding", itemKey: "k" } as const;
+    const answers = [{ ...answer, item: { title: "Null read", detail: "d" } }];
+    const rejectedBefore = { reason: "Never null", answers };
+    const at = { detail: "d", path: "a.py", line: 4, rejectedBefore };
+    const folding = { folded: true, rejectedBefore: { ...rejectedBefore, folds: true } } as const;
+    const report: VerificationReport = {
+      mustRead: [],
+      bugs: {
+        status: "issues",
+        findings: [{ ...at, title: "Null read", severity: "low", ...folding }],
+      },
+      security: {
+        status: "issues",
+        findings: [
+          { ...at, title: "Open hole", severity: "low" },
+          { ...at, title: "Other", severity: "low", rejectedBefore: { reason: null, answers: [] } },
+        ],
+      },
+    };
+    const md = verificationReportMarkdown(input({ report }), "n");
+    const [before, after] = md.split("## You rejected this before\n");
+    expect(before).toContain('None left: see "You rejected this before".');
+    expect(before).toContain("Open hole");
+    expect(before).toContain("  > You rejected this before: Never null");
+    expect(before).toMatch(/> You rejected one like this before$/m);
+    expect(after).toContain("Null read");
+    expect(after).toContain("  > Your reason: Never null");
+    expect(md).not.toContain("Disproved by the second opinion");
+  });
+
   it("carries the second opinion's verdict under the finding it judged", () => {
     const finding = deduped.bugs?.findings[0];
     if (!finding) throw new Error("fixture has no finding");

@@ -1793,6 +1793,215 @@ async fn a_finding_the_second_opinion_disproves_is_folded_until_the_reviewer_bri
 }
 
 #[tokio::test]
+async fn a_finding_the_reviewer_rejected_stays_folded_when_the_check_runs_again_until_undone() {
+    let v = Verify::with_second_opinion(None).await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let shown = async || {
+        let list = v.checklist(&ws, &pr).await;
+        let finding = list["report"]["tests"]["findings"][0].clone();
+        let (_, body) = v
+            .env
+            .call("GET", &format!("/{ws}/prs/{pr}/drafts"), None)
+            .await;
+        let mut drafts = body["drafts"].as_array().unwrap().iter();
+        let drafted = drafts.any(|d| d["title"] == finding["title"]);
+        (
+            finding,
+            drafted,
+            item(&list, "tests")["result"]["id"].clone(),
+        )
+    };
+    let save = async |body: Value| {
+        let path = format!("/{ws}/prs/{pr}/verification/feedback");
+        let (status, body) = v.env.call("PUT", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let (finding, drafted, first_run) = shown().await;
+    assert!(finding.get("folded").is_none(), "{finding}");
+    assert!(drafted);
+    let rejection = |run: &Value| rejection_of(&finding, run);
+    save(rejection(&first_run)).await;
+    assert_eq!(shown().await.0["folded"], true);
+
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let (again, drafted, second_run) = shown().await;
+    assert_ne!(second_run, first_run);
+    assert_eq!(again["folded"], true, "{again}");
+    assert_eq!(again["rejectedBefore"]["reason"], "a reads it");
+    assert!(!drafted);
+
+    // Rejected on two runs, it is back only once both are taken back.
+    save(rejection(&second_run)).await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let answers = shown().await.0["rejectedBefore"]["answers"].clone();
+    let mut runs = Vec::new();
+    for undo in answers.as_array().unwrap() {
+        assert_eq!(shown().await.0["folded"], true);
+        runs.push(undo["runId"].clone());
+        let mut undo = undo.clone();
+        undo["verdict"] = Value::Null;
+        save(undo).await;
+    }
+    assert_eq!(runs, [second_run, first_run]);
+    let (back, drafted, _) = shown().await;
+    assert!(back.get("folded").is_none(), "{back}");
+    assert!(back.get("rejectedBefore").is_none(), "{back}");
+    assert!(drafted);
+    v.finish().await;
+}
+
+/// The feedback that rejects the tests check's `finding` on `run`.
+fn rejection_of(finding: &Value, run: &Value) -> Value {
+    json!({
+        "runId": run, "section": "tests", "kind": "finding", "itemKey": "finding:unused b",
+        "item": {
+            "title": finding["title"], "detail": finding["detail"], "rating": finding["severity"],
+            "path": finding["path"], "line": finding["line"],
+        },
+        "verdict": "rejected", "reason": "a reads it",
+    })
+}
+
+#[tokio::test]
+async fn a_finding_left_beside_a_rejected_one_of_the_same_title_stays_in_view_on_a_re_run() {
+    let v = Verify::with_second_opinion(None).await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    let run = item(&list, "tests")["result"]["id"].clone();
+    let finding = list["report"]["tests"]["findings"][0].clone();
+    sqlx::query(
+        "UPDATE agent_runs SET result = jsonb_set(result, '{tests,findings}', \
+         (result #> '{tests,findings}') || jsonb_set(result #> '{tests,findings,0}', '{line}', '90')) \
+         WHERE id = $1::uuid",
+    )
+    .bind(run.as_str())
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    let path = format!("/{ws}/prs/{pr}/verification/feedback");
+    let (status, body) = v
+        .env
+        .call("PUT", &path, Some(rejection_of(&finding, &run)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folded = async || -> Vec<bool> {
+        let list = v.checklist(&ws, &pr).await;
+        let found = list["report"]["tests"]["findings"].as_array().unwrap();
+        found.iter().map(|f| f["folded"] == true).collect()
+    };
+    assert_eq!(folded().await, [true, false]);
+
+    // It reports only one now, which may be the one the reviewer left.
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    assert_eq!(folded().await, [false]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_rejection_is_read_against_the_answer_on_the_page_not_a_later_run_without_one() {
+    let v = Verify::with_second_opinion(None).await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let first = v.checklist(&ws, &pr).await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let second = v.checklist(&ws, &pr).await;
+    sqlx::query("UPDATE agent_runs SET result = '{}' WHERE id = $1::uuid")
+        .bind(item(&second, "tests")["result"]["id"].as_str())
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    let run = &item(&first, "tests")["result"]["id"];
+    let rejection = rejection_of(&first["report"]["tests"]["findings"][0], run);
+    let path = format!("/{ws}/prs/{pr}/verification/feedback");
+    let (status, body) = v.env.call("PUT", &path, Some(rejection)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    let again = &list["report"]["tests"]["findings"][0];
+    assert_eq!(again["folded"], true, "{again}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn an_older_rejection_with_an_action_stays_undated_when_it_is_saved_again() {
+    let v = Verify::with_second_opinion(None).await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    let run = &item(&list, "tests")["result"]["id"];
+    let rejection = rejection_of(&list["report"]["tests"]["findings"][0], run);
+    let mut asked = rejection.clone();
+    let fields = asked.as_object_mut().unwrap();
+    fields.remove("verdict");
+    fields.remove("reason");
+    fields.insert("action".into(), "asked".into());
+    let after = async |body: &Value| {
+        let path = format!("/{ws}/prs/{pr}/verification/feedback");
+        let (status, body) = v.env.call("PUT", &path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list = v.checklist(&ws, &pr).await;
+        let finding = &list["report"]["tests"]["findings"][0];
+        assert!(finding.get("rejectedBefore").is_some(), "{finding}");
+        finding["folded"] == true
+    };
+    assert!(after(&rejection).await);
+    // As a row saved before the verdict's time was kept.
+    sqlx::query("UPDATE verification_feedback SET verdict_at = NULL")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    assert!(!after(&asked).await);
+    assert!(after(&rejection).await);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn posting_a_rejected_finding_takes_the_rejection_back() {
+    let v = Verify::with_second_opinion(None).await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    let finding = list["report"]["tests"]["findings"][0].clone();
+    let rejection = rejection_of(&finding, &item(&list, "tests")["result"]["id"]);
+    let did = |action: &str| {
+        let mut did = rejection.clone();
+        let fields = did.as_object_mut().unwrap();
+        fields.remove("verdict");
+        fields.remove("reason");
+        fields.insert("action".into(), action.into());
+        did
+    };
+    let folded_after = async |body: Value| {
+        let path = format!("/{ws}/prs/{pr}/verification/feedback");
+        let (status, body) = v.env.call("PUT", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let list = v.checklist(&ws, &pr).await;
+        list["report"]["tests"]["findings"][0]["folded"] == true
+    };
+    assert!(folded_after(rejection.clone()).await);
+    assert!(folded_after(did("asked")).await);
+    assert!(!folded_after(did("posted-pr")).await);
+    // Asking about it doesn't change which came last.
+    assert!(!folded_after(did("asked")).await);
+    assert!(folded_after(rejection.clone()).await);
+    assert!(folded_after(did("asked")).await);
+    assert!(!folded_after(did("posted-pr")).await);
+
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    let again = &list["report"]["tests"]["findings"][0];
+    assert!(again.get("rejectedBefore").is_none(), "{again}");
+    v.finish().await;
+}
+
+#[tokio::test]
 async fn a_finding_whose_draft_the_reviewer_accepted_is_never_folded() {
     let v = Verify::with_second_opinion(None).await;
     let (ws, pr, _) = v.ready().await;

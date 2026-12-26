@@ -13,6 +13,7 @@
  */
 
 import { type Assessment, SUGGESTION_LABEL } from "./decision";
+import { rejectionNote } from "./feedback";
 import type { MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
@@ -135,18 +136,37 @@ const opinionLine = (o: FindingOpinion | undefined) =>
 const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
 
 const DISPROVED_HEADING = "Disproved by the second opinion";
+const REJECTED_HEADING = "You rejected this before";
 
-/** The findings in view; one the second opinion disproved is listed under its own heading. */
+const foldedUnder = (f: Pick<VerificationFinding, "folded" | "rejectedBefore">) =>
+  f.folded ? (f.rejectedBefore?.folds ? REJECTED_HEADING : DISPROVED_HEADING) : null;
+
+/** Under the heading that says it was rejected, only the reason is left to give. */
+const rejectionLine = ({ rejectedBefore: r }: Pick<VerificationFinding, "rejectedBefore">) => {
+  if (!r) return null;
+  if (r.folds) return r.reason && `Your reason: ${r.reason}`;
+  return r.reason ? `${rejectionNote(r)}: ${r.reason}` : rejectionNote(r);
+};
+
+/** The findings in view; a folded one is listed under its own heading. */
 function findingList(all: readonly VerificationFinding[]): string {
   const findings = all.filter((f) => !f.folded);
   if (all.length === 0) return "No findings.";
-  if (findings.length === 0) return `None left: see "${DISPROVED_HEADING}".`;
+  if (findings.length === 0) {
+    const headings = [...new Set(all.map(foldedUnder))].map((h) => `"${h}"`);
+    return `None left: see ${headings.join(" and ")}.`;
+  }
   return findings
     .map((f) =>
       entry(
         `[${f.severity}] ${f.title}`,
         `${locationSuffix(f.path, f.line)}${noLineSuffix(f.noLine)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail, f.fix ? `Suggested fix: ${f.fix}` : null, opinionLine(f.secondOpinion)],
+        [
+          f.detail,
+          f.fix ? `Suggested fix: ${f.fix}` : null,
+          opinionLine(f.secondOpinion),
+          rejectionLine(f),
+        ],
       ),
     )
     .join("\n");
@@ -305,7 +325,12 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
         `${locationSuffix(c.path, c.line)}${noLineSuffix(c.noLine)}${alsoInSuffix(c.alsoIn)}`,
-        [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null, opinionLine(c.secondOpinion)],
+        [
+          c.detail,
+          c.fix ? `Suggested fix: ${c.fix}` : null,
+          opinionLine(c.secondOpinion),
+          rejectionLine(c),
+        ],
       ),
     );
     parts.push(`Concerns:\n\n${concerns.join("\n")}`);
@@ -379,8 +404,8 @@ function coverageSection(coverage: VerificationReport["coverage"]): string {
   return parts.join("\n\n");
 }
 
-/** What the second opinion disproved, each with its reason and the line it cites. */
-function disprovedSection(report: VerificationReport): string | null {
+/** What is folded under `heading`, each with why. */
+function foldedSection(report: VerificationReport, heading: string): string | null {
   const lists = [
     { label: "Unfinished work", items: report.claims?.gaps ?? [] },
     { label: "Risk", items: report.risk?.concerns ?? [] },
@@ -391,17 +416,17 @@ function disprovedSection(report: VerificationReport): string | null {
   ];
   const entries = lists.flatMap(({ label, items }) =>
     items
-      .filter((f) => f.folded)
+      .filter((f) => foldedUnder(f) === heading)
       .map((f) =>
         entry(
           `[${f.severity}] ${label}: ${f.title}`,
           `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-          [f.detail, opinionLine(f.secondOpinion)],
+          [f.detail, opinionLine(f.secondOpinion), rejectionLine(f)],
         ),
       ),
   );
   if (entries.length === 0) return null;
-  return `## ${DISPROVED_HEADING}\n\nThese don't count towards the decision.\n\n${entries.join("\n")}`;
+  return `## ${heading}\n\nThese don't count towards the decision.\n\n${entries.join("\n")}`;
 }
 
 function reportSections(report: VerificationReport): (string | null)[] {
@@ -411,7 +436,8 @@ function reportSections(report: VerificationReport): (string | null)[] {
     claimsSection(report.claims),
     riskSection(report.risk),
     ...checkSections(report),
-    disprovedSection(report),
+    foldedSection(report, DISPROVED_HEADING),
+    foldedSection(report, REJECTED_HEADING),
     approachSection(report.approach),
     flowSection(report.flow),
     coverageSection(report.coverage),
