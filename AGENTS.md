@@ -125,6 +125,9 @@ bun run review:replay candidates   # run the PR checks again on past PRs, to
                                     #   docs/features/review-workspaces.md.
                                     #   `run` costs money: only the user
                                     #   starts one, at its prompt
+bun run headsdown:replay run --label x   # the same for heads-down mode, over
+                                    #   invented situations with fake tools; see
+                                    #   docs/features/heads-down.md
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report

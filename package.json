@@ -21,6 +21,7 @@
     "server:compile": "bun run scripts/compile-server.ts",
     "voice:test-turns": "uv run --quiet --script server/crates/yarvis-server/assets/voice/turn_server_test.py",
     "review:replay": "bun run scripts/review/replay.ts",
+    "headsdown:replay": "cargo run --quiet --manifest-path server/Cargo.toml -p yarvis-server --bin yarvis-server --features testing -- heads-down-replay",
     "verify:collect": "bun run scripts/verify/collect.ts",
     "verify:report": "bun run scripts/verify/report.ts",
     "verify:calibrate": "bun run scripts/verify/calibrate.ts",

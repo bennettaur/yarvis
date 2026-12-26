@@ -15,6 +15,8 @@ pub mod pass_record;
 pub mod pass_tools;
 pub mod policy;
 pub mod prompt;
+#[cfg(any(test, feature = "testing"))]
+pub mod replay;
 pub mod routes;
 pub mod routines;
 pub mod scorecard;
