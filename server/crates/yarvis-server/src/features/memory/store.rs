@@ -489,8 +489,8 @@ impl MemoryStore {
         //
         // The 'english' configuration is used only to drop words such as
         // "what" and "the". It keeps the pieces of "I'm" and "didn't", so
-        // those are listed, except "won" and "haven", which are words of
-        // their own. The words themselves are matched as written. The
+        // those are listed, except "won", "haven" and "shan", which are words
+        // or names of their own. The words themselves are matched as written. The
         // `to_tsvector` on `content` must stay the same as the one in
         // `memories_words_idx`, or Postgres can't use the index.
         let mut sql = QueryBuilder::<Postgres>::new(
@@ -498,14 +498,14 @@ impl MemoryStore {
              SELECT word, quote_literal(word)::tsquery AS query \
              FROM unnest(tsvector_to_array(to_tsvector('simple', ",
         );
-        // Slashes split words here as they do in the index. Postgres rejects
-        // text holding a NUL.
-        sql.push_bind(query.replace(['/', '\0'], " ")).push(
+        // Slashes and `<` become spaces here as they do in the index. Postgres
+        // rejects text holding a NUL.
+        sql.push_bind(query.replace(['/', '<', '\0'], " ")).push(
             "))) AS word WHERE to_tsvector('english', word) <> '' \
              AND word <> ALL ('{d,ll,m,re,ve,ain,aren,couldn,didn,doesn,hadn,\
-             hasn,isn,mightn,mustn,needn,shan,shouldn,wasn,weren,wouldn}')), \
+             hasn,isn,mightn,mustn,needn,shouldn,wasn,weren,wouldn}')), \
              hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories \
-             ON to_tsvector('simple', translate(left(content, 100000), '/', ' ')) \
+             ON to_tsvector('simple', translate(left(content, 100000), '/<', '  ')) \
              @@ query WHERE true",
         );
         Self::push_search_conditions(&mut sql, options);

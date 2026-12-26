@@ -1183,10 +1183,27 @@ mod word_search {
     #[tokio::test]
     async fn fully_matches_a_url_the_memory_holds() {
         let (_api, store) = setup().await;
-        let url = "https://github.com/a/b/pull/12?w=1&x=(it's)#y";
+        // The host and port are one word, whose colon has to be quoted.
+        let url = "https://github.com:8443/a/b/pull/12?w=1&x=(it's)#y";
         add(&store, &format!("see {url}"), unrelated_vector()).await;
         let hits = search(&store, url, by_words()).await;
         assert!((hits[0].word_match.unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn finds_words_in_and_after_angle_brackets() {
+        let (_api, store) = setup().await;
+        let link = "blocked, see <https://jira.example.com/browse/ABC-123>";
+        let link = add(&store, link, unrelated_vector()).await;
+        let script = "use <script>x</script> here. Samantha owns it";
+        let script = add(&store, script, unrelated_vector()).await;
+        for (query, expected) in [("ABC-123", link), ("<Samantha>", script)] {
+            assert_eq!(
+                matched(&store, query, by_words()).await,
+                [expected],
+                "{query}"
+            );
+        }
     }
 
     #[tokio::test]
