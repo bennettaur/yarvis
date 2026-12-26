@@ -21,8 +21,9 @@ const RISK_LABEL: Record<MergeRisk, string> = {
 };
 
 /**
- * Pops up over any page when heads-down mode merges a PR. The merge doesn't
- * wait on the user; this makes sure they notice it. Dismissing it clears the
+ * Pops up over any page when heads-down mode merges a PR, or sends a
+ * workspace's session an instruction that mentions merging, which may not ask
+ * for one. Neither waits on the user; this makes sure they notice it. Dismissing it clears the
  * attention item behind it. The newest merge shows first.
  *
  * A merge held back for open review feedback shows ahead of those, since it
@@ -115,6 +116,8 @@ export default function MergeAlert({
       : merge.repo
         ? `${merge.repo}#${merge.number}`
         : `#${merge.number}`;
+  const doing =
+    merge.number === null ? "sending an instruction that mentions merging" : "merging a PR";
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
@@ -124,14 +127,16 @@ export default function MergeAlert({
         tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
-        aria-label={`Heads down is merging ${pr}`}
-        className="relative w-[520px] max-w-full rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl outline-none"
+        aria-label={
+          merge.number === null ? `Heads down is ${doing}` : `Heads down is merging ${pr}`
+        }
+        className="relative flex max-h-[85vh] w-[520px] max-w-full flex-col rounded-lg border-2 border-amber-500/70 bg-zinc-900 shadow-2xl outline-none"
       >
-        <div className="space-y-3 px-5 py-4">
+        <div className="space-y-3 overflow-y-auto px-5 py-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
-                Heads down is merging a PR
+                Heads down is {doing}
               </div>
               <div className="mt-1 text-lg font-semibold text-zinc-100">{pr}</div>
               {merge.title && (
@@ -147,7 +152,9 @@ export default function MergeAlert({
               {RISK_LABEL[merge.risk]}
             </span>
           </div>
-          <p className="whitespace-pre-wrap text-sm text-zinc-300">{merge.why}</p>
+          <p className="whitespace-pre-wrap text-sm text-zinc-300 [overflow-wrap:anywhere]">
+            {merge.why}
+          </p>
           {merges.length > 1 && (
             <p className="text-xs text-zinc-500">
               {merges.length - 1} more merge{merges.length > 2 ? "s" : ""} to look at.

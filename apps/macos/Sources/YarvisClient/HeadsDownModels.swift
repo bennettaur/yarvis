@@ -738,7 +738,8 @@ public enum MergeRisk: String, Sendable, Equatable, CaseIterable {
 public struct MergeAnnouncement: Sendable, Equatable {
     /// "owner/repo", or empty when the merge call didn't name one.
     public var repo: String
-    /// Nil when a workspace's session was told to merge and the PR isn't known.
+    /// Nil for an instruction to a workspace's session that mentions merging,
+    /// where the PR isn't known.
     public var number: Int?
     public var title: String?
     public var risk: MergeRisk

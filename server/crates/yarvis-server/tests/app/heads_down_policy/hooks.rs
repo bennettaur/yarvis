@@ -385,7 +385,10 @@ async fn alerts_when_it_tells_a_session_to_merge_without_announcing_a_merge_firs
             .fetch_one(api.db())
             .await
             .unwrap();
-    assert_eq!(title, "Heads down told a workspace to merge a PR");
+    assert_eq!(
+        title,
+        "Heads down is sending an instruction that mentions merging"
+    );
     assert_eq!(
         nav,
         json!({ "type": "workspace", "workspaceId": WORKSPACE_ID })
@@ -394,6 +397,52 @@ async fn alerts_when_it_tells_a_session_to_merge_without_announcing_a_merge_firs
     assert_eq!(merge["risk"], "unknown");
     assert_eq!(merge["number"], Value::Null);
     assert_eq!(merge["workspaceId"], WORKSPACE_ID);
+    assert!(merge["why"].as_str().unwrap().ends_with("\n\nMerge PR #12"));
+}
+
+#[tokio::test]
+async fn quotes_an_approved_audit_that_mentions_merging_and_still_alerts_for_a_real_merge() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    seed_workspace(api.db(), 60).await;
+    stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+    allow_unattended(api.db(), MERGE_TOOL).await;
+    let steer = |text: &str| json!({ "workspaceId": WORKSPACE_ID, "instruction": text });
+    let audit = "Audit the review comments. Don't merge PR #12";
+    let hooks = Hooks::new(&api, &run, PassHookOptions::default());
+
+    for (id, text) in [
+        ("ws-1", audit),
+        ("ws-2", "Merge PR #12"),
+        // Sent again in the same pass: no second alert.
+        ("ws-3", audit),
+    ] {
+        hooks
+            .request(id, "send_workspace_instruction", steer(text))
+            .await;
+        assert!(approved(&api, id).await);
+    }
+
+    let alerts: Vec<(String, String)> =
+        sqlx::query_as("SELECT title, body FROM attention_items ORDER BY seq")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
+    assert_eq!(alerts.len(), 2);
+    assert!(
+        alerts
+            .iter()
+            .all(|(title, _)| title == "Heads down is sending an instruction that mentions merging")
+    );
+    assert!(alerts[0].1.ends_with(audit));
+    assert!(alerts[1].1.ends_with("Merge PR #12"));
+
+    // The quoted "#12" doesn't stand in for the alert of a merge call that names no repo.
+    hooks
+        .request("merge-1", MERGE_TOOL, json!({ "pullNumber": 12 }))
+        .await;
+    assert!(approved(&api, "merge-1").await);
+    assert_eq!(info_items(api.db()).await, 3);
 }
 
 #[tokio::test]

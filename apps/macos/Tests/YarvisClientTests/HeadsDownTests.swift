@@ -482,9 +482,11 @@ private var utc: Calendar {
         let merge = try #require(mergeAnnouncement(of: item(sessionKey: "heads-down-merge:1", kind: "info", payload:
             #"{"headsDownMerge":{"repo":"o/r","number":7,"title":"Fix","risk":"low","why":"green"}}"#)))
         #expect(merge.label == "o/r#7" && merge.risk == .low)
+        #expect(merge.heading == "Heads down is merging a PR")
         let unknownPr = try #require(mergeAnnouncement(of: item(sessionKey: "heads-down-merge:1", payload:
             #"{"headsDownMerge":{"repo":"","number":null,"risk":"unknown","why":""}}"#)))
         #expect(unknownPr.label == "A PR in a workspace")
+        #expect(unknownPr.heading == "Heads down is sending an instruction that mentions merging")
         #expect(mergeAnnouncement(of: try item(sessionKey: "heads-down-merge:1", payload:
             #"{"headsDownMerge":{"repo":"o/r","number":7,"risk":"spicy","why":""}}"#)) == nil)
         #expect(mergeAnnouncement(of: try item(sessionKey: "heads-down-merge:1", payload:

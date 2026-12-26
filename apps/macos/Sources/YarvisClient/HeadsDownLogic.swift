@@ -729,6 +729,12 @@ extension MergeAnnouncement {
         guard let number else { return "A PR in a workspace" }
         return repo.isEmpty ? "#\(number)" : "\(repo)#\(number)"
     }
+
+    /// What the alert says heads-down mode is doing. An instruction that
+    /// mentions merging may not ask for a merge.
+    public var heading: String {
+        number == nil ? "Heads down is sending an instruction that mentions merging" : "Heads down is merging a PR"
+    }
 }
 
 extension MergeRisk {

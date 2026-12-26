@@ -41,6 +41,25 @@ const UNANNOUNCED: AttentionItem = {
   payload: { headsDownMerge: { repo: "", number: 9, risk: "unknown", why: "Merged unannounced." } },
 };
 
+/** An instruction that mentions merging, sent to a session without announcing a merge. */
+const INSTRUCTION: AttentionItem = {
+  ...MERGE,
+  id: "a5",
+  sessionKey: "heads-down-merge:workspace:w1:ab12",
+  title: "Heads down is sending an instruction that mentions merging",
+  body: null,
+  navTarget: { type: "workspace", workspaceId: "w1" },
+  payload: {
+    headsDownMerge: {
+      repo: "",
+      number: null,
+      workspaceId: "w1",
+      risk: "unknown",
+      why: "It is sending the workspace's session:\n\nAudit the comments. Don't merge PR #12",
+    },
+  },
+};
+
 /** An ordinary bell item, which mustn't pop up. */
 const OTHER: AttentionItem = {
   ...MERGE,
@@ -206,6 +225,21 @@ describe("MergeAlert", () => {
     expect(dialog?.textContent).toContain("PR title: Bump the load balancer timeout");
     expect(dialog?.textContent).toContain("You approved it when I asked.");
     expect(dialog?.textContent).not.toContain("more merge");
+  });
+
+  it("shows an instruction that mentions merging as one, with its text", async () => {
+    pending = [INSTRUCTION];
+    const host = await mount();
+
+    const dialog = host.querySelector('[role="alertdialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe(
+      "Heads down is sending an instruction that mentions merging",
+    );
+    expect(dialog?.textContent).toContain(
+      "Heads down is sending an instruction that mentions merging",
+    );
+    expect(dialog?.textContent).toContain("Audit the comments. Don't merge PR #12");
+    expect(dialog?.textContent).not.toContain("is merging");
   });
 
   it("clears the item when dismissed", async () => {

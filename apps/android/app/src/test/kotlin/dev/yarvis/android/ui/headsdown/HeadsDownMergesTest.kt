@@ -23,12 +23,14 @@ class HeadsDownMergesTest {
         val merge = mergeAnnouncementOf(alert("""{"repo":"acme/api","number":7,"title":"Fix","risk":"low","why":"Docs only"}"""))!!
 
         assertEquals("acme/api#7", merge.label)
+        assertEquals("Heads down is merging a PR", merge.heading)
         assertEquals("https://github.com/acme/api/pull/7", merge.url)
         assertEquals("Heads down rates it low risk", mergeRiskLabel(merge.risk))
         assertEquals("Risk not assessed", mergeRiskLabel("unknown"))
 
         val unnamed = mergeAnnouncementOf(alert("""{"repo":"","number":null,"workspaceId":"w1","risk":"unknown","why":""}"""))!!
         assertEquals("A PR in a workspace", unnamed.label)
+        assertEquals("Heads down is sending an instruction that mentions merging", unnamed.heading)
         assertNull(unnamed.url)
     }
 
