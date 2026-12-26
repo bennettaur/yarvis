@@ -615,7 +615,9 @@ static MERGE_CONFLICT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)merge conf
 
 /// "Merge the base PR", which [`NOT_A_PR_MERGE`] would take for the base branch.
 static MERGES_BASE_PR: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\bmerge (?:the )?(?:main|master|base) (?:PRs?\b|pull requests?\b|\S*#\d)")
+    regex(
+        r"(?i)\bmerge (?:in )?(?:the )?(?:main|master|base) (?:branch )?(?:PRs?\b|pull requests?\b|\S*#\d)",
+    )
 });
 
 /// Taking in the base branch, as in "fetch main and merge it" or "get main
@@ -623,7 +625,7 @@ static MERGES_BASE_PR: LazyLock<Regex> = LazyLock::new(|| {
 static UPDATES_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)\b(?:fetch|pull|get|take)\s+(?:(?:the|latest)\s+)*(?:origin/)?(?:main|master|base|upstream)(?:\s+branch)?",
-        r"\s*[,.]?\s*(?:and then\s+|and\s+|then\s+)?merge\b(?:\s+(?:it|this|that)\b)?",
+        r"\s*[,.]?\s*(?:and then\s+|and\s+|then\s+)?merge\s+(?:it|this|that)\b",
         r"|\bmerg(?:e|ing)\s+(?:in\s+)?(?:the\s+)?(?:latest\s+)?(?:origin/)?(?:main|master|base|origin)\b",
         r"|\b(?:main|master|base(?:\s+branch)?)\s+(?:(?:is|gets|has been)\s+)?merged\s+in(?:to)?\b",
         r"|\b(?:main|master|ship|land|merge)\.[a-z]{1,4}\b",
@@ -634,9 +636,9 @@ static UPDATES_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
 /// taken out, which would hide it.
 static MERGED_IS_THE_GOAL: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"(?i)\b(?:(?:don['’]?t|do not|never)\s+stop|keep|carry on|continue)\b(?:[^.:?!;]|[.:]\S)*\buntil\b",
+        r"(?i)\b(?:stop|keep|carry on|continue|work|working|stay|finish|complete)\b(?:[^.:?!;]|[.:]\S)*\buntil\b",
         r"(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
-        r"|\b(?:done|finished)\s+(?:when|once|after)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+        r"|\b(?:done|finished|stop|stop only)\s+(?:when|once|after)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
     ))
 });
 
@@ -696,7 +698,7 @@ static ASKS_TO_MERGE_OWN_PR: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(?:land|ship)\s+(?:it|this|that|(?:your|the)\s+(?:branch|work|changes))\b",
         r"|\bget\s+(?:it|this|that)\s+(?:merged|landed|shipped)\b",
         r"|\bmerge\s+(?:it|this|that|(?:your|the|this)\s+(?:branch|work|changes))\s*",
-        r"(?:$|[.,;:!?)–—-]|\b(?:now|once|when|after|if|as|and|then|in|for|today|tonight|please|yourself)\b)",
+        r"(?:$|[.,;:!?)–—-]|\b(?:now|once|when|after|if|as|and|then|in|into it|for|today|tonight|please|yourself)\b)",
         r"|(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|now|to|can)\s+)(?:squash[- ])?merge\s*(?:$|[.,;!?]|\b(?:now|once|when|after|if|as soon as)\b)",
         r"|\bgo ahead and merge\b|\b(?:squash|rebase|approve) and merge\b|\bmerge button\b",
         r"|\bmerge\s+(?:\S+\s+){0,4}(?:in)?to\s+(?:the\s+)?(?:main|master|trunk|default branch|base branch)\b",
