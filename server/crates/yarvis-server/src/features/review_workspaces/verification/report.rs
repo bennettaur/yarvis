@@ -1043,7 +1043,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
     }
 }
 
-pub(super) fn schema_of<T: schemars::JsonSchema>() -> Value {
+fn schema_of<T: schemars::JsonSchema>() -> Value {
     let mut schema = yarvis_llm::schema::input_schema::<T>();
     if let Some(root) = schema.as_object_mut() {
         root.remove("$schema");
@@ -1064,7 +1064,7 @@ fn summary_schemas(summary_words: usize) -> [(&'static str, Value); 2] {
 
 /// Asks for the fields `wanted` names, given each object's properties, wherever
 /// in `schema` it is. The answer still parses without them.
-pub(super) fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -> Vec<String>) {
+fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -> Vec<String>) {
     match schema {
         Value::Array(items) => items.iter_mut().for_each(|item| require(item, wanted)),
         Value::Object(object) => {
@@ -1082,6 +1082,16 @@ pub(super) fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -
         }
         _ => {}
     }
+}
+
+/// The schema an agent answers `T` in, every field asked for. The answer still
+/// parses without the ones that may be missing.
+pub(super) fn answer_schema<T: schemars::JsonSchema>() -> Value {
+    let mut schema = schema_of::<T>();
+    require(&mut schema, &|properties| {
+        properties.keys().cloned().collect()
+    });
+    schema
 }
 
 /// Asks for every part of a citation, so a finding that lacks one is asked for
@@ -1126,7 +1136,7 @@ pub fn section_answer_schema(section: ReportSection, limits: &ReportLimits) -> V
     match section {
         ReportSection::Summary => object_schema(summary_schemas(limits.summary_words).into()),
         ReportSection::Approach => schema_of::<ApproachAnswer>(),
-        ReportSection::Claims => super::ledger::answer_schema::<MatcherAnswer>(),
+        ReportSection::Claims => answer_schema::<MatcherAnswer>(),
         _ => field_schema(section),
     }
 }

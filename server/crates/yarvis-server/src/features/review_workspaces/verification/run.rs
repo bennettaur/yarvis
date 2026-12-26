@@ -59,8 +59,9 @@ use crate::features::review_workspaces::tripwires::{
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
 use super::answer::MAX_REPO_COMMANDS;
+use super::blind_side::{BlindSide, READER};
 use super::citations::Citations;
-use super::ledger::{LEDGER_FILE, Ledger, READER};
+use super::ledger::{LEDGER_FILE, Ledger};
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
@@ -747,15 +748,15 @@ fn unread_follow_up(
 
 /// The same for the ledger's blind readers. They come after its lister, which
 /// has no patches to read.
-fn unread_by_blind_reader(ledger: &Ledger) -> FollowUp {
+fn unread_by_blind_reader(blind: &BlindSide) -> FollowUp {
     let next = unread_follow_up(
         READER,
-        &ledger.task,
-        ledger.groups.clone(),
-        ledger.index.clone(),
-        ledger.checkout(),
-        ledger.context(),
-        Some(ledger.reader_place()),
+        &blind.task,
+        blind.groups.clone(),
+        blind.index.clone(),
+        blind.checkout(),
+        blind.context(),
+        Some(blind.reader_place()),
     );
     Arc::new(move |part, pass, reads| next(part.checked_sub(1)?, pass, reads))
 }
@@ -1001,7 +1002,7 @@ async fn start_section_run(
                 if let (Some(ledger), Some(Value::Array(notes))) =
                     (&ledger, claims.get_mut("blindNotes"))
                 {
-                    let unread = ledger.blind_notes(&activity.answered_reads);
+                    let unread = ledger.blind.blind_notes(&activity.answered_reads);
                     notes.extend(unread.into_iter().map(Value::String));
                 }
             }
@@ -1129,7 +1130,7 @@ async fn start_section_run(
         Some(ledger) => ledger.parts(),
         None => section_parts(section, &task, material.groups.len()),
     };
-    let blind_follow_up = ledger.as_deref().map(unread_by_blind_reader);
+    let blind_follow_up = ledger.as_deref().map(|l| unread_by_blind_reader(&l.blind));
     let matched = ledger.clone();
     let options = FanOutRunOptions {
         kind: kind.into(),
@@ -1203,7 +1204,7 @@ async fn start_section_run(
         let _context = context;
         let outcome = handle.done.await;
         if let Some(ledger) = ledger {
-            ledger.remove().await;
+            ledger.blind.remove().await;
         }
         if let Ok(outcome) = &outcome
             && let Some(coverage) = outcome.output.as_ref().and_then(|o| o.get("coverage"))
