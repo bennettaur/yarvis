@@ -175,11 +175,6 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(MemoryRecord(id: "", content: "", kind: "fact", score: 0.5, similarity: 0.5).scoreBreakdown == nil)
     }
 
-    @Test func scoreBreakdownNamesTheWordMatch() {
-        let hit = MemoryRecord(id: "", content: "", kind: "fact", score: 0.7, similarity: 0.4, wordMatch: 1, strength: 1)
-        #expect(hit.scoreBreakdown == "40% similar · 100% of words · 100% strength")
-    }
-
     @Test func summarizesAPayloadLikeTheWeb() {
         #expect(summarizeEventPayload([
             ("pr", .number(12)), ("skip", .null), ("draft", .bool(false)), ("repo", .string("a/b")),

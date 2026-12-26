@@ -362,7 +362,7 @@ struct ListInput {
 fn list_memories(ctx: Ctx) -> Arc<dyn Tool> {
     typed_tool::<ListInput, _>(
         "list_memories",
-        "Browse stored memories newest-first, optionally by kind. Use this to check what you already know before writing a near-duplicate, or to enumerate recent summaries; use recall to find something by meaning.",
+        "Browse stored memories newest-first, optionally by kind. Use this to check what you already know before writing a near-duplicate, or to enumerate recent summaries; use recall to find something by meaning, or by a word in it such as a name.",
         move |input, _| {
             let ctx = ctx.clone();
             async move {

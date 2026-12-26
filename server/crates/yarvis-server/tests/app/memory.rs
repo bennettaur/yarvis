@@ -1054,8 +1054,8 @@ mod validity_and_decay {
     }
 }
 
-/// Recall by the words in a memory. Memories here are embedded from unrelated
-/// text, so similarity alone never finds them.
+/// Recall by the words in a memory. Those added with `unrelated_vector` are
+/// embedded from other text, so their similarity to the query is 0.
 mod word_search {
     use super::*;
 
@@ -1157,11 +1157,12 @@ mod word_search {
     #[tokio::test]
     async fn counts_the_words_of_a_near_memory_that_many_others_match_better() {
         let (_api, store) = setup().await;
-        // More than the word half returns, all holding the rarer word.
-        for n in 0..25 {
+        // More than the 40 memories the word half returns, all holding the
+        // rarer word.
+        for n in 0..45 {
             add(&store, &format!("Samantha {n}"), unrelated_vector()).await;
         }
-        for n in 0..30 {
+        for n in 0..60 {
             add(&store, &format!("deploy {n}"), unrelated_vector()).await;
         }
         let near = add(&store, "deploy", MemoryWrite::default()).await;
@@ -1280,13 +1281,25 @@ mod word_search {
     }
 
     #[tokio::test]
+    async fn matches_whole_words_only() {
+        let (_api, store) = setup().await;
+        add(&store, "Samantha owns billing", unrelated_vector()).await;
+        for query in ["Sam", "bill"] {
+            assert!(
+                matched(&store, query, by_words()).await.is_empty(),
+                "{query}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn matches_nothing_by_words_that_carry_no_meaning_or_by_punctuation() {
         let (_api, store) = setup().await;
-        let content = "what the team is about, and I'm sure we've said they'll go";
+        let content = "what the team is about: I'm sure we've said they'll go if you're in and he'd ask, but it didn't and isn't";
         add(&store, content, unrelated_vector()).await;
         for query in [
             "what is it about?",
-            "I'm we've they'll you're he'd don't",
+            "I'm we've they'll you're he'd don't didn't isn't",
             "!! & | :* ( \\ '",
             " ",
         ] {

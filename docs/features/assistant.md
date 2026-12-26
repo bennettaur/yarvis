@@ -441,7 +441,8 @@ ones that hold its words. The words matter most for names and ticket keys: "what
 do I know about Samantha" finds the memories that name Samantha, even when their
 meaning isn't close to the question. Rare words count for more than common ones,
 and words like "what" and "about" don't count. Case doesn't matter, but the word
-has to be the same: "Sam" doesn't find "Samantha" this way.
+has to be the same: "Sam" doesn't find "Samantha" this way. A name that is also
+one of those filler words, such as Will, is only found by meaning.
 
 Search also favours memories that were written or confirmed recently. A memory
 nobody has confirmed in a long time ranks a little lower than an equally good

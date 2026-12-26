@@ -481,10 +481,10 @@ effort too, since Ollama's own API has no such setting.
 
 ## Embeddings
 
-Memory search matches the words in your query
-([how it ranks](features/assistant.md#how-memory-search-ranks)), and its meaning.
-Meaning uses vector embeddings stored in the `memories.embedding` column, which
-is `vector(1536)`. Yarvis asks the embeddings provider for 1536
+Memory search matches both the meaning of your query and its words
+([how it ranks](features/assistant.md#how-memory-search-ranks)). To match by
+meaning, it uses vector embeddings stored in the `memories.embedding` column,
+which is `vector(1536)`. Yarvis asks the embeddings provider for 1536
 dimensions, so the model must either produce 1536 natively or support
 shortened output (Matryoshka models such as Qwen3, Gemini and OpenAI's
 `text-embedding-3` do).

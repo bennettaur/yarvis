@@ -152,8 +152,9 @@ pub struct MemorySearchOptions {
     /// enough to scan.
     pub exact: bool,
     /// Also find memories by the query's words, and rank those higher. For
-    /// recall. Off by default, because the decision checks compare
-    /// similarities with fixed thresholds and need the nearest memories only.
+    /// recall. Off by default, because decision precedents and replacement
+    /// checks compare similarities with fixed thresholds and need the nearest
+    /// memories only.
     pub match_words: bool,
 }
 
@@ -402,7 +403,7 @@ impl MemoryStore {
                 .await?
             {
                 match rows.iter_mut().find(|r| r.row.id == found.row.id) {
-                    Some(near) => near.word_match = found.word_match,
+                    Some(row) => row.word_match = found.word_match,
                     None => rows.push(found),
                 }
             }
@@ -468,11 +469,11 @@ impl MemoryStore {
         }
     }
 
-    /// The `near` memories that hold any of the query's words, then the
-    /// `limit` others that hold the most. A word weighs more the fewer
-    /// memories hold it, so in "what did Sam deploy" the name counts for more
-    /// than "deploy". A word no memory holds weighs as much as one held once,
-    /// so matching only the rest isn't a full match.
+    /// The `near` memories that hold any of the query's words, then the others
+    /// that match best, up to `limit` plus the size of `near` in all. A word
+    /// weighs more the fewer memories hold it, so in "what did Sam deploy" the
+    /// name counts for more than "deploy". A word no memory holds weighs as
+    /// much as one held once, so matching only the rest isn't a full match.
     async fn word_matches(
         &self,
         query_vector: &[f32],
@@ -487,8 +488,9 @@ impl MemoryStore {
         // matches: each memory's share of the total weight.
         //
         // The 'english' configuration is used only to drop words such as
-        // "what" and "the". It keeps the ends of "I'm" and "we've", so those
-        // are listed. The words themselves are matched as written. The
+        // "what" and "the". It keeps the pieces of "I'm" and "didn't", so
+        // those are listed, except "won" and "haven", which are words of
+        // their own. The words themselves are matched as written. The
         // `to_tsvector` on `content` must stay the same as the one in
         // `memories_words_idx`, or Postgres can't use the index.
         let mut sql = QueryBuilder::<Postgres>::new(
@@ -499,7 +501,8 @@ impl MemoryStore {
         // Postgres rejects text holding a NUL.
         sql.push_bind(query.replace('\0', " ")).push(
             "))) AS word WHERE to_tsvector('english', word) <> '' \
-             AND word <> ALL ('{d,ll,m,re,ve}')), \
+             AND word <> ALL ('{d,ll,m,re,ve,aren,couldn,didn,doesn,hadn,hasn,\
+             isn,shouldn,wasn,weren,wouldn}')), \
              hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories \
              ON to_tsvector('simple', left(content, 100000)) @@ query WHERE true",
         );
