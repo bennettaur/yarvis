@@ -15,6 +15,9 @@ another.
 - `title`: at most 10 words, naming what goes wrong.
 - `detail`: at most 25 words: what goes wrong, and when (the input, state,
   caller or next change that sets it off). Leave the fix out.
+- `security`: `true` when this may let someone do, read or run what they
+  shouldn't, or may expose private data, and when you can't tell. `false` only
+  when it surely can't.
 - `fix`: one sentence of at most 15 words naming the change to make: "Await
   `save()` before closing the dialog", not "Improve error handling".
 

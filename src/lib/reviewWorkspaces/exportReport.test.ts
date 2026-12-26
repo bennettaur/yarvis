@@ -167,6 +167,44 @@ describe("a problem several sections reported", () => {
     );
   });
 
+  it("lists what the second opinion disproved under its own heading, and only there", () => {
+    const secondOpinion = {
+      verdict: "disagree" as const,
+      reason: "Guarded above",
+      path: "a.py",
+      line: 9,
+    };
+    const folded = (title: string) => ({
+      title,
+      detail: "d",
+      severity: "medium" as const,
+      path: "a.py",
+      line: 4,
+      secondOpinion,
+      folded: true as const,
+    });
+    const report: VerificationReport = {
+      mustRead: [],
+      bugs: { status: "issues", findings: [folded("Bug gone")] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [folded("Risk gone"), { title: "Risk kept", detail: "d", severity: "low" }],
+      },
+      claims: { items: [], gaps: [folded("Gap gone")] },
+    };
+    const md = verificationReportMarkdown(input({ report }), "n");
+    const [before, after] = md.split("## Disproved by the second opinion\n");
+    for (const title of ["Bug gone", "Risk gone", "Gap gone"]) {
+      expect(before).not.toContain(title);
+      expect(after?.split(title)).toHaveLength(2);
+    }
+    expect(after).toContain("  > Second opinion disagrees (`a.py:9`): Guarded above");
+    expect(before).toContain('## Bugs\n\nNone left: see "Disproved by the second opinion".');
+    expect(before).toContain("Risk kept");
+  });
+
   it("carries the second opinion's verdict under the finding it judged", () => {
     const finding = deduped.bugs?.findings[0];
     if (!finding) throw new Error("fixture has no finding");
@@ -177,7 +215,13 @@ describe("a problem several sections reported", () => {
         findings: [
           {
             ...finding,
-            secondOpinion: { verdict: "disagree", reason: "Guarded\nabove", path: "a.py", line: 9 },
+            secondOpinion: {
+              verdict: "disagree",
+              reason: "Guarded\nabove",
+              path: "a.py",
+              line: 9,
+              quote: "if ok:",
+            },
           },
         ],
       },
@@ -191,7 +235,7 @@ describe("a problem several sections reported", () => {
       },
     };
     const md = verificationReportMarkdown(input({ report }), "n");
-    expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above");
+    expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above `if ok:`");
     expect(md).toContain("## Second opinion\n\nNo findings.\n\nRan on sonnet");
     expect(md).toContain("Same model as Bugs, so it may share their blind spots.");
     // A disputed finding still counts, so the PR's own code can't talk one away.

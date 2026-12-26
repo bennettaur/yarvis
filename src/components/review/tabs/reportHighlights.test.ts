@@ -59,6 +59,28 @@ describe("fileNotes", () => {
     ]);
     expect(fileNotes(null, "src/cache.ts")).toEqual([]);
   });
+
+  it("leaves out what the second opinion disproved", () => {
+    const at = {
+      detail: "d",
+      severity: "low" as const,
+      path: "a.ts",
+      line: 2,
+      folded: true as const,
+    };
+    const folded: VerificationReport = {
+      mustRead: [],
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at }] },
+      claims: { items: [], gaps: [{ title: "Gap", ...at }] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at }],
+      },
+    };
+    expect(fileNotes(folded, "a.ts")).toEqual([]);
+  });
 });
 
 describe("fileNotes from the claims", () => {

@@ -203,6 +203,43 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says a disagreement on a finding in view in a few words, with the reason one click away", async () => {
+    const mounted = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          security: {
+            status: "issues",
+            findings: [
+              {
+                title: "Token is logged",
+                detail: "d",
+                severity: "medium",
+                secondOpinion: {
+                  verdict: "disagree",
+                  reason: "It is masked.",
+                  path: "a.ts",
+                  line: 3,
+                },
+              },
+            ],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const needs = mounted.host.querySelector('section[aria-label="Needs an answer"]');
+      expect(needs?.textContent).toContain("Second opinion disagrees");
+      const reason = [...(needs?.querySelectorAll("p") ?? [])].find((p) =>
+        p.textContent?.includes("It is masked."),
+      );
+      expect(reason?.closest("details")?.open).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it("shows the second opinion's verdict on the finding it judged, and says when it shares a model", async () => {
     const finding = report.tests?.findings[0];
     const concern = report.risk?.concerns[0];
@@ -264,7 +301,7 @@ describe("VerificationReportView", () => {
     expect(at("same model as this check")).toBeGreaterThan(at("No invalidation on write"));
     at("Ran on openai/gpt-6 with the oc harness.");
     at("Same model as Risk, so it may share their blind spots.");
-    at("2 of its verdicts are about results that have been replaced since.");
+    at("2 of its verdicts are about results that have been replaced since, so they aren't shown.");
   });
 
   it("reads from the verdict to the folds, each fact once", async () => {

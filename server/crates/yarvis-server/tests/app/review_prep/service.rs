@@ -93,9 +93,18 @@ async fn runs_the_checks_on_a_normal_pr_with_default_settings() {
     assert_eq!((row.state.as_str(), row.note.as_deref()), ("ready", None));
     let mut ran = run_sections(&env).await;
     ran.dedup();
-    assert_eq!(ran.len(), default_sections().len());
+    // And the second opinion on what they found, before the bell.
+    assert_eq!(ran.len(), default_sections().len() + 1);
     let items = env.prep_items().await;
     assert_eq!(items[0]["title"], "Ready for review");
+    let (bell_was_last,): (bool,) = sqlx::query_as(
+        "SELECT bool_and(coalesce(finished_at <= (SELECT max(created_at) FROM attention_items \
+         WHERE title = 'Ready for review'), false)) FROM agent_runs",
+    )
+    .fetch_one(env.db())
+    .await
+    .unwrap();
+    assert!(bell_was_last);
 }
 
 #[tokio::test]

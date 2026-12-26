@@ -19,7 +19,9 @@ use crate::features::agent_runs::service::spotlight;
 use crate::features::review_workspaces::agent_context::{
     HUNK_HEADER, clip, positive_int, repo_path,
 };
+use crate::features::review_workspaces::blind_copy::{COMMENT_LIKE, is_prose};
 use crate::features::review_workspaces::claim_proof::test_at;
+use crate::features::review_workspaces::comments::blank_comments;
 use crate::features::review_workspaces::patch_files::PatchIndexEntry;
 use crate::features::web::extract::strip_invisible;
 
@@ -179,9 +181,49 @@ fn patch_lines(patch: &str) -> Vec<Line> {
     lines
 }
 
+fn lines_of(text: &str) -> Vec<Line> {
+    text.lines()
+        .zip(1..)
+        .map(|(text, number)| Line {
+            number,
+            text: text.into(),
+            head: number,
+            removed: false,
+        })
+        .collect()
+}
+
+/// Whether `quote` is a part of `line` that comes after something opening a comment.
+fn is_after_comment_mark(line: &str, quote: &str) -> bool {
+    // A line holding a credential was compared redacted.
+    [squeezed(line), squeezed(&redact_secrets(line))]
+        .iter()
+        .find_map(|line| line.split_once(&squeezed(quote)))
+        .is_some_and(|(before, _)| COMMENT_LIKE.is_match(before))
+}
+
 fn text_of(item: &Value, key: &str) -> String {
     let text = item.get(key).and_then(Value::as_str).unwrap_or_default();
     text.trim().to_string()
+}
+
+fn cited_line(item: &Value) -> Option<u64> {
+    item.get("line")
+        .and_then(Value::as_f64)
+        .and_then(positive_int)
+}
+
+/// Whether `line` is only a comment, as far as it shows on its own. A `*` or `#` that
+/// may start code is one too, unless it is plainly a dereference or a Rust attribute.
+fn is_comment(line: &str) -> bool {
+    let line = strip_invisible(line).text;
+    let line = line.trim_start();
+    let starts = |marks: &[&str]| marks.iter().any(|mark| line.starts_with(mark));
+    starts(&[
+        "//", "/*", "*/", "* ", "{/*", "<!--", "-- ", "\"\"\"", "'''",
+    ]) || line == "*"
+        || (line.starts_with('#')
+            && !starts(&["#[", "#![", "#include", "#define", "#if", "#el", "#end"]))
 }
 
 impl Citations {
@@ -218,17 +260,7 @@ impl Citations {
 
     fn head_lines(&self, path: &str) -> Option<Vec<Line>> {
         let bytes = cited_file(&self.worktree, path)?;
-        let lines = String::from_utf8_lossy(&bytes)
-            .lines()
-            .zip(1..)
-            .map(|(text, number)| Line {
-                number,
-                text: text.into(),
-                head: number,
-                removed: false,
-            })
-            .collect();
-        Some(lines)
+        Some(lines_of(&String::from_utf8_lossy(&bytes)))
     }
 
     fn look_up(&self, item: &Value) -> Lookup {
@@ -254,10 +286,7 @@ impl Citations {
         let Some(quote) = Quote::of(item) else {
             return Lookup::Wrong("it quotes no line");
         };
-        let cited = item
-            .get("line")
-            .and_then(Value::as_f64)
-            .and_then(positive_int);
+        let cited = cited_line(item);
         let (removed, kept): (Vec<Line>, Vec<Line>) = patch
             .unwrap_or_default()
             .into_iter()
@@ -286,6 +315,30 @@ impl Citations {
             Lookup::Found { path, line, .. } => Some(Place { path, line }),
             _ => None,
         }
+    }
+
+    /// The line of the checkout `item` quotes, and its text, when it can prove something about
+    /// the code: not a line the PR removed, nor prose or a comment, which only say what their
+    /// author says.
+    pub fn proof(&self, item: &Value) -> Option<(Place, String)> {
+        let path = self.path(item);
+        if is_prose(&path) {
+            return None;
+        }
+        let bytes = cited_file(&self.worktree, &path)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let blanked = blank_comments(&path, &text);
+        let lines = lines_of(blanked.as_deref().unwrap_or(&text));
+        let (line, text) = Quote::of(item)?.find(&lines, cited_line(item))?;
+        // Where the comments couldn't be blanked, the line itself has to show it isn't in one.
+        if blanked.is_none() && is_after_comment_mark(&line.text, &text) {
+            return None;
+        }
+        let place = Place {
+            path,
+            line: line.number,
+        };
+        (!is_comment(&line.text) && !is_comment(&text)).then(|| (place, redact_secrets(&text)))
     }
 
     /// The file `item` cites, when the change or the checkout has it.
@@ -685,6 +738,125 @@ mod tests {
         let kept = marked(&f, finding("src/key.ts", 1, &quote));
         assert_eq!(kept["line"], 1);
         assert!(!kept.to_string().contains("abcdefghij"));
+    }
+
+    #[test]
+    fn proves_something_only_with_a_line_of_code_that_is_in_the_checkout() {
+        let f = fixture();
+        let proof = |line: u64, quote: &str| {
+            let (place, quote) = f.citations.proof(&finding("src/a.ts", line, quote))?;
+            Some((place.line, quote))
+        };
+        assert_eq!(proof(5, "    send(n);"), Some((5, "send(n);".into())));
+        // Miscounted, so it is put where it is.
+        assert_eq!(proof(9, "send(n);"), Some((5, "send(n);".into())));
+        for quote in ["", "  ", "made up", "while (n-- > 0) {"] {
+            assert_eq!(proof(4, quote), None, "{quote}");
+        }
+        std::fs::write(
+            f.checkout.path().join("src/b.ts"),
+            "// callers check n first\nrun();\n",
+        )
+        .unwrap();
+        for quote in ["// callers check n first", "callers check n first"] {
+            let cited = finding("src/b.ts", 1, quote);
+            assert!(f.citations.proof(&cited).is_none(), "{quote}");
+        }
+        assert!(f.citations.proof(&finding("../a.ts", 1, "x")).is_none());
+    }
+
+    #[test]
+    fn proves_nothing_with_a_comment_or_prose_wherever_it_is_put() {
+        let f = fixture();
+        let proof = |path: &str, text: &str, line: u64, quote: &str| {
+            std::fs::write(f.checkout.path().join(path), text).unwrap();
+            let (_, quote) = f.citations.proof(&finding(path, line, quote))?;
+            Some(quote)
+        };
+        let safe = "callers check n first";
+        for (path, text, line, quote) in [
+            // After code, in a language whose comments can be blanked and in one where they can't.
+            ("src/b.ts", format!("run(n); // {safe}\n"), 1, safe),
+            ("src/b.sql", format!("SELECT n; -- {safe}\n"), 1, safe),
+            ("src/b.rb", format!("run(n) # {safe}\n"), 1, safe),
+            // Behind a character that doesn't show.
+            (
+                "src/b.ts",
+                format!("\u{200b}// {safe}\n"),
+                1,
+                "// callers check n first",
+            ),
+            (
+                "src/b.rb",
+                format!("\u{200b}# {safe}\n"),
+                1,
+                "# callers check n first",
+            ),
+            (
+                "src/b.ts",
+                format!("\u{feff}// {safe}\n"),
+                1,
+                "// callers check n first",
+            ),
+            (
+                "src/b.rb",
+                format!("\u{feff}# {safe}\n"),
+                1,
+                "# callers check n first",
+            ),
+            // Inside a block comment, where the line alone looks like code.
+            ("src/b.ts", format!("/*\n{safe}\n*/\nrun(n);\n"), 2, safe),
+            // Doc comments a Rust program shows its user aren't blanked.
+            (
+                "src/b.rs",
+                format!("use clap::Parser;\n/// {safe}\nstruct A;\n"),
+                2,
+                "/// callers check n first",
+            ),
+            ("src/b.md", format!("{safe}\n"), 1, safe),
+            ("README", format!("{safe}\n"), 1, safe),
+        ] {
+            assert_eq!(proof(path, &text, line, quote), None, "{path}: {text:?}");
+        }
+        for (path, text, quote) in [
+            ("src/b.ts", "run(n); // checked\n", "run(n);"),
+            ("src/b.rb", "run(n) # checked\n", "run(n) # checked"),
+            ("src/b.rb", "run(n, 'checked first')\n", "'checked first')"),
+        ] {
+            assert_eq!(
+                proof(path, text, 1, quote).as_deref(),
+                Some(quote),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn tells_a_comment_from_code_that_starts_like_one() {
+        for comment in [
+            "  // safe",
+            "/* safe */",
+            " * safe",
+            " *",
+            "# safe",
+            "#",
+            "-- safe",
+            "<!-- safe -->",
+            "{/* safe */}",
+            "\"\"\"Safe.\"\"\"",
+        ] {
+            assert!(is_comment(comment), "{comment}");
+        }
+        for code in [
+            "*count += 1;",
+            "#[test]",
+            "#include <a.h>",
+            "--count;",
+            "a(); // safe",
+            "/re/.test(a)",
+        ] {
+            assert!(!is_comment(code), "{code}");
+        }
     }
 
     #[test]

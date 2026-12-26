@@ -494,6 +494,7 @@ pub async fn start_verification(
     let first = get_review_pr(db, workspace_id, pr_id).await?;
     let repo = deps.repo_settings(db, &first.pr_ref).await?;
     let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
+    let with_checks = sections.iter().any(|s| second_opinion::is_judged(*s));
     let _guard = PR_LOCK.lock(&first.ref_key).await;
 
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
@@ -530,6 +531,10 @@ pub async fn start_verification(
                 .map_err(ReviewWorkspaceError::internal)?,
         )
     };
+    if with_checks && settings.as_ref().is_some_and(|s| s.second_opinion.enabled) {
+        // It starts by itself once they have finished.
+        to_start.retain(|s| *s != ReportSection::SecondOpinion);
+    }
     let mut second_opinion = None;
     if let Some(settings) = &settings
         && to_start.contains(&ReportSection::SecondOpinion)
@@ -940,6 +945,7 @@ async fn start_section_run(
         let notes = tickets.map(|t| t.notes.clone()).unwrap_or_default();
         let tripped = tripped.clone();
         let ledger = ledger.clone();
+        let citations = citations.clone();
         let instructions = followed.as_ref().and_then(|(_, i)| i.clone());
         let judged = second_opinion.map(|s| {
             let ran_on = RanOn {
@@ -1017,9 +1023,7 @@ async fn start_section_run(
             if let (Some(Value::Object(second)), Some((first_pass, ran_on))) =
                 (report.get_mut(section.as_str()), &judged)
             {
-                first_pass.resolve(second, ran_on, |path, line| {
-                    second_opinion::line_exists(Path::new(&cwd), path, line)
-                });
+                first_pass.resolve(second, ran_on, |cited| citations.proof(cited));
             }
             report.insert(
                 "coverage".into(),

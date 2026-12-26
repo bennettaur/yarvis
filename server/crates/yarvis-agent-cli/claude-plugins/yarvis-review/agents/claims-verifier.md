@@ -123,7 +123,7 @@ Reply with one JSON object and nothing else:
     }
   ],
   "gaps": [
-    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 40, "quote": "…" }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 40, "quote": "…", "security": false }
   ]
 }
 ```

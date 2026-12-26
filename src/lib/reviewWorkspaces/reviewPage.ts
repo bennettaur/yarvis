@@ -5,8 +5,9 @@
  * here, apart from the components.
  *
  * What may be folded is a safety rule. Malicious-intent and security findings,
- * and anything that keeps the verdict from being ready, always stay in view;
- * a rejection or a second opinion that disagrees doesn't change that.
+ * and anything that keeps the verdict from being ready, always stay in view,
+ * and a rejection doesn't change that. The one exception is what the server
+ * marked `folded`: a low or medium finding the second opinion disproved.
  */
 
 import {
@@ -178,6 +179,8 @@ export interface PageItem {
   /** False when its check last answered at an older commit, whose lines may have moved. */
   current: boolean;
   opinion?: FindingOpinion;
+  /** The second opinion's disproof took it out of view. */
+  folded?: true;
   /** Whether tests cover the place, where the risk check scored a change there. */
   tests?: string;
   /** Unmet claims about this same problem. */
@@ -229,8 +232,10 @@ export interface ReviewPage {
   notCovered: NotCovered[];
   low: PageItem[];
   followUps: PageItem[];
-  /** Rejected by the reviewer or refuted by the second opinion, where that may fold them. */
-  settled: PageItem[];
+  /** Disproved by the second opinion: they don't count towards the verdict. */
+  disproved: PageItem[];
+  /** Rejected by the reviewer, where that may fold them. */
+  rejected: PageItem[];
   /** The rest of the claims: verified, can't tell, and unmet ones shown on a problem above. */
   claims: VerificationClaim[];
   /** What the code does that no claim covers, and what to call it. It never affects the verdict. */
@@ -478,7 +483,7 @@ const isFailedCheck = (f: { title: string; severity?: Severity; path?: string })
   f.title === CHECK_FAILED_TITLE && !f.path && (f.severity ?? "low") === "low";
 
 type UnplacedItem = Omit<PageItem, "id" | "claims">;
-type Fold = "low" | "followUps" | "settled";
+type Fold = "low" | "followUps" | "disproved" | "rejected";
 
 /** A finding, gap or concern: the same shape on the page whichever list it was in. */
 function problem(
@@ -503,6 +508,7 @@ function problem(
     foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
     current,
     opinion: f.secondOpinion,
+    folded: f.folded,
     source,
     target,
   };
@@ -852,18 +858,23 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     list.push({ ...draft, id, claims: [] });
   };
   const needs: PageItem[] = [];
-  const folds: Record<Fold, PageItem[]> = { low: [], followUps: [], settled: [] };
+  const folds: Record<Fold, PageItem[]> = {
+    low: [],
+    followUps: [],
+    disproved: [],
+    rejected: [],
+  };
   const failedSections = new Set<ReportSection>();
 
   /** The fold a finding, gap or concern may go in, or null when it has to stay in view. */
   const foldFor = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]): Fold | null => {
     if (isSafety(section, alsoIn)) return null;
     const rejected = !!draft.target && verdictOn?.(draft.target) === "rejected";
-    const refuted = draft.opinion?.verdict === "disagree";
-    if (FOLLOW_UP_CHECKS.has(section)) return rejected || refuted ? "settled" : "followUps";
-    if (draft.severity === "low") return rejected || refuted ? "settled" : "low";
+    if (draft.folded) return "disproved";
+    if (FOLLOW_UP_CHECKS.has(section)) return rejected ? "rejected" : "followUps";
+    if (draft.severity === "low") return rejected ? "rejected" : "low";
     // A risk concern doesn't hold the verdict, so the reviewer's rejection settles it.
-    return draft.source.kind === "concern" && rejected ? "settled" : null;
+    return draft.source.kind === "concern" && rejected ? "rejected" : null;
   };
   const route = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]) => {
     const fold = foldFor(draft, section, alsoIn);
@@ -1103,7 +1114,8 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     notCovered: notCoveredBy(input, assessment, failedSections),
     low: folds.low.sort(byRank),
     followUps: folds.followUps.sort(byRank),
-    settled: folds.settled.sort(byRank),
+    disproved: folds.disproved.sort(byRank),
+    rejected: folds.rejected.sort(byRank),
     claims: foldedClaims,
     unclaimed: report?.claims?.unclaimed ?? [],
     unclaimedLabel: unclaimedLabel(report?.claims),

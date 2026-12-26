@@ -11,16 +11,15 @@ import type { RunChoice } from "../pr/models";
 
 export type Severity = "high" | "medium" | "low";
 
-/**
- * What the second opinion made of another check's finding. It only adds to
- * the finding: a disagreement never lowers or hides one.
- */
+/** What the second opinion made of another check's finding. */
 export interface FindingOpinion {
   verdict: "agree" | "disagree" | "unsure";
   reason: string;
   /** The code that backs the verdict. */
   path?: string;
   line?: number;
+  /** That line, which the server found in the checkout. Only on a disagreement. */
+  quote?: string;
   /** Set when the check that found it ran on the second opinion's model. */
   sameModel?: true;
 }
@@ -58,6 +57,8 @@ export interface VerificationFinding {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set by the server when the second opinion's disproof takes it out of view. */
+  folded?: true;
 }
 
 /**
@@ -131,6 +132,8 @@ export interface VerificationConcern {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set by the server when the second opinion's disproof takes it out of view. */
+  folded?: true;
 }
 
 /**
@@ -531,7 +534,7 @@ export function secondOpinionSummary(second: SecondOpinionCheck): string[] {
   if (unjudged > 0) lines.push(`It gave no verdict on ${unjudged} it was given.`);
   if (tally.outdated > 0) {
     lines.push(
-      `${tally.outdated} of its verdicts are about results that have been replaced since. Run it again to judge the new ones.`,
+      `${tally.outdated} of its verdicts are about results that have been replaced since, so they aren't shown.`,
     );
   }
   return lines;
@@ -587,7 +590,7 @@ export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookV
 /**
  * What runs when no sections are picked, for a repo with no checks of its own
  * picked: everything but the diagram, the second opinion, which judges the
- * others once they have finished, and the repo's own checks.
+ * others by itself once they have finished, and the repo's own checks.
  */
 export const DEFAULT_SECTIONS: readonly ReportSection[] = REPORT_SECTIONS.filter(
   (s) => s !== "flow" && s !== "secondOpinion" && !REPO_SECTIONS.includes(s),
@@ -668,6 +671,8 @@ export interface VerificationChecklist {
   namedTickets: string[];
   /** The sections the PR's repo runs when none are picked. */
   defaultSections: ReportSection[];
+  /** Set while the second opinion waits for the checks, or runs. */
+  secondOpinionPending?: true;
   /** The newest run of the shown claims' tests. Its results are on the claims. */
   claimProof?: ClaimProofRun;
 }

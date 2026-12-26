@@ -58,6 +58,8 @@ export interface ReplaySide {
   setups: ReplaySetup[];
   /** For each known problem, whether this replay reported it. */
   reported: boolean[];
+  /** For each known problem, whether the second opinion folded every copy it reported. */
+  folded: boolean[];
   unjudged: number;
 }
 
@@ -83,6 +85,10 @@ export interface SideFacts {
   /** Known problems it reported, of those there are. */
   agreed: [number, number];
   rejected: [number, number];
+  /** Findings the second opinion folded out of view. They aren't in `severities`. */
+  disproved: number;
+  /** Known problems the user agreed with that it folded: what says whether folding is safe. */
+  foldedWrongly: number;
   unjudged: number;
   /** What the code does that no claim covers; null for a report from before the claim ledger. */
   unclaimed: number | null;
@@ -134,9 +140,10 @@ export function factsOf(side: ReplaySide, pr: ReplayedPr): SideFacts {
     items: side.items,
     headSha: pr.headSha,
   });
-  const folded = [...page.low, ...page.followUps, ...page.settled];
+  const listed = [...page.needsAnswer, ...page.low, ...page.followUps, ...page.rejected];
+  const folded = [...page.low, ...page.followUps, ...page.rejected, ...page.disproved];
   const severities = { high: 0, medium: 0, low: 0 };
-  for (const item of [...page.needsAnswer, ...folded]) severities[item.severity]++;
+  for (const item of listed) severities[item.severity]++;
   const known = (agreed: boolean): [number, number] => {
     const all = pr.known.flatMap((k, i) => (k.agreed === agreed ? [side.reported[i]] : []));
     return [all.filter(Boolean).length, all.length];
@@ -146,6 +153,8 @@ export function factsOf(side: ReplaySide, pr: ReplayedPr): SideFacts {
     severities,
     agreed: known(true),
     rejected: known(false),
+    disproved: page.disproved.length,
+    foldedWrongly: pr.known.filter((k, i) => k.agreed && side.folded[i]).length,
     unjudged: side.unjudged,
     unclaimed: report?.claims?.unclaimed?.length ?? null,
     wordsInView:
@@ -176,6 +185,8 @@ function add(a: SideFacts, b: SideFacts): SideFacts {
     },
     agreed: [a.agreed[0] + b.agreed[0], a.agreed[1] + b.agreed[1]],
     rejected: [a.rejected[0] + b.rejected[0], a.rejected[1] + b.rejected[1]],
+    disproved: a.disproved + b.disproved,
+    foldedWrongly: a.foldedWrongly + b.foldedWrongly,
     unjudged: a.unjudged + b.unjudged,
     unclaimed:
       a.unclaimed === null && b.unclaimed === null ? null : (a.unclaimed ?? 0) + (b.unclaimed ?? 0),
@@ -199,6 +210,8 @@ const ROWS: [string, (f: SideFacts) => string][] = [
   ["Problems", ({ severities: s }) => `${s.high} high, ${s.medium} medium, ${s.low} low`],
   ["You agreed, found", (f) => `${f.agreed[0]} of ${f.agreed[1]}`],
   ["You rejected, raised", (f) => `${f.rejected[0]} of ${f.rejected[1]}`],
+  ["Folded as disproved", (f) => String(f.disproved)],
+  ["You agreed, folded", (f) => String(f.foldedWrongly)],
   ["Not judged yet", (f) => String(f.unjudged)],
   ["Not covered by a claim", (f) => String(f.unclaimed ?? "-")],
   ["Words in view", (f) => `${f.wordsInView} (+${f.wordsFolded} folded)`],
@@ -298,6 +311,9 @@ export function compareText({ labels, prs }: ReplayComparison): string {
       for (const [k, known] of pr.known.entries()) {
         if (known.agreed && !sides[i].reported[k]) {
           lines.push(`  Missed in ${label}: ${oneLine(known.title + place(known))}`);
+        }
+        if (known.agreed && sides[i].folded[k]) {
+          lines.push(`  Folded wrongly in ${label}: ${oneLine(known.title + place(known))}`);
         }
       }
     }

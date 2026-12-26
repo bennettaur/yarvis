@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::answer::*;
+use super::second_opinion::is_judged;
 use super::{CHECK_SECTIONS, ReportSection};
 use crate::features::review_workspaces::agent_context::{clip_words, repo_path};
 use crate::features::verify::impact::{
@@ -296,8 +297,8 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
     }
     let mut lists: Vec<(FindingList, Vec<Value>)> = KEEP_ORDER.map(|l| (l, l.items(report))).into();
     let mut kept: Vec<Kept> = Vec::new();
-    // Each dropped copy, with the list its problem is kept in.
-    let mut folded: Vec<(FindingList, Value)> = Vec::new();
+    // Each dropped copy, with where its problem is kept.
+    let mut copies: Vec<(usize, usize, Value)> = Vec::new();
     for list_at in 0..lists.len() {
         let finding_list = lists[list_at].0;
         // Joins `kept` only once this list is done, so a list's own findings
@@ -324,7 +325,7 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                     let kept_item = &mut kept_items[earlier.item_at];
                     note_duplicate(kept_item, finding_list, severity_rank(&item));
                     carry_opinion(kept_item, &item);
-                    folded.push((*kept_in, item));
+                    copies.push((earlier.list_at, earlier.item_at, item));
                     continue;
                 }
                 kept_here.push(Kept {
@@ -343,12 +344,32 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
         }
     }
 
+    for (list_at, (list, items)) in lists.iter_mut().enumerate() {
+        for (item_at, item) in items.iter_mut().enumerate() {
+            let of_item = copies
+                .iter()
+                .filter(|(kept_list, kept_item, _)| (*kept_list, *kept_item) == (list_at, item_at));
+            let copies: Vec<&Value> = of_item.map(|(.., copy)| copy).collect();
+            mark_disproved(item, *list, &copies);
+        }
+    }
+
     let mut result = Report::new();
     if let Some(claims) = report.get("claims").filter(|c| c.is_object()) {
         let mut claims = claims.clone();
         if let Some(items) = claims.get_mut("items").and_then(Value::as_array_mut) {
+            // A disproved finding is folded, so it covers no claim: the claim would be out of view too.
+            let kept = lists
+                .iter()
+                .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)));
+            let copies = copies
+                .iter()
+                .filter(|(list_at, item_at, _)| !is_folded(&lists[*list_at].1[*item_at]))
+                .map(|(list_at, _, copy)| (lists[*list_at].0, copy));
+            let covering: Vec<(FindingList, &Value)> =
+                kept.filter(|(_, f)| !is_folded(f)).chain(copies).collect();
             for claim in items {
-                mark_covered_claim(claim, &lists, &folded);
+                mark_covered_claim(claim, &covering);
             }
         }
         if claims.get("gaps").is_some() {
@@ -411,12 +432,72 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
 }
 
 /// Keeps the second opinion's verdict on a dropped copy, unless the kept one has its own.
+/// A copy it didn't disagree with outweighs a disagreement, so a problem folds only
+/// when every copy it judged was disproved.
 fn carry_opinion(kept: &mut Value, dropped: &Value) {
+    let disagrees = |opinion: &Value| str_field(opinion, "verdict") == Some("disagree");
     if let Some(opinion) = dropped.get("secondOpinion")
         && let Some(kept) = kept.as_object_mut()
+        && kept
+            .get("secondOpinion")
+            .is_none_or(|own| disagrees(own) && !disagrees(opinion))
     {
-        kept.entry("secondOpinion")
-            .or_insert_with(|| opinion.clone());
+        kept.insert("secondOpinion".into(), opinion.clone());
+    }
+}
+
+/// Set on an item the reviewer agreed with, so no disproof folds it. Taken off again here.
+pub const AGREED_KEY: &str = "agreed";
+/// Set on an item of a run the second opinion judged. Taken off again here.
+pub const JUDGED_KEY: &str = "judged";
+
+/// Whether the second opinion's disproof takes `item` out of view.
+pub fn is_folded(item: &Value) -> bool {
+    item.get("folded").and_then(Value::as_bool) == Some(true)
+}
+
+/// Sets `folded` on a low or medium item the second opinion disproved with a line the
+/// server found in the checkout. `copies` are the other checks' reports of it. Never on
+/// one that a security or malicious-intent check reported, or a check the second opinion
+/// doesn't judge, nor when a report of it may be a security problem or is from a run the
+/// second opinion didn't see.
+fn mark_disproved(item: &mut Value, found_in: FindingList, copies: &[&Value]) {
+    let was_agreed = |r: &Value| r.get(AGREED_KEY).is_some();
+    let was_judged = |r: &Value| r.get(JUDGED_KEY).is_some() && r["security"] == false;
+    let agreed = was_agreed(item) || copies.iter().any(|copy| was_agreed(copy));
+    let judged = was_judged(item) && copies.iter().all(|copy| was_judged(copy));
+    if let Some(item) = item.as_object_mut() {
+        for key in ["folded", AGREED_KEY, JUDGED_KEY] {
+            item.remove(key);
+        }
+    }
+    let may_fold = |list: FindingList| {
+        let section = list.section();
+        is_judged(section) && !matches!(section, ReportSection::Malice | ReportSection::Security)
+    };
+    let also_in = list(item, "alsoIn");
+    let disproved = item.get("secondOpinion").is_some_and(|opinion| {
+        // The verdict was stored as unsure when its line wasn't there (`FirstPass::resolve`).
+        str_field(opinion, "verdict") == Some("disagree")
+            && placed(opinion).is_some()
+            && str_field(opinion, "quote").is_some()
+    });
+    // One with no severity of its own isn't known to be low or medium.
+    let minor = str_field(item, "severity")
+        .and_then(Severity::parse)
+        .is_some_and(|s| s != Severity::High);
+    if disproved
+        && minor
+        && !agreed
+        && judged
+        && may_fold(found_in)
+        && KEEP_ORDER
+            .into_iter()
+            .filter(|l| also_in.iter().any(|key| key == l.key()))
+            .all(may_fold)
+        && str_field(item, "title") != Some(CHECK_FAILED_TITLE)
+    {
+        item["folded"] = true.into();
     }
 }
 
@@ -428,11 +509,7 @@ fn carry_opinion(kept: &mut Value, dropped: &Value) {
 /// the reviewer is shown. The second opinion's findings don't count either: they
 /// may only add to the report. One a stored answer carries is dropped first, since
 /// the finding it named may since have moved or gone.
-fn mark_covered_claim(
-    claim: &mut Value,
-    lists: &[(FindingList, Vec<Value>)],
-    folded: &[(FindingList, Value)],
-) {
+fn mark_covered_claim(claim: &mut Value, covering: &[(FindingList, &Value)]) {
     if let Some(claim) = claim.as_object_mut() {
         claim.remove("coveredBy");
     }
@@ -448,11 +525,7 @@ fn mark_covered_claim(
     } else {
         Severity::High
     };
-    let candidates = lists
-        .iter()
-        .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)))
-        .chain(folded.iter().map(|(list, f)| (*list, f)));
-    let covering = candidates.into_iter().find(|(list, f)| {
+    let covering = covering.iter().find(|(list, f)| {
         !matches!(
             list,
             FindingList::Check(ReportSection::Improvements | ReportSection::SecondOpinion)
@@ -560,6 +633,8 @@ pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
             .chain(gaps)
             .chain(high_changes)
             .chain(findings)
+            // A folded one is out of view, so the flag is what is left to read.
+            .filter(|c| !is_folded(c))
             .map(|c| Cited {
                 path: str_field(c, "path"),
                 line: line_field(c),
@@ -848,7 +923,7 @@ fn section_fields(
         .and_then(|key| field.get_mut(key))
         .and_then(Value::as_array_mut)
     {
-        *items = ranked_and_cut(items.iter().collect(), section, MAX_FINDINGS);
+        *items = ranked_and_cut(std::mem::take(items), section, MAX_FINDINGS);
     }
     Ok(vec![(name, field)])
 }
@@ -1014,10 +1089,11 @@ pub(super) fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -
 fn require_citations(schema: &mut Value) {
     require(schema, &|properties| {
         let parts: &[&str] = match properties.get("quote") {
-            Some(_) => &["fix", "path", "line", "quote"],
+            Some(_) => &["fix", "path", "line", "quote", "security"],
             None => &[],
         };
-        parts.iter().map(|part| part.to_string()).collect()
+        let asked = parts.iter().filter(|part| properties.contains_key(**part));
+        asked.map(|part| part.to_string()).collect()
     });
 }
 
@@ -1195,9 +1271,17 @@ fn split_fallbacks<'a>(
     (answered, gap)
 }
 
+/// Whether two items are about the same thing in the same file, wherever in it. For what the
+/// reviewer agreed with, since a later commit moves its line.
+pub fn alike(a: &Value, b: &Value) -> bool {
+    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
+    let (x, y) = (title(a), title(b));
+    str_field(a, "path") == str_field(b, "path") && (x == y || similar_titles(&x, &y))
+}
+
 /// Whether two answers report the same thing: the same place, or neither with
 /// one, under titles about the same thing.
-fn same_item(a: &Value, b: &Value) -> bool {
+pub fn same_item(a: &Value, b: &Value) -> bool {
     let near = match (placed(a), placed(b)) {
         (Some((x, i)), Some((y, j))) => x == y && i.abs_diff(j) <= NEARBY_LINES,
         (None, None) => str_field(a, "path") == str_field(b, "path"),
@@ -1209,17 +1293,24 @@ fn same_item(a: &Value, b: &Value) -> bool {
 
 /// Every answer's items under `key`, each problem once. A follow-up pass over
 /// what its group left unread can report again what the first pass saw. The
-/// earlier copy's place in the list goes to whichever is more severe, and an
-/// answer's own items are never compared with each other.
-fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<&'a Value> {
-    let mut kept: Vec<&Value> = Vec::new();
+/// earlier copy's place in the list goes to whichever is more severe, which stays
+/// a possible security problem when either was, and an answer's own items are never
+/// compared with each other.
+fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::new();
     for answer in answers {
         let earlier = kept.len();
         for item in list(answer, key) {
-            match kept[..earlier].iter().position(|k| same_item(k, item)) {
-                Some(i) if severity_rank(item) < severity_rank(kept[i]) => kept[i] = item,
-                Some(_) => {}
-                None => kept.push(item),
+            let Some(i) = kept[..earlier].iter().position(|k| same_item(k, item)) else {
+                kept.push(item.clone());
+                continue;
+            };
+            let harmless = kept[i]["security"] == false && item["security"] == false;
+            if severity_rank(item) < severity_rank(&kept[i]) {
+                kept[i] = item.clone();
+            }
+            if !harmless && kept[i]["security"] == false {
+                kept[i]["security"] = true.into();
             }
         }
     }
@@ -1227,13 +1318,13 @@ fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Ve
 }
 
 /// Ranked ([`rank`]), the given order breaking ties, and cut to `room` but for what is [`always_kept`].
-fn ranked_and_cut(mut items: Vec<&Value>, section: ReportSection, room: usize) -> Vec<Value> {
-    items.sort_by_key(|item| rank(item));
+fn ranked_and_cut(mut items: Vec<Value>, section: ReportSection, room: usize) -> Vec<Value> {
+    items.sort_by_key(rank);
     items
         .into_iter()
         .enumerate()
         .filter(|(i, item)| *i < room || always_kept(section, item))
-        .map(|(_, item)| item.clone())
+        .map(|(_, item)| item)
         .collect()
 }
 
@@ -1286,10 +1377,7 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
         .take(MAX_MITIGATIONS)
         .cloned()
         .collect();
-    let changes: Vec<Value> = distinct_items(real.iter().copied(), "changes")
-        .into_iter()
-        .cloned()
-        .collect();
+    let changes = distinct_items(real.iter().copied(), "changes");
     json!({
         "level": highest(&all)["level"],
         "clientImpact": top["clientImpact"],

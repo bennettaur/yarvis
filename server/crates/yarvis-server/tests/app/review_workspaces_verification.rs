@@ -34,14 +34,19 @@ use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
 use yarvis_server::features::review_workspaces::kickoff::{
-    KickoffOptions, KickoffResult, kick_off_verification,
+    KickoffDeps, KickoffOptions, KickoffResult, kick_off_verification, resume_second_opinions,
+    second_opinion_after,
 };
 use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
 use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
 use yarvis_server::features::review_workspaces::mutation_testing::MutationTestingDeps;
+use yarvis_server::features::review_workspaces::queue::{
+    QueueItemState, VerifyAndWaitOptions, verify_and_wait,
+};
 use yarvis_server::features::review_workspaces::repo_commands::{
     CommandRequest, CommandsRun, run_repo_commands,
 };
+use yarvis_server::features::review_workspaces::service::get_review_pr;
 use yarvis_server::features::review_workspaces::test_sandbox::{
     SandboxRunner, SandboxedCommand, SandboxedRun,
 };
@@ -63,7 +68,7 @@ fn at(title: &str, line: u32) -> Value {
     let quote = ["export const a = 2;", "export const b = 3;"][line as usize - 1];
     json!({
         "title": title, "detail": "d", "severity": "medium", "fix": "Fix it.",
-        "path": "src/a.ts", "line": line, "quote": quote,
+        "path": "src/a.ts", "line": line, "quote": quote, "security": false,
     })
 }
 
@@ -395,7 +400,11 @@ fi
             tickets_fail: AtomicBool::new(false),
             saved_harness: Mutex::default(),
             harnesses_asked: Mutex::default(),
-            second_opinion: Mutex::default(),
+            // Off, so a test's run isn't followed by one it didn't ask for.
+            second_opinion: Mutex::new(SecondOpinionConfig {
+                enabled: false,
+                harness: None,
+            }),
             slots: Arc::new(Semaphore::new(12)),
         });
         let sandbox = Arc::new(FakeSandbox::default());
@@ -654,7 +663,7 @@ fn report_with_second_opinion() -> Value {
         "status": "issues",
         "findings": [at("The rename leaves a dead import behind", 1)],
         "verdicts": [
-            { "id": "F1", "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 },
+            { "id": "F1", "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1, "quote": "export const a = 2;" },
             { "id": "F9", "verdict": "agree", "reason": "never given" },
         ],
     });
@@ -686,6 +695,22 @@ impl Verify {
                 self.runs().await.iter().all(|r| r.1 != "running")
             })
             .await;
+    }
+
+    /// [`Self::run_to_end`] without the second opinion that would follow, so a test
+    /// starts it itself.
+    pub(crate) async fn first_pass(&self, ws: &str, pr: &str, sections: &[&str]) {
+        let set = |on| std::mem::replace(&mut self.deps.second_opinion.lock().unwrap().enabled, on);
+        let was = set(false);
+        self.run_to_end(ws, pr, sections).await;
+        self.settled().await;
+        set(was);
+    }
+
+    /// Waits out the second opinions waiting on their checks.
+    async fn settled(&self) {
+        let state = &self.env.api.state.review_workspaces;
+        state.kickoffs.settled().await;
     }
 
     /// Runs `sections` to their results.
@@ -725,14 +750,15 @@ async fn a_second_opinion_is_refused_until_it_is_on_and_the_checks_have_finished
             .contains("nothing for a second opinion to judge")
     );
 
-    // Asked for with a check it judges, the check starts and it doesn't.
+    // Asked for with a check it judges, it is left to start by itself.
     let (status, started) = v
         .verify_sections(&ws, &pr, &["tests", "secondOpinion"])
         .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(sections_of(&started, "runs"), ["tests"]);
-    assert_eq!(sections_of(&started, "failed"), ["secondOpinion"]);
+    assert!(sections_of(&started, "failed").is_empty());
     assert!(refusal().await.contains("once they have finished"));
+    v.deps.second_opinion.lock().unwrap().enabled = false;
     v.finish().await;
 }
 
@@ -740,7 +766,7 @@ async fn a_second_opinion_is_refused_until_it_is_on_and_the_checks_have_finished
 async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_harness() {
     let v = Verify::with_second_opinion(Some("bedrock")).await;
     let (ws, pr, _) = v.ready().await;
-    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    v.first_pass(&ws, &pr, &["tests", "quality"]).await;
     assert!(v.deps.harnesses_asked.lock().unwrap().is_empty());
 
     v.hold();
@@ -778,10 +804,14 @@ async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_ha
     assert_eq!(item(&list, "secondOpinion")["result"]["costUsd"], 0.01);
     let report = &list["report"];
     let judged = &report["tests"]["findings"][0];
+    assert_eq!(judged["folded"], true);
     assert_eq!(judged["severity"], "medium");
     assert_eq!(
         judged["secondOpinion"],
-        json!({ "verdict": "disagree", "reason": "a reads b", "path": "src/a.ts", "line": 1 })
+        json!({
+            "verdict": "disagree", "reason": "a reads b",
+            "path": "src/a.ts", "line": 1, "quote": "export const a = 2;",
+        })
     );
     let second = &report["secondOpinion"];
     assert_eq!(
@@ -796,7 +826,7 @@ async fn a_second_opinion_judges_the_findings_beside_the_originals_on_its_own_ha
     assert_eq!(second["tally"]["disagree"], 1);
 
     // Run again, the check's finding is a new one the second opinion never saw.
-    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
     v.env
         .until("the new result", || async {
             v.checklist(&ws, &pr).await["report"]["secondOpinion"]["tally"]["outdated"] == 1
@@ -864,8 +894,9 @@ async fn a_second_opinion_judges_only_results_at_the_current_commit_on_the_check
 async fn a_second_opinion_on_the_checks_own_model_says_so() {
     let v = Verify::with_second_opinion(None).await;
     let (ws, pr, _) = v.ready().await;
+    // It starts by itself once the check has ended.
     v.run_to_end(&ws, &pr, &["tests"]).await;
-    v.run_to_end(&ws, &pr, &["secondOpinion"]).await;
+    v.wait_for_result(&ws, &pr, "secondOpinion").await;
     let report = v.checklist(&ws, &pr).await["report"].clone();
     assert_eq!(
         report["secondOpinion"]["sameModelSections"],
@@ -875,6 +906,462 @@ async fn a_second_opinion_on_the_checks_own_model_says_so() {
         report["tests"]["findings"][0]["secondOpinion"]["sameModel"],
         true
     );
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_finding_the_second_opinion_disproves_is_folded_until_the_reviewer_brings_it_back() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.wait_for_result(&ws, &pr, "secondOpinion").await;
+    v.settled().await;
+
+    let shown = async || {
+        let list = v.checklist(&ws, &pr).await;
+        let finding = list["report"]["tests"]["findings"][0].clone();
+        let (_, body) = v
+            .env
+            .call("GET", &format!("/{ws}/prs/{pr}/drafts"), None)
+            .await;
+        let drafts = body["drafts"].as_array().unwrap().clone();
+        let drafted = drafts.iter().any(|d| d["title"] == finding["title"]);
+        let run_id = item(&list, "tests")["result"]["id"].clone();
+        (finding, drafted, run_id)
+    };
+    let (finding, drafted, run_id) = shown().await;
+    assert_eq!(finding["folded"], true, "{finding}");
+    assert!(!drafted);
+
+    let feedback = async |verdict: Value| {
+        let (status, body) = v
+            .env
+            .call(
+                "PUT",
+                &format!("/{ws}/prs/{pr}/verification/feedback"),
+                Some(json!({
+                    "runId": run_id, "section": "tests", "kind": "finding",
+                    "itemKey": "finding:unused b",
+                    "item": {
+                        "title": finding["title"], "detail": finding["detail"],
+                        "path": finding["path"], "line": finding["line"],
+                    },
+                    "verdict": verdict,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    feedback(json!("accepted")).await;
+    let (back, drafted, _) = shown().await;
+    assert!(back.get("folded").is_none(), "{back}");
+    assert_eq!(back["secondOpinion"]["verdict"], "disagree");
+    assert!(drafted);
+
+    // What they agreed with stays in view when the checks run again.
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.settled().await;
+    let (again, _, second_run) = shown().await;
+    assert_ne!(second_run, run_id);
+    assert_eq!(again["secondOpinion"]["verdict"], "disagree");
+    assert!(again.get("folded").is_none(), "{again}");
+
+    // Undone, or said to be wrong after all, it folds again.
+    feedback(json!("rejected")).await;
+    assert_eq!(shown().await.0["folded"], true);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_finding_whose_draft_the_reviewer_accepted_is_never_folded() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let drafts = format!("/{ws}/prs/{pr}/drafts");
+    let (_, body) = v.env.call("GET", &drafts, None).await;
+    let list = body["drafts"].as_array().unwrap();
+    let draft = list
+        .iter()
+        .find(|d| d["title"] == "b is never read, and untested")
+        .unwrap();
+    let path = format!("{drafts}/{}", draft["id"].as_str().unwrap());
+    let accept = Some(json!({ "action": "accept" }));
+    let (status, body) = v.env.call("PATCH", &path, accept).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.settled().await;
+    let finding = v.checklist(&ws, &pr).await["report"]["tests"]["findings"][0].clone();
+    assert_eq!(finding["secondOpinion"]["verdict"], "disagree");
+    assert!(finding.get("folded").is_none(), "{finding}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn what_the_reviewer_agreed_with_never_folds_when_its_line_moves_or_another_check_reports_it()
+{
+    let title = "b is never read, and untested";
+    for by_draft in [false, true] {
+        let v = Verify::with_second_opinion(None).await;
+        let (ws, pr, _) = v.ready().await;
+        v.first_pass(&ws, &pr, &["tests"]).await;
+        if by_draft {
+            let drafts = format!("/{ws}/prs/{pr}/drafts");
+            let (_, body) = v.env.call("GET", &drafts, None).await;
+            let mut list = body["drafts"].as_array().unwrap().iter();
+            let draft = list.find(|d| d["title"] == title).unwrap();
+            let path = format!("{drafts}/{}", draft["id"].as_str().unwrap());
+            let accept = Some(json!({ "action": "accept" }));
+            let (status, body) = v.env.call("PATCH", &path, accept).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            sqlx::query("UPDATE review_drafts SET line = 40 WHERE agreed")
+                .execute(v.env.api.db())
+                .await
+                .unwrap();
+        } else {
+            let list = v.checklist(&ws, &pr).await;
+            let posted = json!({
+                "runId": item(&list, "tests")["result"]["id"], "section": "tests",
+                "kind": "finding", "itemKey": "finding:unused b", "action": "posted-pr",
+                "item": { "title": title, "detail": "d", "path": "src/a.ts", "line": 40 },
+            });
+            let path = format!("/{ws}/prs/{pr}/verification/feedback");
+            let (status, body) = v.env.call("PUT", &path, Some(posted)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+
+        // It was at line 40 then, and is at line 2 now.
+        for (section, key) in [
+            ("tests", "findings"),
+            ("quality", "findings"),
+            ("claims", "gaps"),
+            ("risk", "concerns"),
+        ] {
+            let mut report = report_with_second_opinion();
+            report["tests"]["findings"] = json!([]);
+            report["quality"]["findings"] = json!([]);
+            report[section][key] = json!([at("b is never read", 2)]);
+            write_agent_answers(v.fake.path(), &report).unwrap();
+            v.run_to_end(&ws, &pr, &["tests", "quality", "claims", "risk"])
+                .await;
+            v.settled().await;
+            let shown = v.checklist(&ws, &pr).await["report"][section][key][0].clone();
+            assert_eq!(
+                shown["secondOpinion"]["verdict"], "disagree",
+                "{section}: {shown}"
+            );
+            assert!(shown.get("folded").is_none(), "{section}: {shown}");
+        }
+        v.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_second_opinion_a_restart_cut_off_starts_on_the_next_boot() {
+    let mut v = Verify::with_second_opinion(None).await;
+    // The one the runs are recorded under, as in a real server.
+    v.env.api.state.instance.name = "test".into();
+    let (ws, pr, _) = v.ready().await;
+    let awaited = async || {
+        let runs = v.runs().await;
+        let marked = runs
+            .iter()
+            .filter(|r| !r.3["awaitsSecondOpinion"].is_null());
+        marked.count()
+    };
+    let (_, started) = v.verify_sections(&ws, &pr, &["tests"]).await;
+    let run = started["runs"][0]["runId"].as_str().unwrap().to_string();
+    v.env
+        .until("the mark", || async { awaited().await == 1 })
+        .await;
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    v.release();
+    v.settled().await;
+    assert_eq!(awaited().await, 0);
+
+    let state = &v.env.api.state;
+    v.deps.second_opinion.lock().unwrap().enabled = true;
+    resume_second_opinions(state).await;
+    v.settled().await;
+    assert_eq!(v.runs().await.len(), 1, "nothing was waiting");
+
+    // As a server that stopped before the second opinion had a row leaves it.
+    sqlx::query(
+        "UPDATE agent_runs SET meta = meta || jsonb_build_object('awaitsSecondOpinion', $1) \
+         WHERE id = $1::uuid",
+    )
+    .bind(run)
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    resume_second_opinions(state).await;
+    v.settled().await;
+    assert!(v.has_result(&ws, &pr, "secondOpinion").await);
+    assert_eq!(awaited().await, 0);
+    v.finish().await;
+}
+
+impl Verify {
+    async fn second_opinions(&self) -> Vec<(Uuid, String)> {
+        let runs = self.runs().await.into_iter();
+        runs.filter(|r| r.3["sections"] == json!(["secondOpinion"]))
+            .map(|r| (r.0, r.1))
+            .collect()
+    }
+
+    fn kickoff_deps(&self) -> KickoffDeps {
+        KickoffDeps {
+            poll: std::time::Duration::from_millis(10),
+            ..KickoffDeps::for_state(&self.env.api.state)
+        }
+    }
+
+    /// Starts `section` and returns its run, held open.
+    async fn start_held(&self, ws: &str, pr: &str, section: &str) -> String {
+        let (status, started) = self.verify_sections(ws, pr, &[section]).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        started["runs"][0]["runId"].as_str().unwrap().to_string()
+    }
+
+    async fn cancel(&self, run: &str) {
+        self.env.api.state.agent_runs.registry.cancel(run);
+        let cancelled = || async {
+            let runs = self.runs().await;
+            runs.iter()
+                .any(|r| r.0.to_string() == run && r.1 == "cancelled")
+        };
+        self.env.until("the cancel", cancelled).await;
+    }
+
+    /// Runs the second opinion on the runs so far, to its end.
+    async fn judge(
+        &self,
+        ws: &str,
+        pr: &str,
+        is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+        on_runs: &(dyn Fn(&[Uuid]) + Send + Sync),
+    ) {
+        let state = &self.env.api.state;
+        let (ws, pr) = (ws.parse().unwrap(), pr.parse().unwrap());
+        let pr = get_review_pr(self.env.api.db(), ws, pr).await.unwrap();
+        let ids = self.runs().await.iter().map(|r| r.0).collect();
+        let checks = state.review_workspaces.kickoffs.awaited(pr, ids);
+        second_opinion_after(state, &self.kickoff_deps(), checks, is_cancelled, on_runs).await;
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_check_starts_no_second_opinion_but_one_finished_on_its_own_gets_it() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    // Part of one batch.
+    let (_, started) = v.verify_sections(&ws, &pr, &["tests", "quality"]).await;
+    v.cancel(started["runs"][1]["runId"].as_str().unwrap())
+        .await;
+    v.release();
+    v.settled().await;
+    assert_eq!(v.runs().await.len(), 2);
+    assert!(v.has_result(&ws, &pr, "tests").await);
+
+    // Alone, though the other's result is still unjudged.
+    v.hold();
+    let quality = v.start_held(&ws, &pr, "quality").await;
+    v.cancel(&quality).await;
+    v.settled().await;
+    assert!(v.second_opinions().await.is_empty());
+
+    // Started apart, so cancelling one doesn't hold back the other.
+    v.start_held(&ws, &pr, "tests").await;
+    let quality = v.start_held(&ws, &pr, "quality").await;
+    v.cancel(&quality).await;
+    v.release();
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_already_going_is_waited_out_and_followed_by_one_on_the_new_results() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    let head = v.head_sha(&pr).await;
+    // It started before the check that has just ended.
+    let tests_run = v.runs().await[0].0;
+    let old = v
+        .insert_run(Seed {
+            sections: Some(&["secondOpinion"]),
+            status: "running",
+            ..Seed::report(&head, 5)
+        })
+        .await;
+    let (joined, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let on_runs = |ids: &[Uuid]| joined.send(ids[0]).unwrap();
+    let state = &v.env.api.state;
+    let (ws_id, pr_id) = (ws.parse().unwrap(), pr.parse().unwrap());
+    let pr_row = get_review_pr(v.env.api.db(), ws_id, pr_id).await.unwrap();
+    let kickoffs = &state.review_workspaces.kickoffs;
+    let checks = kickoffs.awaited(pr_row, vec![tests_run]);
+    let deps = v.kickoff_deps();
+    let end_it = async {
+        assert_eq!(seen.recv().await, Some(old));
+        sqlx::query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1")
+            .bind(old)
+            .execute(v.env.api.db())
+            .await
+            .unwrap();
+        assert_ne!(seen.recv().await, Some(old));
+    };
+    tokio::join!(
+        second_opinion_after(state, &deps, checks, &|| false, &on_runs),
+        end_it
+    );
+    assert_eq!(v.second_opinions().await.len(), 2);
+    assert!(v.has_result(&ws, &pr, "secondOpinion").await);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_stop_as_the_second_opinion_starts_ends_it() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    v.judge(&ws, &pr, &|| true, &|_| panic!("started")).await;
+    assert!(v.second_opinions().await.is_empty());
+
+    v.hold();
+    let stopped = AtomicBool::new(false);
+    v.judge(&ws, &pr, &|| stopped.load(Ordering::SeqCst), &|_| {
+        stopped.store(true, Ordering::SeqCst);
+    })
+    .await;
+    let runs = v.second_opinions().await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "cancelled");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn the_checklist_says_a_second_opinion_is_on_its_way_until_it_has_ended() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    let pending = async || v.checklist(&ws, &pr).await["secondOpinionPending"].clone();
+    assert!(pending().await.is_null());
+    v.start_held(&ws, &pr, "tests").await;
+    assert_eq!(pending().await, true);
+    let turn_on = |on| v.deps.second_opinion.lock().unwrap().enabled = on;
+    turn_on(false);
+    assert!(pending().await.is_null());
+    turn_on(true);
+    v.release();
+    v.settled().await;
+    assert!(v.has_result(&ws, &pr, "secondOpinion").await);
+    assert!(pending().await.is_null());
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_pr_removed_while_its_checks_ran_gets_no_second_opinion_and_keeps_their_outcome() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    sqlx::query(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path) \
+         VALUES ('r', 'o', 'r', 'https://github.com/o/r.git', '/nonexistent')",
+    )
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    // Joined below, since a PR this large isn't started unasked.
+    v.start_held(&ws, &pr, "tests").await;
+    let (started, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let on_runs = |ids: &[Uuid]| started.send(ids.len()).unwrap();
+    let deps = v.kickoff_deps();
+    let pr_ref = github(1);
+    let options = VerifyAndWaitOptions {
+        sections: vec![ReportSection::Tests],
+        ..VerifyAndWaitOptions::default()
+    };
+    let remove = async {
+        assert_eq!(seen.recv().await, Some(1));
+        sqlx::query("DELETE FROM review_workspace_prs")
+            .execute(v.env.api.db())
+            .await
+            .unwrap();
+        v.release();
+    };
+    let state = &v.env.api.state;
+    let (outcome, ()) = tokio::join!(
+        verify_and_wait(state, &pr_ref, &deps, options, &|| false, &on_runs),
+        remove
+    );
+    assert_eq!(outcome.unwrap().state, QueueItemState::Done);
+    assert!(v.second_opinions().await.is_empty());
+    v.finish().await;
+}
+
+impl Verify {
+    /// Queues `sections` and waits them out. What it asks for is already running, since a PR
+    /// this large isn't started unasked.
+    async fn queue(&self, sections: Vec<ReportSection>, once_joined: impl AsyncFnOnce()) {
+        sqlx::query(
+            "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path) \
+             VALUES ('r', 'o', 'r', 'https://github.com/o/r.git', '/nonexistent')",
+        )
+        .execute(self.env.api.db())
+        .await
+        .unwrap();
+        let (joined, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let on_runs = |ids: &[Uuid]| joined.send(ids.len()).unwrap();
+        let deps = self.kickoff_deps();
+        let pr_ref = github(1);
+        let options = VerifyAndWaitOptions {
+            sections,
+            ..VerifyAndWaitOptions::default()
+        };
+        let meanwhile = async {
+            seen.recv().await.unwrap();
+            once_joined().await;
+        };
+        let state = &self.env.api.state;
+        let (outcome, ()) = tokio::join!(
+            verify_and_wait(state, &pr_ref, &deps, options, &|| false, &on_runs),
+            meanwhile
+        );
+        outcome.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn queueing_only_the_change_map_doesnt_start_the_second_opinion_the_user_cancelled() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    v.hold();
+    let second = v.start_held(&ws, &pr, "secondOpinion").await;
+    v.cancel(&second).await;
+    v.start_held(&ws, &pr, "changeMap").await;
+    v.queue(vec![ReportSection::ChangeMap], async || v.release())
+        .await;
+    assert_eq!(v.second_opinions().await.len(), 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn cancelling_only_the_summary_of_a_queued_pr_still_gets_it_a_second_opinion() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready().await;
+    // The tab's own second opinion is off, so only the queue, which joined the check, can start one.
+    v.deps.second_opinion.lock().unwrap().enabled = false;
+    v.start_held(&ws, &pr, "tests").await;
+    let summary = v.start_held(&ws, &pr, "summary").await;
+    let sections = vec![ReportSection::Tests, ReportSection::Summary];
+    v.queue(sections, async || {
+        v.cancel(&summary).await;
+        v.deps.second_opinion.lock().unwrap().enabled = true;
+        v.release();
+    })
+    .await;
+    assert_eq!(v.second_opinions().await.len(), 1);
     v.finish().await;
 }
 
@@ -1614,7 +2101,7 @@ async fn keeps_a_finding_that_still_cites_nothing_marked_and_ranked_last() {
         findings[2],
         json!({
             "title": "b shadows the import", "detail": "d", "severity": "high",
-            "fix": "Fix it.", "path": "src/a.ts", "noLine": true,
+            "fix": "Fix it.", "path": "src/a.ts", "noLine": true, "security": false,
         })
     );
     // Recorded on the run, to be audited.

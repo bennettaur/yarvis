@@ -15,6 +15,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::agent_context::clip;
+use super::drafts::agreed_drafts;
 use super::routes_support::{fail, pr_ids};
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
 use super::verification::{ReportSection, VERIFICATION_RUN_KIND, run_sections};
@@ -414,6 +415,49 @@ pub async fn feedback_for_pr(
     Ok(rows.into_iter().map(ReportFeedback::from).collect())
 }
 
+/// Whether the reviewer agreed with an item, from the verdict they gave it or what
+/// they did with it. `None` when neither says.
+pub fn agreed_by_feedback(
+    verdict: Option<&str>,
+    rating: Option<&str>,
+    actions: &[FeedbackAction],
+) -> Option<bool> {
+    match verdict {
+        Some("rejected") => Some(false),
+        Some("rerated") => Some(rating != Some("none")),
+        Some(_) => Some(true),
+        None => actions
+            .iter()
+            .any(|a| a.action == "posted-pr" || a.action == "added-workspace")
+            .then_some(true),
+    }
+}
+
+/// The findings, gaps and concerns the reviewer agreed with on any of a PR's reports, by
+/// their feedback or by accepting the comment drafted from one.
+pub async fn agreed_items(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<Value>> {
+    let rows: Vec<FeedbackRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {FEEDBACK_COLUMNS} FROM verification_feedback \
+         WHERE ref_key = $1 AND kind IN ('finding', 'gap', 'concern')"
+    )))
+    .bind(ref_key)
+    .fetch_all(db)
+    .await?;
+    let mut agreed = agreed_drafts(db, ref_key).await?;
+    let by_feedback = rows
+        .into_iter()
+        .filter(|row| {
+            agreed_by_feedback(
+                row.verdict.as_deref(),
+                row.rating.as_deref(),
+                &row.actions.0,
+            ) == Some(true)
+        })
+        .map(|row| row.item);
+    agreed.extend(by_feedback);
+    Ok(agreed)
+}
+
 /// Records, once per run, when the reviewer first had these runs' results on
 /// screen, so an item nobody touched can be told from one nobody saw. Kept per
 /// run because a check can finish after the commit's report was first opened.
@@ -536,4 +580,27 @@ async fn save_route(
         .await
         .map_err(fail)?;
     Ok(Json(json!(saved)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_says_agreed_rejected_or_nothing() {
+        let agreed = |verdict, rating| agreed_by_feedback(verdict, rating, &[]);
+        assert_eq!(agreed(Some("accepted"), None), Some(true));
+        assert_eq!(agreed(Some("rejected"), None), Some(false));
+        assert_eq!(agreed(Some("rerated"), Some("low")), Some(true));
+        assert_eq!(agreed(Some("rerated"), Some("none")), Some(false));
+        let did = |action: &str| {
+            let action = FeedbackAction {
+                action: action.into(),
+                at: "2026-03-01T09:00:00Z".into(),
+            };
+            agreed_by_feedback(None, None, &[action])
+        };
+        assert_eq!(did("posted-pr"), Some(true));
+        assert_eq!(did("asked"), None);
+    }
 }

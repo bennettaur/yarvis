@@ -245,7 +245,10 @@ async fn pairs_the_users_comments_with_flags_counts_the_gaps_and_skips_unverifie
         ),
         (2, detail("octocat", vec![thread("a.ts", 1, &[mine("hm")])])),
     ];
-    let deps = with_report(deps(github(details, &[])), Some("gh:o/r/1"), report());
+    let mut report = report();
+    // Folded away, so the user never saw it to ignore it.
+    report["tests"]["findings"][1]["folded"] = true.into();
+    let deps = with_report(deps(github(details, &[])), Some("gh:o/r/1"), report);
     let data = gather_review_reflection(&api.state, 7, &deps)
         .await
         .unwrap();
@@ -272,7 +275,7 @@ async fn pairs_the_users_comments_with_flags_counts_the_gaps_and_skips_unverifie
     let flags: Vec<_> = first.flags.iter().map(|f| f.matched).collect();
     assert_eq!(flags, [true, false, false]);
     assert_eq!(data.unmatched_comments, 1);
-    assert_eq!(data.flags_without_comment, 2);
+    assert_eq!(data.flags_without_comment, 1);
     assert!(data.draft_outcomes.is_empty());
 }
 

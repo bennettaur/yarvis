@@ -2449,6 +2449,15 @@ async fn asks_again_about_an_accepted_draft_whose_line_moved_and_wont_post_it() 
         (&x["status"], &x["outcome"], &x["line"]),
         (&json!("open"), &Value::Null, &json!(9))
     );
+    // That they agreed with it once is kept, though, even when it is no longer reported.
+    sync_review_drafts(&env.api.state, &key, SOURCE, HEAD_A, vec![])
+        .await
+        .unwrap();
+    let kept: Vec<(bool, bool)> = sqlx::query_as("SELECT agreed, stale FROM review_drafts")
+        .fetch_all(env.api.db())
+        .await
+        .unwrap();
+    assert_eq!(kept, [(true, true)]);
 
     let (status, _) = env
         .call(

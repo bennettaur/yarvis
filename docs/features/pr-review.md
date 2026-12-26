@@ -28,7 +28,7 @@ A PR's header here has **Open in review workspace** to move it there.
    budget: with one set, the assistant asks before starting a report estimated
    over it. Each check starts on a model
    matched to its job: Opus at high effort for risk and malicious intent,
-   which feed the merge gate, and for the optional
+   which feed the merge gate, and for the
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
    observability; Sonnet at high effort for security and bugs; Sonnet at
    medium effort for the rest.
@@ -380,10 +380,10 @@ the background, and the attention bell tells you when they're done.
   preset: **quick** (summary, change map and risk), **security** (claim ledger,
   risk, malicious intent, security and tests), **standard** (the default: every check
   but the flow diagram, the second opinion and the repo's own checks) or
-  **full** (every check but the second opinion, which needs the others
-  finished first; the repo's own checks are included where the repo's settings
+  **full** (every check; the repo's own checks are included where the repo's settings
   allow them), and a model or effort that
-  every check in the queue runs on. The bell rings once when the
+  every check in the queue runs on. The second opinion runs after each PR's
+  checks unless you turned it off. The bell rings once when the
   queue finishes, naming each PR and how it went, and you can ask the
   assistant how the queue is going, or to stop it, in the meantime. One queue
   runs at a time, and the assistant asks you to approve each one, since it

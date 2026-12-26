@@ -25,7 +25,7 @@ use super::drafts::{
     draft_poster, list_review_drafts, post_accepted_drafts, sync_verification_drafts,
 };
 use super::git::assert_safe_repo_path;
-use super::kickoff::KickoffDeps;
+use super::kickoff::{KickoffDeps, judged_runs, second_opinion_in_background};
 use super::review_marks::{mark_review_pr_here, review_last_review};
 use super::service::{
     ReviewWorkspaceError, SetupAnswer, SymbolRequest, SymbolSearchKind, add_review_pr,
@@ -617,6 +617,14 @@ async fn start_verification_route(
     )
     .await
     .map_err(fail)?;
+    let judged = judged_runs(&started);
+    if !judged.is_empty() {
+        let pr = get_review_pr(state.db.pool()?, id, pr_id)
+            .await
+            .map_err(fail)?;
+        let checks = state.review_workspaces.kickoffs.awaited(pr, judged);
+        second_opinion_in_background(&state, deps, checks);
+    }
     let status = if started.runs.iter().any(|r| !r.existing) {
         StatusCode::ACCEPTED
     } else {
