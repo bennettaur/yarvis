@@ -448,3 +448,30 @@ async fn removing_the_folders_waits_until_they_are_gone() {
     ledger.remove().await;
     assert!(!folder.exists());
 }
+
+#[tokio::test]
+async fn a_verified_claim_gets_a_test_to_run_only_when_it_names_the_one_it_cites() {
+    let (_dir, ledger) = ledger().await;
+    let named = |name: &str| json!({ "testName": name, "testReason": "Fails unless it sends", "keepsBehaviour": true });
+    let answers = [
+        claims(&["a", "b", "c", "d", "e"]),
+        json!({ "behaviours": [] }),
+        json!({ "claims": [
+            verdict_with("C1", "verified", named("send")),
+            verdict_with("C2", "verified", named("retries")),
+            verdict_with("C3", "verified", named("--config=x")),
+            verdict_with("C4", "partial", named("send")),
+            verdict("C5", "verified"),
+        ], "gaps": [] }),
+    ];
+    let (settled, _) = settle(&ledger, &answers);
+    assert_eq!(
+        settled["items"][0]["proofTest"],
+        json!({
+            "name": "send", "reason": "Fails unless it sends", "keepsBehaviour": true,
+        })
+    );
+    for i in 1..5 {
+        assert_eq!(settled["items"][i].get("proofTest"), None, "C{}", i + 1);
+    }
+}

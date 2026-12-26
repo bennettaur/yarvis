@@ -55,6 +55,20 @@ One entry in `claims` for every `C` id, copied exactly.
   if the code stopped doing it. A test that only runs the code doesn't count.
   Yarvis shows the claim as tested when that line is there. Give null when no
   test checks it.
+- `testName`, `testReason` and `testSlow`: for a `verified` claim with a test,
+  so the reviewer can have Yarvis run it on the base and on the head. Null
+  otherwise.
+  - `testName` is the name of the test that contains `testQuote`, as the file
+    writes it, without the names of the blocks around it: `retries three times`,
+    `test_retries` (or `TestUpload::test_retries`), `TestRetries`. Yarvis drops
+    any other test's name. Never a command or a flag.
+  - `testReason`: at most 15 words on what the test would show, as in "Fails
+    unless an upload is tried three times".
+  - `testSlow`: true when it builds the app or starts a database, server or
+    browser. Null when you can't tell.
+- `keepsBehaviour`: true only when the whole claim is that behaviour stays the
+  same, as with "no change for existing users". Its test should pass on the
+  base too. False for a claim that also says something new, or that code moved.
 - `behaviours`: the `B` ids this claim accounts for: what it says, and what
   anyone reading it would expect to come with it. Yarvis shows them under the
   claim, and every `B` id no `verified` or `partial` claim lists as something
@@ -101,6 +115,10 @@ Reply with one JSON object and nothing else:
       "testPath": "src/x.test.ts",
       "testLine": 30,
       "testQuote": "…",
+      "testName": "…",
+      "testReason": "…",
+      "testSlow": false,
+      "keepsBehaviour": false,
       "behaviours": ["B1", "B3"]
     }
   ],

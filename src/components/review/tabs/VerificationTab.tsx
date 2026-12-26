@@ -35,6 +35,7 @@ import {
   type ReportSection,
   startVerification,
   type VerificationReport,
+  wrongProof,
 } from "../../../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
 import { openExternal } from "../../../lib/url";
@@ -44,6 +45,7 @@ import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
+import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
 import DecisionPanel from "./DecisionPanel";
 import {
   type FeedbackController,
@@ -172,7 +174,8 @@ export function resultVerdict(
       const { items, gaps, unclaimed } = claims;
       const verified = items.filter((c) => c.status === "verified").length;
       const anyUnmet = items.some((c) => c.status === "missing" || c.status === "contradicted");
-      const needsAttention = items.some((c) => c.status === "partial") || gaps.length > 0;
+      const needsAttention =
+        items.some((c) => c.status === "partial" || wrongProof(c)) || gaps.length > 0;
       // Only a test behind every claim, and nothing else going on, is a clean result.
       const clean = !unclaimed?.length && items.every((c) => !c.support || c.support === "tested");
       const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : clean ? "good" : "muted";
@@ -544,7 +547,9 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
-  const anyRunning = items.some((i) => i.latest?.status === "running");
+  const proofRun = checklist.data?.claimProof;
+  const anyRunning =
+    proofRun?.status === "running" || items.some((i) => i.latest?.status === "running");
   const { refresh } = checklist;
   useEffect(() => {
     if (!anyRunning) return;
@@ -738,6 +743,28 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       evidence: currentEvidence,
       mutation: mutationRun,
     });
+
+  const claimsResult = items.find((i) => i.section === "claims")?.result;
+  const claimProof = headSha &&
+    claimsResult?.current && {
+      ran:
+        !!proofRun &&
+        proofRun.status !== "running" &&
+        !proofRun.error &&
+        unprovenTests(report?.claims?.items ?? []) === 0,
+      panel: (
+        <ClaimProofPanel
+          workspaceId={workspaceId}
+          prId={pr.id}
+          headSha={headSha}
+          claimsRunId={claimsResult.id}
+          claims={report?.claims?.items ?? []}
+          run={proofRun}
+          gate={mutation.data ?? null}
+          onOpenSetup={ctx.openSetup}
+        />
+      ),
+    };
 
   if (checklist.loading) {
     return (
@@ -952,6 +979,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
                 )
               }
               checks={checks}
+              claimProof={claimProof || undefined}
             />
           )}
         </div>

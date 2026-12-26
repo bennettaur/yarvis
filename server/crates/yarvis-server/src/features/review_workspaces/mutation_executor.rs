@@ -469,6 +469,7 @@ impl Executor {
                 problem: Some(problem),
                 excerpt: String::new(),
                 missing: None,
+                output: String::new(),
             };
             let mut cleaned = Ok(());
             let baseline = match resolution {
@@ -509,6 +510,7 @@ impl Executor {
                         test_count: parse_test_counts(&command.argv, &ran.output).map(|c| c.total),
                         problem: why,
                         excerpt: excerpt(&ran.output),
+                        output: ran.output,
                         ..blank(String::new())
                     };
                     if baseline.passed {

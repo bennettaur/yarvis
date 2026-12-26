@@ -19,6 +19,7 @@ use crate::features::agent_runs::service::spotlight;
 use crate::features::review_workspaces::agent_context::{
     HUNK_HEADER, clip, positive_int, repo_path,
 };
+use crate::features::review_workspaces::claim_proof::test_at;
 use crate::features::review_workspaces::patch_files::PatchIndexEntry;
 use crate::features::web::extract::strip_invisible;
 
@@ -293,6 +294,16 @@ impl Citations {
         let exists =
             self.changed.contains_key(&path) || cited_file(&self.worktree, &path).is_some();
         exists.then_some(path)
+    }
+
+    /// The test that holds the line at `place` in the checkout, when it is called `name`.
+    pub fn test_at(&self, place: &Place, name: &str) -> Option<String> {
+        test_at(
+            &place.path,
+            &cited_file(&self.worktree, &place.path)?,
+            place.line,
+            name,
+        )
     }
 
     /// What is wrong with a finding, for its agent to put right.

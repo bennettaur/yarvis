@@ -234,6 +234,11 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
     assert_eq!(v.checklist(&ws, &pr).await, before);
     assert_eq!(replay_candidates(v.env.api.db()).await.unwrap().len(), 1);
     assert_eq!(v.sandbox.ran(), Vec::<Vec<String>>::new());
+    let (proofs,): (i64,) = sqlx::query_as("SELECT count(*) FROM claim_proofs")
+        .fetch_one(v.env.api.db())
+        .await
+        .unwrap();
+    assert_eq!(proofs, 0, "a replay never runs a claim's test");
     assert_eq!(v.checkouts(), 0);
 
     // The second opinion judged this replay's finding, not the first report's.

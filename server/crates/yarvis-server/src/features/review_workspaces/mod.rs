@@ -4,6 +4,7 @@ pub mod agent_context;
 pub mod blind_copy;
 pub mod cache;
 pub mod checklist;
+pub mod claim_proof;
 pub mod claude_session;
 pub mod comments;
 pub mod coverage;

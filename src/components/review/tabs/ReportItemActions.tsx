@@ -96,6 +96,7 @@ export function ReportItemActions({
   sectionLabel,
   kind,
   item,
+  place = item,
   lines,
   actions,
   canPost = true,
@@ -112,6 +113,8 @@ export function ReportItemActions({
   kind: FeedbackKind;
   /** `rating` is the item's own rating as the report shows it: context for the feedback, not one of `ratings`. */
   item: FeedbackItem & { severity?: Severity };
+  /** Where a comment or question goes, when that isn't the item's own line. */
+  place?: { path?: string; line?: number };
   /** The lines a follow-up asks about, when the item covers more than one. */
   lines?: { start: number; end: number };
   actions?: ReportActions;
@@ -136,7 +139,7 @@ export function ReportItemActions({
   const judge = feedback && runId ? { feedback, runId } : null;
   const itemKey = feedbackItemKey(kind, item);
   const shown = judge?.feedback.get(section, judge.runId, itemKey);
-  const { path, line } = item;
+  const { path, line } = place;
   const poster = canPost && path && line ? actions?.poster : undefined;
   const ask = path ? actions?.ask : undefined;
   if (!poster && !ask && !judge) return null;

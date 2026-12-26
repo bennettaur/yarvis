@@ -287,7 +287,8 @@ one place. From the top:
      nothing blocks the PR or needs a closer look. A low security finding or
      scanner alert can still be listed.
    - **Can't tell yet** for anything else: a medium finding, an outlier, a
-     high-risk change, a claim only partly met, a simpler approach, a security
+     high-risk change, a claim only partly met or that its test doesn't show, a
+     simpler approach, a security
      bot's comment, weak or mixed mutation testing on this commit, CI that
      hasn't passed, a check that hasn't run on this commit or covered only
      part of the change, or a repo verification command that didn't run or
@@ -461,9 +462,10 @@ diff there. What some of the checks say:
   malicious-intent check reads the real files.
   - Each claim is marked **Tested** (a test checks it), **Argued** (only the
     code shows it) or **Unverified** (the code can't show it, the line given for
-    it isn't there, or it wasn't checked). No tests are run for this, so nothing is marked as
-    proved. Yarvis looks up every quoted line itself. Under each claim are the
-    things the code does that it covers.
+    it isn't there, or it wasn't checked). Yarvis looks up every quoted line
+    itself. Under each claim are the things the code does that it covers.
+  - A claim whose test can be run can be **Proved**; see
+    [Proving a claim](#proving-a-claim).
   - A claim marked **Partial**, **Missing** or **Contradicted** goes under
     **Needs an answer**, marked unverified too when the line given for a partial
     or contradicted one isn't there. It can be posted to the PR, and it shows on
@@ -898,6 +900,60 @@ is listed with how it went, why, and the end of its output:
 A check with a command that couldn't run or didn't run never shows as passing:
 with no findings it is **incomplete**. Either way it is listed under **Not
 covered**, and the verdict isn't **Ready**.
+
+#### Proving a claim
+
+The [claim ledger](#verification-report) names a test for each verified
+claim that has one. Open **N claims have a test that could prove them** to see
+each test, why it would show the claim and its rough cost if known, then
+**Run these tests**. Nothing runs until you click it: not review prep, not a
+replay. The rules are mutation testing's: you agreed to run this commit's code
+in its setup, or, for a repo with no setup script, the click is your agreement.
+
+Each test runs twice with the PR and, if it passes, twice without it, in scratch
+copies inside the sandbox below. Claims that share a test share its runs.
+"Without it" is the PR's test files on the base's code: every file the PR
+changed goes back to the base, except test files and what is in test folders. A
+PR that changes only those has nothing to compare, so its tests count as couldn't
+run.
+
+Installed packages stay the PR's, and so does build output git ignores. When a
+changed package is loaded from such output, a pass without the change counts as
+couldn't run. Yarvis reads that from the package's `main`, `module` and
+`exports` only, so built code used another way can still make a claim show as not
+proved.
+
+- **Proved**: it fails without the change and passes with it.
+- **Unchanged**: the claim is only that behaviour stays the same, and it passes
+  with and without the change. If it can't load without the change, as after a
+  rename, there is nothing to compare and it couldn't run.
+- **Weaker proof**: it passes with the change, but uses something the base
+  doesn't have, so there it breaks rather than showing the old behaviour.
+- **Not proved**, **test fails** (or won't load on this PR) and **flaky test** go
+  under **Needs an answer** and keep the verdict from **Ready**.
+- A test that couldn't run leaves the claim as it was and says why: no test or
+  several matched the name, another test file matched its path, it timed out, or a
+  tool is missing.
+
+**Stop** ends the running test and everything it started. Claims whose tests had
+finished keep their result. Running the tests again never clears a result: a run
+that is stopped or can't start leaves the last one showing.
+
+Proved and unchanged claims each fold behind a count in the ledger. Results are
+for one commit, and count for nothing once the PR moves. The agent only names a
+test. Yarvis checks that it is the one holding the line the claim cites, builds
+the command itself and decides from the result.
+
+The PR's own code writes the output Yarvis reads the result from. So a proof
+catches mistakes. It doesn't stop a hostile author, who could make a test print
+whatever they like.
+
+It runs Bun, Vitest, Jest, pytest and Go tests, set up at the repo's root. Rust
+tests aren't supported yet: many sit in the same file as the code they test, so
+they can't be put on the base's code alone, and building the crate on each side
+can pass the time limit for one test. Each test ends at the time limit below.
+The runs with the PR stop at 30 minutes together, and so do the runs without it,
+so a run can take an hour at most, plus the time to copy the checkout.
 
 #### What the sandbox stops
 

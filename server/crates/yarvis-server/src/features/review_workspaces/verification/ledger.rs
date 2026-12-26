@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use super::ReportSection;
 use super::answer::{
     Behaviour, Claim, ClaimStatus, ListedClaim, ListerAnswer, MAX_BEHAVIOURS, MAX_CLAIMS,
-    MatchedClaim, MatcherAnswer, Place, ReaderAnswer, SeenBehaviour, Support,
+    MatchedClaim, MatcherAnswer, Place, ProofTest, ReaderAnswer, SeenBehaviour, Support,
 };
 use super::citations::Citations;
 use super::material::{VerificationInput, build_verification_material};
@@ -337,6 +337,7 @@ impl Ledger {
             line: None,
             support: Some(Support::Unverified),
             test: None,
+            proof_test: None,
             behaviours: vec![],
         };
         let Some(matched) = matched else {
@@ -360,6 +361,18 @@ impl Ledger {
             ClaimStatus::Contradicted => checked.support = Some(Support::Argued),
             ClaimStatus::Verified | ClaimStatus::Partial => {
                 checked.test = self.test_of(matched);
+                // A partial claim stays a problem whatever its test says.
+                if matched.status == ClaimStatus::Verified
+                    && let Some(test) = &checked.test
+                    && let Some(name) = self.real.test_at(test, &matched.test_name)
+                {
+                    checked.proof_test = Some(ProofTest {
+                        name,
+                        reason: matched.test_reason.clone(),
+                        slow: matched.test_slow,
+                        keeps_behaviour: matched.keeps_behaviour,
+                    });
+                }
                 checked.support = Some(match checked.test {
                     Some(_) => Support::Tested,
                     None => Support::Argued,

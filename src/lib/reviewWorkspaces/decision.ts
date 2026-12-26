@@ -23,6 +23,7 @@ import {
   VERIFICATION_CHECKS,
   type VerificationReport,
   type VerificationUpstack,
+  wrongProof,
 } from "./verification";
 
 export type Suggestion = "approve" | "request_changes" | "review_deeper" | "run_checks";
@@ -86,7 +87,7 @@ function ciReasons(
  * The suggested decision. A reason added here is also counted by
  * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
- * look is due for a risky change, an outlier, a partial claim, a medium
+ * look is due for a risky change, an outlier, a partial claim, a claim its test doesn't show, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
  * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
  * when none of that is there.
@@ -132,6 +133,12 @@ export function assessReview(
     const partial = report.claims?.items.filter((c) => c.status === "partial").length ?? 0;
     if (partial > 0) {
       concerns.push(plural(partial, "claim only partly met", "claims only partly met"));
+    }
+    const unproved = report.claims?.items.filter(wrongProof).length ?? 0;
+    if (unproved > 0) {
+      concerns.push(
+        plural(unproved, "claim its test doesn't show", "claims their tests don't show"),
+      );
     }
 
     const high = countFindings(report, "high");

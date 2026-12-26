@@ -1106,6 +1106,26 @@ describe("resultVerdict", () => {
       ),
       [
         "claims",
+        {
+          ...base,
+          claims: {
+            items: [
+              {
+                claim: "a",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "",
+                proof: { outcome: "failed", reason: "r", current: true },
+              },
+            ],
+            gaps: [],
+          },
+        },
+        { text: "1 of 1 verified", tone: "warn" },
+      ],
+      [
+        "claims",
         { ...base, claims: { items: [], gaps: [] } },
         { text: "No claims", tone: "muted" },
       ],
@@ -1364,6 +1384,51 @@ describe("evidence from CI, scanners and bots", () => {
   it("offers no tab for a flow diagram that hasn't been drawn", async () => {
     const host = await mount(checklist());
     expect(button(row(host, "Flow diagram"), "Open")).toBeUndefined();
+  });
+
+  it("folds proved claims behind a count, with the way to run their tests again", async () => {
+    const claims = (outcome: "proved" | "unchanged" | null) => ({
+      items: [
+        {
+          claim: "Caches lookups",
+          source: "title",
+          status: "verified" as const,
+          support: "tested" as const,
+          evidence: "e",
+          test: { path: "a.test.ts", line: 2 },
+          proofTest: { name: "caches", reason: "r", slow: false, keepsBehaviour: false },
+          ...(outcome && { proof: { outcome, reason: "why", current: true } }),
+        },
+      ],
+      gaps: [],
+      unclaimed: [],
+    });
+    const state = (outcome: "proved" | "unchanged" | null) =>
+      checklist({
+        items: { claims: { latest: run(), result: run() } },
+        report: { ...goodReport, claims: claims(outcome) },
+      });
+    primeCache(mutationKey(pr.id), mutationState);
+    const summaries = (host: HTMLElement) =>
+      [...host.querySelectorAll("summary")].map((s) => s.textContent);
+    const before = summaries(await mount(state(null)));
+    expect(before).toContain("Claim ledger (1 tested)");
+    expect(before).toContain("1 claim has a test that could prove it");
+    unmount();
+    const host = await mount({
+      ...state("proved"),
+      claimProof: { id: "p1", status: "succeeded", error: null, current: true },
+    });
+    expect(summaries(host)).toContain("Claim ledger (1 proved)");
+    expect(summaries(host)).toContain("Proved (1)");
+    const ledger = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.startsWith("Claim ledger"),
+    );
+    expect(ledger?.textContent).toContain("Run the claims' tests again");
+    unmount();
+    const same = summaries(await mount(state("unchanged")));
+    expect(same).toContain("Claim ledger (1 unchanged)");
+    expect(same).toContain("Unchanged (1)");
   });
 
   it("says why mutation testing can't run yet", async () => {
