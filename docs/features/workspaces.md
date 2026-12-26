@@ -1307,8 +1307,9 @@ agent:
   stays until that tool finishes. If the tool fails, or you turned it down
   there, the ring stays until Claude Code reports the turn finished or you send
   the next prompt.
-- After you choose **Answer in terminal**, the spinner can show instead of the
-  ring while the prompt waits there.
+- After you choose **Answer in terminal**, the ring can go away while the prompt
+  still waits there. The spinner shows instead, or nothing once Claude Code
+  reports itself idle.
 - After Yarvis restarts, a running agent shows no spinner until its next prompt
   or tool call.
 

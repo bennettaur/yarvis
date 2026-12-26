@@ -31,8 +31,8 @@ pub enum AgentActivity {
 /// prompt's attention item marks it read without answering the prompt, so a
 /// prompt still held counts whatever its item says.
 ///
-/// An item that names no workspace is left out, since the ingest route had
-/// nothing to check its session key against.
+/// An item that names no workspace is left out: `/ingest/attention` checks a
+/// session key only against the workspace named, so this key went unchecked.
 pub async fn sessions_waiting_on_permission(
     state: &AppState,
     db: &PgPool,
