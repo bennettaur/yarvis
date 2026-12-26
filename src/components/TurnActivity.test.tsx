@@ -45,6 +45,16 @@ describe("TurnActivity", () => {
     expect(mounted.host.textContent).toContain('{"pages":2}');
   });
 
+  it("offers nothing to open on a call with no arguments or result", async () => {
+    const mounted = await mountForInteraction(
+      <TurnActivity activity={[entry({ args: undefined, result: undefined })]} />,
+    );
+    cleanup = mounted.unmount;
+    expect(mounted.host.textContent).toContain("search_pages");
+    expect(mounted.host.textContent).toContain("Completed");
+    expect(mounted.host.querySelector("button")).toBeNull();
+  });
+
   it("marks a denial as such rather than as a completed call", async () => {
     const html = await renderToHtml(
       <TurnActivity activity={[entry({ status: "denied", result: undefined })]} />,
