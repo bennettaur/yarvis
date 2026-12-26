@@ -496,6 +496,7 @@ mod the_loop {
             pass_id: uuid::Uuid::nil(),
             sleep_minutes: minutes,
             sleep_reason: "test".into(),
+            failure: None,
         }
     }
 

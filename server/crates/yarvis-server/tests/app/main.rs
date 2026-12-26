@@ -48,6 +48,7 @@ mod github;
 mod google;
 mod heads_down;
 mod heads_down_policy;
+mod heads_down_replay;
 mod help;
 mod improvements;
 mod issues;
