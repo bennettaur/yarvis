@@ -365,6 +365,7 @@ the background, and the attention bell tells you when they're done.
   The setup script never runs: that still needs your answer in the review
   workspace. If you ticked repo verification for a repo with no setup script,
   its tests, linters and builds do run, in a sandbox. A check that already has a result for the PR's current commit,
+  [has nothing new to read](review-workspaces.md#kept-results) since its last one,
   or is already running, isn't started again unless you ask for a fresh one.
   The bell rings once every check it started has finished. Name a model or
   effort ("verify #612 on Haiku") and every check it starts runs on that

@@ -85,6 +85,19 @@ async fn run(
     .unwrap()
 }
 
+/// Records that a run's result was reused at a later commit.
+async fn reuse(api: &Api, run: Uuid, head: &str, at: DateTime<Utc>) {
+    sqlx::query(
+        "UPDATE agent_runs SET meta = jsonb_set(meta, '{holdsAt}', \
+           coalesce(meta->'holdsAt', '[]') || $2) WHERE id = $1",
+    )
+    .bind(run)
+    .bind(json!([{ "head": head, "at": at.to_rfc3339() }]))
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
 async fn event(api: &Api, kind: &str, pr: &str, at: DateTime<Utc>) {
     sqlx::query("INSERT INTO events (type, payload, occurred_at) VALUES ($1, $2, $3)")
         .bind(kind)
@@ -369,6 +382,135 @@ async fn only_what_was_there_at_the_decision_counts() {
     assert_eq!(numbers.cost_usd, 0.5);
 }
 
+async fn raised(api: &Api) -> (Vec<(String, Outcome)>, f64) {
+    let (numbers, _) = gather_numbers(api.db(), week()).await.unwrap();
+    let items = numbers.items.into_iter().map(|i| (i.title, i.outcome));
+    (items.collect(), numbers.cost_usd)
+}
+
+#[tokio::test]
+async fn a_result_reused_at_the_reviewed_commit_counts_there_once() {
+    let api = Api::new().await;
+    let retry = finding("Retry drops the last item", "src/a.ts");
+    let token = finding("Token is written to the log", "src/b.ts");
+    let report = run(&api, PR, "aaa", ago(5), true, json!([&retry, &token])).await;
+    reuse(&api, report, "bbb", ago(4)).await;
+    // Given on bbb, but stored under the commit the run ran at.
+    let bug = ("bugs", "finding", retry);
+    feedback(&api, (report, "aaa", ago(3)), bug, "accepted", "").await;
+    let looked = run(&api, PR, "aaa", ago(5), true, json!([])).await;
+    sqlx::query("UPDATE agent_runs SET kind = 'prevention-suggestions' WHERE id = $1")
+        .bind(looked)
+        .execute(api.db())
+        .await
+        .unwrap();
+    mark(&api, PR, "bbb", ago(2)).await;
+    event(&api, "pr.approved", PR, ago(2)).await;
+
+    let counted = (
+        vec![
+            ("Retry drops the last item".into(), Outcome::Real),
+            ("Token is written to the log".into(), Outcome::Ignored),
+        ],
+        1.0,
+    );
+    assert_eq!(raised(&api).await, counted);
+    mark(&api, PR, "aaa", ago(5)).await;
+    assert_eq!(raised(&api).await, counted);
+}
+
+#[tokio::test]
+async fn a_result_reused_after_a_decision_counts_again_but_not_its_cost() {
+    let api = Api::new().await;
+    let retry = finding("Retry drops the last item", "src/a.ts");
+    let report = run(&api, PR, "aaa", ago(10), true, json!([&retry])).await;
+    let bug = ("bugs", "finding", retry);
+    feedback(&api, (report, "aaa", ago(9)), bug, "rejected", "").await;
+    let judged = |rating: &str| json!({ "title": rating, "rating": rating });
+    let risk = ("risk", "riskLevel", judged("low"));
+    feedback(&api, (report, "aaa", ago(9)), risk, "accepted", "").await;
+    event(&api, "pr.changes_requested", PR, ago(8)).await;
+
+    reuse(&api, report, "bbb", ago(4)).await;
+    event(&api, "pr.approved", PR, ago(2)).await;
+    assert_eq!(problems(&api).await, ["Retry drops the last item"]);
+    let verdict = ("summary", "verdict", judged("ready"));
+    feedback(&api, (report, "aaa", ago(3)), verdict, "accepted", "").await;
+
+    let (numbers, _) = gather_numbers(api.db(), week()).await.unwrap();
+    assert_eq!(numbers.prs.len(), 1);
+    assert_eq!(numbers.items[0].outcome, Outcome::Rejected);
+    assert_eq!(numbers.cost_usd, 0.0);
+    // The risk answer was given on the commit the first decision counted.
+    let answered: Vec<_> = numbers.agreement.iter().map(|a| a.answered).collect();
+    assert_eq!(answered, [1, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn an_answer_to_a_reused_result_is_about_the_commit_it_was_given_on() {
+    // Fixed on the next commit, or no longer reported by a new run on the same one.
+    for next in ["ccc", "bbb"] {
+        let api = Api::new().await;
+        let retry = finding("Retry drops the last item", "src/a.ts");
+        let report = run(&api, PR, "aaa", ago(10), true, json!([&retry])).await;
+        event(&api, "pr.changes_requested", PR, ago(8)).await;
+        reuse(&api, report, "bbb", ago(5)).await;
+        let bug = ("bugs", "finding", retry);
+        feedback(&api, (report, "aaa", ago(4)), bug, "accepted", "").await;
+        run(&api, PR, next, ago(3), true, json!([])).await;
+        event(&api, "pr.approved", PR, ago(2)).await;
+
+        let counted = vec![("Retry drops the last item".into(), Outcome::Real)];
+        assert_eq!(raised(&api).await, (counted, 0.5), "{next}");
+    }
+}
+
+#[tokio::test]
+async fn a_result_reused_after_the_decision_wasnt_part_of_it() {
+    let api = Api::new().await;
+    let retry = finding("Retry drops the last item", "src/a.ts");
+    let bugs = run(&api, PR, "aaa", ago(5), true, json!([retry])).await;
+    let token = finding("Token is written to the log", "src/b.ts");
+    let decided_on = run(&api, PR, "bbb", ago(3), true, json!([token])).await;
+    sqlx::query(
+        "UPDATE agent_runs SET meta = jsonb_set(meta, '{sections}', '[\"tests\"]'), \
+           result = jsonb_build_object('tests', result->'bugs') WHERE id = $1",
+    )
+    .bind(decided_on)
+    .execute(api.db())
+    .await
+    .unwrap();
+    event(&api, "pr.approved", PR, ago(2)).await;
+    reuse(&api, bugs, "bbb", ago(1)).await;
+    assert_eq!(problems(&api).await, ["Token is written to the log"]);
+}
+
+#[tokio::test]
+async fn an_old_answer_counts_only_for_the_result_that_was_reused() {
+    let api = Api::new().await;
+    let retry = finding("Retry drops the last item", "src/a.ts");
+    let bugs = run(&api, PR, "aaa", ago(10), true, json!([&retry])).await;
+    let bug = ("bugs", "finding", retry.clone());
+    feedback(&api, (bugs, "aaa", ago(9)), bug, "accepted", "").await;
+    let tests = run(&api, PR, "aaa", ago(10), true, json!([])).await;
+    sqlx::query(
+        "UPDATE agent_runs SET meta = jsonb_set(meta, '{sections}', '[\"tests\"]'), \
+           result = jsonb_build_object('tests', result->'bugs') WHERE id = $1",
+    )
+    .bind(tests)
+    .execute(api.db())
+    .await
+    .unwrap();
+    event(&api, "pr.changes_requested", PR, ago(8)).await;
+
+    reuse(&api, tests, "bbb", ago(4)).await;
+    run(&api, PR, "bbb", ago(3), true, json!([retry])).await;
+    event(&api, "pr.approved", PR, ago(2)).await;
+
+    let counted = vec![("Retry drops the last item".into(), Outcome::Ignored)];
+    assert_eq!(raised(&api).await, (counted, 0.5));
+}
+
 #[tokio::test]
 async fn looking_for_a_way_to_stop_a_finding_adds_its_cost_and_nothing_else() {
     let api = Api::new().await;
@@ -483,6 +625,58 @@ async fn an_unopened_report_isnt_ignored_and_one_from_before_opens_were_recorded
     assert_eq!(numbers.prs.len(), 3);
 }
 
+/// A second opinion that disagrees with what the bugs check found.
+async fn disprove(api: &Api, bugs: Uuid, found: &Value, head: &str, at: DateTime<Utc>) {
+    let second = run(api, PR, head, at, true, json!([])).await;
+    let opinion = json!({ "secondOpinion": {
+        "status": "pass", "findings": [], "judgedRuns": { "bugs": bugs },
+        "verdicts": [{
+            "verdict": "disagree", "reason": "It is kept", "path": "src/a.ts", "line": 9,
+            "quote": "keep(item);",
+            "target": {
+                "runId": bugs, "section": "bugs", "title": found["title"],
+                "path": found["path"], "line": found["line"],
+            },
+        }],
+    } });
+    sqlx::query(
+        "UPDATE agent_runs SET result = $2, \
+           meta = jsonb_set(meta, '{sections}', '[\"secondOpinion\"]') WHERE id = $1",
+    )
+    .bind(second)
+    .bind(opinion)
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_problem_shown_only_where_its_result_was_reused_still_covers_a_comment() {
+    let api = Api::new().await;
+    let mut retry = finding("Retry drops the last item", "src/a.ts");
+    retry["severity"] = "medium".into();
+    retry["security"] = false.into();
+    let bugs = run(&api, PR, "aaa", ago(5), true, json!([retry])).await;
+    // It folds the problem on aaa, and didn't run on bbb.
+    disprove(&api, bugs, &retry, "aaa", ago(5)).await;
+    event(&api, "pr.approved", PR, ago(2)).await;
+    let detail = RereviewDetail {
+        author: "octocat".into(),
+        review_threads: vec![thread(
+            "me",
+            "It is lost",
+            ago(3),
+            json!({ "path": "src/a.ts", "line": 4 }),
+        )],
+        ..RereviewDetail::default()
+    };
+    let mut provider = no_comments();
+    provider.details.insert(PR, Ok(detail));
+    assert_eq!(missed(&api, &provider).await.0, ["It is lost"]);
+    reuse(&api, bugs, "bbb", ago(4)).await;
+    assert!(missed(&api, &provider).await.0.is_empty());
+}
+
 #[tokio::test]
 async fn a_disproved_problem_counts_as_shown_only_when_the_user_agreed_with_it_before() {
     for agreed_before in [true, false] {
@@ -507,27 +701,7 @@ async fn a_disproved_problem_counts_as_shown_only_when_the_user_agreed_with_it_b
         // Lines added above it since.
         retry["line"] = 60.into();
         let bugs = run(&api, PR, "bbb", ago(4), true, json!([retry])).await;
-        let second = run(&api, PR, "bbb", ago(3), true, json!([])).await;
-        let opinion = json!({ "secondOpinion": {
-            "status": "pass", "findings": [], "judgedRuns": { "bugs": bugs },
-            "verdicts": [{
-                "verdict": "disagree", "reason": "It is kept", "path": "src/a.ts", "line": 9,
-                "quote": "keep(item);",
-                "target": {
-                    "runId": bugs, "section": "bugs", "title": retry["title"],
-                    "path": retry["path"], "line": retry["line"],
-                },
-            }],
-        } });
-        sqlx::query(
-            "UPDATE agent_runs SET result = $2, \
-               meta = jsonb_set(meta, '{sections}', '[\"secondOpinion\"]') WHERE id = $1",
-        )
-        .bind(second)
-        .bind(opinion)
-        .execute(api.db())
-        .await
-        .unwrap();
+        disprove(&api, bugs, &retry, "bbb", ago(3)).await;
         event(&api, "pr.approved", PR, ago(2)).await;
         assert_eq!(problems(&api).await.len(), usize::from(agreed_before));
 

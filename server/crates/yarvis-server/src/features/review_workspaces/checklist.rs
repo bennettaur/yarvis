@@ -3,7 +3,7 @@
 //! and newest result. The report shown under it is put together from those
 //! results, so a section re-run alone replaces only its own part.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,12 +21,13 @@ use super::service::{
 };
 use super::verification::answer::Severity;
 use super::verification::prevention::{
-    PREVENTION_RUN_KIND, PreventionSuggestion, cost_at_head, suggestions_at_head,
+    PREVENTION_RUN_KIND, PreventionSuggestion, cost_at_heads, suggestions_at_heads,
 };
 use super::verification::report::{
     AGREED_KEY, CHECK_FAILED_TITLE, Likeness, REJECTED_KEY, Rejection, Report, ReportAudit,
     UNREAD_KEY, alike, cross_check, findings_key, likeness, same_item, same_title,
 };
+use super::verification::reuse::{EarlierRun, GIVEN_KEY, HOLDS_KEY, LOOKED_AT_KEY};
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
     FirstPass, JudgedRun, RanOn, attach_opinions, is_judged,
@@ -183,8 +184,11 @@ pub struct ChecklistRun {
     pub live: bool,
     /// The commit it ran against.
     pub head_sha: Option<String>,
-    /// True when that is the PR's head now.
+    /// True when that is the PR's head now, or nothing it read has changed since.
     pub current: bool,
+    /// The commit it ran against, when the result is shown again for the PR's head now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reused_from: Option<String>,
     pub error: Option<String>,
     pub cost_usd: Option<f64>,
     pub started_at: Timestamp,
@@ -194,6 +198,10 @@ pub struct ChecklistRun {
     /// reading group failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
+    /// The runs a second opinion judged. `None` on any other result, and on one from before
+    /// it kept them.
+    #[serde(skip)]
+    pub judged: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -271,21 +279,112 @@ impl RunRow {
     fn had_finished_by(&self, at: Timestamp) -> bool {
         self.status != "running" && self.finished_at.unwrap_or(self.started_at) <= at
     }
+
+    /// The heads its result was reused at, and when, the latest last.
+    fn reused_at(&self) -> impl DoubleEndedIterator<Item = (&str, Timestamp)> {
+        let reused = self.meta.get(HOLDS_KEY).and_then(Value::as_array);
+        reused.into_iter().flatten().filter_map(|reuse| {
+            let at = Timestamp::parse(reuse["at"].as_str()?)?;
+            Some((reuse["head"].as_str()?, at))
+        })
+    }
+
+    /// Every head its result holds for: the one it ran at, and those it was reused at.
+    fn heads(&self) -> Vec<String> {
+        let reused = self.reused_at().map(|(head, _)| head.to_string());
+        self.head_sha().into_iter().chain(reused).collect()
+    }
+
+    fn holds_at(&self, head: &str) -> bool {
+        self.heads().iter().any(|h| h == head)
+    }
+
+    fn latest_head(&self) -> Option<String> {
+        self.heads().pop()
+    }
+
+    /// The head its result was last shown for at `at`.
+    fn head_shown_at(&self, at: Timestamp) -> Option<String> {
+        let reused = self.reused_at().rfind(|(_, since)| *since <= at);
+        reused
+            .map(|(head, _)| head.to_string())
+            .or_else(|| self.head_sha())
+    }
+
+    /// Forgets the heads it was reused at after `at`.
+    fn at_time(mut self, at: Timestamp) -> Self {
+        let by_then: Vec<Value> = self
+            .reused_at()
+            .filter(|(_, since)| *since <= at)
+            .map(|(head, since)| json!({ "head": head, "at": since.to_js_string() }))
+            .collect();
+        self.meta[HOLDS_KEY] = by_then.into();
+        self
+    }
 }
 
-/// The PR's verification runs, newest first.
+/// Every commit the runs whose results hold at `head` were ever shown for, `head` included.
+/// What is kept by commit is looked up at all of them.
+fn heads_held_with(rows: &[RunRow], head: &str) -> Vec<String> {
+    let held = rows.iter().filter(|r| r.holds_at(head));
+    let mut heads: BTreeSet<String> = held.flat_map(RunRow::heads).collect();
+    heads.insert(head.to_string());
+    heads.into_iter().collect()
+}
+
+/// [`heads_held_with`] for a PR's runs.
+pub async fn heads_sharing_results(
+    db: &PgPool,
+    ref_key: &str,
+    head: &str,
+) -> sqlx::Result<Vec<String>> {
+    Ok(heads_held_with(
+        &verification_run_rows(db, ref_key).await?,
+        head,
+    ))
+}
+
+/// Each section's last run, for those whose answer is whole and can be shown again.
+pub async fn earlier_runs(
+    db: &PgPool,
+    ref_key: &str,
+) -> sqlx::Result<HashMap<ReportSection, EarlierRun>> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    let answers = newest_answers(db, &rows).await?;
+    let runs = answers.into_iter().filter_map(|(section, (row, report))| {
+        let mut of_section = rows
+            .iter()
+            .filter(|r| run_sections(&r.meta).contains(&section));
+        // One that has failed since shows on the checklist, so it isn't skipped over.
+        let is_last = of_section.next().is_some_and(|last| last.id == row.id);
+        if !is_last || incomplete(&report, section).is_some() {
+            return None;
+        }
+        let run = EarlierRun {
+            id: row.id,
+            head_sha: row.head_sha()?,
+            given: row.meta.get(GIVEN_KEY)?.as_str()?.to_string(),
+        };
+        Some((section, run))
+    });
+    Ok(runs.collect())
+}
+
+/// The PR's verification runs, newest first. Without what each looked at, which can be long.
 async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
     run_rows(db, VERIFICATION_RUN_KIND, ref_key).await
 }
 
 async fn run_rows(db: &PgPool, kind: &str, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
-        "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
+        "SELECT id, status, error, cost_usd, started_at, finished_at, meta - $4::text AS meta \
+         FROM agent_runs \
          WHERE kind = $1 AND meta->>'refKey' = $2 ORDER BY started_at DESC LIMIT $3",
     )
     .bind(kind)
     .bind(ref_key)
     .bind(MAX_RUNS_READ)
+    .bind(LOOKED_AT_KEY)
     .fetch_all(db)
     .await
 }
@@ -520,10 +619,12 @@ fn mark_items(answers: &mut [SectionAnswer], said: &ItemAnswers) {
 }
 
 impl SectionAnswer {
-    fn of(section: ReportSection, row: &RunRow, report: &Report) -> Self {
+    /// Put under `head` when it holds there, else under the commit it ran against.
+    fn of(section: ReportSection, row: &RunRow, report: &Report, head: Option<&str>) -> Self {
+        let holds = head.filter(|head| row.holds_at(head));
         Self {
             section,
-            head_sha: row.head_sha(),
+            head_sha: holds.map(str::to_string).or_else(|| row.head_sha()),
             run_id: row.id.to_string(),
             started_at: row.started_at,
             report: report.clone(),
@@ -531,13 +632,17 @@ impl SectionAnswer {
     }
 }
 
-/// A PR's newest claim ledger.
-pub async fn newest_claims(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<SectionAnswer>> {
+/// A PR's newest claim ledger, under `head` when it holds there.
+pub async fn newest_claims(
+    db: &PgPool,
+    ref_key: &str,
+    head: &str,
+) -> sqlx::Result<Option<SectionAnswer>> {
     let rows = verification_run_rows(db, ref_key).await?;
     let results = newest_answers(db, &rows).await?;
     Ok(results
         .get(&ReportSection::Claims)
-        .map(|(row, report)| SectionAnswer::of(ReportSection::Claims, row, report)))
+        .map(|(row, report)| SectionAnswer::of(ReportSection::Claims, row, report, Some(head))))
 }
 
 /// The report a PR's newest results make, read by ref alone: no workspace is
@@ -546,15 +651,16 @@ pub async fn newest_claims(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<Se
 pub async fn stored_report_for(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<Report>> {
     let rows = verification_run_rows(db, ref_key).await?;
     let results = newest_answers(db, &rows).await?;
+    let newest = results.values().max_by_key(|(row, _)| row.started_at.0);
+    let head = newest.and_then(|(row, _)| row.latest_head());
     let mut answers: Vec<SectionAnswer> = REPORT_SECTIONS
         .into_iter()
         .filter_map(|section| {
             let (row, report) = results.get(&section)?;
-            Some(SectionAnswer::of(section, row, report))
+            Some(SectionAnswer::of(section, row, report, head.as_deref()))
         })
         .collect();
     mark_answered(db, ref_key, &mut answers).await?;
-    let head = newest(&answers).and_then(|a| a.head_sha.clone());
     Ok(assemble_report(&answers, head.as_deref()))
 }
 
@@ -626,8 +732,9 @@ pub async fn verification_checklist(
     let mut prevention = Vec::new();
     let mut prevention_cost_usd = None;
     if let (Some(head_sha), Some(report)) = (&pr.head_sha, &report) {
-        prevention = suggestions_at_head(db, &pr.ref_key, head_sha, report).await?;
-        prevention_cost_usd = cost_at_head(db, &pr.ref_key, head_sha).await?;
+        let heads = heads_held_with(&rows, head_sha);
+        prevention = suggestions_at_heads(db, &pr.ref_key, &heads, report).await?;
+        prevention_cost_usd = cost_at_heads(db, &pr.ref_key, &heads).await?;
     }
 
     Ok(VerificationChecklist {
@@ -662,17 +769,22 @@ async fn checklist_items(
 ) -> sqlx::Result<(Vec<ChecklistItem>, Vec<SectionAnswer>)> {
     let to_run = |row: &RunRow| {
         let ran_at = row.head_sha();
+        let current = head_sha.is_some_and(|head| row.holds_at(head));
         ChecklistRun {
             id: row.id,
             status: row.status.clone(),
             live: is_live(row.id),
-            current: ran_at.is_some() && ran_at.as_deref() == head_sha,
+            current,
+            reused_from: ran_at
+                .clone()
+                .filter(|ran_at| current && Some(ran_at.as_str()) != head_sha),
             head_sha: ran_at,
             error: row.error.clone(),
             cost_usd: row.cost_usd,
             started_at: row.started_at,
             finished_at: row.finished_at,
             incomplete: None,
+            judged: None,
         }
     };
     let results = newest_answers(db, rows).await?;
@@ -686,9 +798,10 @@ async fn checklist_items(
             continue;
         }
         let result = results.get(&section).map(|(row, report)| {
-            answers.push(SectionAnswer::of(section, row, report));
+            answers.push(SectionAnswer::of(section, row, report, head_sha));
             ChecklistRun {
                 incomplete: incomplete(report, section),
+                judged: judged_runs(report, section),
                 ..to_run(row)
             }
         });
@@ -768,7 +881,7 @@ pub async fn report_made_at(
     head_sha: &str,
 ) -> sqlx::Result<Option<Report>> {
     let mut rows = verification_run_rows(db, ref_key).await?;
-    rows.retain(|r| r.head_sha().as_deref() == Some(head_sha));
+    rows.retain(|r| r.holds_at(head_sha));
     report_from(db, ref_key, &rows, head_sha).await
 }
 
@@ -783,8 +896,8 @@ async fn report_from(
         .into_iter()
         .filter_map(|section| {
             let (row, report) = answers.get(&section)?;
-            (row.head_sha().as_deref() == Some(head_sha))
-                .then(|| SectionAnswer::of(section, row, report))
+            row.holds_at(head_sha)
+                .then(|| SectionAnswer::of(section, row, report, Some(head_sha)))
         })
         .collect();
     mark_answered(db, ref_key, &mut current).await?;
@@ -801,16 +914,27 @@ pub struct PrRuns {
     until: Timestamp,
 }
 
-/// The report a PR's runs made at one commit.
+/// The report a PR's runs made at one commit, results reused there included.
 pub struct HeadReport {
     pub report: Report,
-    /// Each section's run, and whether its result had been on the report page by then.
-    pub answered_by: HashMap<ReportSection, (Uuid, bool)>,
+    pub answered_by: HashMap<ReportSection, AnsweredBy>,
+}
+
+/// The run behind a section of a [`HeadReport`].
+pub struct AnsweredBy {
+    pub run: Uuid,
+    /// Whether its result had been on the report page by then.
+    pub viewed: bool,
+    /// Every commit its result was for by then.
+    pub heads: Vec<String>,
 }
 
 pub async fn pr_runs(db: &PgPool, ref_key: &str, until: Timestamp) -> sqlx::Result<PrRuns> {
-    let mut runs = verification_run_rows(db, ref_key).await?;
-    runs.retain(|r| r.had_finished_by(until));
+    let runs = verification_run_rows(db, ref_key).await?.into_iter();
+    let runs = runs
+        .filter(|r| r.had_finished_by(until))
+        .map(|r| r.at_time(until))
+        .collect();
     let mut prevention = run_rows(db, PREVENTION_RUN_KIND, ref_key).await?;
     prevention.retain(|r| r.had_finished_by(until));
     Ok(PrRuns {
@@ -824,14 +948,16 @@ pub async fn pr_runs(db: &PgPool, ref_key: &str, until: Timestamp) -> sqlx::Resu
 impl PrRuns {
     /// The newest commit that had a report at `at`.
     pub async fn newest_head(&self, db: &PgPool, at: Timestamp) -> sqlx::Result<Option<String>> {
+        let succeeded = |r: &&RunRow| r.status == "succeeded" && r.had_finished_by(at);
+        let mut heads: Vec<(String, Timestamp)> = Vec::new();
+        for run in self.runs.iter().filter(succeeded) {
+            heads.extend(run.head_sha().map(|head| (head, run.started_at)));
+            let reused = run.reused_at().filter(|(_, since)| *since <= at);
+            heads.extend(reused.map(|(head, since)| (head.to_string(), since)));
+        }
+        heads.sort_by_key(|(_, since)| std::cmp::Reverse(since.0));
         let mut tried = HashSet::new();
-        for run in &self.runs {
-            if run.status != "succeeded" || !run.had_finished_by(at) {
-                continue;
-            }
-            let Some(head) = run.head_sha() else {
-                continue;
-            };
+        for (head, _) in heads {
             if tried.insert(head.clone()) && self.report_at(db, &head).await?.is_some() {
                 return Ok(Some(head));
             }
@@ -839,33 +965,52 @@ impl PrRuns {
         Ok(None)
     }
 
-    /// Every commit a run was on, newest first.
+    /// Every commit that had results, reused ones included.
     pub fn heads(&self) -> Vec<String> {
-        let mut heads: Vec<String> = Vec::new();
-        for head in self.runs.iter().filter_map(RunRow::head_sha) {
-            if !heads.contains(&head) {
-                heads.push(head);
-            }
-        }
-        heads
+        let heads: BTreeSet<String> = self.runs.iter().flat_map(RunRow::heads).collect();
+        heads.into_iter().collect()
     }
 
-    pub fn cost_at(&self, heads: &[String]) -> f64 {
+    /// The commit `run`'s result was shown for at `at`. `None` when it isn't one of these runs.
+    pub fn head_shown_at(&self, run: Uuid, at: Timestamp) -> Option<String> {
+        self.runs.iter().find(|r| r.id == run)?.head_shown_at(at)
+    }
+
+    /// Every commit the results at `head` were for, `head` included.
+    pub fn heads_held_with(&self, head: &str) -> Vec<String> {
+        heads_held_with(&self.runs, head)
+    }
+
+    /// The runs behind the reports at `heads` by `at`, those reused there included, and those
+    /// that looked for a way to stop their findings recurring.
+    pub fn runs_behind(&self, heads: &[String], at: Timestamp) -> HashSet<Uuid> {
+        let is_behind = |r: &&RunRow| r.had_finished_by(at) && heads.iter().any(|h| r.holds_at(h));
+        let runs: Vec<&RunRow> = self.runs.iter().filter(is_behind).collect();
+        let mut held: HashSet<String> = runs.iter().flat_map(|r| r.heads()).collect();
+        held.extend(heads.iter().cloned());
+        let prevention = self
+            .prevention
+            .iter()
+            .filter(|r| r.had_finished_by(at) && r.head_sha().is_some_and(|h| held.contains(&h)));
+        runs.into_iter().chain(prevention).map(|r| r.id).collect()
+    }
+
+    pub fn cost_of(&self, runs: &HashSet<Uuid>) -> f64 {
         self.runs
             .iter()
             .chain(&self.prevention)
-            .filter(|r| r.head_sha().is_some_and(|h| heads.contains(&h)))
+            .filter(|r| runs.contains(&r.id))
             .filter_map(|r| r.cost_usd)
             .sum()
     }
 
     /// `None` when no section answered at `head`.
     pub async fn report_at(&self, db: &PgPool, head: &str) -> sqlx::Result<Option<HeadReport>> {
-        // Only this commit's runs, since a section's newest answer may be for a later one.
+        // Only this commit's results, since a section's newest answer may be for a later one.
         let rows: Vec<RunRow> = self
             .runs
             .iter()
-            .filter(|r| r.head_sha().as_deref() == Some(head))
+            .filter(|r| r.holds_at(head))
             .cloned()
             .collect();
         let results = newest_answers(db, &rows).await?;
@@ -873,7 +1018,7 @@ impl PrRuns {
             .into_iter()
             .filter_map(|section| {
                 let (row, report) = results.get(&section)?;
-                Some(SectionAnswer::of(section, row, report))
+                Some(SectionAnswer::of(section, row, report, Some(head)))
             })
             .collect();
         mark_answered(db, &self.ref_key, &mut answers).await?;
@@ -884,8 +1029,12 @@ impl PrRuns {
                     .iter()
                     .map(|(section, (row, _))| {
                         let viewed_at = row.meta["viewedAt"].as_str().and_then(Timestamp::parse);
-                        let was_viewed = viewed_at.is_some_and(|at| at <= self.until);
-                        (*section, (row.id, was_viewed))
+                        let answered_by = AnsweredBy {
+                            run: row.id,
+                            viewed: viewed_at.is_some_and(|at| at <= self.until),
+                            heads: row.heads(),
+                        };
+                        (*section, answered_by)
                     })
                     .collect(),
             }),
@@ -925,10 +1074,10 @@ async fn first_pass_from(
         let Some((row, report)) = results.get(&section) else {
             continue;
         };
-        if row.head_sha().as_deref() != Some(head_sha) {
+        if !row.holds_at(head_sha) {
             continue;
         }
-        answers.push(SectionAnswer::of(section, row, report));
+        answers.push(SectionAnswer::of(section, row, report, Some(head_sha)));
         runs.insert(
             section,
             JudgedRun {
@@ -1156,6 +1305,15 @@ fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
     let failed = failed.then(|| "part of it failed".to_string());
     let reasons: Vec<String> = unread.into_iter().chain(failed).collect();
     (!reasons.is_empty()).then(|| reasons.join(", and "))
+}
+
+/// The runs a stored second opinion judged.
+fn judged_runs(report: &Report, section: ReportSection) -> Option<BTreeSet<String>> {
+    let second = report
+        .get(section.as_str())
+        .filter(|_| section == ReportSection::SecondOpinion)?;
+    let runs = second.get("judgedRuns")?.as_object()?.values();
+    Some(runs.filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 /// A stored report's answer for one section, as the report's fields.

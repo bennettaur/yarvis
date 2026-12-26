@@ -79,6 +79,11 @@ impl Ledger {
         })
     }
 
+    /// The folders the server wrote for its processes, the copied checkout aside.
+    pub fn given(&self) -> [String; 2] {
+        [self.claims.clone(), self.blind.context()]
+    }
+
     /// The lister, then a blind reader per reading group.
     pub fn parts(&self) -> Vec<RunPart> {
         let lister = RunPart {

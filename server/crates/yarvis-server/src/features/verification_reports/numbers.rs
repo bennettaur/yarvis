@@ -16,7 +16,9 @@ use super::period::Period;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::reflections::gather::{Flag, flags_of, same_spot};
 use crate::features::review_workspaces::checklist::{HeadReport, PrRuns, checklist_entry, pr_runs};
-use crate::features::review_workspaces::outcomes::{Known, is_same_problem, known_answers};
+use crate::features::review_workspaces::outcomes::{
+    Known, answers_at, is_same_problem, newest_by_problem,
+};
 use crate::features::review_workspaces::verification::report::{
     CHECK_FAILED_TITLE, Report, is_unmet_claim, similar_titles,
 };
@@ -227,7 +229,8 @@ pub async fn gather_numbers(
         };
         let runs = pr_runs(db, ref_key, *decided_at).await?;
         let since = decision_before(db, ref_key, period).await?;
-        let heads = reviewed_heads(db, ref_key, &runs, since, *decided_at).await?;
+        let Reviewed { heads, counted } =
+            reviewed_heads(db, ref_key, &runs, since, *decided_at).await?;
         let label = label_of(&pr);
         let could_record_views = first_view.is_some_and(|first| first <= *decided_at);
         let answered_runs = answered_runs(db, ref_key, *decided_at).await?;
@@ -241,7 +244,7 @@ pub async fn gather_numbers(
             numbers.ran.extend(found.answered_by.keys().copied());
             let flags = flags_of(Some(&found.report));
             numbers.read_state(&found.report, &flags);
-            let known = known_answers(db, ref_key, head).await?;
+            let known = answers_known_at(db, ref_key, &runs, head, &found).await?;
             let unanswered = |section: &str| {
                 let seen = was_seen(&found, section, &answered_runs);
                 match (seen, could_record_views) {
@@ -256,9 +259,12 @@ pub async fn gather_numbers(
         if !had_report {
             continue;
         }
-        numbers.cost_usd += runs.cost_at(&heads);
+        let behind = runs.runs_behind(&heads, *decided_at);
+        numbers.cost_usd += runs.cost_of(&(&behind - &counted));
         numbers.items.extend(items);
-        numbers.read_answers(db, ref_key, &heads, &label).await?;
+        numbers
+            .read_answers(db, ref_key, &runs, &heads, &label)
+            .await?;
         numbers.prs.push(ReportPr {
             label: label.clone(),
             target: pr_nav_target(&pr),
@@ -287,7 +293,7 @@ async fn shown_spots(
             continue;
         };
         let flags = flags_of(Some(&found.report));
-        let known = known_answers(db, ref_key, &head).await?;
+        let known = answers_known_at(db, ref_key, runs, &head, &found).await?;
         let items = items_at(&flags, &known, "", |_| Outcome::Unknown);
         spots.extend(items.into_iter().map(|i| (i.path, i.line)));
         // The user saw a finding they rejected, so the checks didn't miss that
@@ -311,11 +317,21 @@ async fn first_view(db: &PgPool) -> sqlx::Result<Option<Timestamp>> {
 
 /// A commit the user did something with, and when.
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct Reviewed {
+struct Touched {
     head_sha: String,
     at: Timestamp,
     /// Whether a review they sent recorded it, rather than an answer they gave.
     is_mark: bool,
+    /// The run they answered something of.
+    run_id: Option<Uuid>,
+}
+
+/// What a decision is about.
+struct Reviewed {
+    /// The commits, newest first.
+    heads: Vec<String>,
+    /// The runs whose cost the decision before it counted.
+    counted: HashSet<Uuid>,
 }
 
 /// The user's last decision on the PR before the period.
@@ -345,13 +361,13 @@ async fn reviewed_heads(
     runs: &PrRuns,
     earlier: Option<Timestamp>,
     decided_at: Timestamp,
-) -> sqlx::Result<Vec<String>> {
-    let reviewed: Vec<Reviewed> = sqlx::query_as(
-        "SELECT head_sha, created_at AS at, true AS is_mark FROM pr_review_marks \
+) -> sqlx::Result<Reviewed> {
+    let mut touched: Vec<Touched> = sqlx::query_as(
+        "SELECT head_sha, created_at AS at, true AS is_mark, NULL::uuid AS run_id FROM pr_review_marks \
            WHERE ref_key = $1 \
-         UNION ALL SELECT head_sha, unnest(ARRAY[created_at, updated_at]), false \
+         UNION ALL SELECT head_sha, unnest(ARRAY[created_at, updated_at]), false, run_id \
            FROM verification_feedback WHERE ref_key = $1 AND head_sha IS NOT NULL \
-         UNION ALL SELECT head_sha, coalesce(posted_at, updated_at), false \
+         UNION ALL SELECT head_sha, coalesce(posted_at, updated_at), false, NULL \
            FROM review_drafts WHERE ref_key = $1 AND outcome IS NOT NULL \
          ORDER BY at DESC",
     )
@@ -359,14 +375,22 @@ async fn reviewed_heads(
     .fetch_all(db)
     .await?;
 
-    let mut covered: HashSet<String> = HashSet::new();
-    if let Some(earlier) = earlier {
-        let before = reviewed.iter().filter(|r| r.at.0 <= earlier.0 + MARK_SLACK);
-        covered.extend(before.map(|r| r.head_sha.clone()));
-        covered.extend(decision_head(db, runs, &reviewed, earlier).await?);
+    for t in &mut touched {
+        let shown = t.run_id.and_then(|run| runs.head_shown_at(run, t.at));
+        t.head_sha = shown.unwrap_or_else(|| t.head_sha.clone());
     }
-    let decided_on = decision_head(db, runs, &reviewed, decided_at).await?;
-    let since = reviewed
+
+    let mut covered: HashSet<String> = HashSet::new();
+    let mut counted = HashSet::new();
+    if let Some(earlier) = earlier {
+        let before = touched.iter().filter(|r| r.at.0 <= earlier.0 + MARK_SLACK);
+        covered.extend(before.map(|r| r.head_sha.clone()));
+        covered.extend(decision_head(db, runs, &touched, earlier).await?);
+        let covered: Vec<String> = covered.iter().cloned().collect();
+        counted = runs.runs_behind(&covered, earlier);
+    }
+    let decided_on = decision_head(db, runs, &touched, decided_at).await?;
+    let since = touched
         .into_iter()
         .filter(|r| r.at.0 <= decided_at.0 + MARK_SLACK)
         .map(|r| r.head_sha);
@@ -376,7 +400,7 @@ async fn reviewed_heads(
             heads.push(head);
         }
     }
-    Ok(heads)
+    Ok(Reviewed { heads, counted })
 }
 
 /// The commit whose report a decision was made on: the one its review
@@ -385,16 +409,41 @@ async fn reviewed_heads(
 async fn decision_head(
     db: &PgPool,
     runs: &PrRuns,
-    reviewed: &[Reviewed],
+    touched: &[Touched],
     at: Timestamp,
 ) -> sqlx::Result<Option<String>> {
-    let its_own = |r: &&Reviewed| r.is_mark && (r.at.0 - at.0).abs() <= MARK_SLACK;
-    if let Some(mark) = reviewed.iter().find(its_own)
+    let its_own = |r: &&Touched| r.is_mark && (r.at.0 - at.0).abs() <= MARK_SLACK;
+    if let Some(mark) = touched.iter().find(its_own)
         && runs.report_at(db, &mark.head_sha).await?.is_some()
     {
         return Ok(Some(mark.head_sha.clone()));
     }
     runs.newest_head(db, at).await
+}
+
+/// What the user said about the problems in the report at `head`. An answer is stored under the
+/// commit its run ran at, so one about a reused result is under another commit.
+async fn answers_known_at(
+    db: &PgPool,
+    ref_key: &str,
+    runs: &PrRuns,
+    head: &str,
+    found: &HeadReport,
+) -> sqlx::Result<Vec<Known>> {
+    let mut answers = answers_at(db, ref_key, &runs.heads_held_with(head)).await?;
+    answers.retain(|answer| {
+        let shown = answer
+            .run_id
+            .and_then(|run| runs.head_shown_at(run, answer.updated_at));
+        let given_here = shown.as_ref().unwrap_or(&answer.head_sha) == head;
+        given_here
+            || answer.sections.iter().any(|section| {
+                section_named(section)
+                    .and_then(|section| found.answered_by.get(&section))
+                    .is_some_and(|by| by.heads.contains(&answer.head_sha))
+            })
+    });
+    Ok(newest_by_problem(answers))
 }
 
 /// The PR's runs the user had given feedback on by a decision.
@@ -419,7 +468,7 @@ async fn answered_runs(
 fn was_seen(report: &HeadReport, section: &str, answered: &HashSet<Uuid>) -> bool {
     section_named(section)
         .and_then(|section| report.answered_by.get(&section))
-        .is_some_and(|(run, viewed)| *viewed || answered.contains(run))
+        .is_some_and(|by| by.viewed || answered.contains(&by.run))
 }
 
 /// The problems at one commit: those its report raised, and those the user
@@ -499,7 +548,9 @@ fn merge_older(newer: &mut Vec<ReportItem>, older: Vec<ReportItem>) {
 struct Answer {
     section: String,
     kind: String,
+    run_id: Uuid,
     head_sha: Option<String>,
+    updated_at: Timestamp,
     item_key: String,
     item: Value,
     verdict: Option<String>,
@@ -657,21 +708,26 @@ impl Tallies {
         &mut self,
         db: &PgPool,
         ref_key: &str,
+        runs: &PrRuns,
         heads: &[String],
         pr: &str,
     ) -> sqlx::Result<()> {
         let answers: Vec<Answer> = sqlx::query_as(
-            "SELECT section, kind, head_sha, item_key, item, verdict, rating, reason \
+            "SELECT section, kind, run_id, head_sha, updated_at, item_key, item, verdict, rating, reason \
              FROM verification_feedback \
-             WHERE ref_key = $1 AND head_sha = ANY($2) AND verdict IS NOT NULL \
+             WHERE ref_key = $1 AND head_sha IS NOT NULL AND verdict IS NOT NULL \
              ORDER BY updated_at DESC",
         )
         .bind(ref_key)
-        .bind(heads)
         .fetch_all(db)
         .await?;
         let mut seen = HashSet::new();
-        for answer in answers {
+        for mut answer in answers {
+            let shown = runs.head_shown_at(answer.run_id, answer.updated_at);
+            answer.head_sha = shown.or(answer.head_sha);
+            if !answer.head_sha.as_ref().is_some_and(|h| heads.contains(h)) {
+                continue;
+            }
             let judgement = JUDGEMENTS[..3]
                 .iter()
                 .find(|(kind, _)| *kind == answer.kind);
@@ -778,6 +834,8 @@ mod tests {
             agreed,
             sections: vec!["bugs".into()],
             updated_at: Timestamp::now(),
+            run_id: None,
+            head_sha: "aaa".into(),
         }
     }
 
@@ -909,7 +967,9 @@ mod tests {
         Answer {
             section: "risk".into(),
             kind: kind.into(),
+            run_id: Uuid::nil(),
             head_sha: None,
+            updated_at: Timestamp::now(),
             item_key: String::new(),
             item: json!({ "title": "", "rating": said }),
             verdict: Some(verdict.into()),

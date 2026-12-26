@@ -6,6 +6,23 @@
 //! a closing tag of its own can't end the block and address the model directly.
 //! A fixed tag would only be decoration.
 
+use std::cell::RefCell;
+
+tokio::task_local! {
+    static MADE: RefCell<Vec<String>>;
+}
+
+/// Runs `work`, whose fences [`nonces_made`] can then tell from text that only looks like one.
+pub async fn keeping_nonces<F: Future>(work: F) -> F::Output {
+    MADE.scope(RefCell::default(), work).await
+}
+
+/// Every nonce made so far in the [`keeping_nonces`] this runs in; none outside of one.
+pub fn nonces_made() -> Vec<String> {
+    MADE.try_with(|made| made.borrow().clone())
+        .unwrap_or_default()
+}
+
 /// A fresh, unguessable tag suffix for one prompt: 12 hex characters.
 pub fn new_nonce() -> String {
     let mut nonce = uuid::Builder::from_random_bytes(rand::random())
@@ -13,6 +30,7 @@ pub fn new_nonce() -> String {
         .simple()
         .to_string();
     nonce.truncate(12);
+    let _ = MADE.try_with(|made| made.borrow_mut().push(nonce.clone()));
     nonce
 }
 

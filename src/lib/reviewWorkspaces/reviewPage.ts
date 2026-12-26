@@ -848,11 +848,15 @@ function ranAt(
   const saidAbove = reasons.some((r) => r.kind === "checks");
   if (saidAbove && current === 0) return "";
   if (results.length === 0) return "No check has run";
-  if (saidAbove || current === results.length) return `Checks ran at ${short(headSha)}`;
-  const older = `${plural(results.length - current, "check", "checks")} at an older commit`;
-  return current > 0
-    ? `Checks ran at ${short(headSha)}, ${older}`
-    : `Every check ran at an older commit than ${short(headSha)}`;
+  if (current === 0) return `Every check ran at an older commit than ${short(headSha)}`;
+  const reusedFrom = results.flatMap((i) => i.result?.reusedFrom ?? []);
+  const commits = [...new Set(reusedFrom)];
+  const said =
+    reusedFrom.length > 0
+      ? `Checks hold at ${short(headSha)}, ${reusedFrom.length} reused from ${commits.length === 1 ? short(commits[0]) : "earlier commits"}`
+      : `Checks ran at ${short(headSha)}`;
+  if (saidAbove || current === results.length) return said;
+  return `${said}, ${plural(results.length - current, "check", "checks")} at an older commit`;
 }
 
 export function reviewPage(input: ReviewPageInput): ReviewPage {

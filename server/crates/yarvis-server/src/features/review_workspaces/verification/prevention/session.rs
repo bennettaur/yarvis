@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{PreventionSuggestion, is_private, suggestions_at_head};
+use super::{PreventionSuggestion, is_private, suggestions_at_heads};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::agent_runs::service::spotlight;
 use crate::features::json_body;
 use crate::features::pr::types::PrRef;
-use crate::features::review_workspaces::checklist::report_at_head;
+use crate::features::review_workspaces::checklist::{heads_sharing_results, report_at_head};
 use crate::features::review_workspaces::routes_support::{fail, pr_ids};
 use crate::features::review_workspaces::service::{
     ReviewResult, ReviewWorkspaceError, get_review_pr, locator_for,
@@ -161,7 +161,8 @@ async fn start_session(
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let mut ticked = match (&pr.head_sha, report_at_head(db, &pr).await?) {
         (Some(head_sha), Some(report)) => {
-            suggestions_at_head(db, &pr.ref_key, head_sha, &report).await?
+            let heads = heads_sharing_results(db, &pr.ref_key, head_sha).await?;
+            suggestions_at_heads(db, &pr.ref_key, &heads, &report).await?
         }
         _ => Vec::new(),
     };

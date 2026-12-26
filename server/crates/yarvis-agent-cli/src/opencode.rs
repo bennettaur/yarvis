@@ -494,6 +494,7 @@ impl ProcessParser for OpenCodeEventParser {
 mod tests {
     use super::*;
     use crate::sandboxed_cli::{SANDBOX_EXEC, SandboxOptions, sandbox_profile};
+    use crate::stream_json::FileSearch;
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(
@@ -573,6 +574,8 @@ mod tests {
                 },
             ]
         );
+        // It doesn't say what it searched, so its results are kept only for the same files.
+        assert_eq!(parser.searches(), [FileSearch::Unknown].into());
     }
 
     #[test]
