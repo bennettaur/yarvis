@@ -1,10 +1,10 @@
-//! How recall weighs a memory beyond how closely it matches the query: how
-//! long it has gone unconfirmed, and whether the claim holds at the time asked
-//! about. Pure, so the unit tests exercise the same scoring the store uses
-//! without a database.
+//! How recall scores a memory: how closely it matches the query in meaning and
+//! in words, how long it has gone unconfirmed, and whether the claim holds at
+//! the time asked about. Pure, so the unit tests exercise the same scoring the
+//! store uses without a database.
 //!
-//! The half-lives, floor and expired factor are first guesses, not tuned
-//! against real recall, so they are safe to adjust.
+//! The half-lives, floor, expired factor and word weight are first guesses,
+//! not tuned against real recall, so they are safe to adjust.
 
 use chrono::{DateTime, Utc};
 
@@ -33,13 +33,19 @@ pub fn half_life_days(kind: MemoryKind) -> f64 {
 
 /// The lowest a memory's strength falls, so decay reorders close matches
 /// without burying a strong one. At the floor, an old memory still outranks a
-/// fresh one whose similarity is less than 0.6 times its own.
+/// fresh one whose relevance (similarity, raised by matching words) is less
+/// than 0.6 times its own.
 pub const STRENGTH_FLOOR: f64 = 0.6;
 
 /// Multiplier for a memory past its `validUntil`. It still comes back, so the
 /// agent knows to re-check it, but a current memory that matches about as well
 /// and is about as fresh ranks above it.
 pub const EXPIRED_FACTOR: f64 = 0.8;
+
+/// How much of the gap between a memory's similarity and 1 is closed when it
+/// holds every word of the query. An embedding can rate a name or a ticket key
+/// as barely related to the memory that holds it.
+pub const WORD_WEIGHT: f64 = 0.5;
 
 /// How much of its weight a memory keeps, from 1 when just written or
 /// confirmed down to [`STRENGTH_FLOOR`]. Each confirmation adds a full
@@ -61,6 +67,10 @@ pub struct MemoryScoreInput {
     pub kind: MemoryKind,
     /// Cosine similarity to the query, 0–1.
     pub similarity: f64,
+    /// Share of the query's words the memory holds, 0–1, with rare words
+    /// counting for more. 0 when it holds none, or when the search didn't look
+    /// for words.
+    pub word_match: f64,
     pub valid_from: DateTime<Utc>,
     pub valid_until: Option<DateTime<Utc>>,
     pub confirmed_at: DateTime<Utc>,
@@ -71,8 +81,8 @@ pub struct MemoryScoreInput {
 pub struct MemoryScore {
     pub similarity: f64,
     pub strength: f64,
-    /// What results are ordered by: similarity scaled by strength, and down
-    /// if expired.
+    /// What results are ordered by: similarity, raised by matching words, then
+    /// scaled by strength, and down if expired.
     pub score: f64,
 }
 
@@ -86,7 +96,8 @@ pub fn score_memory(
 ) -> MemoryScore {
     let strength = strength_at(input.kind, input.confirmed_at, input.confirm_count, now);
     let expired = validity_at(input.valid_from, input.valid_until, valid_at) == Validity::Expired;
-    let score = input.similarity * strength * if expired { EXPIRED_FACTOR } else { 1.0 };
+    let relevance = input.similarity + (1.0 - input.similarity) * WORD_WEIGHT * input.word_match;
+    let score = relevance * strength * if expired { EXPIRED_FACTOR } else { 1.0 };
     MemoryScore {
         similarity: input.similarity,
         strength,

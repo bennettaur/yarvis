@@ -482,7 +482,9 @@ effort too, since Ollama's own API has no such setting.
 
 ## Embeddings
 
-Memory search uses vector embeddings stored in the `memories.embedding` column,
+Memory search matches both the meaning of your query and its words
+([how it ranks](features/assistant.md#how-memory-search-ranks)). To match by
+meaning, it uses vector embeddings stored in the `memories.embedding` column,
 which is `vector(1536)`. Yarvis asks the embeddings provider for 1536
 dimensions, so the model must either produce 1536 natively or support
 shortened output (Matryoshka models such as Qwen3, Gemini and OpenAI's
@@ -495,8 +497,8 @@ Yarvis picks the embedder in this order:
    (`http://localhost:4000/v1`, model `gemini-embedding-001`) or a local Qwen3
    embedding server.
 2. Gemini directly, if a Gemini key is saved.
-3. An offline hash embedder. It works with no setup, but recall quality is much
-   lower.
+3. An offline hash embedder. It works with no setup, but matching by meaning is
+   much weaker. Matching by words works the same.
 
 Each memory records which embedder made its vector. When you change
 providers, Settings → Embeddings warns that some memories were made by a

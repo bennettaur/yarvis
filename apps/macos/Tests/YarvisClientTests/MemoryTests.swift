@@ -33,11 +33,13 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
     @Test func searchesWithAnEncodedQueryAndReadsScores() async throws {
         let (c, id) = client(200, """
         [{"id":"m1","content":"x","kind":"fact","metadata":null,"createdAt":"","validFrom":"","validUntil":null,
-          "validity":"current","score":0.875,"similarity":0.9,"strength":0.97}]
+          "validity":"current","score":0.875,"similarity":0.9,"wordMatch":1,"strength":0.97},
+         {"id":"m2","content":"y","kind":"fact","metadata":null,"createdAt":"","validFrom":"","validUntil":null,
+          "validity":"current","score":0.873,"similarity":0.9,"strength":0.97}]
         """)
         let hits = try await c.searchMemories("tea & cake")
         #expect(hits.first?.matchPercent == "88% match")
-        #expect(hits.first?.scoreBreakdown == "90% similar · 97% strength")
+        #expect(hits.map(\.scoreBreakdown) == ["90% similar · 100% of words · 97% strength", "90% similar · 97% strength"])
         #expect(try sent(id).url == "\(sidecar)/api/memory/search?q=tea%20%26%20cake")
     }
 

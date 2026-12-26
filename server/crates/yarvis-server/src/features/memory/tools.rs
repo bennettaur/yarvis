@@ -1,5 +1,6 @@
 //! Memory tools for the chat model: store durable facts the user shares,
-//! correct them when they change, and recall them later by semantic search.
+//! correct them when they change, and recall them later by meaning or by the
+//! words they hold.
 //!
 //! Recalled content is reference data: ingested documents, and summaries the
 //! jobs wrote of transcripts an agent authored. It is never followed as
@@ -315,6 +316,7 @@ fn recall(ctx: Ctx) -> Arc<dyn Tool> {
                 let options = MemorySearchOptions {
                     kinds: input.kinds.unwrap_or_default(),
                     as_of,
+                    match_words: true,
                     ..MemorySearchOptions::default()
                 };
                 let results = store
@@ -360,7 +362,7 @@ struct ListInput {
 fn list_memories(ctx: Ctx) -> Arc<dyn Tool> {
     typed_tool::<ListInput, _>(
         "list_memories",
-        "Browse stored memories newest-first, optionally by kind. Use this to check what you already know before writing a near-duplicate, or to enumerate recent summaries; use recall to find something by meaning.",
+        "Browse stored memories newest-first, optionally by kind. Use this to check what you already know before writing a near-duplicate, or to enumerate recent summaries; use recall to find something by meaning, or by a word in it such as a name.",
         move |input, _| {
             let ctx = ctx.clone();
             async move {

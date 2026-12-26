@@ -38,10 +38,11 @@ function validityNote(m: MemoryRecord): string {
   return m.validity === "expired" ? ` · expired ${until}` : ` · until ${until}`;
 }
 
-/** A search hit's match score split into how well the text matched and how fresh the memory is. */
+/** A search hit's match score split into how close the text is, the share of the query's words it holds and how fresh it is. */
 function scoreBreakdown(m: MemoryRecord): string | undefined {
   if (m.similarity == null || m.strength == null) return undefined;
-  return `${(m.similarity * 100).toFixed(0)}% similar · ${(m.strength * 100).toFixed(0)}% strength`;
+  const words = m.wordMatch == null ? "" : ` · ${(m.wordMatch * 100).toFixed(0)}% of words`;
+  return `${(m.similarity * 100).toFixed(0)}% similar${words} · ${(m.strength * 100).toFixed(0)}% strength`;
 }
 
 function MemoryItem({ m, onDelete }: { m: MemoryRecord; onDelete: (id: string) => void }) {
