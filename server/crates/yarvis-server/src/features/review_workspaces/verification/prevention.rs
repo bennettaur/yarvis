@@ -10,7 +10,6 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::iter::once;
 use std::path::Path;
-use std::time::Instant;
 
 use axum::extract::{Path as UrlPath, State as AxumState};
 use axum::routing::post;
@@ -636,8 +635,8 @@ pub(super) struct PreventionRun {
     pub harness: RunHarness,
     pub settings: VerificationRunConfig,
     pub choice: RunChoice,
-    /// When the section run started.
-    pub started: Instant,
+    /// The section run.
+    pub run_id: Uuid,
 }
 
 impl PreventionRun {
@@ -646,7 +645,7 @@ impl PreventionRun {
         // The second opinion may fold what would be asked about.
         let kickoffs = &self.state.review_workspaces.kickoffs;
         if !kickoffs
-            .second_opinion_settled(&self.ref_key, self.started)
+            .second_opinion_settled(&self.ref_key, self.run_id)
             .await
         {
             return;

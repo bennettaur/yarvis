@@ -4,7 +4,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -1213,7 +1212,7 @@ async fn start_section_run(
         harness: inputs.harness.clone(),
         settings: settings.clone(),
         choice: inputs.choice,
-        started: Instant::now(),
+        run_id,
     });
     let recorded = tokio::spawn(async move {
         // The context folder goes when this task ends, whatever the outcome.

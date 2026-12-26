@@ -1299,11 +1299,12 @@ async fn an_idea_whose_finding_is_gone_can_be_suggested_again_and_shows_once() {
 }
 
 impl Verify {
-    /// Whether what began at `started` may look for suggestions, once the PR's second
-    /// opinions have settled.
-    async fn may_look_since(&self, started: std::time::Instant) -> bool {
+    /// Whether `run` may look for suggestions, once the PR's second opinions have settled.
+    async fn may_look_after(&self, run: &str) -> bool {
         let kickoffs = &self.env.api.state.review_workspaces.kickoffs;
-        kickoffs.second_opinion_settled("gh:o/r/1", started).await
+        kickoffs
+            .second_opinion_settled("gh:o/r/1", run.parse().unwrap())
+            .await
     }
 
     /// Checks that the one suggestions run came after the performance check.
@@ -1325,17 +1326,43 @@ async fn cancelling_one_check_of_a_batch_starts_no_suggestions_for_the_others() 
     let v = Verify::preventing(&["Ban exports nothing imports"]).await;
     let (ws, pr, _) = v.ready().await;
     v.agreed_on_two_prs().await;
-    let before = std::time::Instant::now();
-    let (_, started) = v.verify_sections(&ws, &pr, &["quality", "bugs"]).await;
+    // The second opinion never judges the summary.
+    let sections = ["summary", "quality", "bugs"];
+    let (_, started) = v.verify_sections(&ws, &pr, &sections).await;
     let runs = started["runs"].as_array().unwrap();
-    let bugs = runs.iter().find(|r| r["section"] == "bugs").unwrap();
-    v.cancel(bugs["runId"].as_str().unwrap()).await;
+    let run = |section: &str| {
+        let run = runs.iter().find(|r| r["section"] == section).unwrap();
+        run["runId"].as_str().unwrap()
+    };
+    v.cancel(run("bugs")).await;
     v.release();
     v.settled().await;
     assert!(v.has_result(&ws, &pr, "quality").await);
-    assert!(!v.may_look_since(before).await);
-    assert!(v.may_look_since(std::time::Instant::now()).await);
+    assert!(!v.may_look_after(run("quality")).await);
+    assert!(!v.may_look_after(run("summary")).await);
     v.suggested_only_after_performance(&ws, &pr).await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_started_after_a_cancelled_one_looks_for_suggestions_whichever_settles_last() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    let bugs = v.start_held(&ws, &pr, "bugs").await;
+    v.cancel(&bugs).await;
+    v.settled().await;
+    let state = &v.env.api.state;
+    let (ws_id, pr_id) = (ws.parse().unwrap(), pr.parse().unwrap());
+    let pr_row = get_review_pr(v.env.api.db(), ws_id, pr_id).await.unwrap();
+    let cancelled = vec![bugs.parse().unwrap()];
+    let kickoffs = &state.review_workspaces.kickoffs;
+    let checks = kickoffs.awaited(pr_row, cancelled.clone(), cancelled);
+
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.settled().await;
+    second_opinion_after(state, &v.kickoff_deps(), checks, &|| false, &|_| {}).await;
+    v.suggested(&ws, &pr).await;
     v.finish().await;
 }
 
@@ -1354,8 +1381,7 @@ async fn cancelling_the_second_opinion_starts_no_suggestions() {
     }
     let hold = v.fake_file("hold-second-opinion");
     std::fs::write(&hold, "").unwrap();
-    let before = std::time::Instant::now();
-    v.verify_sections(&ws, &pr, &["quality"]).await;
+    let quality = v.start_held(&ws, &pr, "quality").await;
     v.release();
     v.env
         .until("the second opinion's process", || async {
@@ -1366,7 +1392,7 @@ async fn cancelling_the_second_opinion_starts_no_suggestions() {
     let running = runs.iter().find(|r| r.1 == "running").unwrap();
     v.cancel(&running.0.to_string()).await;
     v.settled().await;
-    assert!(!v.may_look_since(before).await);
+    assert!(!v.may_look_after(&quality).await);
     std::fs::remove_file(hold).unwrap();
     v.suggested_only_after_performance(&ws, &pr).await;
     v.finish().await;
@@ -1378,7 +1404,7 @@ impl Verify {
         let (ws, pr) = (ws.parse().unwrap(), pr.parse().unwrap());
         let pr = get_review_pr(self.env.api.db(), ws, pr).await.unwrap();
         let kickoffs = &self.env.api.state.review_workspaces.kickoffs;
-        kickoffs.awaited(pr, Vec::new())
+        kickoffs.awaited(pr, Vec::new(), Vec::new())
     }
 
     /// Ends the wait for `due`, and checks the one suggestions run started only after it.
@@ -1939,7 +1965,8 @@ impl Verify {
         let (ws, pr) = (ws.parse().unwrap(), pr.parse().unwrap());
         let pr = get_review_pr(self.env.api.db(), ws, pr).await.unwrap();
         let ids = self.runs().await.iter().map(|r| r.0).collect();
-        let checks = state.review_workspaces.kickoffs.awaited(pr, ids);
+        let kickoffs = &state.review_workspaces.kickoffs;
+        let checks = kickoffs.awaited(pr, ids, Vec::new());
         second_opinion_after(state, &self.kickoff_deps(), checks, is_cancelled, on_runs).await;
     }
 }
@@ -1995,7 +2022,7 @@ async fn a_second_opinion_already_going_is_waited_out_and_followed_by_one_on_the
     let (ws_id, pr_id) = (ws.parse().unwrap(), pr.parse().unwrap());
     let pr_row = get_review_pr(v.env.api.db(), ws_id, pr_id).await.unwrap();
     let kickoffs = &state.review_workspaces.kickoffs;
-    let checks = kickoffs.awaited(pr_row, vec![tests_run]);
+    let checks = kickoffs.awaited(pr_row, vec![tests_run], vec![tests_run]);
     let deps = v.kickoff_deps();
     let end_it = async {
         assert_eq!(seen.recv().await, Some(old));

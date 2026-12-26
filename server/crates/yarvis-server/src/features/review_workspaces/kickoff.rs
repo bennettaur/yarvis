@@ -8,7 +8,7 @@
 //! and `start_verification` joins a section's run that another instance
 //! already has going.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -113,8 +113,9 @@ impl Default for KickoffTiming {
 #[derive(Default)]
 struct Expected {
     count: usize,
-    /// When the user cancelled the last one to end, or a check it waited on.
-    cancelled: Option<Instant>,
+    /// The runs started together with a check the user cancelled, or whose
+    /// second opinion they cancelled.
+    cancelled: HashSet<Uuid>,
 }
 
 /// By PR.
@@ -141,14 +142,21 @@ impl Kickoffs {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The checks just started on `pr`, for [`second_opinion_after`]. Made before the start is
-    /// answered, so the first checklist read already says a second opinion is on its way.
-    pub fn awaited(&self, pr: ReviewWorkspacePr, run_ids: Vec<Uuid>) -> AwaitedChecks {
+    /// The checks just started on `pr`, for [`second_opinion_after`], and every run of
+    /// that start, whether judged or not. Made before the start is answered, so the first
+    /// checklist read already says a second opinion is on its way.
+    pub fn awaited(
+        &self,
+        pr: ReviewWorkspacePr,
+        run_ids: Vec<Uuid>,
+        started_together: Vec<Uuid>,
+    ) -> AwaitedChecks {
         self.awaited
             .send_modify(|awaited| awaited.entry(pr.ref_key.clone()).or_default().count += 1);
         AwaitedChecks {
             pr,
             run_ids,
+            started_together,
             cancelled: false,
             awaited: self.awaited.clone(),
         }
@@ -160,16 +168,17 @@ impl Kickoffs {
     }
 
     /// Resolves once no second opinion of the PR waits on its checks or runs.
-    /// False when the user cancelled the last of them after `started`.
-    pub async fn second_opinion_settled(&self, ref_key: &str, started: Instant) -> bool {
+    /// False when the user cancelled the one that follows `run`, or a check started with it.
+    pub async fn second_opinion_settled(&self, ref_key: &str, run: Uuid) -> bool {
         let mut awaited = self.awaited.subscribe();
         let settled = |a: &HashMap<String, Expected>| a.get(ref_key).is_none_or(|e| e.count == 0);
         // Fails only once the sender is gone, which `self` holds.
         let Ok(awaited) = awaited.wait_for(settled).await else {
             return false;
         };
-        let cancelled = awaited.get(ref_key).and_then(|e| e.cancelled);
-        cancelled.is_none_or(|at| at < started)
+        awaited
+            .get(ref_key)
+            .is_none_or(|e| !e.cancelled.contains(&run))
     }
 
     fn in_background(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -572,7 +581,7 @@ async fn start_report(
         let pr = pr.clone();
         let run_ids: Vec<Uuid> = fresh.iter().map(|r| r.run_id).collect();
         let kickoffs = state.review_workspaces.kickoffs.clone();
-        let checks = kickoffs.awaited(pr.clone(), judged_runs(&started));
+        let checks = kickoffs.awaited(pr.clone(), judged_runs(&started), run_ids.clone());
         let not_started = started.failed.len();
         kickoffs.in_background(async move {
             // The bell waits for it, since it decides what the report folds.
@@ -630,7 +639,7 @@ fn is_current(item: &ChecklistItem, all: &[ChecklistItem]) -> bool {
 }
 
 fn dedupe(ids: &mut Vec<Uuid>) {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     ids.retain(|id| seen.insert(*id));
 }
 
@@ -769,6 +778,7 @@ pub async fn run_end(state: &AppState, id: Uuid, poll: Duration) -> ReviewResult
 pub struct AwaitedChecks {
     pr: ReviewWorkspacePr,
     run_ids: Vec<Uuid>,
+    started_together: Vec<Uuid>,
     /// The user cancelled one of them, or the second opinion.
     cancelled: bool,
     awaited: Awaited,
@@ -779,8 +789,10 @@ impl Drop for AwaitedChecks {
         self.awaited.send_modify(|awaited| {
             if let Some(expected) = awaited.get_mut(&self.pr.ref_key) {
                 expected.count -= 1;
-                expected.cancelled = self.cancelled.then(Instant::now);
-                if expected.count == 0 && !self.cancelled {
+                if self.cancelled {
+                    expected.cancelled.extend(&self.started_together);
+                }
+                if expected.count == 0 && expected.cancelled.is_empty() {
                     awaited.remove(&self.pr.ref_key);
                 }
             }
@@ -979,7 +991,8 @@ pub async fn resume_second_opinions(state: &AppState) {
         };
         match pr {
             Ok(pr) => {
-                let checks = state.review_workspaces.kickoffs.awaited(pr, run_ids);
+                let kickoffs = &state.review_workspaces.kickoffs;
+                let checks = kickoffs.awaited(pr, run_ids.clone(), run_ids);
                 second_opinion_in_background(state, KickoffDeps::for_state(state), checks);
             }
             Err(e) => tracing::error!("[verification] could not load an interrupted PR: {e}"),
