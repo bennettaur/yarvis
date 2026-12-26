@@ -239,6 +239,7 @@ describe("MergeAlert", () => {
     expect(dialog?.textContent).toContain(
       "Heads down is sending an instruction that mentions merging",
     );
+    expect(dialog?.textContent).toContain("A workspace's session");
     expect(dialog?.textContent).toContain("Audit the comments. Don't merge PR #12");
     expect(dialog?.textContent).not.toContain("is merging");
   });
@@ -333,6 +334,12 @@ describe("MergeAlert", () => {
     expect(dialog?.textContent).toContain("Risk not assessed");
     expect(dialog?.textContent).toContain("Open Heads down");
     expect(dialog?.textContent).not.toContain("more alert");
+  });
+
+  it("counts every other alert waiting, merges and instructions alike", async () => {
+    pending = [MERGE, UNANNOUNCED, INSTRUCTION];
+    const host = await mount();
+    expect(host.textContent).toContain("2 more alerts to look at.");
   });
 
   it("ignores a merge payload that didn't come from heads-down mode", async () => {
