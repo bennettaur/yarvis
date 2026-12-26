@@ -127,18 +127,30 @@ private fun WorkspaceRow(ws: WorkspaceSummary, onClick: () -> Unit) {
     HorizontalDivider()
 }
 
-/** One glyph per PR, so one failing repo of several still shows. */
+/** One glyph per PR, so one failing repo of several still shows. Past [MAX_PR_BADGES], a count per state. */
 @Composable
 private fun PrBadges(ws: WorkspaceSummary) {
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (pr in ws.prs) {
-            val glance = prGlance(pr)
-            Text(
-                glance.icon,
-                color = glanceColor(glance),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.semantics { contentDescription = prGlanceDescription(pr) },
-            )
+    val counted = ws.prs.size > MAX_PR_BADGES
+    Row(horizontalArrangement = Arrangement.spacedBy(if (counted) 6.dp else 2.dp)) {
+        if (counted) {
+            for ((glance, count) in prGlanceCounts(ws.prs)) {
+                Text(
+                    "${glance.icon} $count",
+                    color = glanceColor(glance),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.semantics { contentDescription = "${glance.label}: $count" },
+                )
+            }
+        } else {
+            for (pr in ws.prs) {
+                val glance = prGlance(pr)
+                Text(
+                    glance.icon,
+                    color = glanceColor(glance),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.semantics { contentDescription = prGlanceDescription(pr) },
+                )
+            }
         }
     }
 }
