@@ -63,7 +63,9 @@ the design):
   started. That makes a resume something only the sweep may start: it needs a
   `ResumeGrant`, which only `find_resumable`
   (`features/workspaces/agent_sessions.rs`) builds, from a hook-verified
-  session row. Never expose it to an agent tool.
+  session row, and never one whose process was outside the tab's foreground
+  when it registered, such as an agent team's teammate in a tmux pane. Never
+  expose it to an agent tool.
 - **React frontend** (`src/`) — Vite + TypeScript + Tailwind. Served by
   yarvis-server and talks only to it, on its own origin, with a device token
   (`lib/server.ts`): `core()` (`lib/core.ts`) for what the Rust core did

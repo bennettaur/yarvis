@@ -870,6 +870,12 @@ impl PtyManager {
         self.get(id).is_some_and(|s| s.foreground_pid().is_some())
     }
 
+    /// Whether process `pid` is in the group holding session `id`'s
+    /// foreground. `None` when there is no such session, or it can't be told.
+    pub fn in_foreground(&self, id: &str, pid: i32) -> Option<bool> {
+        self.get(id)?.in_foreground(pid)
+    }
+
     /// The harness the live session `id` was launched with, or `None` when no
     /// agent session is running there.
     pub fn session_harness(&self, id: &str) -> Option<SessionHarness> {
