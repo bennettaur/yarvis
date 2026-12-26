@@ -498,13 +498,15 @@ impl MemoryStore {
              SELECT word, quote_literal(word)::tsquery AS query \
              FROM unnest(tsvector_to_array(to_tsvector('simple', ",
         );
-        // Postgres rejects text holding a NUL.
-        sql.push_bind(query.replace('\0', " ")).push(
+        // Slashes split words here as they do in the index. Postgres rejects
+        // text holding a NUL.
+        sql.push_bind(query.replace(['/', '\0'], " ")).push(
             "))) AS word WHERE to_tsvector('english', word) <> '' \
-             AND word <> ALL ('{d,ll,m,re,ve,aren,couldn,didn,doesn,hadn,hasn,\
-             isn,shouldn,wasn,weren,wouldn}')), \
+             AND word <> ALL ('{d,ll,m,re,ve,ain,aren,couldn,didn,doesn,hadn,\
+             hasn,isn,mightn,mustn,needn,shan,shouldn,wasn,weren,wouldn}')), \
              hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories \
-             ON to_tsvector('simple', left(content, 100000)) @@ query WHERE true",
+             ON to_tsvector('simple', translate(left(content, 100000), '/', ' ')) \
+             @@ query WHERE true",
         );
         Self::push_search_conditions(&mut sql, options);
         sql.push(
@@ -518,8 +520,8 @@ impl MemoryStore {
              matches AS (SELECT id, sum(weight) / (SELECT sum(weight) FROM weights) AS word_match \
              FROM hits JOIN weights USING (word) GROUP BY id) ",
         );
-        // A missing embedding counts as unrelated here, so the memory is
-        // ranked by its words alone.
+        // A missing embedding counts as unrelated here, so a memory only this
+        // query finds is ranked by its words alone.
         let limit = limit.saturating_add(near.len() as i64);
         sql.push(concat!(
             "SELECT ",
@@ -869,10 +871,11 @@ fn object_or_empty(value: Option<Value>) -> Map<String, Value> {
     }
 }
 
-/// Cosine similarity from pgvector's distance. A row with no embedding has
-/// no distance, which counts as 0, so it gets a similarity of 1. A zero vector
-/// (the hash embedder's, for text with no ASCII words) gives a NaN distance,
-/// which would otherwise sort above every match.
+/// Cosine similarity from pgvector's distance. A row the vector search returns
+/// with no embedding has no distance, which counts as 0, so it gets a
+/// similarity of 1. A NaN distance gets 0, since it would otherwise sort above
+/// every match. It comes from a zero vector (the hash embedder's, for text with
+/// no ASCII words), or from `word_matches` for a row with no embedding.
 fn similarity_from(distance: Option<f64>) -> f64 {
     match distance {
         None => 1.0,

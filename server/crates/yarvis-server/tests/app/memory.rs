@@ -1183,10 +1183,25 @@ mod word_search {
     #[tokio::test]
     async fn fully_matches_a_url_the_memory_holds() {
         let (_api, store) = setup().await;
-        let url = "https://github.com/a/b/pull/12?w=1#x";
+        let url = "https://github.com/a/b/pull/12?w=1&x=(it's)#y";
         add(&store, &format!("see {url}"), unrelated_vector()).await;
         let hits = search(&store, url, by_words()).await;
         assert!((hits[0].word_match.unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn finds_words_joined_by_slashes() {
+        let (_api, store) = setup().await;
+        let pair = add(&store, "Samantha/Priya own billing", unrelated_vector()).await;
+        let link = "blocked, see https://jira.example.com/browse/ABC-123";
+        let link = add(&store, link, unrelated_vector()).await;
+        for (query, expected) in [("Priya", pair), ("ABC-123", link), ("priya/sam", pair)] {
+            assert_eq!(
+                matched(&store, query, by_words()).await,
+                [expected],
+                "{query}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1295,11 +1310,11 @@ mod word_search {
     #[tokio::test]
     async fn matches_nothing_by_words_that_carry_no_meaning_or_by_punctuation() {
         let (_api, store) = setup().await;
-        let content = "what the team is about: I'm sure we've said they'll go if you're in and he'd ask, but it didn't and isn't";
+        let content = "what the team is about: I'm sure we've said they'll go if you're in and he'd ask, but it didn't and mustn't";
         add(&store, content, unrelated_vector()).await;
         for query in [
             "what is it about?",
-            "I'm we've they'll you're he'd don't didn't isn't",
+            "I'm we've they'll you're he'd don't didn't mustn't",
             "!! & | :* ( \\ '",
             " ",
         ] {
