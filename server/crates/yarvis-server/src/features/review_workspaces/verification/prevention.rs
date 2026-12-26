@@ -4,6 +4,7 @@
 //! server checks what it cites and drops anything that doesn't hold up.
 
 mod definitions;
+pub mod session;
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
@@ -788,8 +789,8 @@ impl PreventionRun {
         let Some(report) = report_at_head(db, pr).await? else {
             return Ok(Vec::new());
         };
-        let pending = pending_at_head(db, &self.ref_key, &self.head_sha, &report).await?;
-        let hidden = pending.into_iter().filter(|(_, exposes)| *exposes);
+        let kept = kept_at_head(db, &self.ref_key, &self.head_sha, &report).await?;
+        let hidden = kept.into_iter().filter(|(_, exposes)| *exposes);
         Ok(hidden.map(|(suggestion, _)| suggestion.id).collect())
     }
 
@@ -847,23 +848,24 @@ impl PreventionRun {
     }
 }
 
-async fn dismissed_in_repo(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<String>> {
+/// The ideas the user dismissed or sent to a session, on any PR of the repo.
+async fn answered_in_repo(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT change FROM prevention_suggestions WHERE repo_key = $1 AND status = 'dismissed'",
+        "SELECT change FROM prevention_suggestions WHERE repo_key = $1 AND status <> 'pending'",
     )
     .bind(repo_key(ref_key))
     .fetch_all(db)
     .await
 }
 
-/// What a new suggestion mustn't repeat: those dismissed in the repo, and those
+/// What a new suggestion mustn't repeat: those answered in the repo, and those
 /// the report shows.
 async fn already_suggested(
     db: &PgPool,
     pr: &ReviewWorkspacePr,
     head_sha: &str,
 ) -> sqlx::Result<Vec<String>> {
-    let mut seen = dismissed_in_repo(db, &pr.ref_key).await?;
+    let mut seen = answered_in_repo(db, &pr.ref_key).await?;
     if let Some(report) = report_at_head(db, pr).await? {
         let shown = suggestions_at_head(db, &pr.ref_key, head_sha, &report).await?;
         seen.extend(shown.into_iter().map(|s| s.change));
@@ -901,7 +903,7 @@ async fn save(
     Ok(())
 }
 
-/// A suggestion the user hasn't answered, as the report shows it.
+/// A suggestion the user hasn't dismissed, as the report shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct PreventionSuggestion {
@@ -917,6 +919,10 @@ pub struct PreventionSuggestion {
     #[sqlx(json)]
     false_alarms: Vec<Place>,
     created_at: Timestamp,
+    /// The user sent it to a session.
+    started: bool,
+    /// The session's workspace, until it is deleted.
+    workspace_id: Option<Uuid>,
     /// Its evidence may describe a hole, and the repo was known to be private.
     #[serde(skip)]
     security_evidence: bool,
@@ -941,20 +947,20 @@ fn as_reported_now<'a>(saved: &[Finding], current: &'a [Reported]) -> Vec<&'a Re
     at.into_iter().map(|i| &current[i]).collect()
 }
 
-/// The unanswered suggestions made at the PR's head for findings `report`
-/// still has. Each with whether one of those may now describe a hole, though
-/// the repo wasn't known to be private.
-async fn pending_at_head(
+/// The suggestions made at the PR's head, but the dismissed ones, for findings
+/// `report` still has. Each with whether one of those may now describe a hole,
+/// though the repo wasn't known to be private.
+async fn kept_at_head(
     db: &PgPool,
     ref_key: &str,
     head_sha: &str,
     report: &Report,
 ) -> sqlx::Result<Vec<(PreventionSuggestion, bool)>> {
-    let pending: Vec<PreventionSuggestion> = sqlx::query_as(
+    let kept: Vec<PreventionSuggestion> = sqlx::query_as(
         "SELECT id, kind, change, findings, joined_check, past_cases, false_alarms, created_at, \
-                security_evidence \
+                status = 'started' AS started, workspace_id, security_evidence \
          FROM prevention_suggestions \
-         WHERE ref_key = $1 AND head_sha = $2 AND status = 'pending' \
+         WHERE ref_key = $1 AND head_sha = $2 AND status <> 'dismissed' \
          ORDER BY created_at DESC, id",
     )
     .bind(ref_key)
@@ -963,7 +969,7 @@ async fn pending_at_head(
     .await?;
     let current = preventable_in(report);
     let mut matched = Vec::new();
-    for mut suggestion in pending {
+    for mut suggestion in kept {
         let now = as_reported_now(&suggestion.findings, &current);
         if now.is_empty() {
             continue;
@@ -976,14 +982,14 @@ async fn pending_at_head(
 }
 
 /// The suggestions to show at the PR's head: each idea once, and none like one
-/// dismissed in the repo.
+/// answered in the repo.
 pub async fn suggestions_at_head(
     db: &PgPool,
     ref_key: &str,
     head_sha: &str,
     report: &Report,
 ) -> sqlx::Result<Vec<PreventionSuggestion>> {
-    let mut shown: Vec<PreventionSuggestion> = pending_at_head(db, ref_key, head_sha, report)
+    let mut shown: Vec<PreventionSuggestion> = kept_at_head(db, ref_key, head_sha, report)
         .await?
         .into_iter()
         .filter_map(|(suggestion, exposes)| (!exposes).then_some(suggestion))
@@ -991,11 +997,12 @@ pub async fn suggestions_at_head(
     if shown.is_empty() {
         return Ok(shown);
     }
-    let mut seen = dismissed_in_repo(db, ref_key).await?;
+    let mut seen = answered_in_repo(db, ref_key).await?;
     shown.retain(|s| {
-        let new = !seen.iter().any(|d| same_idea(d, &s.change));
+        // One already started stays, to link to its workspace.
+        let shows = s.started || !seen.iter().any(|d| same_idea(d, &s.change));
         seen.push(s.change.clone());
-        new
+        shows
     });
     Ok(shown)
 }
@@ -1021,16 +1028,30 @@ async fn dismiss_route(
     UrlPath(id): UrlPath<String>,
 ) -> ApiResult<Json<Value>> {
     let id = parse_uuid(&id).ok_or_else(|| ApiError::bad_request("invalid suggestion id"))?;
+    let db = state.db.pool()?;
+    // A start takes seconds, so an old one with no workspace was cut short.
     let dismissed = sqlx::query(
         "UPDATE prevention_suggestions SET status = 'dismissed', \
-         decided_at = COALESCE(decided_at, now()) WHERE id = $1",
+         decided_at = COALESCE(decided_at, now()) WHERE id = $1 AND (status <> 'started' \
+           OR (workspace_id IS NULL AND decided_at < now() - interval '10 minutes'))",
     )
     .bind(id)
-    .execute(state.db.pool()?)
+    .execute(db)
     .await
     .map_err(|e| fail(e.into()))?;
     if dismissed.rows_affected() == 0 {
-        return Err(ApiError::not_found());
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM prevention_suggestions WHERE id = $1)",
+        )
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| fail(e.into()))?;
+        return Err(if exists {
+            ApiError::conflict("a session was already started for this")
+        } else {
+            ApiError::not_found()
+        });
     }
     Ok(Json(json!({ "ok": true })))
 }

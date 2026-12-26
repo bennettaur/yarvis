@@ -957,7 +957,7 @@ async fn a_reports_suggestions_dont_use_up_what_a_chat_may_suggest() {
 }
 
 /// Fake git that makes the worktree folders a workspace needs.
-fn git() -> FakeGitRunner {
+pub(crate) fn git() -> FakeGitRunner {
     FakeGitRunner::new(|args| {
         let arg = |i: usize| args.get(i).map(String::as_str);
         match (arg(0), arg(1)) {

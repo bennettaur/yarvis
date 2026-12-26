@@ -25,8 +25,9 @@ pub use archive::{
 pub use extra::{ExtraWorktreeError, add_extra_worktree};
 pub use provision::{
     AGENT_KICKOFF_INSTRUCTION, ProvisionEvent, ProvisionOptions, ProvisionRun, SessionStarter,
-    clear_pending_brief, follow_provision, ignore_workspace_error, provision_and_wait,
-    provision_workspace, resume_kick_offs, start_kick_off, write_workspace_files,
+    clear_pending_brief, follow_provision, ignore_workspace_error, open_claimed_workspace,
+    provision_and_wait, provision_workspace, resume_kick_offs, start_kick_off,
+    write_workspace_files,
 };
 pub use remote::{
     GitUrlParts, RepoRemote, assert_safe_branch_name, assert_safe_clone_url, error_text,

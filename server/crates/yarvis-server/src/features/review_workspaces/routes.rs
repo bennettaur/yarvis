@@ -93,6 +93,7 @@ pub fn router() -> Router<AppState> {
         .merge(super::claim_proof::router())
         .merge(super::mutation_routes::router())
         .merge(super::evidence_routes::router())
+        .merge(super::verification::prevention::session::router())
 }
 
 // ---------------------------------------------------------------------------

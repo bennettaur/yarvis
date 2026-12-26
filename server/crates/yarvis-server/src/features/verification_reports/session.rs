@@ -1,5 +1,6 @@
 //! Sending the suggestions the user ticked to a session on Yarvis's own repo.
 
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -8,9 +9,7 @@ use crate::features::improvements::service::{
     Suggestion, claim_report_suggestions, link_report_suggestions, release_report_suggestions,
 };
 use crate::features::issues::tools::YARVIS_REPO;
-use crate::features::workspaces::service::{
-    CreateWorkspaceInput, ProvisionOptions, Repo, create_workspace, provision_workspace,
-};
+use crate::features::workspaces::service::{CreateWorkspaceInput, Repo, open_claimed_workspace};
 
 /// What the session is told. The repo is public, so it gets the text the user
 /// read and ticked and our counts, and nothing else from the report. A model
@@ -61,30 +60,19 @@ pub async fn start_session(
             "one of these was already started or dismissed; reload the report".into(),
         ));
     };
-    let workspace_id = match open_workspace(state, &claimed).await {
-        Ok(id) => id,
-        Err(e) => {
-            release_report_suggestions(db, ids)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(Err(e));
-        }
-    };
-    // It runs on by itself, and the workspace shows how it goes and retries it.
-    let _ = provision_workspace(state, workspace_id, ProvisionOptions::default());
-    // The session is under way whether or not the report can point at it.
-    if link_report_suggestions(db, ids, workspace_id)
-        .await
-        .is_err()
-        && let Err(e) = link_report_suggestions(db, ids, workspace_id).await
-    {
-        tracing::warn!("[reflect] couldn't link suggestions to workspace {workspace_id}: {e}");
-    }
-    Ok(Ok(workspace_id))
+    open_claimed_workspace(
+        state,
+        workspace_input(db, &claimed),
+        release_report_suggestions(db, ids),
+        |workspace_id| link_report_suggestions(db, ids, workspace_id),
+    )
+    .await
 }
 
-async fn open_workspace(state: &AppState, suggestions: &[Suggestion]) -> Result<Uuid, String> {
-    let db = state.db.pool().map_err(|e| e.to_string())?;
+async fn workspace_input(
+    db: &PgPool,
+    suggestions: &[Suggestion],
+) -> Result<CreateWorkspaceInput, String> {
     let (owner, name) = YARVIS_REPO;
     let repo: Option<Repo> =
         sqlx::query_as("SELECT * FROM repos WHERE lower(owner) = $1 AND lower(repo) = $2 LIMIT 1")
@@ -99,23 +87,10 @@ async fn open_workspace(state: &AppState, suggestions: &[Suggestion]) -> Result<
         [only] => format!("PR checks: {}", only.title),
         several => format!("PR checks: {} suggestions", several.len()),
     };
-    let workspace = create_workspace(
-        state,
-        CreateWorkspaceInput {
-            name,
-            repo_ids: vec![repo.id],
-            existing_branches: Default::default(),
-            task_id: None,
-            brief: Some(session_brief(suggestions)),
-            harness: None,
-            denied_tools: Vec::new(),
-            factory_app_builder: false,
-            factory_builder_isolation: None,
-            code_in_container: false,
-            shaping: false,
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(workspace.id)
+    Ok(CreateWorkspaceInput {
+        name,
+        repo_ids: vec![repo.id],
+        brief: Some(session_brief(suggestions)),
+        ..Default::default()
+    })
 }

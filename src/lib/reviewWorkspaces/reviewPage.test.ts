@@ -1068,6 +1068,8 @@ describe("what would stop a problem from recurring", () => {
     check: { name: "bun run check", path: "package.json", line: 9 },
     pastCases: [],
     falseAlarms: [],
+    started: false,
+    workspaceId: null,
   });
   const report = {
     bugs: check(finding("worst", { severity: "high" }), finding("minor", { severity: "low" })),

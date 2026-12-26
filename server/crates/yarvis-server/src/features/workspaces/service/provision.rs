@@ -3,6 +3,7 @@
 //! files and launch the kick-off session a brief is waiting for.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -20,8 +21,9 @@ use yarvis_git::{
 use super::remote::assert_safe_branch_name;
 use super::session_side::{write_claude_settings, write_mcp_config};
 use super::{
-    WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult,
-    WorkspaceStatus, check_detail_integrity, get_workspace,
+    CreateWorkspaceInput, WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail,
+    WorkspaceRepoStatus, WorkspaceResult, WorkspaceStatus, check_detail_integrity,
+    create_workspace, get_workspace,
 };
 use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
@@ -216,6 +218,39 @@ pub fn provision_workspace(
         run.close();
     });
     receiver
+}
+
+/// Opens a workspace for rows the user's click has claimed. Its session starts
+/// on the brief once it is provisioned. `release` gives the rows back when the
+/// workspace can't be made, and `link` points them at it. The outer error is a
+/// database failure; the inner one is what the user is told.
+pub async fn open_claimed_workspace<L: Future<Output = sqlx::Result<()>>>(
+    state: &AppState,
+    input: impl Future<Output = Result<CreateWorkspaceInput, String>>,
+    release: impl Future<Output = sqlx::Result<()>>,
+    link: impl Fn(Uuid) -> L,
+) -> Result<Result<Uuid, String>, String> {
+    let made = async {
+        create_workspace(state, input.await?)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let workspace_id = match made.await {
+        Ok(workspace) => workspace.id,
+        Err(e) => {
+            release.await.map_err(|e| e.to_string())?;
+            return Ok(Err(e));
+        }
+    };
+    // It runs on by itself, and the workspace shows how it goes and retries it.
+    let _ = provision_workspace(state, workspace_id, ProvisionOptions::default());
+    // The session is under way whether or not the page can point at it.
+    if link(workspace_id).await.is_err()
+        && let Err(e) = link(workspace_id).await
+    {
+        tracing::warn!("[workspaces] couldn't link suggestions to workspace {workspace_id}: {e}");
+    }
+    Ok(Ok(workspace_id))
 }
 
 /// Provisions a workspace and waits for the run to end. Returns its terminal event.

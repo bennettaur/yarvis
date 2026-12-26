@@ -167,6 +167,7 @@ and a summary can become guidance the assistant reads:
 - workspaces opened from a pull request, your own included,
 - factory plans and builds,
 - revert investigations,
+- sessions on [recurring findings](review-workspaces.md#stopping-a-problem-from-recurring),
 - the assistant's own Claude Code tasks.
 
 You can still tick any of them under **Other projects it may read**. A
