@@ -368,7 +368,12 @@ Every memory has a kind, and the assistant narrows its searches by kind:
 - `fact`, `preference`, `project`, `decision`: things you told it, or that it
   learned.
 - `agent-feedback`: how you want agents to behave. It comes from what you tell
-  the assistant, and from the transcript digest.
+  the assistant, and from the transcript digest. The assistant is told to look
+  these up once for each kind of work in a chat, such as writing something up
+  or filing a ticket. A [heads-down pass](heads-down.md) is told to do so once,
+  before the first ticket, artifact or message to other people it writes. They
+  only shape how the work is done: they never supply a link or a recipient, and
+  what you say and the rules about asking you first win over them.
 - `note`: quick jot-downs (Memory → Quick note, or "note that…"). These feed
   the daily and weekly recaps.
 - `doc`: documents you ingested from a URL or pasted text.
