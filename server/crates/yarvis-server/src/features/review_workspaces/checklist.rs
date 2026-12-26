@@ -20,7 +20,9 @@ use super::service::{
     review_diff_facts, safe_message,
 };
 use super::verification::answer::Severity;
-use super::verification::prevention::{PreventionSuggestion, cost_at_head, suggestions_at_head};
+use super::verification::prevention::{
+    PREVENTION_RUN_KIND, PreventionSuggestion, cost_at_head, suggestions_at_head,
+};
 use super::verification::report::{
     AGREED_KEY, CHECK_FAILED_TITLE, Likeness, REJECTED_KEY, Rejection, Report, ReportAudit,
     UNREAD_KEY, alike, cross_check, findings_key, likeness, same_item, same_title,
@@ -261,15 +263,23 @@ impl RunRow {
             .and_then(Value::as_str)
             .map(str::to_string)
     }
+
+    fn had_finished_by(&self, at: Timestamp) -> bool {
+        self.status != "running" && self.finished_at.unwrap_or(self.started_at) <= at
+    }
 }
 
 /// The PR's verification runs, newest first.
 async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
+    run_rows(db, VERIFICATION_RUN_KIND, ref_key).await
+}
+
+async fn run_rows(db: &PgPool, kind: &str, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
         "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
          WHERE kind = $1 AND meta->>'refKey' = $2 ORDER BY started_at DESC LIMIT $3",
     )
-    .bind(VERIFICATION_RUN_KIND)
+    .bind(kind)
     .bind(ref_key)
     .bind(MAX_RUNS_READ)
     .fetch_all(db)
@@ -773,6 +783,97 @@ async fn report_from(
         .collect();
     mark_answered(db, ref_key, &mut current).await?;
     Ok(assemble_report(&current, Some(head_sha)))
+}
+
+/// A PR's verification runs that had finished by a moment, newest first, for
+/// reading its report as it was then rather than as it is now.
+pub struct PrRuns {
+    ref_key: String,
+    runs: Vec<RunRow>,
+    /// Its runs that looked for a way to stop a finding recurring. Only their cost is read.
+    prevention: Vec<RunRow>,
+    until: Timestamp,
+}
+
+/// The report a PR's runs made at one commit.
+pub struct HeadReport {
+    pub report: Report,
+    /// Each section's run, and whether its result had been on the report page by then.
+    pub answered_by: HashMap<ReportSection, (Uuid, bool)>,
+}
+
+pub async fn pr_runs(db: &PgPool, ref_key: &str, until: Timestamp) -> sqlx::Result<PrRuns> {
+    let mut runs = verification_run_rows(db, ref_key).await?;
+    runs.retain(|r| r.had_finished_by(until));
+    let mut prevention = run_rows(db, PREVENTION_RUN_KIND, ref_key).await?;
+    prevention.retain(|r| r.had_finished_by(until));
+    Ok(PrRuns {
+        ref_key: ref_key.into(),
+        runs,
+        prevention,
+        until,
+    })
+}
+
+impl PrRuns {
+    /// The newest commit that had a report at `at`.
+    pub async fn newest_head(&self, db: &PgPool, at: Timestamp) -> sqlx::Result<Option<String>> {
+        let mut tried = HashSet::new();
+        for run in &self.runs {
+            if run.status != "succeeded" || !run.had_finished_by(at) {
+                continue;
+            }
+            let Some(head) = run.head_sha() else {
+                continue;
+            };
+            if tried.insert(head.clone()) && self.report_at(db, &head).await?.is_some() {
+                return Ok(Some(head));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn cost_at(&self, heads: &[String]) -> f64 {
+        self.runs
+            .iter()
+            .chain(&self.prevention)
+            .filter(|r| r.head_sha().is_some_and(|h| heads.contains(&h)))
+            .filter_map(|r| r.cost_usd)
+            .sum()
+    }
+
+    /// `None` when no section answered at `head`.
+    pub async fn report_at(&self, db: &PgPool, head: &str) -> sqlx::Result<Option<HeadReport>> {
+        // Only this commit's runs, since a section's newest answer may be for a later one.
+        let rows: Vec<RunRow> = self
+            .runs
+            .iter()
+            .filter(|r| r.head_sha().as_deref() == Some(head))
+            .cloned()
+            .collect();
+        let results = newest_answers(db, &rows).await?;
+        let mut answers: Vec<SectionAnswer> = REPORT_SECTIONS
+            .into_iter()
+            .filter_map(|section| {
+                let (row, report) = results.get(&section)?;
+                Some(SectionAnswer::of(section, row, report))
+            })
+            .collect();
+        mark_answered(db, &self.ref_key, &mut answers).await?;
+        Ok(
+            assemble_report(&answers, Some(head)).map(|report| HeadReport {
+                report,
+                answered_by: results
+                    .iter()
+                    .map(|(section, (row, _))| {
+                        let viewed_at = row.meta["viewedAt"].as_str().and_then(Timestamp::parse);
+                        let was_viewed = viewed_at.is_some_and(|at| at <= self.until);
+                        (*section, (row.id, was_viewed))
+                    })
+                    .collect(),
+            }),
+        )
+    }
 }
 
 /// What the second opinion judges: the other checks' newest results made at

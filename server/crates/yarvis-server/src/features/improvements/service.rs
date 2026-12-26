@@ -50,6 +50,8 @@ pub enum SuggestionStatus {
 pub enum SuggestedBy {
     Chat,
     HeadsDown,
+    /// A verification report's, which only the Reflect page shows.
+    Report,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -63,6 +65,10 @@ pub struct Suggestion {
     pub suggested_by: SuggestedBy,
     pub status: SuggestionStatus,
     pub created_at: Timestamp,
+    /// A report's only: what supports it, as Yarvis counted it.
+    pub evidence: Option<String>,
+    /// A report's only: the workspace the user sent it to.
+    pub workspace_id: Option<Uuid>,
 }
 
 pub struct NewSuggestion {
@@ -166,19 +172,14 @@ pub async fn save_suggestion(
     new: NewSuggestion,
 ) -> sqlx::Result<Result<Suggestion, NotSaved>> {
     let mut tx = db.begin().await?;
-    // Two chats suggesting at once would each see room for one more.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('improvement-suggestions'))")
-        .execute(&mut *tx)
-        .await?;
-    let earlier: Vec<Suggestion> = sqlx::query_as("SELECT * FROM improvement_suggestions")
-        .fetch_all(&mut *tx)
-        .await?;
+    let earlier = lock_and_list(&mut tx).await?;
     if earlier.iter().any(|old| repeats(&new, old)) {
         return Ok(Err(NotSaved::AlreadySuggested));
     }
     let too_soon: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM improvement_suggestions
-                        WHERE created_at > now() - make_interval(hours => $1))",
+                        WHERE suggested_by <> 'report'
+                          AND created_at > now() - make_interval(hours => $1))",
     )
     .bind(HOURS_BETWEEN_SUGGESTIONS)
     .fetch_one(&mut *tx)
@@ -188,15 +189,37 @@ pub async fn save_suggestion(
     }
     let pending = earlier
         .iter()
-        .filter(|s| s.status == SuggestionStatus::Pending)
+        .filter(|s| s.status == SuggestionStatus::Pending && s.suggested_by != SuggestedBy::Report)
         .count();
     if pending >= MAX_PENDING {
         return Ok(Err(NotSaved::TooManyPending));
     }
-    let row = sqlx::query_as(
+    let row = insert_suggestion(&mut tx, new, None).await?;
+    tx.commit().await?;
+    Ok(Ok(row))
+}
+
+/// Every suggestion so far, held still until the transaction ends: two chats
+/// suggesting at once would each see room for one more.
+async fn lock_and_list(tx: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Suggestion>> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('improvement-suggestions'))")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query_as("SELECT * FROM improvement_suggestions")
+        .fetch_all(tx)
+        .await
+}
+
+/// `report` is the verification report it comes from and its evidence.
+async fn insert_suggestion(
+    tx: &mut sqlx::PgConnection,
+    new: NewSuggestion,
+    report: Option<(Uuid, &str)>,
+) -> sqlx::Result<Suggestion> {
+    sqlx::query_as(
         "INSERT INTO improvement_suggestions
-             (kind, title, reason, specialist, from_outside_content, suggested_by)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
+             (kind, title, reason, specialist, from_outside_content, suggested_by, report_id, evidence)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
     )
     .bind(new.kind)
     .bind(new.title.trim())
@@ -204,18 +227,119 @@ pub async fn save_suggestion(
     .bind(new.specialist.map(Json))
     .bind(new.from_outside_content)
     .bind(new.suggested_by)
-    .fetch_one(&mut *tx)
+    .bind(report.map(|(id, _)| id))
+    .bind(report.map(|(_, evidence)| evidence))
+    .fetch_one(tx)
+    .await
+}
+
+/// A change a verification report suggests.
+pub struct ReportSuggestion {
+    pub title: String,
+    pub change: String,
+    pub evidence: String,
+}
+
+/// Saves a report's suggestions, leaving out any that repeats an earlier one.
+/// The user asked for the report, so the limits on unasked ones don't apply.
+/// Returns how many it left out.
+pub async fn save_report_suggestions(
+    tx: &mut sqlx::PgConnection,
+    report_id: Uuid,
+    suggestions: Vec<ReportSuggestion>,
+) -> sqlx::Result<usize> {
+    let mut earlier = lock_and_list(tx).await?;
+    let mut repeated = 0;
+    for suggestion in suggestions {
+        let new = NewSuggestion {
+            kind: SuggestionKind::Improvement,
+            title: suggestion.title,
+            reason: suggestion.change,
+            specialist: None,
+            // Written from findings about other people's pull requests.
+            from_outside_content: true,
+            suggested_by: SuggestedBy::Report,
+        };
+        if earlier.iter().any(|old| repeats(&new, old)) {
+            repeated += 1;
+            continue;
+        }
+        let saved = insert_suggestion(tx, new, Some((report_id, &suggestion.evidence))).await?;
+        earlier.push(saved);
+    }
+    Ok(repeated)
+}
+
+/// A report's suggestions, but the dismissed ones, in the order it made them.
+pub async fn list_report_suggestions(
+    db: &PgPool,
+    report_id: Uuid,
+) -> sqlx::Result<Vec<Suggestion>> {
+    sqlx::query_as(
+        "SELECT * FROM improvement_suggestions
+         WHERE report_id = $1 AND status <> 'dismissed' ORDER BY position",
+    )
+    .bind(report_id)
+    .fetch_all(db)
+    .await
+}
+
+/// Takes the suggestions the user ticked, for one workspace. `None` when one
+/// isn't this report's or was already answered.
+pub async fn claim_report_suggestions(
+    db: &PgPool,
+    report_id: Uuid,
+    ids: &[Uuid],
+) -> sqlx::Result<Option<Vec<Suggestion>>> {
+    let mut tx = db.begin().await?;
+    let claimed: Vec<Suggestion> = sqlx::query_as(
+        "UPDATE improvement_suggestions SET status = 'accepted', decided_at = now()
+         WHERE id = ANY($1) AND report_id = $2 AND status = 'pending' RETURNING *",
+    )
+    .bind(ids)
+    .bind(report_id)
+    .fetch_all(&mut *tx)
     .await?;
+    if claimed.len() != ids.len() {
+        return Ok(None);
+    }
     tx.commit().await?;
-    Ok(Ok(row))
+    Ok(Some(claimed))
+}
+
+/// Puts claimed suggestions back, for a workspace that couldn't be made.
+pub async fn release_report_suggestions(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE improvement_suggestions SET status = 'pending', decided_at = NULL
+         WHERE id = ANY($1) AND status = 'accepted' AND workspace_id IS NULL",
+    )
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn link_report_suggestions(
+    db: &PgPool,
+    ids: &[Uuid],
+    workspace_id: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE improvement_suggestions SET workspace_id = $2 WHERE id = ANY($1)")
+        .bind(ids)
+        .bind(workspace_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// What waits for an answer, and the ideas the user kept, newest first. A
-/// created specialist is left out: it shows with the other specialists.
+/// created specialist is left out, since it shows with the other specialists,
+/// and so is a report's suggestion, which shows in the report.
 pub async fn list_suggestions(db: &PgPool) -> sqlx::Result<Vec<Suggestion>> {
     sqlx::query_as(
         "SELECT * FROM improvement_suggestions
-         WHERE status = 'pending' OR (status = 'accepted' AND kind <> 'specialist')
+         WHERE suggested_by <> 'report'
+           AND (status = 'pending' OR (status = 'accepted' AND kind <> 'specialist'))
          ORDER BY created_at DESC",
     )
     .fetch_all(db)
@@ -278,6 +402,13 @@ pub async fn dismiss_suggestion(db: &PgPool, id: Uuid) -> Result<(), DecideError
     if suggestion.status == SuggestionStatus::Accepted && suggestion.specialist.is_some() {
         return Err(DecideError::Refused(
             "this specialist was already created; delete its file to remove it".into(),
+        ));
+    }
+    if suggestion.status == SuggestionStatus::Accepted
+        && suggestion.suggested_by == SuggestedBy::Report
+    {
+        return Err(DecideError::Refused(
+            "a session was already started for this".into(),
         ));
     }
     set_status(&mut tx, id, SuggestionStatus::Dismissed).await?;

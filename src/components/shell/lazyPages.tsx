@@ -64,6 +64,7 @@ export const FactoryPanel = lazyPage(() => import("../factory/FactoryPanel"));
 export const IssuesPanel = lazyPage(() => import("../IssuesPanel"));
 export const MemoryPanel = lazyPage(() => import("../MemoryPanel"));
 export const OmniView = lazyPage(() => import("../omni/OmniView"));
+export const ReflectPanel = lazyPage(() => import("../ReflectPanel"));
 export const SessionsPanel = lazyPage(() => import("../SessionsPanel"));
 export const SettingsPanel = lazyPage(() => import("../SettingsPanel"));
 export const VoicePanel = lazyPage(() => import("../voice/VoicePanel"));
@@ -78,6 +79,7 @@ export const PAGES = [
   IssuesPanel,
   MemoryPanel,
   OmniView,
+  ReflectPanel,
   SessionsPanel,
   SettingsPanel,
   VoicePanel,

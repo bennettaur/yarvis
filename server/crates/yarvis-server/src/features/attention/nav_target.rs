@@ -70,6 +70,11 @@ pub enum AttentionNavTarget {
     Factory {
         run_id: String,
     },
+    /// A report on the Reflect page.
+    #[serde(rename_all = "camelCase")]
+    VerificationReport {
+        report_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +155,7 @@ impl AttentionNavTarget {
                 uuid("prId", pr_id)
             }
             Self::Factory { run_id } => uuid("runId", run_id),
+            Self::VerificationReport { report_id } => uuid("reportId", report_id),
         }
     }
 }

@@ -50,7 +50,6 @@ use crate::features::pr::models::VerificationRunConfig;
 use crate::features::pr::tickets::LinkedTickets;
 use crate::features::pr::types::{PrDetail, PrRef};
 
-pub(super) use results::{Known, known_answers};
 pub use results::{ReplayComparison, compare_replays};
 
 /// The folder under `.review` replays check out in. No workspace has this id.
