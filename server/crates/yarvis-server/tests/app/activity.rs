@@ -11,7 +11,9 @@ use sha2::Sha256;
 use tokio::sync::broadcast::Receiver;
 use tower::ServiceExt;
 use yarvis_server::app;
+use yarvis_server::features::activity::sessions::WorkKind;
 use yarvis_server::features::activity::{ActivityEvent, ActivityOrigin, ActivityType};
+use yarvis_server::features::attention::permissions::{NewPermissionRequest, PermissionDecision};
 use yarvis_server::features::session_router;
 
 use crate::common::features::Api;
@@ -184,6 +186,56 @@ mod activity_ingest {
             )
             .unwrap();
         assert_eq!(seen.last_action.as_deref(), Some("Read README.md"));
+    }
+
+    #[tokio::test]
+    async fn an_idle_notification_ends_the_turn_unless_a_permission_prompt_is_held() {
+        let api = Api::without_db().await;
+        let key = session_key(WORKSPACE_ID);
+        let session = "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc";
+        let work = || {
+            let sessions = &api.state.activity.sessions;
+            sessions.snapshot(&key, session).unwrap().work
+        };
+        let idle = json!({
+            "hook_event_name": "Notification",
+            "session_id": session,
+            "notification_type": "idle_prompt",
+        });
+        ingest(&api, &pre_tool_use()).await;
+
+        let store = &api.state.attention_permissions;
+        let parked = store
+            .park(NewPermissionRequest {
+                session_key: key.clone(),
+                workspace_id: None,
+                workspace_name: None,
+                tool_name: "Bash".into(),
+                tool_input: serde_json::Map::new(),
+                cwd: None,
+                permission_mode: None,
+                last_reply: None,
+                last_prompt: None,
+            })
+            .unwrap();
+        ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Research));
+        // A Stop is the turn's real end, whatever is still held.
+        ingest(
+            &api,
+            &json!({ "hook_event_name": "Stop", "session_id": session }),
+        )
+        .await;
+        assert_eq!(work(), Some(WorkKind::Idle));
+
+        let allow = PermissionDecision::Allow {
+            updated_input: None,
+        };
+        assert!(store.decide(&parked.info.id, allow));
+        ingest(&api, &pre_tool_use()).await;
+        assert_eq!(work(), Some(WorkKind::Research));
+        ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Idle));
     }
 }
 

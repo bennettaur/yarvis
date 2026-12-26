@@ -1297,10 +1297,24 @@ archived to free its disk space.
 
 While a workspace's agent is in the middle of a turn, a small spinner shows
 on its row in the list and beside its name in the header. An amber ring in
-the same place means the agent is waiting on a permission prompt. It shows
-only for a workspace whose agent tab is running. Yarvis infers this from the
-session's hooks and transcript writes, checked every 5 seconds while the
-window is in front, so it can lag a few seconds behind the agent.
+the same place means the agent is waiting on you: at a permission prompt, at a
+question from Claude Code's own question tool, or for the answer to an
+`ask_user` question it can't go on without. It shows only for a workspace whose
+agent tab is running. Yarvis reads this from what the session's hooks report,
+checked every 5 seconds while the window is in front, so it can lag behind the
+agent:
+
+- After you interrupt a turn, the spinner stays until Claude Code says it is
+  waiting at its prompt.
+- After you approve a tool in the terminal rather than in Yarvis, the ring
+  stays until that tool finishes. If the tool fails, or you turned it down
+  there, the ring stays until Claude Code reports the turn finished or you send
+  the next prompt.
+- After you choose **Answer in terminal**, the ring can go away while the prompt
+  still waits there. The spinner shows instead, or nothing once Claude Code
+  reports itself idle.
+- After Yarvis restarts, a running agent shows no spinner until its next prompt
+  or tool call.
 
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
