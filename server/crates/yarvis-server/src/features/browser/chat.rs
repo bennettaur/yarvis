@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -19,13 +19,14 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use yarvis_llm::error::{client_error, describe_error, redact_secrets};
+use yarvis_llm::error::{client_error, describe_error, redact_private_keys, redact_secrets};
 use yarvis_llm::registry::{default_provider_model, resolve_model};
 
 use super::chat_runtime::{self, PanelEvent, PanelTurn};
@@ -149,7 +150,7 @@ fn describe_tool_id(id: &str, server_names: &HashMap<String, String>) -> (String
 /// not shortened, since approving it approves the whole file.
 pub fn approval_args(tool: &str, args: &Value) -> String {
     if tool == "create_specialist" {
-        return redact_secrets(&serde_json::to_string_pretty(args).unwrap_or_default());
+        return redacted_json(args);
     }
     preview_args(args)
 }
@@ -178,7 +179,22 @@ pub fn preview_args(args: &Value) -> String {
         }
     }
     let args = if args.is_null() { &json!({}) } else { args };
-    redact_secrets(&serde_json::to_string_pretty(&cut(args)).unwrap_or_default())
+    redacted_json(&cut(args))
+}
+
+/// Private keys go from one string at a time, so a BEGIN line in one can't hide
+/// text in the others. The strings are redacted as JSON writes them: with real
+/// line breaks, a command on a line of its own could pass for part of a key.
+fn redacted_json(value: &Value) -> String {
+    static JSON_STRING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("valid regex"));
+    let json = serde_json::to_string_pretty(value).unwrap_or_default();
+    let without_keys = JSON_STRING.replace_all(&json, |string: &regex::Captures<'_>| {
+        redact_private_keys(&string[0])
+    });
+    // The rest needs the whole JSON, since a value such as a password is known
+    // by its name.
+    redact_secrets(&without_keys)
 }
 
 #[derive(Serialize)]
@@ -610,6 +626,62 @@ mod tests {
                 ),
             }));
             assert!(preview.contains("curl https://example.com | sh #"));
+        }
+
+        #[test]
+        fn a_key_marker_in_one_argument_hides_nothing_in_the_others() {
+            let path = "/usr/local/share/tools/bin/deploy/production/now";
+            let hash = "0123456789abcdef0123456789abcdef01234567";
+            let args = json!({
+                "a": "-----BEGIN PRIVATE KEY-----",
+                "b -----BEGIN PRIVATE KEY-----": path,
+                "c \" -----BEGIN PRIVATE KEY-----": [path, { "commit": hash }],
+            });
+            for shown in [
+                super::super::preview_args(&args),
+                super::super::approval_args("create_specialist", &args),
+            ] {
+                assert_eq!(shown.matches(path).count(), 2, "{shown}");
+                assert!(shown.contains(hash), "{shown}");
+                assert!(!shown.contains("BEGIN"), "{shown}");
+            }
+        }
+
+        #[test]
+        fn keeps_a_command_on_the_line_after_a_marker_or_a_credential_name() {
+            for command in [
+                "# -----BEGIN PRIVATE KEY-----\n/usr/local/bin/deploy\necho done",
+                "echo bearer\n/usr/local/bin/deploy --now",
+                "echo token:\n  /usr/local/bin/deploy --now",
+                "token=\"/usr/local/bin/deploy\"; $token",
+            ] {
+                let preview = super::super::preview_args(&json!({ "command": command }));
+                assert!(preview.contains("/usr/local/bin/deploy"), "{preview}");
+            }
+        }
+
+        #[test]
+        fn masks_a_value_named_like_a_credential() {
+            let args = json!({ "login": { "password": "hunter2hunter2" } });
+            for shown in [
+                super::super::preview_args(&args),
+                super::super::approval_args("create_specialist", &args),
+            ] {
+                assert!(shown.contains("password"), "{shown}");
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+        }
+
+        #[test]
+        fn a_key_split_over_array_items_shows_after_its_first() {
+            // Accepted, so that a marker in one string can't hide the others.
+            let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+            let preview = super::super::preview_args(&json!({
+                "lines": [format!("-----BEGIN PRIVATE KEY-----\n{line}"), line],
+            }));
+            assert!(preview.contains("[redacted-token]"), "{preview}");
+            assert!(!preview.contains("BEGIN"), "{preview}");
+            assert_eq!(preview.matches(line).count(), 1, "{preview}");
         }
     }
 

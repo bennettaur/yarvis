@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, FixedOffset};
 use futures_util::future::join_all;
 use serde::Serialize;
 use yarvis_forge::github::{ActionsStep, FailureReason, GithubClient};
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::{redact_secrets, tail_for_redaction};
 
 use super::fix_checks::{check_link_root, failing_checks, link_under};
 use super::types::{CheckItem, PrRef};
@@ -169,11 +169,29 @@ pub fn failing_step_excerpt(
         (failed.map(|s| s.name.clone()), in_step)
     };
 
-    let kept = &selected[selected.len().saturating_sub(max_lines)..];
-    let mut truncated = kept.len() < selected.len();
-    let joined: Vec<&str> = kept.iter().map(|line| without_timestamp(line)).collect();
-    // Redacted before cutting, so the cut can't split a secret past recognition.
-    let mut text = redact_secrets(&joined.join("\n"));
+    let unstamped: Vec<&str> = selected
+        .iter()
+        .map(|line| without_timestamp(line))
+        .collect();
+    let output = unstamped.join("\n");
+    // A log can be 64 MiB, too much to redact on an async worker, and only its
+    // end is shown. Redacting shortens text, so this is several times that.
+    let max_bytes = max_chars.saturating_mul(8);
+    // From a whole line, since the start of a cut one may be what names a secret.
+    let start = match output.len().saturating_sub(max_bytes) {
+        0 => 0,
+        cut => output.as_bytes()[cut..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(output.len(), |i| cut + i + 1),
+    };
+    // Redacted before the cuts to `max_lines` and `max_chars`, so neither can
+    // split a secret past recognition.
+    let redacted = redact_secrets(&tail_for_redaction(&output, output.len() - start));
+    let redacted_lines: Vec<&str> = redacted.split('\n').collect();
+    let kept = &redacted_lines[redacted_lines.len().saturating_sub(max_lines)..];
+    let mut truncated = start > 0 || kept.len() < redacted_lines.len();
+    let mut text = kept.join("\n");
     let chars = text.chars().count();
     if chars > max_chars {
         // `chars > max_chars`, so the index is inside the text.
@@ -301,6 +319,34 @@ continued without a stamp
             "continued without a stamp\n##[error]Process completed with exit code 101."
         );
         assert!(excerpt.truncated);
+    }
+
+    #[test]
+    fn redacts_a_key_that_began_before_the_lines_kept() {
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        let log = format!(
+            "start\n-----BEGIN PRIVATE KEY-----\n{line}\n{line}\nAb==\n-----END PRIVATE KEY-----\ndone"
+        );
+        for max_lines in 1..=7 {
+            let excerpt = failing_step_excerpt(&log, &[], max_lines, 10_000);
+            let whole = ["start", "[redacted-token]", "done"];
+            assert_eq!(
+                excerpt.text,
+                whole[whole.len().saturating_sub(max_lines)..].join("\n")
+            );
+            assert_eq!(excerpt.truncated, max_lines < whole.len());
+        }
+    }
+
+    #[test]
+    fn shows_none_of_a_line_too_long_to_redact_whole() {
+        let secret = "é".repeat(1_000);
+        for (after, shown) in [("", ""), ("\ndone", "done")] {
+            let log = format!("ok\ntoken={secret}{after}");
+            let excerpt = failing_step_excerpt(&log, &[], 100, 100);
+            assert_eq!(excerpt.text, shown);
+            assert!(excerpt.truncated);
+        }
     }
 
     #[test]
