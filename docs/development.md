@@ -804,7 +804,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       browser/       the browser tools, the side panel's chat and tab
                      listening, the browsing history, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
-    assets/voice/  the turn detector's Python script, embedded in the binary
+    assets/voice/  the turn detector's Python script and the clip a
+                   speech-to-text model is tested with, embedded in the binary
   crates/yarvis-db/
     migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database

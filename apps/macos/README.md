@@ -496,7 +496,9 @@ Native:
     factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
-    providers with their API key and header values.
+    providers with their API key and header values, and a Test for each
+    chat, decision or speech-to-text model. The web's Test connection is
+    still missing.
   - Tools & MCP: the decision model, its features, what it decided beside what
     happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env

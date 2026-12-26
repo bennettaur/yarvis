@@ -20,9 +20,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 use yarvis_llm::catalog::ProviderModelRow;
-use yarvis_llm::catalog::{ModelCapability, ModelInfo};
+use yarvis_llm::catalog::{ModelCapability, ModelInfo, catalog_for};
+use yarvis_llm::complexity::ModelSelection;
+use yarvis_llm::decision::{DecisionRequest, SystemOneDecision, decide};
 use yarvis_llm::effort::ReasoningEffort;
 use yarvis_llm::error::{
     ApiError as ProviderError, LlmError, client_error, describe_error, error_detail, timeout_error,
@@ -34,9 +37,12 @@ use yarvis_llm::registry::{
     CUSTOM_PROVIDER_PREFIX, CustomProvider, CustomProviderApiKind, CustomProviderSecrets,
     ProviderContext, ollama_url, resolve_model,
 };
+use yarvis_llm::system_one::NoulQuestion;
 use yarvis_llm::types::Message;
 use yarvis_llm::url_safety::{OutboundUrlOptions, validate_outbound_url};
 
+use super::voice::providers::{custom_speech, serves_speech};
+use super::voice::speech::{SpeechError, TranscribeInput};
 use super::{Patch, json_body, secrets_root};
 use crate::AppState;
 use crate::custom_providers::{provider_secrets, validate_header_name};
@@ -573,12 +579,13 @@ struct TestModelBody {
     model: String,
 }
 
-/// Sends one model a short prompt through the same path a chat turn takes.
+/// Runs the chat, decision and transcription checks that fit the model's
+/// tags, each through the code the app uses for it.
 async fn test_model_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,
-) -> ApiResult<Json<TestResult>> {
+) -> ApiResult<Json<ModelTestResult>> {
     let body: TestModelBody = json_body(&body)?;
     let model = parse_model_id(&body.model)?;
     let row = get_custom_provider(&state.settings, &id)
@@ -589,8 +596,15 @@ async fn test_model_route(
         saved_secrets(&state, &id),
         super::llm::list_provider_models(&state.settings),
     );
+    let model_rows = model_rows?;
+    let checks = model_checks(&row, &model_rows, &model);
+    if checks.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "nothing to test: no tag on {model} is one this provider's API can be tested for"
+        )));
+    }
     Ok(Json(
-        test_provider_model(model_rows?, &row, secrets?, &model).await,
+        test_provider_model(model_rows, &row, secrets?, &model, checks).await,
     ))
 }
 
@@ -601,12 +615,12 @@ async fn saved_secrets(state: &AppState, id: &str) -> ApiResult<CustomProviderSe
 
 // Two questions, asked separately because they fail for different reasons:
 // can Yarvis reach the proxy with the saved credentials at all, and does each
-// model answer through the same code path a chat turn uses. The second is
+// model answer through the code the app itself uses for it. The second is
 // the one that catches a protocol mismatch, such as a gateway reply the
 // client can't parse, which a bare reachability check would pass.
 
 /// What the UI shows for a test. `models` on a passed connection test,
-/// `reply` on a passed model test, `error` and `detail` on a failure.
+/// `reply` on a passed model check, `error` and `detail` on a failure.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TestResult {
@@ -622,6 +636,27 @@ struct TestResult {
     detail: Option<String>,
 }
 
+/// One way the app uses a model, tested on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelCheck {
+    Chat,
+    Decision,
+    Transcription,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct ModelCheckResult {
+    check: ModelCheck,
+    #[serde(flatten)]
+    result: TestResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct ModelTestResult {
+    checks: Vec<ModelCheckResult>,
+}
+
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Long enough for a cold model behind a proxy to load and answer one line.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -633,6 +668,12 @@ const MODEL_TEST_MAX_OUTPUT_TOKENS: u32 = 2048;
 /// long wait.
 const MODEL_TEST_EFFORT: ReasoningEffort = ReasoningEffort::Low;
 const MAX_REPLY_CHARS: usize = 200;
+const DECISION_TEST_STATE: &str = "The front door is open.";
+const DECISION_TEST_QUESTION: &str = "Is the front door open?";
+/// "And so, my fellow Americans", from John F. Kennedy's 1961 inaugural
+/// address, which is in the public domain. 16 kHz mono, the rate speech models
+/// take.
+const TEST_SPEECH: &[u8] = include_bytes!("../../assets/voice/test_speech.wav");
 /// Shorter values are too likely to match ordinary text to be worth
 /// scrubbing. Counted in UTF-16 units.
 const MIN_SCRUBBED_SECRET_CHARS: usize = 6;
@@ -647,7 +688,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 /// gateway that echoes back the request it refused can repeat a custom
 /// header with any name, and this text is what the UI offers to copy into a
 /// bug report.
-fn scrub_saved_secrets(secrets: &CustomProviderSecrets, text: String) -> String {
+pub(crate) fn scrub_saved_secrets(secrets: &CustomProviderSecrets, text: String) -> String {
     secrets
         .api_key
         .iter()
@@ -662,26 +703,56 @@ fn scrub_saved_secrets(secrets: &CustomProviderSecrets, text: String) -> String 
         })
 }
 
+/// Why a test failed: the line for the log, the one the UI shows, and the
+/// full diagnosis when there is more to say.
+struct TestFailure {
+    log: String,
+    error: String,
+    detail: Option<String>,
+}
+
+impl From<&LlmError> for TestFailure {
+    fn from(error: &LlmError) -> Self {
+        Self {
+            log: describe_error(error),
+            error: client_error(error),
+            detail: Some(error_detail(error)),
+        }
+    }
+}
+
+/// A speech error is one line that already holds the status and the start of
+/// the provider's answer.
+impl From<SpeechError> for TestFailure {
+    fn from(error: SpeechError) -> Self {
+        Self {
+            log: error.to_string(),
+            error: error.to_string(),
+            detail: None,
+        }
+    }
+}
+
 /// A failed test as the UI shows it, logged once with the same scrubbing.
 fn failure(
     secrets: &CustomProviderSecrets,
     provider_name: &str,
     what: &str,
     started: Instant,
-    error: &LlmError,
+    failure: TestFailure,
 ) -> TestResult {
     let scrub = |text: String| scrub_saved_secrets(secrets, text);
     tracing::warn!(
         "[custom-providers] {what} for {provider_name} failed: {}",
-        scrub(describe_error(error))
+        scrub(failure.log)
     );
     TestResult {
         ok: false,
         latency_ms: elapsed_ms(started),
         models: None,
         reply: None,
-        error: Some(scrub(client_error(error))),
-        detail: Some(scrub(error_detail(error))),
+        error: Some(scrub(failure.error)),
+        detail: failure.detail.map(scrub),
     }
 }
 
@@ -713,6 +784,13 @@ fn model_list_request(
                 headers.push(("Authorization".into(), format!("Bearer {key}")));
             }
             (ollama_url(&row.base_url, "/api/tags"), headers)
+        }
+        // Its base URL is the server root, as Ollama's is.
+        "systemone" => {
+            if let Some(key) = api_key {
+                headers.push(("Authorization".into(), format!("Bearer {key}")));
+            }
+            (format!("{base}/v1/models"), headers)
         }
         _ => {
             if let Some(key) = api_key {
@@ -759,7 +837,8 @@ async fn test_provider_connection(
 ) -> TestResult {
     let started = Instant::now();
     let (url, headers) = model_list_request(row, secrets);
-    let fail = |error: &LlmError| failure(secrets, &row.name, "connection test", started, error);
+    let fail =
+        |error: &LlmError| failure(secrets, &row.name, "connection test", started, error.into());
     // Shaped like a provider's error answer, so the usual helpers redact it
     // and keep the body.
     let http_failure = |message: &str, status: StatusCode, body: String| {
@@ -828,59 +907,194 @@ pub(crate) fn llm_provider(row: &CustomProviderRow) -> Result<CustomProvider, Ll
     })
 }
 
-/// Sends one short prompt to `model_id` the way a chat turn would. A model
-/// the catalogue tags `reasoning` is asked for an effort too, since that
-/// changes what the request looks like. Retries are off: this is a
-/// diagnostic the user is watching, so it should show the first failure,
-/// not wait out a backoff.
-///
-/// `model_rows` are the saved catalogue rows, which decide whether the model
-/// is tagged `reasoning`.
+/// Which checks fit a model's tags and this provider's API. The tags come from
+/// the saved catalogue rows. A model those leave out or disable goes by the
+/// provider's own list, since every model in it has a Test button. One in
+/// neither is tested as a chat model, what a new one starts as.
+fn model_checks(
+    row: &CustomProviderRow,
+    model_rows: &[ProviderModelRow],
+    model_id: &str,
+) -> Vec<ModelCheck> {
+    // System One serves decision models only, whatever they are tagged.
+    if row.api_kind == CustomProviderApiKind::Systemone.as_str() {
+        return vec![ModelCheck::Decision];
+    }
+    let provider_id = format!("{CUSTOM_PROVIDER_PREFIX}{}", row.id);
+    let catalog = catalog_for(&provider_id, model_rows, || row.models.clone());
+    let Some(model) = catalog.iter().chain(&row.models).find(|m| m.id == model_id) else {
+        return vec![ModelCheck::Chat];
+    };
+    let mut checks = Vec::new();
+    if model.has(ModelCapability::Chat) {
+        checks.push(ModelCheck::Chat);
+    }
+    if model.has(ModelCapability::Decision) {
+        checks.push(ModelCheck::Decision);
+    }
+    if model.has(ModelCapability::Stt) && serves_speech(row) {
+        checks.push(ModelCheck::Transcription);
+    }
+    checks
+}
+
+/// Runs each check on `model_id`. `model_rows` are the saved catalogue rows,
+/// which decide whether the model is tagged `reasoning`.
 async fn test_provider_model(
     model_rows: Vec<ProviderModelRow>,
     row: &CustomProviderRow,
     secrets: CustomProviderSecrets,
     model_id: &str,
-) -> TestResult {
-    let started = Instant::now();
-    let what = format!("model test of {model_id}");
-    let attempt = async {
-        let context = ProviderContext {
-            custom_providers: vec![llm_provider(row)?],
-            custom_secrets: HashMap::from([(row.id.clone(), secrets.clone())]),
-            model_rows,
-            ..ProviderContext::new()
-        };
-        let model = resolve_model(
-            &context,
-            &format!("{CUSTOM_PROVIDER_PREFIX}{}", row.id),
-            model_id,
-            Some(MODEL_TEST_EFFORT),
-        )?;
-        let mut options = GenerateOptions::new(model);
-        options.messages = vec![Message::user(MODEL_TEST_PROMPT)];
-        options.max_output_tokens = Some(MODEL_TEST_MAX_OUTPUT_TOKENS);
-        options.max_retries = 0;
-        tokio::time::timeout(MODEL_TIMEOUT, generate_text(options))
-            .await
-            .unwrap_or_else(|_| Err(timeout_error(None, MODEL_TIMEOUT)))
+    checks: Vec<ModelCheck>,
+) -> ModelTestResult {
+    // Fails only on an API kind this build doesn't know, which each check reports.
+    let context = llm_provider(row).map(|provider| ProviderContext {
+        custom_providers: vec![provider],
+        custom_secrets: HashMap::from([(row.id.clone(), secrets.clone())]),
+        model_rows,
+        ..ProviderContext::new()
+    });
+    let selection = ModelSelection {
+        provider: format!("{CUSTOM_PROVIDER_PREFIX}{}", row.id),
+        model: model_id.to_string(),
+        // Dropped for a model that isn't tagged `reasoning`.
+        effort: Some(MODEL_TEST_EFFORT),
     };
-    match attempt.await {
-        Ok(result) => TestResult {
-            ok: true,
-            latency_ms: elapsed_ms(started),
-            models: None,
-            reply: Some(
-                result
-                    .text
-                    .trim_matches(is_js_space)
-                    .chars()
-                    .take(MAX_REPLY_CHARS)
-                    .collect(),
+    let mut results = Vec::new();
+    // In turn, not at once: a local server often runs one request at a time,
+    // and a check waiting on another could time out on a model that works.
+    for check in checks {
+        let started = Instant::now();
+        let (what, outcome) = match check {
+            ModelCheck::Chat => ("chat test", chat_reply(&context, &selection).await),
+            ModelCheck::Decision => ("decision test", decision_reply(&context, &selection).await),
+            ModelCheck::Transcription => (
+                "transcription test",
+                transcription_reply(row, &secrets, model_id).await,
             ),
-            error: None,
-            detail: None,
-        },
-        Err(e) => failure(&secrets, &row.name, &what, started, &e),
+        };
+        let result = match outcome {
+            Ok(reply) => TestResult {
+                ok: true,
+                latency_ms: elapsed_ms(started),
+                models: None,
+                reply: Some(
+                    scrub_saved_secrets(&secrets, reply)
+                        .trim_matches(is_js_space)
+                        .chars()
+                        .take(MAX_REPLY_CHARS)
+                        .collect(),
+                ),
+                error: None,
+                detail: None,
+            },
+            Err(test_failure) => {
+                let what = format!("{what} of {model_id}");
+                failure(&secrets, &row.name, &what, started, test_failure)
+            }
+        };
+        results.push(ModelCheckResult { check, result });
     }
+    ModelTestResult { checks: results }
+}
+
+/// Sends one short prompt the way a chat turn would. Retries are off: this is
+/// a diagnostic the user is watching, so it should show the first failure, not
+/// wait out a backoff.
+async fn chat_reply(
+    context: &Result<ProviderContext, LlmError>,
+    selection: &ModelSelection,
+) -> Result<String, TestFailure> {
+    let context = context.as_ref().map_err(TestFailure::from)?;
+    let model = resolve_model(
+        context,
+        &selection.provider,
+        &selection.model,
+        selection.effort,
+    )
+    .map_err(|e| TestFailure::from(&e))?;
+    let mut options = GenerateOptions::new(model);
+    options.messages = vec![Message::user(MODEL_TEST_PROMPT)];
+    options.max_output_tokens = Some(MODEL_TEST_MAX_OUTPUT_TOKENS);
+    options.max_retries = 0;
+    let result = tokio::time::timeout(MODEL_TIMEOUT, generate_text(options))
+        .await
+        .unwrap_or_else(|_| Err(timeout_error(None, MODEL_TIMEOUT)))
+        .map_err(|e| TestFailure::from(&e))?;
+    Ok(result.text)
+}
+
+#[derive(Deserialize)]
+struct TestVerdict {
+    answer: bool,
+}
+
+/// Asks one yes/no question the way the app asks its decision model. The
+/// answer is shown, not checked: the test is whether Yarvis can read it.
+async fn decision_reply(
+    context: &Result<ProviderContext, LlmError>,
+    selection: &ModelSelection,
+) -> Result<String, TestFailure> {
+    let context = context.as_ref().map_err(TestFailure::from)?;
+    let schema = json!({
+        "type": "object",
+        "properties": { "answer": { "type": "boolean" } },
+        "required": ["answer"],
+        "additionalProperties": false,
+    });
+    let verdict: TestVerdict = decide(
+        context,
+        selection,
+        DecisionRequest {
+            system: &format!(
+                "{DECISION_TEST_QUESTION} Answer with JSON: {{\"answer\": true}} for yes or {{\"answer\": false}} for no."
+            ),
+            prompt: DECISION_TEST_STATE,
+            schema: &schema,
+            system_one: Some(SystemOneDecision {
+                questions: BTreeMap::from([(
+                    "answer".to_string(),
+                    NoulQuestion {
+                        instructions: DECISION_TEST_QUESTION.into(),
+                        criteria: None,
+                    },
+                )]),
+                to_answer: Box::new(|probabilities| TestVerdict {
+                    answer: probabilities["answer"] >= 0.5,
+                }),
+            }),
+            ollama_max_tokens: None,
+            // As in `chat_reply`: show the first failure.
+            max_retries: Some(0),
+            cancel: CancellationToken::new(),
+        },
+    )
+    .await
+    .map_err(|e| TestFailure::from(&e))?;
+    Ok(if verdict.answer { "Yes" } else { "No" }.to_string())
+}
+
+/// Transcribes the bundled clip the way the voice loop does.
+async fn transcription_reply(
+    row: &CustomProviderRow,
+    secrets: &CustomProviderSecrets,
+    model_id: &str,
+) -> Result<String, TestFailure> {
+    let text = custom_speech(row, secrets.clone())
+        .transcribe(TranscribeInput {
+            audio: Bytes::from_static(TEST_SPEECH),
+            content_type: "audio/wav",
+            model: model_id,
+            language: None,
+        })
+        .await?;
+    if text.is_empty() {
+        let error = "The provider heard no speech in the test clip".to_string();
+        return Err(TestFailure {
+            log: error.clone(),
+            error,
+            detail: None,
+        });
+    }
+    Ok(text)
 }

@@ -86,6 +86,20 @@ public struct CustomProviderModel: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// One way the app uses a model, tested on its own.
+public struct ModelCheckResult: Decodable, Sendable, Equatable, Identifiable {
+    /// `chat`, `decision` or `transcription`.
+    public var check: String
+    public var ok: Bool
+    public var latencyMs: Double
+    /// What a passed check answered: the transcript for `transcription`.
+    public var reply: String?
+    public var error: String?
+    public var detail: String?
+
+    public var id: String { check }
+}
+
 public struct CustomProviderInput: Sendable, Equatable {
     public var name: String
     public var baseUrl: String
@@ -679,6 +693,19 @@ extension YarvisClient {
 
     public func deleteCustomProvider(id: String) async throws {
         try await send("DELETE", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"))
+    }
+
+    /// The checks run one after another: up to a minute each for chat and
+    /// speech to text, and 20 seconds for a decision.
+    static let modelTestTimeout: TimeInterval = 4 * 60
+
+    /// Runs the chat, decision and transcription checks that fit the model's
+    /// tags. A failed check is a result with the provider's own message, not a thrown error.
+    public func testCustomProviderModel(id: String, model: String) async throws -> [ModelCheckResult] {
+        struct Answer: Decodable { var checks: [ModelCheckResult] }
+        let path = Self.sidecar("/api/custom-providers/\(encodePathSegment(id))/test-model")
+        let data = try await send("POST", path, body: .object(["model": .string(model)]), timeout: Self.modelTestTimeout)
+        return try Self.decode(Answer.self, data).checks
     }
 
     // MARK: Decision model

@@ -183,6 +183,10 @@ pub struct DecisionRequest<'a, T> {
     /// verdict's worth; a caller whose answer carries free text and URLs
     /// needs more, or the JSON is cut off mid-answer.
     pub ollama_max_tokens: Option<u32>,
+    /// How often a call through a [`crate::model::LanguageModel`] is retried
+    /// on a passing failure. `None` is the usual number. Ollama, System One
+    /// and Gemini Decision calls are never retried.
+    pub max_retries: Option<u32>,
     /// Cancels the call along with the turn it serves.
     pub cancel: CancellationToken,
 }
@@ -280,6 +284,9 @@ async fn decide_inner<T: DeserializeOwned>(
         schema: request.schema.clone(),
     });
     options.cancel = cancel.clone();
+    if let Some(max_retries) = request.max_retries {
+        options.max_retries = max_retries;
+    }
     let result = generate_text(options).await?;
     parse_answer(&result.text)
 }

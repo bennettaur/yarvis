@@ -66,6 +66,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(body["models"] == .array([.object(["id": .string("w"), "capabilities": .array([.string("stt")])])]))
     }
 
+    @Test func testsAProviderModelAndKeepsEachCheckApart() async throws {
+        let (c, id) = client(200, #"{"checks":[{"check":"chat","ok":true,"latencyMs":12,"reply":"OK"},{"check":"transcription","ok":false,"latencyMs":3,"error":"transcription failed (404)"}]}"#)
+        let checks = try await c.testCustomProviderModel(id: "p1", model: "m")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test-model")
+        #expect(r.body == .object(["model": .string("m")]))
+        #expect(StubProtocol.recorded(id).first?.0.timeoutInterval == YarvisClient.modelTestTimeout)
+        #expect(checks.map(ProvidersRules.checkLine) == ["Chat: answered in 12 ms · “OK”",
+                                                          "Speech to text: transcription failed (404)"])
+    }
+
     @Test func clearingAnIntegrationSettingSendsNull() async throws {
         let (c, id) = client(200, "{}")
         _ = try await c.setIntegrationSetting("set_jira_email", nil)
@@ -383,6 +394,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(ProvidersRules.thresholdText(150_000) == "150000")
         #expect(ProvidersRules.thresholdText(1500.5) == "1500.5")
         #expect(ProvidersRules.thresholdText(1e300) == "1e+300")
+    }
+
+    @Test func offersATestOnlyWhereTheServerHasACheck() {
+        func canTest(_ capability: String, _ apiKind: String) -> Bool {
+            ProvidersRules.canTest(CustomProviderModel(id: "m", capabilities: [capability]), apiKind: apiKind)
+        }
+        #expect(canTest("chat", "anthropic") && canTest("decision", "ollama"))
+        #expect(canTest("stt", "openai") && canTest("stt", "openai-chat"))
+        #expect(!canTest("stt", "anthropic") && !canTest("stt", "ollama"))
+        #expect(!canTest("tts", "openai") && !canTest("embed", "openai"))
+        #expect(canTest("tts", "systemone"))
     }
 
     @Test func apiKeyHelpFollowsTheApiKind() {

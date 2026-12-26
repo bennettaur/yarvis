@@ -311,9 +311,7 @@ private struct ProviderCard: View {
                 Button("Edit") { model.beginEdit(provider) }.controlSize(.small)
                 Button("Delete", role: .destructive) { model.deleting = provider }.controlSize(.small)
             }
-            if !provider.models.isEmpty {
-                Text("Models: \(provider.models.map(\.id).joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
-            }
+            ForEach(provider.models) { modelRow($0) }
             secretRow(label: "API key", help: ProvidersRules.apiKeyHelp(apiKind: provider.apiKind), slot: "apiKey")
             ForEach(provider.headerNames, id: \.self) { name in
                 secretRow(label: name, help: "Custom header value.", slot: "header:\(name)")
@@ -321,6 +319,36 @@ private struct ProviderCard: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    @ViewBuilder private func modelRow(_ entry: CustomProviderModel) -> some View {
+        let key = ProvidersTabModel.testKey(provider.id, entry.id)
+        let running = model.modelTestsRunning.contains(key)
+        HStack(spacing: 8) {
+            Text(entry.id).font(.system(.caption, design: .monospaced))
+            ForEach(entry.capabilities, id: \.self) { capability in
+                Text(capability.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                    .help(ProvidersRules.capabilityHints[capability] ?? "")
+            }
+            Spacer()
+            if ProvidersRules.canTest(entry, apiKind: provider.apiKind) {
+                Button(running ? "Testing…" : "Test") { Task { await model.testModel(provider.id, entry.id) } }
+                    .controlSize(.small)
+                    .disabled(running)
+            }
+        }
+        ForEach(model.modelTests[key] ?? []) { result in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ProvidersRules.checkLine(result)).foregroundStyle(result.ok ? .green : .red)
+                if let detail = result.detail {
+                    DisclosureGroup("Details") {
+                        Text(detail).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .font(.caption)
+            .textSelection(.enabled)
+        }
     }
 
     private func secretRow(label: String, help: String, slot: String) -> some View {
