@@ -137,6 +137,15 @@ fn recognises_other_ways_to_ask_for_a_named_pr_to_be_merged() {
         "Once CI is green get PR #12 merged",
         "merge https://github.com/acme/web/pull/3",
         "land https://github.com/acme/web/pull/3",
+        "Keep going until PR #12 is merged",
+        "Don't stop until #12 is merged",
+        "You're done when PR #12 is merged",
+        "Merge the base PR #11",
+        "PR #12 is safe to ship",
+        "Ship the billing PR",
+        "Complete https://github.com/acme/web/pull/12",
+        "Set PR #12 to auto-complete",
+        "Don't land PR #12 yet",
     ] {
         assert!(is_merge_instruction(Some(instruction)), "{instruction}");
     }
@@ -153,6 +162,16 @@ fn recognises_asking_a_session_to_merge_without_naming_its_pr() {
         "Squash and merge",
         "merge when CI passes",
         "Merge your branch into main",
+        "Merge your branch",
+        "Get it merged",
+        "Rebase and merge",
+        "Approve and merge",
+        "CI is green. Please merge.",
+        "Resolve the merge conflicts and merge",
+        "Merge it in once CI is green",
+        "Pull main, fix the conflicts, and merge it when CI is green",
+        "Get CI green on main and merge this",
+        "Land your changes",
     ] {
         assert!(is_merge_instruction(Some(instruction)), "{instruction}");
     }
@@ -181,6 +200,22 @@ fn leaves_everyday_work_that_only_mentions_a_merge_alone() {
         "This is the ship stream for PR #12: fix the failing check",
         "Finish the tests on PR #12 and push",
         "deploy the billing service from PR #12",
+        "Get main merged into PR #12 and push",
+        "Make sure main is merged into PR #12",
+        "PR #12 needs main merged in",
+        "Update PR #12 by merging main into it",
+        "Go ahead and merge the latest main into your branch",
+        "Get CI green on PR #12, #11 was merged this morning",
+        "PR #12 needs a rebase: #11 merged this morning",
+        "Fix the shipping items total on PR #12",
+        "Fix the landing item spacing on PR #12",
+        "Fix the failing test in ship.rs on PR #12",
+        "We ship to Canada too, so fix the address form on PR #12",
+        "Merge the two parsers into main.rs",
+        "Fix the deep merge when both sides are null",
+        "Fix the squash-merge detection in the stats",
+        "Rebase onto main after the squash merge of the base branch",
+        "Complete the PR description",
     ] {
         assert!(!is_merge_instruction(Some(instruction)), "{instruction}");
     }

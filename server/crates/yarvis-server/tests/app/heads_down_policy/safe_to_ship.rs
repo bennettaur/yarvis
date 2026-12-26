@@ -375,7 +375,7 @@ async fn doesnt_count_a_stream_the_user_changed_while_the_head_was_read() {
         let untouched = head_after(api.db(), |_| async {});
         assert!(
             is_safe(&api, untouched, MERGE_TOOL, merge_args(12)).await,
-            "{name}"
+            "{name}: counts before the change"
         );
         let check = head_after(api.db(), move |db| async move {
             let ship = get_stream(&db, id).await.unwrap().unwrap().stream.ship;

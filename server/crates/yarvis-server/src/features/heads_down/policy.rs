@@ -421,8 +421,7 @@ pub async fn decide_call(
         && !needs_user
         && let Some(workspace_id) =
             string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok())
-        && is_pushed_workspace(db, workspace_id).await?
-        && !ships_merged_work(db, workspace_id).await?
+        && may_steer_workspace(db, workspace_id).await?
     {
         return Ok(CallDecision::Run);
     }
@@ -612,23 +611,57 @@ static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| {
 static MERGE_VERB: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b(squash[- ])?merge\b|\benqueue\b"));
 
-/// Mentions of merging or shipping that ask for neither: a merge that already
-/// happened or that other work waits for ("now that #11 is merged"), taking in
-/// the base branch, what blocks a merge, and Yarvis's own ship streams.
-static NOT_A_MERGE_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+static MERGE_CONFLICT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)merge conflicts?"));
+
+/// "Merge the base PR", which [`NOT_A_PR_MERGE`] would take for the base branch.
+static MERGES_BASE_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\bmerge (?:the )?(?:main|master|base) (?:PRs?\b|pull requests?\b|\S*#\d)")
+});
+
+/// Taking in the base branch, as in "fetch main and merge it" or "get main
+/// merged into PR #12", and files named like a branch or a verb (`main.rs`).
+static UPDATES_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:fetch|pull|get|take)\s+(?:(?:the|latest)\s+)*(?:origin/)?(?:main|master|base|upstream)(?:\s+branch)?",
+        r"\s*[,.]?\s*(?:and then\s+|and\s+|then\s+)?merge\b(?:\s+(?:it|this|that)\b)?",
+        r"|\bmerg(?:e|ing)\s+(?:in\s+)?(?:the\s+)?(?:latest\s+)?(?:origin/)?(?:main|master|base|origin)\b",
+        r"|\b(?:main|master|base(?:\s+branch)?)\s+(?:(?:is|gets|has been)\s+)?merged\s+in(?:to)?\b",
+        r"|\b(?:main|master|ship|land|merge)\.[a-z]{1,4}\b",
+    ))
+});
+
+/// "Keep going until PR #12 is merged". Read before [`WAITS_ON_A_MERGE`] is
+/// taken out, which would hide it.
+static MERGED_IS_THE_GOAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:(?:don['’]?t|do not|never)\s+stop|keep|carry on|continue)\b(?:[^.:?!;]|[.:]\S)*\buntil\b",
+        r"(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+        r"|\b(?:done|finished)\s+(?:when|once|after)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+    ))
+});
+
+/// Phrases that mention merging or shipping without asking for it: a merge
+/// that other work waits for ("now that #11 is merged"), what stops a merge,
+/// the text of a PR, and Yarvis's own ship streams.
+static WAITS_ON_A_MERGE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)\b(?:now that|since|because|after|once|when|if|whether|until)\s+",
         r"(?:(?:the|that|this|its?|your|base|parent|bottom|lower|PRs?|pull|requests?|branch|[\w./-]*#?\d+)(?:['’]s)?\s+)+",
         r"(?:(?:is|are|was|were|has|have|had|been|gets|got|already|just|now)\s+)*merged\b",
-        r"|\bfrom merging\b|\bmerging (?:in )?(?:the )?(?:latest )?(?:main|master|base|origin)\b",
-        r"|\bship (?:streams?|stages?)\b",
+        r"|\bfrom merging\b|\bship (?:streams?|stages?)\b",
+        r"|\b(?:PRs?|pull requests?)\s+(?:description|template|title|body|checklist)\b",
     ))
 });
 
-/// "make sure PR #12 is merged". Read before [`ALREADY_MERGED`] is taken out.
+/// "Make sure PR #12 is merged". Read before [`ALREADY_MERGED`] is taken out,
+/// since "is merged" on its own reports a merge rather than asking for one.
+///
+/// Here and below, `(?:[^.:?!;]|[.:]\S)*` runs to the end of the sentence. A dot
+/// or colon inside a name or link doesn't end it, and neither does a line
+/// break, which is typed as a space.
 static ENSURES_MERGED: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.?!;]|\.\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+        r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
     )
 });
 
@@ -638,73 +671,83 @@ static ALREADY_MERGED: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Ways to ask for a merge that count once the instruction names a PR.
-/// `(?:[^.?!;]|\.\S)*` stays within a sentence, but not a line: a line break
-/// is typed as a space.
+/// Ways to ask for a merge that count once the instruction names a PR. A bare
+/// "land" or "ship" has to start a clause or be about a PR, so "we ship to
+/// Canada" doesn't count.
 static ASKS_TO_MERGE_PR: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"(?i)\b(?:land|ship|merging)\b",
-        r"|\b(?:landing|shipping)\s+(?:it|this|that|(?:the\s+|your\s+)?(?:PRs?|pull requests?)\b|\S*#\d)",
-        r"|\bcomplet(?:e|ing)\s+(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d)",
+        r"(?i)\bmerging\b",
+        r"|(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|now|to|can|should|must|don['’]?t|not)\s+)(?:land|ship)\b",
+        r"|\b(?:land|ship)\s+(?:(?:it|this|that|them|both)\b|(?:\S+\s+){0,4}?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/(?:pull|pulls|pullrequest|merge_requests)/\d))",
+        r"|\b(?:landing|shipping)\s+(?:(?:it|this|that|them|both)\b|(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/pull/\d))",
+        r"|\bcomplet(?:e|ing)\s+(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/pull/\d)",
+        r"|\b(?:set|turn on|enable)\b(?:[^.:?!;]|[.:]\S)*\bauto[- ]?complete\b",
         r"|\bbe\s+(?:merged|landed|shipped)\b",
-        r"|\b(?:get|getting|have|want|need|needs|like)\b(?:[^.?!;]|\.\S)*\b(?:merged|landed|shipped)\b",
-        r"|\b(?:get|getting|put|bring|pull|take)\b(?:[^.?!;]|\.\S)*\binto\s+(?:the\s+)?(?:main|master|trunk)\b",
+        r"|\b(?:get|getting|have|want|need|needs|like)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|landed|shipped)\b",
+        r"|\b(?:get|getting|put|bring|pull|push|take|integrate)\b(?:[^.:?!;]|[.:]\S)*\binto\s+(?:the\s+)?(?:main|master|trunk)\b",
     ))
 });
 
 /// Ways to ask for a merge that count with no PR named, since a session takes
-/// them to mean its own.
+/// them to mean its own. A bare "merge" has to start a clause, so "the deep
+/// merge when both are null" doesn't count.
 static ASKS_TO_MERGE_OWN_PR: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
-        r"(?i)\b(?:land|ship)\s+(?:it|this|that)\b",
-        r"|\bmerge\s+(?:it|this|that)\s*(?:$|[.,;:!?)]|\b(?:now|once|when|after|if|as|and|then|today|tonight|please|yourself)\b)",
-        r"|\bmerge\s+(?:now|once|when|after|if|as soon as)\b",
-        r"|\bgo ahead and merge\b|\bsquash(?:[- ]| and )merge\b",
+        r"(?i)\b(?:land|ship)\s+(?:it|this|that|(?:your|the)\s+(?:branch|work|changes))\b",
+        r"|\bget\s+(?:it|this|that)\s+(?:merged|landed|shipped)\b",
+        r"|\bmerge\s+(?:it|this|that|(?:your|the|this)\s+(?:branch|work|changes))\s*",
+        r"(?:$|[.,;:!?)–—-]|\b(?:now|once|when|after|if|as|and|then|in|for|today|tonight|please|yourself)\b)",
+        r"|(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|now|to|can)\s+)(?:squash[- ])?merge\s*(?:$|[.,;!?]|\b(?:now|once|when|after|if|as soon as)\b)",
+        r"|\bgo ahead and merge\b|\b(?:squash|rebase|approve) and merge\b|\bmerge button\b",
         r"|\bmerge\s+(?:\S+\s+){0,4}(?:in)?to\s+(?:the\s+)?(?:main|master|trunk|default branch|base branch)\b",
     ))
 });
 
-/// "Fetch main and merge it": "it" is the base branch, not the session's PR.
-static MERGES_FETCHED_BASE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"(?i)\b(?:fetch|pull|get|latest)\b(?:[^.?!;]|\.\S)*\b(?:main|master|base|upstream)\b(?:[^.?!;]|\.\S)*?\bmerge\s+(?:it|this|that)\b",
-    )
-});
-
 /// Whether an instruction to a workspace's session asks it to merge a PR.
-/// "Resolve the merge conflicts", "merge main into the branch" or "rebase now
-/// that #11 is merged" doesn't. Any other mention of merging a PR counts, even
-/// "don't merge PR #12 until CI is green", which a session reads as a merge
-/// once CI is green: one missed here skips the feedback check, the
-/// working-hours hold and the merge alert. Landing or shipping a PR and getting
-/// it merged count too. Invisible and fullwidth characters are read as the text
-/// they hide or stand for. Auto-merge, a merge queue and phrases like "merge it"
-/// count on their own, since a session takes them to mean its own PR; "enqueue"
-/// needs a PR named, like "merge" does.
+///
+/// - With a PR named, "merge" or "enqueue" counts, and so does asking to land
+///   it, ship it or get it merged. Even "don't merge PR #12 until CI is green"
+///   counts, since a session reads it as a merge once CI is green.
+/// - With no PR named, auto-merge, a merge queue and phrases like "merge it"
+///   count, since a session takes them to mean its own PR.
+/// - Merge conflicts, taking in the base branch and a merge that already
+///   happened ("rebase now that #11 is merged") don't count.
+///
+/// When unsure it leans towards counting: one missed here skips the feedback
+/// check, the working-hours hold and the merge alert. Invisible and fullwidth
+/// characters are read as the text they hide or stand for.
 ///
 /// This is a best-effort net. A list of words can't catch every way to ask for
-/// a merge, so nothing may treat `false` as proof that an instruction is safe.
+/// a merge, so `false` alone is no proof that an instruction merges nothing.
 pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
     let Some(instruction) = instruction.filter(|i| !i.is_empty()) else {
         return false;
     };
     let instruction = readable(instruction);
     let text = NOT_A_PR_MERGE.replace_all(&instruction, "");
-    if MERGES_LATER.is_match(&text) {
+    if MERGES_LATER.is_match(&text) || MERGES_BASE_PR.is_match(&instruction) {
         return true;
     }
     let names_pr = NAMES_PR.is_match(&text);
     if names_pr && MERGE_VERB.is_match(&text) {
         return true;
     }
-    let text = MERGES_FETCHED_BASE.replace_all(&text, "");
+    // The looser patterns below read the whole instruction, less the phrases
+    // that would fool them. The two checks above never see those removed.
+    let text = MERGE_CONFLICT.replace_all(&instruction, "");
+    let text = UPDATES_BRANCH.replace_all(&text, "");
     if ASKS_TO_MERGE_OWN_PR.is_match(&text) {
         return true;
     }
-    let text = NOT_A_MERGE_REQUEST.replace_all(&text, "");
-    names_pr
-        && (ENSURES_MERGED.is_match(&text)
-            || ASKS_TO_MERGE_PR.is_match(&ALREADY_MERGED.replace_all(&text, "")))
+    if !names_pr {
+        return false;
+    }
+    if MERGED_IS_THE_GOAL.is_match(&text) {
+        return true;
+    }
+    let text = WAITS_ON_A_MERGE.replace_all(&text, "");
+    ENSURES_MERGED.is_match(&text)
+        || ASKS_TO_MERGE_PR.is_match(&ALREADY_MERGED.replace_all(&text, ""))
 }
 
 /// What a call types into a workspace's session: the outer `None` for a call
@@ -853,6 +896,15 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .await
 }
 
+/// Whether a pass may type into a workspace's session without asking: one it is
+/// pushing, before its PR has merged.
+async fn may_steer_workspace(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        is_pushed_workspace(db, workspace_id).await?
+            && !ships_merged_work(db, workspace_id).await?,
+    )
+}
+
 /// The PRs a workspace opened from its own branch, the ones whose head branch
 /// is the workspace's. A PR linked to it from elsewhere doesn't count, since
 /// an agent can link one.
@@ -970,9 +1022,11 @@ async fn marked_streams(
 /// the same mark. The user can unmark, pause or close it while its PR's head is
 /// being read.
 async fn still_marked(db: &PgPool, stream_id: Uuid, ship: &WorkStreamShip) -> sqlx::Result<bool> {
-    let now = marked_streams(db, Some(stream_id)).await?;
-    Ok(now.iter().any(|(_, Json(now))| {
-        now.safe_to_ship == ship.safe_to_ship && now.stage == ship.stage && now.url == ship.url
+    let streams = marked_streams(db, Some(stream_id)).await?;
+    Ok(streams.iter().any(|(_, Json(current))| {
+        current.safe_to_ship == ship.safe_to_ship
+            && current.stage == ship.stage
+            && current.url == ship.url
     }))
 }
 
@@ -1066,6 +1120,7 @@ pub async fn is_safe_to_ship_call(
         }
         match check_pr(ship.repo.clone(), ship.number).await {
             Ok(pr) if pr.head_sha == marked.head_sha => {
+                // The user may have changed the stream while the head was read.
                 if still_marked(db, stream_id, &ship).await? {
                     return Ok(true);
                 }
@@ -1474,6 +1529,23 @@ async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Resu
         .iter()
         .filter_map(|url| pr_of(url))
         .any(|id| prs.iter().any(|pr| pr.id == id)))
+}
+
+/// Whether a held merge would wait for the user even with no open feedback: it
+/// also reverts or deploys, acts on a factory PR, or tells a session something
+/// a pass may not tell it unasked.
+async fn asks_whatever_the_feedback(db: &PgPool, tool: &str, args: &Value) -> sqlx::Result<bool> {
+    if reverts_or_deploys(tool, args) || touches_factory_pr(db, tool, args).await? {
+        return Ok(true);
+    }
+    if session_text(tool, args).is_none() {
+        return Ok(false);
+    }
+    let workspace_id = string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok());
+    Ok(match workspace_id {
+        Some(id) if WORKSPACE_TOOLS.contains(&tool) => !may_steer_workspace(db, id).await?,
+        _ => true,
+    })
 }
 
 /// A call that merges a PR, through an MCP tool or by telling a workspace's session to.
@@ -2046,14 +2118,18 @@ impl PassHooks {
         let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
         // The handoff steers a session unasked, so only where a pass may
         // already steer one: a workspace it is pushing, within working hours.
-        let may_hand_off = feedback.unchecked.is_none() && self.opts.within_working_hours;
+        // And only for a call that open feedback alone holds: one that asks for
+        // another reason still has to reach the user.
+        let may_hand_off = feedback.unchecked.is_none()
+            && self.opts.within_working_hours
+            && !asks_whatever_the_feedback(db, tool, args).await?;
         let (prs, handed) = if may_hand_off {
             let hand_off = hand_off_feedback(
                 &self.state,
                 db,
                 self.run.id,
                 &feedback,
-                |workspace_id| is_pushed_workspace(db, workspace_id),
+                |workspace_id| may_steer_workspace(db, workspace_id),
                 self.opts.send_instruction.as_ref(),
             )
             .await?;

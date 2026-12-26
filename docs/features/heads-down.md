@@ -778,7 +778,8 @@ check that reads the PR clears it, and you can mark the new commit again.
 Closing the stream, by marking it **Done** or dropping it, ends the mark too,
 so reopening it doesn't bring the mark back. Pausing keeps it.
 **Unmark** takes it back at any time. Unmarking, pausing or closing the stream
-while Yarvis is still reading the PR's latest commit stops that merge too.
+while Yarvis is still reading the PR's latest commit counts too: the mark no
+longer covers that call, so it follows the usual rules.
 Only you can mark a PR: the assistant and heads-down passes have no tool for
 it. A device needs the `approve` [scope](devices.md#scopes) to mark or unmark
 one.
@@ -854,8 +855,10 @@ buttons read **Approve sending it** and **Review, don't send**.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,
-  once per PR each heads-down run. That is a workspace you put on a work
-  stream, or one it started this run, the same ones it may steer without
+  once per PR each heads-down run. If the call would wait for you anyway, such
+  as one that also deploys or acts on a factory PR, it asks you straight away
+  instead. The workspace is one you put on a work stream, or one it started
+  this run, the same ones it may steer without
   asking. The session fixes what it agrees with and resolves the threads its
   change addresses, once it has checked the current code does address them.
   A thread marked outdated doesn't count as addressed on that alone. On a
