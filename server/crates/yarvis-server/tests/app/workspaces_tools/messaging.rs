@@ -58,6 +58,7 @@ async fn register(ctx: &Ctx, workspace_id: Uuid, session_key: String, pid: u32) 
             session_key,
             claude_session_id: "agent-tab".into(),
             pid: pid as i32,
+            in_foreground: None,
             harness: None,
             source: Some("startup".into()),
         },

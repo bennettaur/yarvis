@@ -214,8 +214,9 @@ async fn a_container_workspace_is_never_resumed_found_for_a_pr_or_synced() {
 
     // A session row the host resume sweep would otherwise pick up.
     sqlx::query(
-        "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
-         VALUES ($1, 'ws-claude:' || $1::text, $2, $3)",
+        "INSERT INTO workspace_agent_sessions
+            (workspace_id, session_key, claude_session_id, pid, in_foreground)
+         VALUES ($1, 'ws-claude:' || $1::text, $2, $3, true)",
     )
     .bind(workspace.id)
     .bind(Uuid::new_v4().to_string())
@@ -223,7 +224,7 @@ async fn a_container_workspace_is_never_resumed_found_for_a_pr_or_synced() {
     .execute(api.db())
     .await
     .unwrap();
-    let grants = find_resumable_with(api.db(), |_| true).await.unwrap();
+    let grants = find_resumable_with(api.db(), |_| false).await.unwrap();
     assert!(
         grants
             .iter()

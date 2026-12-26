@@ -96,6 +96,10 @@ pub struct AgentSessionStart {
     pub session_key: String,
     pub claude_session_id: String,
     pub pid: i32,
+    /// Whether the process holds the PTY's foreground. An agent team's
+    /// split-pane teammate has the lead's environment, so it registers under
+    /// the lead's PTY while running in a tmux pane. `None` means unknown.
+    pub in_foreground: Option<bool>,
     /// The harness the PTY was launched with; `None` means unknown.
     pub harness: Option<String>,
     pub source: Option<String>,
@@ -127,16 +131,22 @@ pub async fn record_agent_session_start(
     db: &PgPool,
     start: &AgentSessionStart,
 ) -> sqlx::Result<()> {
+    // A session that died without a SessionEnd looks like the lead of one that
+    // starts outside the foreground, so close it first.
+    if start.in_foreground == Some(false) {
+        close_dead_sessions_in_terminal(db, &start.session_key).await?;
+    }
     // `harness` is left as first registered. A re-registration may come
     // without one (the empty value needs no signature), and taking that would
     // let a process in the terminal choose the built-in agent for the
     // session's next relaunch.
     sqlx::query(
         "INSERT INTO workspace_agent_sessions
-            (workspace_id, session_key, claude_session_id, pid, harness, source)
-         VALUES ($1, $2, $3, $4, $5, $6)
+            (workspace_id, session_key, claude_session_id, pid, harness, source, in_foreground)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (session_key, claude_session_id) DO UPDATE SET
             pid = EXCLUDED.pid,
+            in_foreground = EXCLUDED.in_foreground,
             source = EXCLUDED.source,
             started_at = now(),
             ended_at = NULL,
@@ -148,8 +158,35 @@ pub async fn record_agent_session_start(
     .bind(start.pid)
     .bind(&start.harness)
     .bind(&start.source)
+    .bind(start.in_foreground)
     .execute(db)
     .await?;
+    Ok(())
+}
+
+async fn close_dead_sessions_in_terminal(db: &PgPool, session_key: &str) -> sqlx::Result<()> {
+    let open: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id, pid FROM workspace_agent_sessions
+         WHERE session_key = $1 AND ended_at IS NULL",
+    )
+    .bind(session_key)
+    .fetch_all(db)
+    .await?;
+    for (id, pid) in open {
+        if pid_is_alive(pid) {
+            continue;
+        }
+        // The pid match leaves a session that has just registered again alone.
+        sqlx::query(
+            "UPDATE workspace_agent_sessions SET ended_at = now(), end_reason = $3
+             WHERE id = $1 AND pid = $2 AND ended_at IS NULL",
+        )
+        .bind(id)
+        .bind(pid)
+        .bind(PROCESS_GONE_END_REASON)
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -251,6 +288,10 @@ struct ResumeRow {
     claude_session_id: String,
     pid: i32,
     harness: Option<String>,
+    in_foreground: Option<bool>,
+    /// Whether a session outside the tab's foreground started after this one
+    /// ended.
+    superseded: bool,
     unfinished: bool,
 }
 
@@ -268,6 +309,13 @@ pub async fn find_resumable(state: &AppState) -> Result<Vec<ResumeGrant>, sqlx::
 /// still running. A workspace still owed its kick-off prompt is left out,
 /// since the kick-off starts its session.
 ///
+/// The session must be known to have run in the tab's foreground. One outside
+/// it, such as an agent team's teammate in a tmux pane, is passed over for the
+/// lead. The lead was still running when its teammates started, so a session
+/// that had already ended by then isn't their lead and stays ended. When it
+/// isn't known where the newest one ran, nothing is resumed: it could be a
+/// teammate, or have replaced the one before it.
+///
 /// Must run before anything calls [`reap_and_list_agent_sessions`], which
 /// closes these same rows as `process-gone`.
 pub async fn find_resumable_with(
@@ -277,6 +325,13 @@ pub async fn find_resumable_with(
     let rows: Vec<ResumeRow> = sqlx::query_as(concat!(
         "SELECT s.workspace_id, w.name AS workspace_name, w.root_path,
                 w.pending_issue_prompt, s.claude_session_id, s.pid, s.harness,
+                s.in_foreground,
+                EXISTS (
+                    SELECT 1 FROM workspace_agent_sessions later
+                    WHERE later.session_key = s.session_key
+                      AND later.in_foreground IS FALSE
+                      AND later.started_at > s.ended_at
+                ) AS superseded,
                 ",
         unfinished!(),
         " AS unfinished
@@ -286,6 +341,7 @@ pub async fn find_resumable_with(
            -- A container build's session comes back through the factory's tick.
            AND NOT w.code_in_container
            AND s.session_key = 'ws-claude:' || s.workspace_id::text
+           AND s.in_foreground IS NOT FALSE
          ORDER BY s.started_at DESC"
     ))
     .fetch_all(db)
@@ -300,6 +356,9 @@ pub async fn find_resumable_with(
             continue;
         }
         if !r.unfinished || r.pending_issue_prompt.is_some() || is_alive(r.pid) {
+            continue;
+        }
+        if r.in_foreground != Some(true) || r.superseded {
             continue;
         }
         if !is_claude_session_uuid(&r.claude_session_id) {

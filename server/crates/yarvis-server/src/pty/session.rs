@@ -501,6 +501,23 @@ impl Session {
         }
     }
 
+    /// Whether process `pid` is in the group holding the PTY's foreground, its
+    /// leader or not. `None` when either group can't be read.
+    pub fn in_foreground(&self, pid: i32) -> Option<bool> {
+        #[cfg(unix)]
+        {
+            let fg = lock(&self.master).process_group_leader()?;
+            // SAFETY: getpgid only looks the process up.
+            let group = unsafe { libc::getpgid(pid) };
+            (fg > 0 && group > 0).then_some(group == fg)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
     /// Whether the session's own child, rather than anything it started,
     /// leads the PTY's foreground process group while still running.
     pub fn child_leads_foreground(&self) -> bool {

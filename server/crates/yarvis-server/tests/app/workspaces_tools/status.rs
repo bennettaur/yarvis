@@ -65,6 +65,7 @@ async fn list_workspaces_reports_the_registered_agent_sessions_earliest_as_prima
         claude_session_id: claude_session_id.into(),
         // This process stands in for Claude, so the pid is alive.
         pid: std::process::id() as i32,
+        in_foreground: None,
         harness: None,
         source: Some("startup".into()),
     };
