@@ -691,7 +691,9 @@ mod connection_tests {
     struct Seen {
         path: String,
         headers: HeaderMap,
+        /// `Null` when the request wasn't JSON.
         body: Value,
+        raw: Vec<u8>,
     }
 
     type Reply = Arc<dyn Fn(&Seen, usize) -> Response + Send + Sync>;
@@ -722,6 +724,7 @@ mod connection_tests {
                     path: parts.uri.path().to_string(),
                     headers: parts.headers,
                     body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+                    raw: bytes.to_vec(),
                 };
                 let count = {
                     let mut log = log.lock().unwrap();
@@ -794,6 +797,34 @@ mod connection_tests {
                 Some(body),
             )
             .await
+    }
+
+    /// The result of the one check a model test ran.
+    fn only_check<'a>(body: &'a Value, check: &str) -> &'a Value {
+        let checks = body["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 1, "{body}");
+        assert_eq!(checks[0]["check"], check);
+        &checks[0]
+    }
+
+    /// Tests `m1`, tagged `capabilities`, on a proxy speaking `api_kind`.
+    async fn test_tagged(
+        env: &Env,
+        proxy: &Proxy,
+        api_kind: &str,
+        capabilities: Value,
+    ) -> (StatusCode, Value) {
+        let path = match api_kind {
+            "ollama" | "systemone" => "",
+            _ => "/v1",
+        };
+        let models = json!([{ "id": "m1", "capabilities": capabilities }]);
+        let id = provider_at(env, proxy, api_kind, path, models).await;
+        test_model(env, &id, json!({ "model": "m1" })).await
+    }
+
+    fn paths(proxy: &Proxy) -> Vec<String> {
+        proxy.seen().into_iter().map(|s| s.path).collect()
     }
 
     fn json_reply(value: Value) -> Response {
@@ -876,8 +907,9 @@ mod connection_tests {
         let id = openai_provider(&env, &proxy).await;
         let (status, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["ok"], true, "{body}");
-        assert_eq!(body["reply"], "OK");
+        let check = only_check(&body, "chat");
+        assert_eq!(check["ok"], true, "{body}");
+        assert_eq!(check["reply"], "OK");
     }
 
     #[tokio::test]
@@ -893,6 +925,7 @@ mod connection_tests {
         .await;
         let id = openai_provider(&env, &proxy).await;
         let (_, body) = test_model(&env, &id, json!({ "model": "nope" })).await;
+        let body = only_check(&body, "chat");
         assert_eq!(body["ok"], false);
         assert!(
             body["error"].as_str().unwrap().contains("model not found"),
@@ -1036,6 +1069,7 @@ mod connection_tests {
         assert_eq!(body["ok"], false);
         assert_eq!(body["error"], "refusing to reach a private address");
         let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        let body = only_check(&body, "chat");
         assert_eq!(body["ok"], false);
         assert_eq!(body["error"], "refusing to reach a private address");
         assert!(proxy.seen().is_empty());
@@ -1112,7 +1146,7 @@ mod connection_tests {
         let id = openai_provider(&env, &proxy).await;
         let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
         let text = body.to_string();
-        assert_eq!(body["ok"], false);
+        assert_eq!(only_check(&body, "chat")["ok"], false);
         assert!(text.contains("bad key"), "{text}");
         assert!(!text.contains(API_KEY), "{text}");
         assert!(!text.contains(TENANT), "{text}");
@@ -1217,6 +1251,246 @@ mod connection_tests {
         .await;
         test_model(&env, &id, json!({ "model": "m1" })).await;
         assert_eq!(proxy.seen()[0].body["reasoning"]["effort"], "low");
+    }
+
+    #[tokio::test]
+    async fn asks_a_system_one_model_a_decision_question_whatever_its_tags() {
+        let env = env().await;
+        let proxy =
+            serve(|_, _| json_reply(json!({ "answers": { "answer": { "noul": 0.97 } } }))).await;
+        let (_, body) = test_tagged(&env, &proxy, "systemone", json!(["chat"])).await;
+        let check = only_check(&body, "decision");
+        assert_eq!(check["ok"], true, "{body}");
+        assert_eq!(check["reply"], "Yes");
+        assert_eq!(paths(&proxy), ["/v1/systemone"]);
+        assert_eq!(proxy.seen()[0].body["questions"]["answer"]["type"], "noul");
+    }
+
+    #[tokio::test]
+    async fn reads_an_unlikely_system_one_answer_as_no() {
+        let env = env().await;
+        let proxy =
+            serve(|_, _| json_reply(json!({ "answers": { "answer": { "noul": 0.1 } } }))).await;
+        let (_, body) = test_tagged(&env, &proxy, "systemone", json!(["decision"])).await;
+        assert_eq!(only_check(&body, "decision")["reply"], "No", "{body}");
+    }
+
+    #[tokio::test]
+    async fn shows_a_decision_models_first_failure_without_retrying() {
+        let env = env().await;
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "30")],
+                Json(json!({ "error": { "message": "slow down" } })),
+            )
+                .into_response()
+        })
+        .await;
+        let (_, body) = test_tagged(&env, &proxy, "openai", json!(["decision"])).await;
+        let error = only_check(&body, "decision")["error"].as_str().unwrap();
+        assert!(error.contains("429"), "{error}");
+        assert_eq!(proxy.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fails_the_check_of_a_provider_with_an_unknown_api_kind() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({}))).await;
+        let id = openai_provider(&env, &proxy).await;
+        edit_row(&env, &id, "apiKind", json!("telepathy"));
+        let (status, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let check = only_check(&body, "chat");
+        assert_eq!(check["ok"], false);
+        assert_eq!(check["error"], "unknown api kind: telepathy");
+    }
+
+    #[tokio::test]
+    async fn keeps_a_saved_header_value_cut_short_out_of_a_transcription_error() {
+        let env = env().await;
+        // The error keeps 300 characters of the body, ending inside the value.
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("{}{TENANT}", "x ".repeat(145)),
+            )
+                .into_response()
+        })
+        .await;
+        let (_, body) = test_tagged(&env, &proxy, "openai", json!(["stt"])).await;
+        let error = only_check(&body, "transcription")["error"]
+            .as_str()
+            .unwrap();
+        assert!(error.contains("x x"), "{error}");
+        assert!(!error.contains(&TENANT[..6]), "{error}");
+    }
+
+    #[tokio::test]
+    async fn lists_a_system_one_servers_models_under_its_root() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({ "data": [{ "id": "nimble" }] }))).await;
+        let id = provider_at(&env, &proxy, "systemone", "", json!(["nimble"])).await;
+        assert_eq!(test(&env, &id).await["models"], json!(["nimble"]));
+        assert_eq!(paths(&proxy), ["/v1/models"]);
+        let bearer = format!("Bearer {API_KEY}");
+        assert_eq!(header(&proxy.seen()[0], "authorization"), Some(&*bearer));
+    }
+
+    #[tokio::test]
+    async fn asks_an_ollama_decision_model_through_the_native_api() {
+        let env = env().await;
+        let proxy = serve(|_, _| {
+            json_reply(json!({
+                "message": { "role": "assistant", "content": "{\"answer\":false}" },
+                "done": true, "done_reason": "stop",
+            }))
+        })
+        .await;
+        let (_, body) = test_tagged(&env, &proxy, "ollama", json!(["decision"])).await;
+        let check = only_check(&body, "decision");
+        assert_eq!(check["ok"], true, "{body}");
+        assert_eq!(check["reply"], "No");
+        assert_eq!(paths(&proxy), ["/api/chat"]);
+    }
+
+    #[tokio::test]
+    async fn fails_a_decision_model_that_answers_in_prose() {
+        let env = env().await;
+        let proxy = serve(|_, _| responses_reply("Yes, it is open.")).await;
+        let (_, body) = test_tagged(&env, &proxy, "openai", json!(["decision"])).await;
+        let check = only_check(&body, "decision");
+        assert_eq!(check["ok"], false);
+        assert!(
+            check["error"].as_str().unwrap().contains("didn't fit"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tests_a_speech_model_by_transcribing_the_bundled_clip() {
+        let env = env().await;
+        let proxy =
+            serve(|_, _| json_reply(json!({ "text": " And so, my fellow Americans " }))).await;
+        let (_, body) = test_tagged(&env, &proxy, "openai", json!(["stt"])).await;
+        let check = only_check(&body, "transcription");
+        assert_eq!(check["ok"], true, "{body}");
+        assert_eq!(check["reply"], "And so, my fellow Americans");
+        assert_eq!(paths(&proxy), ["/v1/audio/transcriptions"]);
+        let seen = &proxy.seen()[0];
+        let clip = include_bytes!("../../assets/voice/test_speech.wav");
+        assert!(seen.raw.windows(clip.len()).any(|w| w == clip));
+        assert_eq!(header(seen, "x-tenant"), Some(TENANT));
+    }
+
+    #[tokio::test]
+    async fn fails_a_speech_model_that_hears_nothing() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({ "text": " " }))).await;
+        let (_, body) = test_tagged(&env, &proxy, "openai-chat", json!(["stt"])).await;
+        let check = only_check(&body, "transcription");
+        assert_eq!(check["ok"], false);
+        assert_eq!(
+            check["error"],
+            "The provider heard no speech in the test clip"
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_each_check_of_a_model_with_several_uses_on_its_own() {
+        let env = env().await;
+        let proxy = serve(|seen, _| {
+            if seen.path == "/v1/audio/transcriptions" {
+                let error = format!("no audio for {API_KEY}");
+                (StatusCode::NOT_FOUND, Json(json!({ "error": error }))).into_response()
+            } else if seen.body.to_string().contains("front door") {
+                responses_reply("{\"answer\":true}")
+            } else {
+                responses_reply("OK")
+            }
+        })
+        .await;
+        let tags = json!(["stt", "decision", "chat", "vision"]);
+        let (_, body) = test_tagged(&env, &proxy, "openai", tags).await;
+        let checks: Vec<_> = body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (c["check"].as_str().unwrap(), c["ok"].as_bool().unwrap()))
+            .collect();
+        assert_eq!(
+            checks,
+            [("chat", true), ("decision", true), ("transcription", false)]
+        );
+        let error = body["checks"][2]["error"].as_str().unwrap();
+        assert!(error.contains("(404)"), "{error}");
+        assert!(!error.contains(API_KEY), "{error}");
+    }
+
+    #[tokio::test]
+    async fn skips_transcription_on_an_api_with_no_audio_endpoint() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({}))).await;
+        let (_, body) = test_tagged(&env, &proxy, "anthropic", json!(["chat", "stt"])).await;
+        only_check(&body, "chat");
+        assert_eq!(paths(&proxy), ["/v1/messages"]);
+    }
+
+    #[tokio::test]
+    async fn refuses_to_test_a_model_with_no_testable_tag_sending_nothing() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({}))).await;
+        for (api_kind, tags) in [
+            ("openai", json!(["tts", "embed"])),
+            ("anthropic", json!(["stt"])),
+        ] {
+            let (status, body) = test_tagged(&env, &proxy, api_kind, tags).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("nothing to test"), "{body}");
+        }
+        assert!(proxy.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn picks_the_checks_from_a_saved_catalogue_row_over_the_providers_own_tags() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({ "text": "hello" }))).await;
+        // The provider's own list says chat only.
+        let id = openai_provider(&env, &proxy).await;
+        let provider = format!("custom:{id}");
+        env.api
+            .state
+            .settings
+            .with_section("providerModels", move |_: Option<Value>| {
+                let rows = json!({ provider: [{
+                    "modelId": "m1", "capabilities": ["stt"], "enabled": true, "sortOrder": 0,
+                }]});
+                (SectionUpdate::Save(rows), ())
+            })
+            .unwrap();
+        let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        only_check(&body, "transcription");
+    }
+
+    #[tokio::test]
+    async fn uses_the_providers_own_tags_for_a_model_the_saved_catalogue_lacks() {
+        let env = env().await;
+        let proxy = serve(|_, _| json_reply(json!({ "text": "hello" }))).await;
+        let models = json!([{ "id": "m1", "capabilities": ["stt"] }]);
+        let id = provider_at(&env, &proxy, "openai", "/v1", models).await;
+        let provider = format!("custom:{id}");
+        env.api
+            .state
+            .settings
+            .with_section("providerModels", move |_: Option<Value>| {
+                let rows = json!({ provider: [{
+                    "modelId": "m2", "capabilities": ["chat"], "enabled": true, "sortOrder": 0,
+                }]});
+                (SectionUpdate::Save(rows), ())
+            })
+            .unwrap();
+        let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        only_check(&body, "transcription");
     }
 
     #[tokio::test]

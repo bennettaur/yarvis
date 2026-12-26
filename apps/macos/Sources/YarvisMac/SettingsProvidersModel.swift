@@ -38,6 +38,10 @@ final class ProvidersTabModel {
     /// Secrets with a save or clear running, so a second press can't save twice.
     private(set) var secretBusy: Set<String> = []
     private(set) var customError: String?
+    /// Each tested model's results, keyed by `testKey`, until it is tested
+    /// again or its provider is edited.
+    private(set) var modelTests: [String: [ModelCheckResult]] = [:]
+    private(set) var modelTestsRunning: Set<String> = []
     var deleting: CustomProvider?
 
     init(settings: SettingsModel) {
@@ -191,6 +195,8 @@ final class ProvidersTabModel {
             do {
                 if let id = d.id {
                     try await client.updateCustomProvider(id: id, input)
+                    let edited = Self.testKey(id, "")
+                    modelTests = modelTests.filter { !$0.key.hasPrefix(edited) }
                 } else {
                     try await client.createCustomProvider(input)
                 }
@@ -208,6 +214,21 @@ final class ProvidersTabModel {
             try await client.deleteAllCustomProviderSecrets(providerId: p.id)
             settings.secretsChanged()
             await load()
+        } catch {
+            customError = error.localizedDescription
+        }
+    }
+
+    static func testKey(_ providerId: String, _ model: String) -> String { "\(providerId):\(model)" }
+
+    func testModel(_ providerId: String, _ model: String) async {
+        let key = Self.testKey(providerId, model)
+        guard modelTestsRunning.insert(key).inserted else { return }
+        defer { modelTestsRunning.remove(key) }
+        modelTests[key] = nil
+        customError = nil
+        do {
+            modelTests[key] = try await client.testCustomProviderModel(id: providerId, model: model)
         } catch {
             customError = error.localizedDescription
         }

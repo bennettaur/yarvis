@@ -13,6 +13,7 @@ import {
   deleteCustomProviderSecret,
   listCustomProviderSecretStatus,
   listCustomProviders,
+  type ModelCheckResult,
   type ModelTestResult,
   setCustomProviderSecret,
   testCustomProvider,
@@ -618,11 +619,36 @@ function isDone<T>(result: T | "running" | null | undefined): result is T {
 }
 
 /**
- * Only these answer a text prompt. A speech or embedding model would fail the
- * test even when it works where it is used.
+ * Whether to offer a test, going by the provider's own tags. There is none for
+ * a model that only speaks or embeds, nor for speech-to-text on an API with no
+ * audio endpoint. The server picks the checks by the tags saved under Models
+ * when that list has the model, so it can still answer that it has none.
  */
-function answersPrompts(model: CustomProviderModel): boolean {
-  return model.capabilities.includes("chat") || model.capabilities.includes("decision");
+function canTest(apiKind: CustomProviderApiKind, model: CustomProviderModel): boolean {
+  if (apiKind === "systemone") return true;
+  const servesSpeech = apiKind === "openai" || apiKind === "openai-chat";
+  return model.capabilities.some(
+    (c) => c === "chat" || c === "decision" || (c === "stt" && servesSpeech),
+  );
+}
+
+const CHECK_LABELS: Record<ModelCheckResult["check"], string> = {
+  chat: "Chat",
+  decision: "Decision",
+  transcription: "Speech to text",
+};
+
+function ModelCheckRow({ result }: { result: ModelCheckResult }) {
+  const label = CHECK_LABELS[result.check];
+  if (!result.ok) {
+    return <ErrorNotice error={{ message: `${label}: ${result.error}`, detail: result.detail }} />;
+  }
+  return (
+    <p className="text-xs text-emerald-400">
+      {label}: answered in {result.latencyMs} ms
+      {result.reply && <span className="text-zinc-400"> · “{result.reply}”</span>}
+    </p>
+  );
 }
 
 /**
@@ -714,12 +740,7 @@ function ConnectionTests({ provider }: { provider: CustomProvider }) {
                       {c}
                     </span>
                   ))}
-                  {isDone(result) && result.ok && (
-                    <span className="text-emerald-400" title={`Replied: ${result.reply}`}>
-                      Answered in {result.latencyMs} ms
-                    </span>
-                  )}
-                  {answersPrompts(model) && (
+                  {canTest(provider.apiKind, model) && (
                     <button
                       type="button"
                       disabled={result === "running"}
@@ -730,7 +751,8 @@ function ConnectionTests({ provider }: { provider: CustomProvider }) {
                     </button>
                   )}
                 </div>
-                {isDone(result) && !result.ok && <ErrorNotice error={toDisplayError(result)} />}
+                {isDone(result) &&
+                  result.checks.map((c) => <ModelCheckRow key={c.check} result={c} />)}
               </li>
             );
           })}

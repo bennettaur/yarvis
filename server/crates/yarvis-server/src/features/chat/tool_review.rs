@@ -394,6 +394,7 @@ pub async fn review_tool_call(
             schema: &schema,
             system_one: Some(system_one_review()),
             ollama_max_tokens: None,
+            max_retries: None,
             cancel,
         },
     )

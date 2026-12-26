@@ -429,6 +429,8 @@ LiteLLM, Ollama or a company proxy. Pick the API it speaks:
 - **Anthropic Messages** for an Anthropic-shaped gateway.
 - **Ollama** for an Ollama server. Give the server root, such as
   `http://localhost:11434`.
+- **System One** for [decision models](features/mcp.md) served over that API.
+  Give the server root here too.
 
 Each model you add gets capability tags, the same ones the model catalog uses
 (`chat`, `stt`, `tts`, `vision`, `embed`, `decision`, `reasoning`). A new model
@@ -443,10 +445,20 @@ Each saved provider has two tests, run with its saved URL and credentials:
 - **Test connection** asks the gateway for its model list. It reports a
   failure with the gateway's own error, and names any model you added that the
   gateway doesn't list, which is usually a typo in the id.
-- **Test** beside each chat or decision model sends it one short prompt
-  through the same code a chat turn uses, with a low effort for a model tagged
-  `reasoning`. A model that is reachable but answers in a shape Yarvis
-  can't read fails here, with the details.
+- **Test** beside a model runs the checks that fit its tags, each through the
+  same code Yarvis uses for it. Each check shows its own result:
+  - `chat` sends one short prompt.
+  - `decision` asks one yes/no question. A System One model gets only this
+    check.
+  - `stt` transcribes a short clip that comes with Yarvis and shows what the
+    model heard. It needs one of the two OpenAI protocols, the only ones with
+    an audio endpoint.
+
+  A model tagged `reasoning` is tested with a low effort. A model that is
+  reachable but answers in a shape Yarvis can't read fails here, with the
+  details. A model that only does something else, such as `tts` or `embed`,
+  has no test. The checks go by the tags saved under **Models** when that list
+  has the model, while the button goes by the tags in the provider form.
 
 ### Effort level
 
