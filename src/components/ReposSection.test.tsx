@@ -334,6 +334,53 @@ describe("ReposSection signed approvals", () => {
   });
 });
 
+describe("ReposSection clone URL", () => {
+  const urlField = (host: HTMLElement) =>
+    host.querySelector<HTMLInputElement>('input[placeholder="git@github.com:owner/repo.git"]');
+
+  async function typeUrl(host: HTMLElement, url: string) {
+    const field = urlField(host);
+    if (!field) throw new Error("no clone URL field");
+    typeInto(field, url);
+    await waitFor(() => urlField(host)?.value === url, "the URL typed");
+  }
+
+  async function openForm() {
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => !!urlField(host), "the edit form");
+    return host;
+  }
+
+  const sentUrls = () => updates.map((u) => JSON.parse(JSON.stringify(u.input)).cloneUrl);
+
+  it("leaves the URL out unless the user changed it, since the repo may have moved", async () => {
+    const host = await openForm();
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(sentUrls()).toEqual([undefined]);
+  });
+
+  it("sends a changed URL, and one put back after a lost answer", async () => {
+    stubReposApi({
+      updateRepo: async (id: string, input: UpdateRepoInput, maybeStored?: () => void) => {
+        updates.push({ id, input });
+        if (updates.length > 1) return REPO;
+        maybeStored?.();
+        throw new TypeError("Load failed");
+      },
+    });
+    const host = await openForm();
+    await typeUrl(host, "git@github.com:acme/other.git");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("Load failed") ?? false, "the error");
+    await typeUrl(host, REPO.cloneUrl);
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(sentUrls()).toEqual(["git@github.com:acme/other.git", REPO.cloneUrl]);
+  });
+});
+
 describe("ReposSection protected paths", () => {
   it("shows the saved paths and saves one per line", async () => {
     listed = { ...REPO, protectedPaths: ["src/billing", "db/schema.sql"] };

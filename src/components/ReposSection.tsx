@@ -60,6 +60,8 @@ interface Draft {
    *  an old form can't undo a change made elsewhere. Null when a change was
    *  sent and its answer was lost, so the next save sends the setting again. */
   signedApprovalBefore: boolean | null;
+  /** The clone URL when this form opened, or null, as for `signedApprovalBefore`. */
+  cloneUrlBefore: string | null;
   /** Whether the repo built as the app when this form opened. */
   openedOnApp: boolean;
 }
@@ -75,6 +77,7 @@ function blankDraft(): Draft {
   return {
     name: "",
     cloneUrl: "",
+    cloneUrlBefore: "",
     setupScript: "",
     runScript: "",
     pullIssues: false,
@@ -103,6 +106,7 @@ function draftFromRepo(r: Repo): Draft {
     id: r.id,
     name: r.name,
     cloneUrl: r.cloneUrl,
+    cloneUrlBefore: r.cloneUrl,
     setupScript: r.setupScript ?? "",
     runScript: r.runScript ?? "",
     pullIssues: r.pullIssues,
@@ -240,6 +244,7 @@ export default function ReposSection() {
       };
       if (draft.id) {
         const id = draft.id;
+        const urlChanged = draft.cloneUrlBefore !== payload.cloneUrl;
         // Only a repo on the app identity can require signatures.
         const onApp = draft.githubIdentity === "app";
         const requireSignedApproval = onApp && draft.requireSignedApproval;
@@ -251,6 +256,7 @@ export default function ReposSection() {
           id,
           {
             ...payload,
+            cloneUrl: urlChanged ? payload.cloneUrl : undefined,
             githubIdentity: draft.githubIdentity,
             minBuilderIsolation: draft.minBuilderIsolation || null,
             containerBuilds: draft.containerBuilds,
@@ -258,8 +264,14 @@ export default function ReposSection() {
             ...(signingChanged ? { requireSignedApproval } : {}),
           },
           () => {
-            if (!signingChanged) return;
-            setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore: null } : d));
+            setDraft((d) => {
+              if (d.id !== id) return d;
+              return {
+                ...d,
+                cloneUrlBefore: urlChanged ? null : d.cloneUrlBefore,
+                signedApprovalBefore: signingChanged ? null : d.signedApprovalBefore,
+              };
+            });
           },
         );
       } else {
