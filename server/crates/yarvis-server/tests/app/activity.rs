@@ -219,12 +219,21 @@ mod activity_ingest {
             })
             .unwrap();
         ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Research));
+        // A Stop is the turn's real end, whatever is still held.
+        ingest(
+            &api,
+            &json!({ "hook_event_name": "Stop", "session_id": session }),
+        )
+        .await;
+        assert_eq!(work(), Some(WorkKind::Idle));
+
         let allow = PermissionDecision::Allow {
             updated_input: None,
         };
         assert!(store.decide(&parked.info.id, allow));
+        ingest(&api, &pre_tool_use()).await;
         assert_eq!(work(), Some(WorkKind::Research));
-
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Idle));
     }

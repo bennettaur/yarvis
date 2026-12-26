@@ -496,7 +496,6 @@ async fn ignores_another_session_working_in_the_same_folder() {
 async fn ignores_a_permission_item_that_names_no_workspace() {
     let api = Api::new().await;
     let (ws, key) = running_agent(&api).await;
-    // Any terminal can raise one under another's key.
     create_attention(
         api.db(),
         NewAttention {
@@ -512,6 +511,8 @@ async fn ignores_a_permission_item_that_names_no_workspace() {
     .await
     .unwrap();
     assert!(shown(&api, ws).await.is_null());
+    let (_, sessions) = api.get("/api/workspaces/live-sessions").await;
+    assert_eq!(sessions[0]["blocked"], false);
 }
 
 #[tokio::test]

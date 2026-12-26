@@ -4,8 +4,8 @@
 //! It reads the attention items a session's hooks raise, which only say when
 //! it is *waiting*: `completed` when a turn ends, `idle` when it sits at its
 //! prompt, `permission` when it is blocked on a tool approval. None of them
-//! says it is working, but a working agent writes its transcript. So one
-//! written after the last waiting signal is a turn under way, and a pending
+//! says it is working, but a working agent writes its transcript. So a
+//! transcript written after the last waiting signal is a turn under way, and a pending
 //! permission prompt is a dialog the typed text would answer instead of
 //! reaching the agent.
 //!

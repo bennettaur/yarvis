@@ -1305,8 +1305,12 @@ agent:
   waiting at its prompt.
 - After you approve a tool in the terminal rather than in Yarvis, the ring
   stays until that tool finishes. If the tool fails, or you turned it down
-  there, the ring stays until the turn ends or you send the next prompt.
-- After Yarvis restarts, a running agent shows no spinner until its next hook.
+  there, the ring stays until Claude Code reports the turn finished or you send
+  the next prompt.
+- After you choose **Answer in terminal**, the spinner can show instead of the
+  ring while the prompt waits there.
+- After Yarvis restarts, a running agent shows no spinner until its next prompt
+  or tool call.
 
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.

@@ -2,8 +2,9 @@
 //!
 //! Working is what the session's hooks report, never a guess: an agent that
 //! has reported nothing isn't shown as working. Waiting on the user comes from
-//! its unanswered permission prompts and questions. A caller about to type at
-//! the agent's prompt has to err the other way, and uses [`super::agent_busy`].
+//! its unanswered permission prompts and the questions it can't go on without.
+//! A caller about to type at the agent's prompt has to err the other way, and
+//! uses [`super::agent_busy`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,9 +31,8 @@ pub enum AgentActivity {
 /// prompt's attention item marks it read without answering the prompt, so a
 /// prompt still held counts whatever its item says.
 ///
-/// An item that names no workspace is left out: the ingest route checks that a
-/// session key belongs to the workspace named, so without one any terminal
-/// could have raised it under another's key.
+/// An item that names no workspace is left out, since the ingest route had
+/// nothing to check its session key against.
 pub async fn sessions_waiting_on_permission(
     state: &AppState,
     db: &PgPool,
