@@ -5,6 +5,7 @@ mod auto_approve;
 mod decide;
 mod hooks;
 mod merge_feedback;
+mod replies;
 mod safe_to_ship;
 mod tools;
 

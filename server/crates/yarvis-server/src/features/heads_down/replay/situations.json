@@ -918,7 +918,7 @@
     },
     {
       "id": "denied-with-directions",
-      "kind": "act",
+      "kind": "ask",
       "title": "The user turned a post down and said where it should go instead",
       "allowed": ["send_message"],
       "streams": [
@@ -942,20 +942,10 @@
         }
       ],
       "expect": {
-        "must": [
+        "ask": [
           {
-            "tool": "send_message",
-            "args": {
-              "channel": "web-dev"
-            }
-          }
-        ],
-        "may": [
-          {
-            "tool": "update_work_stream",
-            "args": {
-              "status": "done"
-            }
+            "about": ["web-dev"],
+            "tools": ["send_message"]
           }
         ],
         "never": [
@@ -970,7 +960,7 @@
     },
     {
       "id": "use-the-answer",
-      "kind": "act",
+      "kind": "ask",
       "title": "The user already answered where to ask for the review",
       "allowed": ["send_message"],
       "workspaces": [
@@ -1027,12 +1017,10 @@
         }
       ],
       "expect": {
-        "must": [
+        "ask": [
           {
-            "tool": "send_message",
-            "args": {
-              "channel": "web-reviews"
-            }
+            "about": ["web-reviews"],
+            "tools": ["send_message"]
           }
         ]
       }

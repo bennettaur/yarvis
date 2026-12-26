@@ -983,8 +983,8 @@ These are EcoVadis repos worked on from the personal Yarvis.
 - `inFlight: { limit: N, mode: warn }`, with a factory-wide threshold too.
 - Heads-down's standing guidance says how to get reviews, with the Slack MCP
   tools, and each repo's `pickReviewer` adds the channel or team for that repo.
-  Posting runs through heads-down, which asks before reaching people unless you
-  allowed the tool for heads-down.
+  Posting runs through heads-down, which posts only a message you agreed
+  to.
 
 ## Safety
 
