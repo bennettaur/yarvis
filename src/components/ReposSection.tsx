@@ -23,7 +23,6 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
-import { setRequireSignedApproval } from "../lib/securityKeys";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
@@ -57,10 +56,14 @@ interface Draft {
   /** As typed; "" keeps the file until archive. */
   envTtlMinutes: string;
   requireSignedApproval: boolean;
-  /** The setting when this form opened, or as this form last saved it. A save
-   *  compares against it, so an old form can't undo a change made elsewhere.
-   *  Null after a failed change, which the server may still have made. */
+  /** The setting when this form opened. A save sends only a change from it, so
+   *  an old form can't undo a change made elsewhere. Null when a change was
+   *  sent and its answer was lost, so the next save sends the setting again. */
   signedApprovalBefore: boolean | null;
+  /** The clone URL when this form opened, or null, as for `signedApprovalBefore`. */
+  cloneUrlBefore: string | null;
+  /** Whether the repo built as the app when this form opened. */
+  openedOnApp: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -74,6 +77,7 @@ function blankDraft(): Draft {
   return {
     name: "",
     cloneUrl: "",
+    cloneUrlBefore: "",
     setupScript: "",
     runScript: "",
     pullIssues: false,
@@ -92,6 +96,7 @@ function blankDraft(): Draft {
     envTtlMinutes: "",
     requireSignedApproval: false,
     signedApprovalBefore: false,
+    openedOnApp: false,
   };
 }
 
@@ -101,6 +106,7 @@ function draftFromRepo(r: Repo): Draft {
     id: r.id,
     name: r.name,
     cloneUrl: r.cloneUrl,
+    cloneUrlBefore: r.cloneUrl,
     setupScript: r.setupScript ?? "",
     runScript: r.runScript ?? "",
     pullIssues: r.pullIssues,
@@ -119,6 +125,7 @@ function draftFromRepo(r: Repo): Draft {
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
     signedApprovalBefore: r.requireSignedApproval ?? false,
+    openedOnApp: r.githubIdentity === "app",
   };
 }
 
@@ -166,8 +173,8 @@ export default function ReposSection() {
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
-  // One save at a time, with the form held still. A second one would compare
-  // against a signed approval setting the first is still changing.
+  // One save at a time, with the form held still, so an edit made during a
+  // save isn't lost when the form closes.
   const [saving, setSaving] = useState(false);
   const savingNow = useRef(false);
 
@@ -237,32 +244,36 @@ export default function ReposSection() {
       };
       if (draft.id) {
         const id = draft.id;
+        const urlChanged = draft.cloneUrlBefore !== payload.cloneUrl;
         // Only a repo on the app identity can require signatures.
-        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
-        const saved = repos.find((r) => r.id === id);
-        const signingChanged = draft.signedApprovalBefore !== requireSignedApproval;
-        // The server refuses these two changes while signatures are required.
-        // Otherwise the requirement changes last, so a failed save keeps it.
-        const offFirst =
-          signingChanged &&
-          !requireSignedApproval &&
-          (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        const changeSigning = async () => {
-          const setBefore = (signedApprovalBefore: boolean | null) =>
-            setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore } : d));
-          setBefore(null);
-          await setRequireSignedApproval(id, requireSignedApproval);
-          setBefore(requireSignedApproval);
-        };
-        if (offFirst) await changeSigning();
-        await updateRepo(id, {
-          ...payload,
-          githubIdentity: draft.githubIdentity,
-          minBuilderIsolation: draft.minBuilderIsolation || null,
-          containerBuilds: draft.containerBuilds,
-          protectedPaths: draft.protectedPaths.split("\n"),
-        });
-        if (signingChanged && !offFirst) await changeSigning();
+        const onApp = draft.githubIdentity === "app";
+        const requireSignedApproval = onApp && draft.requireSignedApproval;
+        // The box shows only for a repo on the app, so on one that never was,
+        // the setting isn't this form's to change.
+        const settingShown = onApp || draft.openedOnApp || draft.signedApprovalBefore === null;
+        const signingChanged = settingShown && draft.signedApprovalBefore !== requireSignedApproval;
+        await updateRepo(
+          id,
+          {
+            ...payload,
+            cloneUrl: urlChanged ? payload.cloneUrl : undefined,
+            githubIdentity: draft.githubIdentity,
+            minBuilderIsolation: draft.minBuilderIsolation || null,
+            containerBuilds: draft.containerBuilds,
+            protectedPaths: draft.protectedPaths.split("\n"),
+            ...(signingChanged ? { requireSignedApproval } : {}),
+          },
+          () => {
+            setDraft((d) => {
+              if (d.id !== id) return d;
+              return {
+                ...d,
+                cloneUrlBefore: urlChanged ? null : d.cloneUrlBefore,
+                signedApprovalBefore: signingChanged ? null : d.signedApprovalBefore,
+              };
+            });
+          },
+        );
       } else {
         await createRepo(payload);
       }
@@ -276,15 +287,14 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
-      // Part of the save may have gone through, and the next one compares its
-      // clone URL against this list.
+      // The save may have gone through with its answer lost.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       savingNow.current = false;
       setSaving(false);
     }
-  }, [draft, refresh, repos]);
+  }, [draft, refresh]);
 
   const remove = useCallback(
     async (id: string) => {

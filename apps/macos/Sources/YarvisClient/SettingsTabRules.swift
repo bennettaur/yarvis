@@ -525,29 +525,19 @@ public enum ReposRules {
         public var containerBuilds = false
         /// The repo as it was when the form opened; nil for a new one.
         fileprivate private(set) var opened: Repo?
-        /// What a save has already sent. The server may have it even when the
-        /// save failed, so the next save sends these again, put back or not.
-        fileprivate private(set) var sentFields: Set<String> = []
-        fileprivate private(set) var sentPlaybooks: Set<String> = []
+        /// What a failed save sent that the server may have stored anyway, so
+        /// the next save sends these again, put back or not.
+        fileprivate private(set) var maybeStoredFields: Set<String> = []
+        fileprivate private(set) var maybeStoredPlaybooks: Set<String> = []
 
-        public mutating func recordSent(_ update: RepoInput) {
-            sentFields.formUnion(Set(update.allFields.keys).subtracting(update.unchanged))
-            sentPlaybooks.formUnion(update.editedPlaybooks)
+        public mutating func recordMaybeStored(_ update: RepoInput) {
+            maybeStoredFields.formUnion(Set(update.allFields.keys).subtracting(update.unchanged))
+            maybeStoredPlaybooks.formUnion(update.editedPlaybooks)
         }
 
         /// Only a repo that builds as the yarvis GitHub App can require signatures.
         public var buildsAsApp: Bool { githubIdentity == "app" }
         public var requireSignedApproval = false
-        /// The server's value the user's choice started from. Another device
-        /// can change it while the form is open, so only a difference from
-        /// this counts as the user's edit. Nil when a change was sent and the
-        /// server may or may not have made it, so the next save sends it again.
-        fileprivate private(set) var openedRequireSignedApproval: Bool? = false
-
-        /// Records what the server now has, or nil when that isn't known.
-        public mutating func signingStored(_ required: Bool?) {
-            openedRequireSignedApproval = required
-        }
 
         /// One path per line.
         public var protectedPaths = ""
@@ -576,7 +566,6 @@ public enum ReposRules {
             minBuilderIsolation = r.minBuilderIsolation ?? ""
             containerBuilds = r.containerBuilds ?? false
             requireSignedApproval = r.requireSignedApproval ?? false
-            openedRequireSignedApproval = requireSignedApproval
             protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
             envTemplate = r.envTemplate ?? ""
             envPath = r.envPath ?? ""
@@ -584,27 +573,19 @@ public enum ReposRules {
         }
     }
 
-    /// A change to a repo's signed-approval requirement, which has a route of its own.
-    public struct SigningChange: Sendable, Equatable {
-        public var required: Bool
-        /// Sent before the rest of the repo rather than after it.
-        public var beforeRepoUpdate: Bool
-    }
-
-    /// What Save does to the requirement, or nil when the user left it alone.
-    /// Taking the repo off the app turns it off. It changes last, so a failed
-    /// save keeps it, except that while signatures are required the server
-    /// refuses a clone URL for another repo and a move off the app, so turning
-    /// it off along with either goes first.
-    public static func signingChange(_ d: Draft, saved: Repo?, cloneUrl: String) -> SigningChange? {
+    /// What Save sets the signed-approval requirement to, or nil when the user
+    /// left it alone and no failed save may have stored it. Taking the repo off
+    /// the app turns it off. Another device can change it while the form is
+    /// open, so only a difference from the value the form opened with counts as
+    /// the user's edit.
+    static func signingChange(_ d: Draft, latest: Repo) -> Bool? {
         // A repo another device moved onto the app isn't this form's to turn off.
-        let leavesApp = saved?.githubIdentity == "app"
-            && (d.opened?.githubIdentity == "app" || d.sentFields.contains("githubIdentity"))
+        let leavesApp = latest.githubIdentity == "app"
+            && (d.opened?.githubIdentity == "app" || d.maybeStoredFields.contains("githubIdentity"))
         guard d.buildsAsApp || leavesApp else { return nil }
         let required = d.buildsAsApp && d.requireSignedApproval
-        guard required != d.openedRequireSignedApproval else { return nil }
-        return SigningChange(required: required,
-                             beforeRepoUpdate: !required && (!d.buildsAsApp || cloneUrl != saved?.cloneUrl))
+        let edited = required != (d.opened?.requireSignedApproval ?? false)
+        return edited || d.maybeStoredFields.contains("requireSignedApproval") ? required : nil
     }
 
     /// What saving an open repo sends: only what the user changed, so an old
@@ -617,12 +598,13 @@ public enum ReposRules {
             let before = fields(Draft(opened)), beforeFields = before.allFields
             var changes = edited
             changes.unchanged = Set(edited.allFields.filter { beforeFields[$0.key] == $0.value }.keys)
-                .subtracting(d.sentFields)
+                .subtracting(d.maybeStoredFields)
             let playbooks = edited.playbooks.filter {
-                before.playbooks[$0.key] != $0.value || d.sentPlaybooks.contains($0.key)
+                before.playbooks[$0.key] != $0.value || d.maybeStoredPlaybooks.contains($0.key)
             }
             changes.editedPlaybooks = Set(playbooks.keys)
             changes.playbooks = (latest.playbooks ?? [:]).merging(playbooks) { $1 }
+            changes.requireSignedApproval = signingChange(d, latest: latest)
             return changes
         }
     }

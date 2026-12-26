@@ -36,8 +36,7 @@ pub use remote::{
 pub use repos::{
     CreateRepoInput, EnvSettings, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo,
     delete_repo, find_registered_repo, get_repo, list_repo_branches, list_repos,
-    normalize_protected_paths, repo_requires_signed_approval, set_require_signed_approval,
-    update_repo,
+    normalize_protected_paths, repo_requires_signed_approval, update_repo,
 };
 pub use sync::{
     RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,
@@ -71,6 +70,9 @@ pub enum WorkspaceError {
     /// The device lacks a scope the request needs.
     #[error("{0}")]
     Forbidden(String),
+    /// The edit changes something that takes a fresh sign-in.
+    #[error("{}", crate::auth::fresh::REAUTH_REQUIRED)]
+    NeedsFreshSignIn,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -91,7 +93,7 @@ impl WorkspaceError {
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Busy(_) => StatusCode::CONFLICT,
-            Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Forbidden(_) | Self::NeedsFreshSignIn => StatusCode::FORBIDDEN,
             Self::Db(_) | Self::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
