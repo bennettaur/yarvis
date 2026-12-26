@@ -702,6 +702,11 @@ async fn resumes_a_cut_off_session_whatever_started_later_in_another_terminal() 
     c.hook(end(S1, "other"), Hook::default()).await;
     register(&c, pane(), S2, Some(false)).await;
     assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
+
+    // Nor does it matter whether the cut-off session reported its end.
+    c.hook(start(S1), pid("999999")).await;
+    register(&c, pane(), S2, Some(false)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
 }
 
 #[tokio::test]

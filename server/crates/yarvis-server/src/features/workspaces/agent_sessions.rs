@@ -134,7 +134,7 @@ pub async fn record_agent_session_start(
     // A session that died without a SessionEnd looks like the lead of one that
     // starts outside the foreground, so close it first.
     if start.in_foreground == Some(false) {
-        reap_and_list_agent_sessions(db, &[start.workspace_id], pid_is_alive).await?;
+        close_dead_sessions_in_terminal(db, &start.session_key).await?;
     }
     // `harness` is left as first registered. A re-registration may come
     // without one (the empty value needs no signature), and taking that would
@@ -161,6 +161,32 @@ pub async fn record_agent_session_start(
     .bind(start.in_foreground)
     .execute(db)
     .await?;
+    Ok(())
+}
+
+async fn close_dead_sessions_in_terminal(db: &PgPool, session_key: &str) -> sqlx::Result<()> {
+    let open: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id, pid FROM workspace_agent_sessions
+         WHERE session_key = $1 AND ended_at IS NULL",
+    )
+    .bind(session_key)
+    .fetch_all(db)
+    .await?;
+    for (id, pid) in open {
+        if pid_is_alive(pid) {
+            continue;
+        }
+        // The pid match leaves a session that has just registered again alone.
+        sqlx::query(
+            "UPDATE workspace_agent_sessions SET ended_at = now(), end_reason = $3
+             WHERE id = $1 AND pid = $2 AND ended_at IS NULL",
+        )
+        .bind(id)
+        .bind(pid)
+        .bind(PROCESS_GONE_END_REASON)
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
