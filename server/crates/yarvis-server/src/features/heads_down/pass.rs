@@ -27,12 +27,14 @@ use super::merge_feedback::{
 use super::pass_record::{AttemptRecord, clip};
 use super::pass_tools::{PassOutcome, PassToolDeps, build_pass_tools};
 use super::policy::{
-    AnnouncedMerges, PASS_REFUSED_TOOLS, PassHookOptions, pass_approval_hooks, pass_confirmed_tools,
+    AnnouncedMerges, PASS_REFUSED_TOOLS, PassHookOptions, approvals_since, pass_approval_hooks,
+    pass_confirmed_tools,
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
     PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
 };
+use super::reply_approvals::unposted_replies;
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
     resolve_routine_tools, routine_catalog, with_switches,
@@ -406,13 +408,15 @@ pub async fn run_pass(
             routine_history(db),
         )
         .map_err(|e| e.to_string())?;
-    let (replies, last_notes, approved_calls) = tokio::try_join!(
+    let since = approvals_since(run);
+    let (replies, last_notes, mut approved_calls, agreed_posts) = tokio::try_join!(
         undelivered_replies(db, run.started_at.0),
         last_pass_notes(db, run.id),
-        // The same window decide_call spends grants in: this run, and the last day.
-        unspent_approvals(db, run.started_at.0.max(now - ChronoDuration::days(1))),
+        unspent_approvals(db, since),
+        unposted_replies(db, since),
     )
     .map_err(|e| e.to_string())?;
+    approved_calls.extend(agreed_posts);
     let reply_ids: Vec<Uuid> = replies.iter().map(|q| q.id).collect();
     let first_shown: Vec<Uuid> = replies
         .iter()

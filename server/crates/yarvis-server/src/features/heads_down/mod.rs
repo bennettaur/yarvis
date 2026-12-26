@@ -17,6 +17,7 @@ pub mod policy;
 pub mod prompt;
 #[cfg(any(test, feature = "testing"))]
 pub mod replay;
+pub mod reply_approvals;
 pub mod routes;
 pub mod routines;
 pub mod scorecard;

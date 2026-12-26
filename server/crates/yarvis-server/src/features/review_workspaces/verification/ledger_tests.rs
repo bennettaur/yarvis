@@ -3,7 +3,9 @@ use std::fs;
 use super::*;
 use crate::features::review_workspaces::agent_context::VERIFICATION_CONTEXT_DIR_PREFIX;
 use crate::features::review_workspaces::git::fixture::sh;
-use crate::features::review_workspaces::patch_files::PatchText;
+use crate::features::review_workspaces::patch_files::{PatchText, WriteOptions, write_patch_files};
+use crate::features::review_workspaces::verification::answer::MAX_BEHAVIOURS;
+use crate::features::review_workspaces::verification::blind_side::READER;
 
 /// Stands for the PR's own account of itself, wherever it can be written down.
 const MARK: &str = "BECAUSE-WE-SAID-SO";
@@ -103,8 +105,8 @@ async fn a_blind_reader_is_given_nothing_the_pr_says_about_itself() {
     assert_eq!(readers.len(), 1);
     for reader in readers {
         let own = reader.own.as_ref().unwrap();
-        assert_eq!(own.cwd, ledger.checkout());
-        assert_eq!(own.add_dirs, [ledger.context()]);
+        assert_eq!(own.cwd, ledger.blind.checkout());
+        assert_eq!(own.add_dirs, [ledger.blind.context()]);
         let numbers = [
             "SUMMARY_WORDS",
             "MUST_READ_MAX",
@@ -114,15 +116,15 @@ async fn a_blind_reader_is_given_nothing_the_pr_says_about_itself() {
         for line in reader.prompt.lines() {
             let (key, value) = line.split_once('=').unwrap();
             assert!(
-                line == format!("REVIEW_CONTEXT={}", ledger.context())
+                line == format!("REVIEW_CONTEXT={}", ledger.blind.context())
                     || line == "GROUP=1"
                     || (numbers.contains(&key) && value.parse::<u64>().is_ok()),
                 "{line}"
             );
         }
     }
-    let checkout = files_in(Path::new(&ledger.checkout()));
-    let context = files_in(Path::new(&ledger.context()));
+    let checkout = files_in(Path::new(&ledger.blind.checkout()));
+    let context = files_in(Path::new(&ledger.blind.context()));
     let names = |files: &[(String, String)]| -> Vec<String> {
         files.iter().map(|(name, _)| name.clone()).collect()
     };
@@ -159,7 +161,7 @@ async fn the_lister_is_given_only_the_prs_text() {
 #[tokio::test]
 async fn the_folders_go_with_the_ledger_and_a_crashs_leftovers_are_swept_by_name() {
     let (_dir, ledger) = ledger().await;
-    let root = ledger.root.clone();
+    let root = ledger.blind.folder_outside_readers("");
     let name = root.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name.starts_with(VERIFICATION_CONTEXT_DIR_PREFIX));
     drop(ledger);
@@ -419,7 +421,7 @@ async fn what_is_past_a_limit_is_left_out_and_counted() {
 #[tokio::test]
 async fn the_report_says_what_wasnt_read_blind() {
     let (_dir, ledger) = ledger().await;
-    let notes = ledger.blind_notes(&[]);
+    let notes = ledger.blind.blind_notes(&[]);
     assert_eq!(
         notes,
         [
@@ -434,18 +436,14 @@ async fn the_report_says_what_wasnt_read_blind() {
         json!({ "claims": [], "gaps": [] }),
     ];
     assert_eq!(settle(&ledger, &answers).0["blindNotes"], json!([]));
-    assert_eq!(
-        named(&["a", "b", "c", "d", "e"].map(String::from)),
-        "a, b, c and 2 more"
-    );
 }
 
 #[tokio::test]
 async fn removing_the_folders_waits_until_they_are_gone() {
     let (_dir, ledger) = ledger().await;
-    let folder = ledger.root.clone();
+    let folder = ledger.blind.folder_outside_readers("");
     assert!(folder.exists());
-    ledger.remove().await;
+    ledger.blind.remove().await;
     assert!(!folder.exists());
 }
 

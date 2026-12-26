@@ -61,18 +61,28 @@ pub fn is_prose(path: &str) -> bool {
     PROSE.is_match(path) && !NOT_PROSE.is_match(path) || NOTES.is_match(path) && !is_known(path)
 }
 
-/// The folder in what [`copy_checkout`] makes that holds the copy.
+/// The folder in what [`copy_files`] makes that holds the copy.
 pub const COPY: &str = "checkout";
 
-/// Copies the checkout's tracked files to a new folder in `root`, comments
-/// blanked and prose left out. Symlinks are skipped, so nothing in the copy
-/// leads out of it, and so are binary files and ones too big for a citation to
-/// be looked up in.
-pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, String> {
+/// The files git tracks in a checkout.
+pub async fn tracked_files(worktree: &Path) -> Result<Vec<String>, String> {
     let runner = review_git(&ReviewGitOptions::default()).local;
     let listed = git(&*runner, &["ls-files", "-z"], Some(worktree), None, None)
         .await
         .map_err(|e| e.to_string())?;
+    let paths = listed.split('\0').filter(|p| !p.is_empty());
+    Ok(paths.map(str::to_string).collect())
+}
+
+/// Copies `files` of the checkout to a new folder in `root`, comments
+/// blanked and prose left out. Symlinks are skipped, so nothing in the copy
+/// leads out of it, and so are binary files and ones too big for a citation to
+/// be looked up in.
+pub async fn copy_files(
+    worktree: &Path,
+    files: Vec<String>,
+    root: &Path,
+) -> Result<TempDir, String> {
     let (worktree, root) = (worktree.to_path_buf(), root.to_path_buf());
     // Reads and scans the whole repo, so it stays off the async workers. It
     // makes the folder too, which then goes when the copy ends if the caller is gone by then.
@@ -81,7 +91,7 @@ pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, Stri
         let dir = tempfile::Builder::new()
             .prefix(VERIFICATION_CONTEXT_DIR_PREFIX)
             .tempdir_in(root)?;
-        copy_files(&worktree, &listed, &dir.path().join(COPY))?;
+        write_copy(&worktree, &files, &dir.path().join(COPY))?;
         Ok(dir)
     };
     tokio::task::spawn_blocking(copy)
@@ -90,10 +100,10 @@ pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, Stri
         .map_err(|e: std::io::Error| format!("could not copy the checkout: {e}"))
 }
 
-fn copy_files(worktree: &Path, listed: &str, to: &Path) -> std::io::Result<()> {
+fn write_copy(worktree: &Path, files: &[String], to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     let root = std::fs::canonicalize(worktree)?;
-    for path in listed.split('\0').filter(|p| !p.is_empty() && !is_prose(p)) {
+    for path in files.iter().filter(|p| !is_prose(p)) {
         let Some(text) = text_file(&root, path) else {
             continue;
         };

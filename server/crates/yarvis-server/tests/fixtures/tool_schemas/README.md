@@ -32,7 +32,7 @@ remote control off. The other files are:
 | File | Tools |
 | --- | --- |
 | `meta.json` | `search_tools`, `mount_tools`, `unmount_tools`. `search_tools` takes a `category` and `mount_tools` mentions related tools, which the sidecar's didn't |
-| `headsDownPass.json` | Heads-down pass tools. `create_routine` is only there with always-on |
+| `headsDownPass.json` | Heads-down pass tools. `create_routine` is only there with always-on. `ask_user` takes `post`, which the sidecar's didn't |
 | `prCode.json` | PR code reading tools (PR tour and PR ask), GitHub source |
 | `prTour.json` | `submit_tour` |
 | `mcpServer.json` | Served over MCP to Claude Code sessions, not through the AI SDK. The optional `purpose` property was added to this file by hand after the snapshot |

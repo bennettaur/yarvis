@@ -35,6 +35,9 @@ use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
     hand_off_feedback, holds_merge, utf16_prefix, with_handoffs,
 };
+use super::reply_approvals::{
+    PostApproval, is_agreed, is_posting_tool, post_approval, spend_go_ahead,
+};
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
     keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
@@ -48,7 +51,7 @@ use crate::features::agent_tools::risk::{
 use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
-use crate::features::chat::tool_family::ToolFamily;
+use crate::features::chat::tool_family::{ToolFamily, ToolPolicy};
 use crate::features::mcp::chat_tools::{
     ApprovalHooks, ApprovalRequest, ApprovalRequested, ToolReviewOutcome,
 };
@@ -142,6 +145,12 @@ pub const DENIED: &str = "Not run: the user denied this exact call. Don't call i
 
 /// How long an approval can still be spent.
 const APPROVAL_TTL: Duration = Duration::hours(24);
+
+/// Grants are good for this run only, and for a day: what was approved may
+/// not hold later. The user's own approval is their go-ahead at any hour.
+pub(super) fn approvals_since(run: &HeadsDownRun) -> DateTime<Utc> {
+    run.started_at.0.max(Utc::now() - APPROVAL_TTL)
+}
 
 fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
@@ -350,6 +359,11 @@ async fn listed_as_called(
     Ok(listed.filter(|t| content_hash == Some(t.tool.content_hash.as_str())))
 }
 
+async fn is_turned_off(db: &PgPool, tool: &str) -> sqlx::Result<bool> {
+    let listed = get_managed_tool(db, tool).await?;
+    Ok(listed.is_some_and(|t| t.tool.policy == ToolPolicy::Disabled))
+}
+
 /// Whether the user's settings let a pass call this MCP tool without asking:
 /// they allowed it here, or it runs by its rating. A high-risk tool always asks.
 async fn may_run_unasked(
@@ -426,23 +440,38 @@ pub async fn decide_call(
     {
         return Ok(CallDecision::Run);
     }
-    // Grants are good for this run only, and for a day: what was approved may
-    // not hold later. The user's own approval is their go-ahead at any hour.
-    let since = run.started_at.0.max(Utc::now() - APPROVAL_TTL);
-    if spend_approval(db, tool, content_hash, args, since).await? {
+    let since = approvals_since(run);
+    let is_mcp = tool.starts_with("mcp:");
+    // A post takes a go-ahead for this exact message, whatever the user allowed
+    // its tool, and needs nothing more than that.
+    let posts = is_posting_tool(state, tool).await;
+    // A tool turned off while the pass runs is still in the pass's toolset, and
+    // a go-ahead given before that mustn't send through it.
+    if posts && is_turned_off(db, tool).await? {
+        return Ok(CallDecision::Refuse);
+    }
+    let approved = if posts {
+        spend_go_ahead(db, tool, content_hash, args, since).await?
+    } else {
+        spend_approval(db, tool, content_hash, args, since).await?
+    };
+    if approved {
         return Ok(CallDecision::Run);
     }
     // Here too, since a call that runs without asking raises no question.
     if let Some(tool_hash) = content_hash {
         retire_outdated_approvals(db, tool, tool_hash, args).await?;
     }
-    if denied_approval_exists(db, tool, args, run.started_at.0).await? {
+    if denied_approval_exists(db, tool, args, run.started_at.0).await?
+        && !(posts && is_agreed(db, tool, args, since).await?)
+    {
         return Ok(CallDecision::Denied);
     }
     // Checked after the user's answers to this exact call, which outrank what
     // they allowed for the tool. One still waiting for an answer keeps waiting,
     // since the user may not have read it.
-    if tool.starts_with("mcp:")
+    if is_mcp
+        && !posts
         && !needs_user
         && may_run_unasked(state, db, tool, content_hash).await?
         && !open_approval_exists(db, tool, args).await?
@@ -503,7 +532,7 @@ fn pr_number_arg(args: &Value, key: &str) -> Option<i64> {
     (value.fract() == 0.0 && value > 0.0 && value < 9e15).then_some(value as i64)
 }
 
-fn tool_name(tool: &str) -> &str {
+pub(super) fn tool_name(tool: &str) -> &str {
     tool.rsplit(':').next().unwrap_or(tool)
 }
 
@@ -651,12 +680,12 @@ fn session_text(tool: &str, args: &Value) -> Option<Option<String>> {
 }
 
 /// The words in the name of an MCP tool given by its id.
-fn name_words(tool: &str) -> Vec<String> {
+pub(super) fn name_words(tool: &str) -> Vec<String> {
     risk::name_words(tool_name(tool))
 }
 
 /// Whether an MCP tool only reads: it starts with a read verb and chains no other action.
-fn is_read_only_name(words: &[String]) -> bool {
+pub(super) fn is_read_only_name(words: &[String]) -> bool {
     words
         .first()
         .is_some_and(|w| READ_VERBS.contains(&w.as_str()))
@@ -1845,11 +1874,27 @@ impl PassHooks {
             (self.on_changed)();
             return Ok(answer);
         }
-        let question = call_question(tool, args);
-        let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
-        // A merge outside working hours, a revert, a deploy, a high-risk tool and
-        // anything acting on a factory PR are never the decision model's to allow.
-        let may_auto_approve = (self.opts.within_working_hours || !is_merge_call(tool, args))
+        let post = if is_posting_tool(&self.state, tool).await {
+            Some(post_approval(&self.state, db, tool, args, approvals_since(&self.run)).await?)
+        } else {
+            None
+        };
+        let posts = post.is_some();
+        let PostApproval {
+            question,
+            situation,
+            replaces,
+        } = post.unwrap_or_else(|| PostApproval {
+            question: call_question(tool, args),
+            situation: approval_situation(tool, args),
+            replaces: None,
+        });
+        let situation = with_reason(situation, request.reason.as_deref());
+        // A merge outside working hours, a revert, a deploy, a message, a high-risk
+        // tool and anything acting on a factory PR are never the decision
+        // model's to allow.
+        let may_auto_approve = !posts
+            && (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
             && listed_as_called(db, tool, content_hash)
                 .await?
@@ -1875,7 +1920,10 @@ impl PassHooks {
                 true
             }
             outcome => {
-                let input = approval_input(question, situation, request, outcome);
+                let input = QuestionInput {
+                    replaces,
+                    ..approval_input(question, situation, request, outcome)
+                };
                 ask_user(db, &input, None).await?;
                 false
             }
@@ -2115,6 +2163,7 @@ fn approval_input(
         action: Some(request.id.clone()),
         tool_args: Some(request.args.clone()),
         tool_hash: request.content_hash.clone(),
+        replaces: None,
         decision_review,
     }
 }

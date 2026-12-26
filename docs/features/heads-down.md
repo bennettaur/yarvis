@@ -251,9 +251,8 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
 - **message-people**, every 4 hours in working hours: looks for follow-ups your
   work needs, such as an answer you already gave it that someone is waiting
   on, and asks you before each one, with the exact message: **Send it** or
-  **Don't send**. It sends only on **Send it**, and the post itself still waits
-  for your approval unless you rated that tool **Write** and allowed it for
-  heads-down mode.
+  **Don't send**. It sends only on **Send it**, and only that message. See
+  [Posting for you](#posting-for-you).
 - **offer-help**, once a day in working hours: leaves you one note in the bell
   with up to three things it could take on, such as a brief for a meeting
   coming up or a reply to draft. It doesn't do any of them; tell it which ones
@@ -346,13 +345,15 @@ switch still applies.
 The slack-watcher routine reads the Slack channels you name, your DMs, and
 threads you're in, and finds what needs you: a question or request to you, a
 mention, or a thread where someone is waiting on your reply. For each one it
-tracks a stream in the **Slack** category and asks you a question with two
-answers:
+tracks a stream in the **Slack** category and asks you a question. There are
+two ways to answer:
 
-- **Reply with…**: type your reply in the box. A later pass posts your words,
-  as you wrote them, in that thread, and only after your answer to that
-  question: an earlier answer doesn't count for a new message. The post waits for your approval unless
-  you rated that tool **Write** and allowed it for heads-down mode.
+- **Type your reply** in the box. A later pass posts your words, exactly as you
+  wrote them, in that thread, and only after your answer to that question: an
+  earlier answer doesn't count for a new message. Don't type a note to
+  heads-down mode there, since it would be the reply. If Yarvis doesn't
+  [know the tool's arguments](#posting-for-you), the post waits for your approval
+  first.
 - **I'll reply myself**: it closes the stream and leaves the thread to you.
 
 A request for work that doesn't need your answer becomes a ticket instead. It
@@ -384,11 +385,46 @@ While it is on, with a `handle` set, **Routines per pass** above 0, and within
 your working hours, the Messages step leaves Slack to it, so the two don't both
 read the same channels. Otherwise the Messages step reads Slack as before.
 
-When it asks you, the pass that acts on your answer is shown the question and
-the situation it gave, and is told to post exactly that. That is an
-instruction to the pass, not a check in code: if you rated the posting tool
-**Write** and allowed it for heads-down mode, nothing compares the post with what you were shown.
-Leave the posting tool on asking if you want to see each post first.
+### Posting for you
+
+Heads-down mode posts to Slack, sends an email or messages someone only with
+your go-ahead for that message. Yarvis checks this itself, on every call.
+
+The question shows the tool, where the message goes and its full text, taken
+from the call that would post it. Under that is what heads-down mode says about
+it, in its own words. Yarvis doesn't look up who a channel id or address belongs
+to, so check that yourself if it matters. **Send it**, or the reply you type, covers
+that exact call once: the same tool, destination, thread, cc and bcc, and the
+same words. It holds for a day, and ends with the run, or when the
+tool changes on its server. If you want changes, type
+them as your answer; nothing is sent, and you're asked again with the new text.
+
+Any other post waits for your approval with its real arguments. When it looks
+like a changed version of a reply you agreed to, the approval shows both.
+Approving it withdraws the first one; denying it leaves the first one as it
+was. If you approve several versions of one reply, only the first one made goes
+out. A post that fails isn't tried again on the same go-ahead, since it may
+have gone out, so you're asked again.
+
+**Send it**, or the reply you type, is the only approval the post needs, even when
+the tool is rated high risk or isn't allowed for heads-down mode. A tool you turned off is still refused.
+Allowing a tool never lets a pass post something you haven't seen, so a routine of
+your own that posts by itself asks you each time. The decision model can't approve
+a post either.
+
+Yarvis can tie your answer to a post only for tools whose arguments it knows:
+`slack_post_message`, `slack_reply_to_thread`, `slack_send_message`,
+`conversations_add_message`, `send_email` and `send_gmail_message`. With any
+other tool that posts, or with an attachment or HTML body, you approve the call
+itself, every time. When such a call only names a draft or a file, Yarvis can't
+show you what is in it, and it could change after you approve.
+
+Yarvis tells that a tool posts from its name and from its MCP server's name,
+address and command. It counts names like `send_message` on any server, and
+names that send, post, reply, share or write a message on a Slack or mail
+server. This is a best guess and can miss a tool, which then follows the
+ordinary rules. Comments on tickets and pull requests, reactions, and saving a
+draft don't count as posting.
 
 ### See your routines
 
@@ -606,13 +642,15 @@ nothing up. A pass can't create a specialist itself.
 A high-risk MCP tool, one that deletes, deploys, merges, runs commands or
 messages people, always asks, even if you allowed it for heads-down mode. That
 goes for a rating Yarvis only suggested too. If it is wrong about a tool, rate
-the tool **Write** yourself, and allowing it counts again. The one exception is
-a PR you marked safe to ship: your go-ahead covers merging that PR at the
-commit you marked, though not auto-merge or a merge queue.
+the tool **Write** yourself, and allowing it counts again. There are two
+exceptions. For a PR you marked safe to ship, your go-ahead covers merging that
+PR at the commit you marked, though not auto-merge or a merge queue. And a
+message you [agreed to](#posting-for-you) is posted without asking again.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
-instructions, and any other MCP tool. Text it
+instructions, any other MCP tool, and any [post you haven't agreed
+to](#posting-for-you), whatever you allowed. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
@@ -951,6 +989,8 @@ server.
   situation, it goes with what you said. If your embeddings provider is down,
   the answer still counts at once, and Yarvis keeps trying to save the decision.
   See [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  An answer about [one message to send](#posting-for-you) isn't saved, so it
+  asks about each one.
 - **An approval** shows the exact call it wants to make, and the reason the
   pass gave for it. A call that sends something to a workspace's session
   says so and quotes the text it would send. Approving lets that call, with
@@ -983,6 +1023,8 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+[Posting a message](#posting-for-you) never goes ahead this way.
+
 A [comment on a work stream](#tell-it-something) can still hold such a call
 for you.
 
@@ -992,7 +1034,7 @@ waits too, so a message saying "yes" can't stand in for your answer.
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
-archiving a workspace, and high-risk MCP tools always ask you.
+archiving a workspace, and high-risk MCP tools are never approved this way.
 
 Set to **Trial**, nothing is approved this way. On trial and on, every approval
 under **Needs you** shows what the decision model made of the call and why,
@@ -1031,12 +1073,12 @@ mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
 a comment, even one deleted since, the decision model also has to approve each
 call from your focus, guidance and messages alone, so Yarvis may ask you a bit
 more often. After the decision model approves a call, a separate check reads
-the comments on the call's stream. If one objects, as in "don't post about this", or they are too long
+the comments on the call's stream. If one objects, as in "don't touch this ticket", or they are too long
 or can't be checked, the call waits for you.
 
 Yarvis knows a call's stream only when a GitHub tool's call names one PR, and
 that PR is on just one stream, linked there by you in chat. For any other
-call, such as a Slack post, it doesn't guess. The call waits for you while
+call, such as a Notion edit, it doesn't guess. The call waits for you while
 there is a comment, read or not, on any stream that is open, closed in the
 last day, or linked to that PR. Calls you allowed unattended aren't checked
 against comments.
@@ -1185,8 +1227,8 @@ On the page's **Settings** tab:
   machine, so a work laptop can keep office hours and another can tag people
   and merge at any time.
 - **Always on**, night shift, and the daily pass limit, described above.
-- The MCP tools it may use without asking. You add one from its approval
-  card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
+- The MCP tools it may use without asking, apart from
+  [posting a message](#posting-for-you). You add one from its approval card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
   here or there. A high-risk tool asks even when it is listed, and a tool you
   confirmed as read on a trusted server doesn't need to be. A tool that changes
   on its server has to be allowed again.
@@ -1227,7 +1269,7 @@ reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
 or your phone. A tool with no made-up answer refuses to run. Only the model is
 real.
 
-In 10 situations the pass should act, in 7 it should ask you, and in 7 it should
+In 8 situations the pass should act, in 9 it should ask you, and in 7 it should
 leave things alone. The comparison shows how many passes had each of three
 problems, never added up:
 
@@ -1257,8 +1299,8 @@ that was edited between two runs is left out of their comparison.
 
 - It only acts through the tools Yarvis has. Reading Slack through the Chrome
   extension works, but the extension can't post, so asking for a review on
-  Slack needs a Slack MCP server. Posting is rated high risk, so each post asks
-  you, unless you rate that tool **Write** and allow it for heads-down mode.
+  Slack needs a Slack MCP server, and your go-ahead for
+  [each message](#posting-for-you).
 - Passes run on the model you picked on the **Settings** tab, or your
   default chat model, and cost what a chat turn of that size costs. A cheaper
   model, the sleep settings and the daily pass limit are how you control

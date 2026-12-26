@@ -2660,11 +2660,11 @@ mod routes {
         let api = Api::new().await;
         let db = api.db();
         let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
-        let tool = "mcp:slack:post_message";
+        let tool = "mcp:notion:create_page";
         let waiting = json!({ "text": "hello" });
         sqlx::query(
             "INSERT INTO agent_tools (id, source, name, content_hash, unattended, risk_confirmed)
-             VALUES ($1, 'mcp', 'post_message', 'h', true, 'write')",
+             VALUES ($1, 'mcp', 'create_page', 'h', true, 'write')",
         )
         .bind(tool)
         .execute(db)

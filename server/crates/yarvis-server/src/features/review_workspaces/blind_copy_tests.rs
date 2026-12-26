@@ -167,9 +167,9 @@ fn files_in(dir: &Path) -> Vec<String> {
 #[tokio::test]
 async fn the_copy_holds_only_tracked_code_with_its_comments_blanked() {
     let dir = checkout();
-    let made = copy_checkout(&dir.path().join("repo"), dir.path())
-        .await
-        .unwrap();
+    let repo = dir.path().join("repo");
+    let files = tracked_files(&repo).await.unwrap();
+    let made = copy_files(&repo, files, dir.path()).await.unwrap();
     let copy = made.path().join(COPY);
     assert_eq!(files_in(&copy), ["build.zig", "src/a.rs"]);
     let blanked = fs::read_to_string(copy.join("src/a.rs")).unwrap();
@@ -194,7 +194,10 @@ fn a_copy_nobody_waits_for_any_more_is_removed() {
     let made = || fs::read_dir(root.path()).unwrap().count();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let to = root.path().to_path_buf();
-    let copying = runtime.spawn(async move { copy_checkout(&repo, &to).await });
+    let copying = runtime.spawn(async move {
+        let files = tracked_files(&repo).await?;
+        copy_files(&repo, files, &to).await
+    });
     let within = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while made() == 0 {
         assert!(std::time::Instant::now() < within, "the copy never started");
