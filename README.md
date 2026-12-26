@@ -114,6 +114,7 @@ but it isn't notarized, so macOS blocks its first launch.
 | [MCP](docs/features/mcp.md) | Connect MCP servers to Yarvis, and give Claude Code sessions Yarvis's memory, your task list and a way to ask you questions |
 | [Browser](docs/features/browser.md) | Let the assistant read Slack, Gmail, Calendar and other pages open in your Chrome |
 | [Telegram](docs/features/telegram.md) | Drive the assistant from your phone |
+| [Signing in and devices](docs/features/devices.md) | Sign in to the server from a browser or the desktop app, and give each device its own token and scopes that you can revoke |
 | [Heads-down mode](docs/features/heads-down.md) | Let Yarvis keep your work moving on its own while you focus, asking only what it must |
 | [Automations](docs/features/scheduled-jobs.md) | See everything that runs without you, and run a prompt on a cron schedule |
 | [Keyboard shortcuts](docs/features/keyboard-shortcuts.md) | Every shortcut in one place |
