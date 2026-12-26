@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import { SidecarError } from "../lib/api";
 import type { Repo, UpdateRepoInput } from "../lib/repos";
 import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
-import { stubServerRoutes } from "../test/serverRoutes";
 import ReposSection from "./ReposSection";
 
 const REPO = {
@@ -107,28 +107,29 @@ describe("ReposSection factory identity", () => {
 });
 
 describe("ReposSection signed approvals", () => {
-  const order: string[] = [];
-  /** Set to have the server make a signing change but answer with an error. */
-  let signingFails = false;
-  const server = stubServerRoutes({
-    "PUT /api/sidecar/api/repos/r1/signed-approval": (body) => {
-      order.push(`required: ${(body as { required: boolean }).required}`);
-      if (signingFails) return Response.json({ error: "signing change failed" }, { status: 500 });
-      return Response.json(REPO);
-    },
-  });
-  afterAll(server.restore);
-  beforeEach(() => {
-    order.length = 0;
-    signingFails = false;
+  /** What each save asked for. A setting it left out isn't there at all. */
+  const asked = () =>
+    updates.map(({ input: { githubIdentity: identity, ...input } }) =>
+      "requireSignedApproval" in input
+        ? { identity, required: input.requireSignedApproval }
+        : { identity },
+    );
+
+  /** Has every save fail with `error`. */
+  const failSaves = (error: Error) =>
     stubReposApi({
       updateRepo: async (id: string, input: UpdateRepoInput) => {
         updates.push({ id, input });
-        order.push(`identity: ${input.githubIdentity}`);
+        throw error;
+      },
+    });
+  const letSavesThrough = () =>
+    stubReposApi({
+      updateRepo: async (id: string, input: UpdateRepoInput) => {
+        updates.push({ id, input });
         return REPO;
       },
     });
-  });
 
   const signedBox = (host: HTMLElement) =>
     [...host.querySelectorAll("label")]
@@ -142,7 +143,7 @@ describe("ReposSection signed approvals", () => {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
-  it("turns the requirement on after the repo is on the app identity", async () => {
+  it("turns the requirement on in the save that moves the repo to the app", async () => {
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
     await waitFor(() => identitySelect(host) !== undefined, "the edit form");
@@ -152,11 +153,11 @@ describe("ReposSection signed approvals", () => {
     signedBox(host)?.click();
     await waitFor(() => signedBox(host)?.checked === true, "the box ticked");
     button(host, "Save")?.click();
-    await waitFor(() => order.length === 2, "both saves");
-    expect(order).toEqual(["identity: app", "required: true"]);
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(asked()).toEqual([{ identity: "app", required: true }]);
   });
 
-  it("turns the requirement off before the repo leaves the app identity", async () => {
+  it("turns the requirement off in the save that takes the repo off the app", async () => {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
@@ -164,89 +165,44 @@ describe("ReposSection signed approvals", () => {
     pick(host, "user");
     await waitFor(() => !signedBox(host), "the box gone");
     button(host, "Save")?.click();
-    await waitFor(() => order.length === 2, "both saves");
-    expect(order).toEqual(["required: false", "identity: user"]);
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(asked()).toEqual([{ identity: "user", required: false }]);
   });
 
-  it("keeps the requirement when another part of the save fails", async () => {
+  /** Unticks the box in a save that fails with `error`, then ticks it again
+   *  in one that goes through. */
+  async function putBackAfter(error: Error) {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
-    stubReposApi({
-      updateRepo: async () => {
-        throw new Error("update repo failed");
-      },
-    });
+    failSaves(error);
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
     await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
     signedBox(host)?.click();
     await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
     button(host, "Save")?.click();
-    await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
-    expect(order).toEqual([]);
-  });
+    await waitFor(() => host.textContent?.includes(error.message) ?? false, "the error");
 
-  it("asks for signatures again after a failed save that had turned them off", async () => {
-    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
-    stubReposApi({
-      updateRepo: async () => {
-        // The server took the change made before this one.
-        listed = { ...listed, requireSignedApproval: false };
-        throw new Error("update repo failed");
-      },
-    });
-    const { host } = await mountWithRepo();
-    button(host, "Edit")?.click();
-    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
-    pick(host, "user");
-    await waitFor(() => !signedBox(host), "the box gone");
-    button(host, "Save")?.click();
-    await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
-
-    stubReposApi({ updateRepo: async () => REPO });
-    pick(host, "app");
-    await waitFor(() => signedBox(host)?.checked === true, "the box still ticked");
-    button(host, "Save")?.click();
-    await waitFor(() => order.length === 2, "the requirement back on");
-    expect(order).toEqual(["required: false", "required: true"]);
-  });
-
-  it("sends the setting again after a change that answered with an error", async () => {
-    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
-    const { host } = await mountWithRepo();
-    button(host, "Edit")?.click();
-    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
-    signedBox(host)?.click();
-    await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
-    signingFails = true;
-    button(host, "Save")?.click();
-    await waitFor(() => host.textContent?.includes("signing change failed") ?? false, "the error");
-
-    // The server may have turned it off, so ticking the box again has to be sent.
-    signingFails = false;
+    letSavesThrough();
     signedBox(host)?.click();
     await waitFor(() => signedBox(host)?.checked === true, "the box ticked again");
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: app", "required: false", "identity: app", "required: true"]);
+  }
+
+  it.each([
+    ["an error on the server", new SidecarError("update repo failed: 500", 500)],
+    ["a lost connection", new TypeError("Load failed")],
+  ])("sends the setting again after %s, since it may have been saved", async (_, error) => {
+    await putBackAfter(error);
+    expect(asked()).toEqual([
+      { identity: "app", required: false },
+      { identity: "app", required: true },
+    ]);
   });
 
-  it("asks for signatures again after turning them off answered with an error", async () => {
-    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
-    const { host } = await mountWithRepo();
-    button(host, "Edit")?.click();
-    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
-    pick(host, "user");
-    await waitFor(() => !signedBox(host), "the box gone");
-    signingFails = true;
-    button(host, "Save")?.click();
-    await waitFor(() => host.textContent?.includes("signing change failed") ?? false, "the error");
-
-    signingFails = false;
-    pick(host, "app");
-    await waitFor(() => signedBox(host)?.checked === true, "the box still ticked");
-    button(host, "Save")?.click();
-    await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["required: false", "identity: app", "required: true"]);
+  it("forgets a setting the server refused to save", async () => {
+    await putBackAfter(new SidecarError("update repo failed: reauth_required", 403));
+    expect(asked()).toEqual([{ identity: "app", required: false }, { identity: "app" }]);
   });
 
   it("holds the form still while a save runs", async () => {
@@ -256,8 +212,8 @@ describe("ReposSection signed approvals", () => {
       release = resolve;
     });
     stubReposApi({
-      updateRepo: async (_id: string, input: UpdateRepoInput) => {
-        order.push(`identity: ${input.githubIdentity}`);
+      updateRepo: async (id: string, input: UpdateRepoInput) => {
+        updates.push({ id, input });
         await held;
         return REPO;
       },
@@ -274,7 +230,7 @@ describe("ReposSection signed approvals", () => {
     expect(button(host, "Cancel")?.closest("fieldset")?.disabled).toBe(true);
     release();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: app", "required: false"]);
+    expect(asked()).toEqual([{ identity: "app", required: false }]);
     expect(button(host, "Edit")?.closest("fieldset")?.disabled).toBe(false);
   });
 
@@ -285,7 +241,7 @@ describe("ReposSection signed approvals", () => {
     await waitFor(() => signedBox(host)?.checked === true, "the edit form");
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: app"]);
+    expect(asked()).toEqual([{ identity: "app" }]);
   });
 
   /** Opens the form, then changes the setting behind it. The first save fails,
@@ -303,12 +259,7 @@ describe("ReposSection signed approvals", () => {
     await waitFor(() => signedBox(host)?.checked === change.from, "the edit form");
     button(host, "Save")?.click();
     await waitFor(() => host.textContent?.includes("update repo failed") ?? false, "the error");
-    stubReposApi({
-      updateRepo: async (_id: string, input: UpdateRepoInput) => {
-        order.push(`identity: ${input.githubIdentity}`);
-        return REPO;
-      },
-    });
+    letSavesThrough();
     return host;
   }
 
@@ -316,14 +267,14 @@ describe("ReposSection signed approvals", () => {
     const host = await openFormWithStaleSetting({ from: false, to: true });
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: app"]);
+    expect(asked()).toEqual([{ identity: "app" }]);
   });
 
   it("doesn't turn on a requirement turned off elsewhere while the form was open", async () => {
     const host = await openFormWithStaleSetting({ from: true, to: false });
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: app"]);
+    expect(asked()).toEqual([{ identity: "app" }]);
   });
 
   it("leaves a requirement the form never showed for the server to refuse", async () => {
@@ -332,7 +283,7 @@ describe("ReposSection signed approvals", () => {
     await waitFor(() => !signedBox(host), "the box gone");
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
-    expect(order).toEqual(["identity: user"]);
+    expect(asked()).toEqual([{ identity: "user" }]);
   });
 });
 

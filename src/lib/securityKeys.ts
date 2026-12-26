@@ -1,6 +1,5 @@
 import { ensureOk, sidecarFetch } from "./api";
 import { withFreshCode } from "./auth";
-import type { Repo } from "./repos";
 import { SIDECAR_FRESHNESS, useCachedResource } from "./resourceCache";
 import { inTauri, serverFetch } from "./server";
 
@@ -234,15 +233,3 @@ export const submitSignedApproval = (signature: ApprovalSignature) =>
     signature,
     "approve the PR",
   );
-
-/** Sets whether factory PRs on a repo need a signed approval. */
-export const setRequireSignedApproval = (repoId: string, required: boolean) =>
-  withFreshCode(async () => {
-    const res = await sidecarFetch(`/api/repos/${encodeURIComponent(repoId)}/signed-approval`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ required }),
-    });
-    await ensureOk(res, "change the signed approval setting");
-    return (await res.json()) as Repo;
-  });

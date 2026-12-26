@@ -59,14 +59,6 @@ private let head = String(repeating: "a", count: 40)
             "DELETE https://yarvis.example.ts.net/api/security-keys/a%2Fb",
         ])
     }
-
-    @Test func setsTheRepoRequirementOnItsOwnRoute() async throws {
-        let (c, id) = client(200, "{}")
-        try await c.setRequireSignedApproval(repoId: "r1", required: true)
-        let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.httpMethod == "PUT" && req.url?.path == "/api/sidecar/api/repos/r1/signed-approval")
-        #expect(bodyJSON(body) == .object(["required": .bool(true)]))
-    }
 }
 
 @Suite struct SecurityKeyPageTests {
@@ -173,34 +165,30 @@ private let head = String(repeating: "a", count: 40)
              requireSignedApproval: required)
     }
 
-    private func change(_ saved: Repo, to required: Bool, cloneUrl: String = "u") -> ReposRules.SigningChange? {
+    private func change(_ saved: Repo, to required: Bool) -> Bool? {
         var d = ReposRules.Draft(saved)
         d.requireSignedApproval = required
-        return ReposRules.signingChange(d, saved: saved, cloneUrl: cloneUrl)
+        return ReposRules.signingChange(d, latest: saved)
     }
 
-    @Test func changesAfterTheRestOfTheSave() {
-        #expect(change(repo(required: false), to: true) == .init(required: true, beforeRepoUpdate: false))
-        #expect(change(repo(required: true), to: false) == .init(required: false, beforeRepoUpdate: false))
-    }
-
-    @Test func turnsOffFirstWhenTheCloneUrlChanges() {
-        #expect(change(repo(required: true), to: false, cloneUrl: "v") == .init(required: false, beforeRepoUpdate: true))
-        #expect(change(repo(required: false), to: true, cloneUrl: "v") == .init(required: true, beforeRepoUpdate: false))
+    @Test func sendsTheUsersChange() {
+        #expect(change(repo(required: false), to: true) == true)
+        #expect(change(repo(required: true), to: false) == false)
     }
 
     @Test func leavesAnUntouchedRequirementAlone() {
-        #expect(change(repo(required: true), to: true, cloneUrl: "v") == nil)
+        #expect(change(repo(required: true), to: true) == nil)
         #expect(change(repo(required: true, identity: "user"), to: false) == nil)
     }
 
     @Test func anOldDraftNeverUndoesAChangeMadeElsewhere() {
-        let d = ReposRules.Draft(repo(required: false))
-        #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "u") == nil)
-        #expect(ReposRules.signingChange(d, saved: repo(required: true), cloneUrl: "v") == nil)
+        var d = ReposRules.Draft(repo(required: false))
+        #expect(ReposRules.signingChange(d, latest: repo(required: true)) == nil)
+        d.githubIdentity = "user"
+        #expect(ReposRules.signingChange(d, latest: repo(required: true)) == nil)
         // Moved onto the app elsewhere, with the requirement already on.
         #expect(ReposRules.signingChange(ReposRules.Draft(repo(required: true, identity: "user")),
-                                         saved: repo(required: true), cloneUrl: "u") == nil)
+                                         latest: repo(required: true)) == nil)
     }
 
     @Test func readsTheRequirementFromTheServersRepo() throws {
@@ -216,52 +204,56 @@ private let head = String(repeating: "a", count: 40)
 private let signedRepo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u", githubIdentity: "app",
                               requireSignedApproval: true)
 
-/// Answers a repo save, with `repo` as the one it has. The PATCH fails while
-/// `failing` is set, the signing PUT while `signingFails` is, and a PUT needs a
-/// code while `needsCode` is.
+/// Answers a repo save, with `repo` as the one it has.
 private final class RepoServer: @unchecked Sendable {
+    enum Answer {
+        case saves, refuses, needsCode
+        /// Fails with an error that doesn't say whether it saved.
+        case breaks
+        /// Too old to know `requireSignedApproval`, so it saves the rest.
+        case ignoresTheRequirement
+    }
+
     private let lock = NSLock()
-    private var _failing: Bool
-    private var _signingFails = false
-    private var _needsCode: Bool
+    private var _answer: Answer
+    private let repo: Repo?
 
-    private let repos: Data
-
-    init(failing: Bool, needsCode: Bool = false, repo: Repo? = signedRepo) {
-        repos = try! JSONEncoder().encode([repo].compactMap { $0 })
-        _failing = failing
-        _needsCode = needsCode
+    init(_ answer: Answer = .saves, repo: Repo? = signedRepo) {
+        _answer = answer
+        self.repo = repo
     }
 
-    var failing: Bool {
-        get { lock.withLock { _failing } }
-        set { lock.withLock { _failing = newValue } }
+    var answer: Answer {
+        get { lock.withLock { _answer } }
+        set { lock.withLock { _answer = newValue } }
     }
 
-    var signingFails: Bool {
-        get { lock.withLock { _signingFails } }
-        set { lock.withLock { _signingFails = newValue } }
+    private func patched(_ body: Data?) -> Data {
+        var saved = repo!
+        if answer != .ignoresTheRequirement, case .bool(let required)? = bodyJSON(body)?["requireSignedApproval"] {
+            saved.requireSignedApproval = required
+        }
+        return try! JSONEncoder().encode(saved)
     }
 
     func client() -> (YarvisClient, String) {
-        let (session, id) = StubProtocol.session { [self] req, _ in
-            lock.withLock {
-                switch req.httpMethod {
-                case "GET": return (200, repos)
-                case "PATCH" where _failing: return (400, json(#"{"error":"bad clone URL"}"#))
-                case "PUT" where _needsCode: return (403, json(#"{"error":"reauth_required"}"#))
-                case "PUT" where _signingFails: return (500, json(#"{"error":"signing change failed"}"#))
-                case "POST": _needsCode = false
-                default: break
-                }
+        let (session, id) = StubProtocol.session { [self] req, body in
+            switch (req.httpMethod, answer) {
+            case ("GET", _): return (200, try! JSONEncoder().encode([repo].compactMap { $0 }))
+            case ("POST", _):
+                answer = .saves
                 return (200, json("{}"))
+            case (_, .refuses): return (400, json(#"{"error":"bad clone URL"}"#))
+            case (_, .needsCode): return (403, json(#"{"error":"reauth_required"}"#))
+            case (_, .breaks): return (500, json(#"{"error":"it broke"}"#))
+            default: return (200, patched(body))
             }
         }
         return (YarvisClient(baseURL: base, token: "tok", session: session), id)
     }
 }
 
-/// The open form, which hears what the server has stored during a save.
+/// The open form, which hears about a save whose answer was lost.
 @MainActor private final class OpenForm {
     var draft: ReposRules.Draft
     init(_ draft: ReposRules.Draft) { self.draft = draft }
@@ -279,25 +271,20 @@ private final class RepoServer: @unchecked Sendable {
         StubProtocol.recorded(id).filter { $0.0.httpMethod == "PATCH" }.map { bodyJSON($0.1) }
     }
 
-    /// What each PUT asked the requirement to be.
-    private func required(_ id: String) -> [JSONValue?] {
-        StubProtocol.recorded(id).filter { $0.0.httpMethod == "PUT" }.map { bodyJSON($0.1)?["required"] }
-    }
-
     private func save(_ c: YarvisClient, _ d: ReposRules.Draft, code: String? = nil) async throws {
         try await save(c, OpenForm(d), code: code)
     }
 
     @MainActor private func save(_ c: YarvisClient, _ form: OpenForm, code: String? = nil) async throws {
         try await c.saveRepo(id: "r", form.draft, code: { _ in code },
-                             sent: { form.draft.recordSent($0) }, stored: { form.draft.signingStored($0) })
+                             unanswered: { form.draft.recordUnanswered($0) })
     }
 
     @Test func sendsOnlyTheEditOverTheRepoAsItIsNow() async throws {
         var now = saved
         now.setupScript = "bun install"
         now.playbooks = ["ci": "newer"]
-        let (c, id) = RepoServer(failing: false, repo: now).client()
+        let (c, id) = RepoServer(repo: now).client()
         var d = ReposRules.Draft(saved)
         d.name = "renamed"
         d.playbooks["merge"] = "squash"
@@ -308,23 +295,22 @@ private final class RepoServer: @unchecked Sendable {
     }
 
     @Test func aRepoRemovedElsewhereIsNotSaved() async throws {
-        let (c, id) = RepoServer(failing: false, repo: nil).client()
+        let (c, id) = RepoServer(repo: nil).client()
         await #expect(throws: SettingsFormError("This repo was removed somewhere else.")) {
             try await save(c, ReposRules.Draft(saved))
         }
         #expect(methods(id).isEmpty)
     }
 
-    /// The first save's update went through, so an edit put back since still
-    /// has to be sent.
-    @Test @MainActor func sendsAnEditPutBackAfterASaveThatFailedPartway() async throws {
+    /// The first save went through although it answered with an error, so an
+    /// edit put back since still has to be sent.
+    @Test @MainActor func sendsAnEditPutBackAfterASaveWhoseAnswerWasLost() async throws {
         let opened = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u", playbooks: ["ci": "old"],
                           githubIdentity: "user")
         var now = opened
         now.githubIdentity = "app"
         now.playbooks = ["ci": "new"]
-        let server = RepoServer(failing: false, repo: now)
-        server.signingFails = true
+        let server = RepoServer(.breaks, repo: now)
         let (c, id) = server.client()
         let form = OpenForm(ReposRules.Draft(opened))
         form.draft.githubIdentity = "app"
@@ -332,147 +318,89 @@ private final class RepoServer: @unchecked Sendable {
         form.draft.requireSignedApproval = true
         await #expect(throws: YarvisError.self) { try await save(c, form) }
 
-        server.signingFails = false
+        server.answer = .saves
         form.draft.githubIdentity = "user"
         form.draft.playbooks["ci"] = "old"
         try await save(c, form)
-        #expect(methods(id) == ["PATCH", "PUT", "PUT", "PATCH"])
-        #expect(required(id) == [.bool(true), .bool(false)])
         #expect(patches(id).last == .object(["githubIdentity": .string("user"),
-                                             "playbooks": .object(["ci": .string("old")])]))
+                                             "playbooks": .object(["ci": .string("old")]),
+                                             "requireSignedApproval": .bool(false)]))
     }
 
     /// Nothing was stored, so an edit put back has nothing to undo.
-    @Test @MainActor func forgetsAnEditThatWasNeverStored() async throws {
-        let server = RepoServer(failing: true)
+    @Test(arguments: [RepoServer.Answer.refuses, .needsCode])
+    @MainActor private func forgetsAnEditTheServerRefused(_ refusal: RepoServer.Answer) async throws {
+        let server = RepoServer(refusal)
         let (c, id) = server.client()
-        let refused = OpenForm(ReposRules.Draft(saved))
-        refused.draft.setupScript = "bun install"
-        await #expect(throws: YarvisError.self) { try await save(c, refused) }
-        refused.draft.setupScript = ""
+        let form = OpenForm(ReposRules.Draft(saved))
+        form.draft.setupScript = "bun install"
+        form.draft.requireSignedApproval = false
+        await #expect(throws: YarvisError.self) { try await save(c, form) }
 
-        // Turning the requirement off goes first here, and fails.
-        let cancelled = OpenForm(ReposRules.Draft(saved))
-        cancelled.draft.setupScript = "bun install"
-        cancelled.draft.cloneUrl = "v"
-        cancelled.draft.requireSignedApproval = false
-        server.signingFails = true
-        await #expect(throws: YarvisError.self) { try await save(c, cancelled) }
-        cancelled.draft.setupScript = ""
-        cancelled.draft.cloneUrl = "u"
-
-        server.failing = false
-        server.signingFails = false
-        for form in [refused, cancelled] {
-            form.draft.name = "renamed"
-            try await save(c, form)
-            #expect(patches(id).last == .object(["name": .string("renamed")]))
-        }
+        server.answer = .saves
+        form.draft.setupScript = ""
+        form.draft.requireSignedApproval = true
+        form.draft.name = "renamed"
+        try await save(c, form)
+        #expect(patches(id).last == .object(["name": .string("renamed")]))
     }
 
-    @Test func sendsTheRequirementLast() async throws {
-        let (c, id) = RepoServer(failing: false).client()
-        var d = ReposRules.Draft(saved)
-        d.requireSignedApproval = false
-        try await save(c, d)
-        #expect(methods(id) == ["PATCH", "PUT"])
-        #expect(required(id) == [.bool(false)])
-    }
-
-    @Test func asksForACodeAndSendsTheRequirementAgain() async throws {
-        let (c, id) = RepoServer(failing: false, needsCode: true).client()
-        var d = ReposRules.Draft(saved)
-        d.requireSignedApproval = false
-        try await save(c, d, code: "123456")
-        #expect(methods(id) == ["PATCH", "PUT", "POST", "PUT"])
-    }
-
-    @Test func asksForACodeBeforeAnOffFirstSaveGoesOn() async throws {
-        let (c, id) = RepoServer(failing: false, needsCode: true).client()
+    @Test func sendsTheRequirementWithTheOtherFields() async throws {
+        let (c, id) = RepoServer().client()
         var d = ReposRules.Draft(saved)
         d.requireSignedApproval = false
         d.cloneUrl = "v"
+        try await save(c, d)
+        #expect(methods(id) == ["PATCH"])
+        #expect(patches(id) == [.object(["cloneUrl": .string("v"), "requireSignedApproval": .bool(false)])])
+    }
+
+    @Test func asksForACodeAndSendsTheWholeSaveAgain() async throws {
+        let (c, id) = RepoServer(.needsCode).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        d.name = "renamed"
         try await save(c, d, code: "123456")
-        #expect(methods(id) == ["PUT", "POST", "PUT", "PATCH"])
-        #expect(required(id) == [.bool(false), .bool(false)])
+        #expect(methods(id) == ["PATCH", "POST", "PATCH"])
+        #expect(patches(id).first == patches(id).last)
+    }
+
+    @Test func aCancelledCodeSavesNothing() async throws {
+        let (c, id) = RepoServer(.needsCode).client()
+        var d = ReposRules.Draft(saved)
+        d.requireSignedApproval = false
+        await #expect(throws: YarvisError.reauthRequired) { try await save(c, d) }
+        #expect(methods(id) == ["PATCH"])
     }
 
     /// The server may have made a change it answered with an error, so ticking
     /// the box back to where the form started still has to be sent.
     @Test @MainActor func sendsTheRequirementAgainAfterAChangeThatFailed() async throws {
-        let server = RepoServer(failing: false)
-        server.signingFails = true
+        let server = RepoServer(.breaks)
         let (c, id) = server.client()
         let form = OpenForm(ReposRules.Draft(saved))
         form.draft.requireSignedApproval = false
         await #expect(throws: YarvisError.self) { try await save(c, form) }
 
-        server.signingFails = false
+        server.answer = .saves
         form.draft.requireSignedApproval = true
         try await save(c, form)
-        #expect(required(id) == [.bool(false), .bool(true)])
+        #expect(patches(id).map { $0?["requireSignedApproval"] } == [.bool(false), .bool(true)])
     }
 
-    /// The repo list can still be the old one when reading it again failed too.
-    @Test @MainActor func turnsTheRequirementBackOnAfterAnOffFirstSaveFailed() async throws {
-        let server = RepoServer(failing: true)
-        let (c, id) = server.client()
-        let form = OpenForm(ReposRules.Draft(saved))
-        form.draft.requireSignedApproval = false
-        form.draft.cloneUrl = "v"
-        await #expect(throws: SigningTurnedOffError.self) { try await save(c, form) }
-
-        server.failing = false
-        form.draft.requireSignedApproval = true
-        try await save(c, form)
-        #expect(required(id) == [.bool(false), .bool(true)])
-    }
-
-    @Test func sendsOnlyTheRepoWhenTheRequirementIsUntouched() async throws {
-        let (c, id) = RepoServer(failing: false).client()
+    @Test func leavesTheRequirementOutWhenItIsUntouched() async throws {
+        let (c, id) = RepoServer().client()
         try await save(c, ReposRules.Draft(saved))
-        #expect(methods(id) == ["PATCH"])
+        #expect(patches(id) == [.object([:])])
     }
 
-    @Test func aFailedUpdateLeavesTheRequirementAlone() async throws {
-        let (c, id) = RepoServer(failing: true).client()
+    @Test func saysWhenAnOldServerIgnoredTheRequirement() async throws {
+        let (c, _) = RepoServer(.ignoresTheRequirement).client()
         var d = ReposRules.Draft(saved)
         d.requireSignedApproval = false
-        await #expect(throws: YarvisError.http(status: 400, error: "bad clone URL", detail: nil)) {
-            try await save(c, d)
-        }
-        #expect(methods(id) == ["PATCH"])
-    }
-
-    @Test func aRefusedCodeStopsAnOffFirstSaveBeforeTheUpdate() async throws {
-        let (session, id) = StubProtocol.session { req, _ in
-            req.httpMethod == "GET" ? (200, try! JSONEncoder().encode([signedRepo])) : (403, json(#"{"error":"reauth_required"}"#))
-        }
-        let c = YarvisClient(baseURL: base, token: "tok", session: session)
-        var d = ReposRules.Draft(saved)
-        d.requireSignedApproval = false
-        d.cloneUrl = "v"
-        await #expect(throws: YarvisError.reauthRequired) { try await save(c, d) }
-        #expect(methods(id) == ["PUT"])
-    }
-
-    @Test @MainActor func aFailedOffFirstSaveSaysSigningIsOffAndRetriesOnlyTheUpdate() async throws {
-        let server = RepoServer(failing: true)
-        let (c, id) = server.client()
-        let form = OpenForm(ReposRules.Draft(saved))
-        form.draft.requireSignedApproval = false
-        form.draft.cloneUrl = "v"
-        do {
-            try await save(c, form)
-            Issue.record("expected the update to fail")
-        } catch {
-            #expect(error.localizedDescription
-                == "Require a signed approval is now off for this repo, but the rest wasn't saved: bad clone URL")
-        }
-        #expect(methods(id) == ["PUT", "PATCH"])
-
-        server.failing = false
-        try await save(c, form)
-        #expect(methods(id) == ["PUT", "PATCH", "PATCH"])
+        let error = await #expect(throws: SettingsFormError.self) { try await save(c, d) }
+        #expect(error?.message.contains("too old") == true)
+        // It has nothing to say about a save that leaves the requirement alone.
+        try await save(c, ReposRules.Draft(saved))
     }
 }

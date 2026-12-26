@@ -1914,6 +1914,203 @@ async fn a_signature_over_another_commit_doesnt_approve_the_run() {
     assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
 }
 
+/// The token of a device that has just signed in.
+async fn fresh_login(build: &AppBuild) -> String {
+    let store = &build.api.state.store;
+    let (id, login) = create_device(store, "browser", "login", &Scope::ALL, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET verified_at = $2 WHERE id = $1")
+        .bind(&id)
+        .bind(yarvis_server::store::now_ms())
+        .execute(store.db().unwrap())
+        .await
+        .unwrap();
+    login
+}
+
+/// Everything stored about the run's repo.
+async fn stored_repo(build: &AppBuild) -> Value {
+    let path = format!("/api/repos/{}", build.repo_id);
+    let (status, body) = build.api.get(&path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+/// Puts the run's repo on the app identity, with the requirement as given.
+async fn set_requirement(build: &AppBuild, required: bool) {
+    sqlx::query(
+        "UPDATE repos SET require_signed_approval = $2, github_identity = 'app' WHERE id = $1",
+    )
+    .bind(build.repo_id)
+    .bind(required)
+    .execute(build.db())
+    .await
+    .unwrap();
+}
+
+/// The changes to a repo's requirement in the event log, oldest first.
+async fn signing_events(build: &AppBuild) -> Vec<Value> {
+    let events = build.api.state.events.since(0).await.unwrap();
+    events
+        .into_iter()
+        .filter(|e| e.kind == "repo.signed_approval_changed")
+        .map(|e| e.data)
+        .collect()
+}
+
+#[tokio::test]
+async fn one_save_changes_the_requirement_with_the_other_fields_or_changes_nothing() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
+    for required in [true, false] {
+        set_requirement(&build, !required).await;
+        let before = stored_repo(&build).await;
+        let name = format!("required {required}");
+        let edit = json!({ "name": name, "requireSignedApproval": required });
+
+        let (status, body) = build.api.call("PATCH", &repo, Some(edit.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "reauth_required");
+        assert_eq!(stored_repo(&build).await, before);
+
+        let recorded = signing_events(&build).await.len();
+        let (status, body) = build
+            .api
+            .call_as(Some(&login), "PATCH", &repo, Some(edit))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let saved = stored_repo(&build).await;
+        assert_eq!(saved, body);
+        assert_eq!(saved["name"], name);
+        assert_eq!(saved["requireSignedApproval"], required);
+        assert_eq!(
+            signing_events(&build).await[recorded..],
+            [json!({ "repo": "acme/widget", "required": required })]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_keeps_the_requirement_needs_no_code() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    for required in [true, false] {
+        set_requirement(&build, required).await;
+        for (i, mut edit) in [
+            json!({}),
+            json!({ "requireSignedApproval": null }),
+            json!({ "requireSignedApproval": required }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("edit {i} at {required}");
+            edit["name"] = json!(name);
+            let (status, body) = build.api.call("PATCH", &repo, Some(edit)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["name"], name);
+            assert_eq!(body["requireSignedApproval"], required);
+        }
+    }
+    assert!(signing_events(&build).await.is_empty());
+}
+
+#[tokio::test]
+async fn what_the_requirement_protects_stays_refused_whatever_the_save_says_about_it() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
+    set_requirement(&build, true).await;
+    let before = stored_repo(&build).await;
+    for protected in [
+        json!({ "cloneUrl": "https://github.com/acme/other.git" }),
+        json!({ "githubIdentity": "user" }),
+    ] {
+        for required in [Value::Null, json!(true), json!(false)] {
+            let mut edit = protected.clone();
+            edit["name"] = json!("moved");
+            edit["requireSignedApproval"] = required;
+            let (status, body) = build
+                .api
+                .call_as(Some(&login), "PATCH", &repo, Some(edit.clone()))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{edit}: {body}");
+            assert!(body.to_string().contains("signed approvals"), "{body}");
+            assert_eq!(stored_repo(&build).await, before, "{edit}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn turning_the_requirement_on_covers_the_repo_the_save_ends_up_with() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
+    set_requirement(&build, false).await;
+    let before = stored_repo(&build).await;
+
+    let off_the_app = json!({ "githubIdentity": "user", "requireSignedApproval": true });
+    let (status, body) = build
+        .api
+        .call_as(Some(&login), "PATCH", &repo, Some(off_the_app))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(stored_repo(&build).await, before);
+
+    // Another row for the repo the new clone URL names.
+    sqlx::query(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+         VALUES ('again', 'Acme', 'Other', 'https://github.com/Acme/Other', '/nowhere')",
+    )
+    .execute(build.db())
+    .await
+    .unwrap();
+    let moved = json!({
+        "cloneUrl": "https://github.com/acme/other.git",
+        "requireSignedApproval": true,
+    });
+    let (status, body) = build
+        .api
+        .call_as(Some(&login), "PATCH", &repo, Some(moved))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["repo"], "other");
+    let required: Vec<bool> =
+        sqlx::query_scalar("SELECT require_signed_approval FROM repos WHERE lower(repo) = 'other'")
+            .fetch_all(build.db())
+            .await
+            .unwrap();
+    assert_eq!(required, [true, true]);
+    assert_eq!(
+        signing_events(&build).await,
+        [json!({ "repo": "acme/other", "required": true })]
+    );
+}
+
+/// The database refuses the edit after the requirement was already written.
+#[tokio::test]
+async fn a_save_the_database_refuses_keeps_the_requirement() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
+    set_requirement(&build, true).await;
+    sqlx::query("ALTER TABLE repos ADD CONSTRAINT refused CHECK (name <> 'refused')")
+        .execute(build.db())
+        .await
+        .unwrap();
+    let before = stored_repo(&build).await;
+    let edit = json!({ "name": "refused", "requireSignedApproval": false });
+    let (status, body) = build
+        .api
+        .call_as(Some(&login), "PATCH", &repo, Some(edit))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(stored_repo(&build).await, before);
+    assert!(signing_events(&build).await.is_empty());
+}
+
 #[tokio::test]
 async fn only_a_fresh_sign_in_changes_the_signed_approval_setting() {
     let build = awaiting_approval().await;
@@ -1925,24 +2122,16 @@ async fn only_a_fresh_sign_in_changes_the_signed_approval_setting() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["error"], "reauth_required");
 
-    let store = &build.api.state.store;
-    let (id, login) = create_device(store, "browser", "login", &Scope::ALL, None)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE devices SET verified_at = $2 WHERE id = $1")
-        .bind(&id)
-        .bind(yarvis_server::store::now_ms())
-        .execute(store.db().unwrap())
-        .await
-        .unwrap();
+    let login = fresh_login(&build).await;
     let (status, body) = build.api.call_as(Some(&login), "PUT", &setting, on()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["requireSignedApproval"], true);
 
-    // The general edit route can't turn it off, and the repo can't be swapped
-    // or deleted to start over with it off.
+    // The general edit route can't turn it off either, and the repo can't be
+    // swapped or deleted to start over with it off.
     let edit = json!({ "requireSignedApproval": false });
-    build.api.call("PATCH", &repo, Some(edit)).await;
+    let (status, body) = build.api.call("PATCH", &repo, Some(edit)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let elsewhere = json!({ "cloneUrl": "https://github.com/acme/other.git" });
     let (status, body) = build.api.call("PATCH", &repo, Some(elsewhere)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

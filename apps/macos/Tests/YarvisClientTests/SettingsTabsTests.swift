@@ -238,12 +238,12 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func savesARepoWithItsTracker() async throws {
-        let (c, id) = client(200, "{}")
+        let (c, id) = client(200, #"{"id":"r1","name":"r","owner":"o","repo":"r","cloneUrl":"git@github.com:o/r.git"}"#)
         var d = ReposRules.Draft()
         d.cloneUrl = " git@github.com:o/r.git "
         d.trackerProvider = "azure-boards"
         d.azureProject = "Web"
-        try await c.updateRepo(id: "r1", try ReposRules.input(d).get())
+        _ = try await c.updateRepo(id: "r1", try ReposRules.input(d).get())
         let r = try sent(id)
         #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/repos/r1")
         #expect(r.body?["cloneUrl"] == .string("git@github.com:o/r.git"))

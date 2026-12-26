@@ -27,12 +27,13 @@ use super::service::{
 };
 use super::tracker::RepoTracker;
 use crate::AppState;
-use crate::auth::Admin;
 use crate::auth::fresh::Fresh;
+use crate::auth::{Admin, DeviceContext};
 use crate::error::{ApiError, ApiResult};
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
+use crate::store::StoreError;
 
 mod views;
 
@@ -320,10 +321,13 @@ struct UpdateRepoBody {
     /// Null keeps a filled file until archive.
     #[serde(default)]
     env_ttl_minutes: Patch<i32>,
+    /// Leaving it out keeps it. Changing it needs a fresh sign-in.
+    require_signed_approval: Option<bool>,
 }
 
 async fn update_repo(
     State(state): State<AppState>,
+    fresh: Result<Fresh<Admin>, ApiError>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Response> {
@@ -354,17 +358,46 @@ async fn update_repo(
             .transpose()
             .map_err(ApiError::bad_request)?,
         env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
+        require_signed_approval: body.require_signed_approval,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
     };
-    match service::update_repo(db(&state)?, id, patch)
-        .await
-        .map_err(bad_request)?
-    {
-        Some(repo) => Ok(Json(repo).into_response()),
-        None => Err(ApiError::not_found()),
+    let updated = match service::update_repo(db(&state)?, id, patch, fresh.is_ok()).await {
+        // The sign-in check's own error says why, such as the database being down.
+        Err(e @ WorkspaceError::NeedsFreshSignIn) => {
+            return Err(fresh.err().unwrap_or_else(|| e.into()));
+        }
+        other => other
+            .map_err(bad_request)?
+            .ok_or_else(ApiError::not_found)?,
+    };
+    if let (Some(changed), Ok(Fresh { device, .. })) = (&updated.signing_changed_on, &fresh) {
+        let required = updated.repo.require_signed_approval;
+        // An error here would tell the client a finished save had failed.
+        if let Err(e) = record_signing_change(&state, device, changed, required).await {
+            tracing::error!("[repos] couldn't record the signed approval change on {changed}: {e}");
+        }
     }
+    Ok(Json(updated.repo).into_response())
+}
+
+/// Tells every device that a repo's signed-approval requirement was set.
+async fn record_signing_change(
+    state: &AppState,
+    device: &DeviceContext,
+    repo: &str,
+    required: bool,
+) -> Result<(), StoreError> {
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "repo.signed_approval_changed",
+            json!({ "repo": repo, "required": required }),
+        )
+        .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -372,9 +405,9 @@ struct SignedApprovalBody {
     required: bool,
 }
 
-/// Turns the signed-approval requirement on or off. A route of its own
-/// because it needs a fresh sign-in: a stolen admin token that could turn the
-/// requirement off would get around it.
+/// Turns the signed-approval requirement on or off, which `PATCH` can also do
+/// along with other fields. Both need a fresh sign-in: a stolen admin token
+/// that could turn the requirement off would get around it.
 async fn set_signed_approval(
     State(state): State<AppState>,
     Fresh { device, .. }: Fresh<Admin>,
@@ -383,18 +416,17 @@ async fn set_signed_approval(
 ) -> ApiResult<Json<service::Repo>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     let SignedApprovalBody { required } = json_body(&body)?;
-    let repo = service::set_require_signed_approval(db(&state)?, id, required)
+    let patch = UpdateRepoInput {
+        require_signed_approval: Some(required),
+        ..Default::default()
+    };
+    let repo = service::update_repo(db(&state)?, id, patch, true)
         .await
         .map_err(bad_request)?
-        .ok_or_else(ApiError::not_found)?;
-    state
-        .events
-        .append(
-            Some(&device.device_id),
-            "repo.signed_approval_changed",
-            json!({ "repo": format!("{}/{}", repo.owner, repo.repo), "required": required }),
-        )
-        .await?;
+        .ok_or_else(ApiError::not_found)?
+        .repo;
+    let name = format!("{}/{}", repo.owner, repo.repo);
+    record_signing_change(&state, &device, &name, required).await?;
     Ok(Json(repo))
 }
 

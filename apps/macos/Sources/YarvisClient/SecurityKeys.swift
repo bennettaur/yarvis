@@ -127,15 +127,6 @@ public func signedApprovalState(_ ref: PrRef, status: PrUiStatus, page: URL?, he
     return .ready(page: page, head: head)
 }
 
-/// A repo save that turned the signed-approval requirement off and then failed.
-public struct SigningTurnedOffError: Error, LocalizedError {
-    public let cause: any Error
-
-    public var errorDescription: String? {
-        "Require a signed approval is now off for this repo, but the rest wasn't saved: \(cause.localizedDescription)"
-    }
-}
-
 extension YarvisClient {
     /// Every key, revoked ones too. Needs `admin`.
     public func securityKeys() async throws -> [SecurityKey] {
@@ -152,66 +143,29 @@ extension YarvisClient {
         try await send("DELETE", "/api/security-keys/\(encodePathSegment(id))")
     }
 
-    /// Sets whether factory PRs on a repo need a signed approval. Needs
-    /// `admin` and a fresh check.
-    public func setRequireSignedApproval(repoId: String, required: Bool) async throws {
-        try await send("PUT", Self.sidecar("/api/repos/\(encodePathSegment(repoId))/signed-approval"),
-                       body: .object(["required": .bool(required)]))
-    }
-
-    /// Saves an open repo's form on top of the repo as the server has it now.
-    /// `code`, `sent` and `stored` are `updateRepo`'s.
+    /// Saves an open repo's form on top of the repo as the server has it now,
+    /// all of it or none. `code` answers the server's request for a fresh
+    /// code, as in `withFreshCode`. `unanswered` hears what was sent when the
+    /// save failed but the server may have stored it.
     public func saveRepo(id: String, _ d: ReposRules.Draft,
                          code: @Sendable (_ refusal: String?) async -> String?,
-                         sent: @MainActor @Sendable (_ update: RepoInput) -> Void,
-                         stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
+                         unanswered: @MainActor @Sendable (_ update: RepoInput) -> Void) async throws {
         guard let latest = try await repos().first(where: { $0.id == id }) else {
             throw SettingsFormError("This repo was removed somewhere else.")
         }
         let update = try ReposRules.update(d, latest: latest).get()
-        try await updateRepo(id: id, update,
-                             signing: ReposRules.signingChange(d, saved: latest, cloneUrl: update.cloneUrl),
-                             code: code, sent: sent, stored: stored)
-    }
-
-    /// Saves a repo and any change to its signed-approval requirement, in the
-    /// order the change asks for. `code` answers the server's request for a
-    /// fresh code, as in `withFreshCode`. `stored` hears nil just before the
-    /// requirement is sent and its value once the server has it, so an error in
-    /// between leaves it unknown. `sent` hears the repo's fields once the
-    /// server has them or may have them, so not after it refused them.
-    func updateRepo(id: String, _ input: RepoInput, signing: ReposRules.SigningChange?,
-                    code: @Sendable (_ refusal: String?) async -> String?,
-                    sent: @MainActor @Sendable (_ update: RepoInput) -> Void,
-                    stored: @MainActor @Sendable (_ required: Bool?) -> Void) async throws {
-        func sendFields() async throws {
-            do {
-                try await updateRepo(id: id, input)
-            } catch YarvisError.http(let status, let error, let detail) where (400..<500).contains(status) {
-                throw YarvisError.http(status: status, error: error, detail: detail)
-            } catch {
-                await sent(input)
-                throw error
-            }
-            await sent(input)
+        let stored: Repo
+        do {
+            stored = try await withFreshCode(code) { try await self.updateRepo(id: id, update) }
+        } catch {
+            if mayHaveLanded(error) { await unanswered(update) }
+            throw error
         }
-        func changeSigning(_ required: Bool) async throws {
-            await stored(nil)
-            try await withFreshCode(code) {
-                try await self.setRequireSignedApproval(repoId: id, required: required)
-            }
-            await stored(required)
+        // A server too old to know the field ignores it and saves the rest.
+        if let required = update.requireSignedApproval, stored.requireSignedApproval != required {
+            await unanswered(update)
+            throw SettingsFormError("This Yarvis server is too old to change Require a signed approval here. "
+                + "The rest was saved. Update the server, then save again.")
         }
-        if let signing, signing.beforeRepoUpdate {
-            try await changeSigning(signing.required)
-            do {
-                try await sendFields()
-            } catch {
-                throw SigningTurnedOffError(cause: error)
-            }
-            return
-        }
-        try await sendFields()
-        if let signing { try await changeSigning(signing.required) }
     }
 }
