@@ -9,7 +9,7 @@ use yarvis_server::features::work_streams::service::{
 };
 use yarvis_server::features::work_streams::ship::{PrState, PrStateCheck, ShipPr, initial_ship};
 use yarvis_server::features::work_streams::types::{
-    PrProvider, SafeToShip, ShipStage, WorkStreamShip,
+    PrProvider, SafeToShip, ShipStage, WorkStreamShip, WorkStreamStatus,
 };
 
 use super::*;
@@ -310,6 +310,98 @@ async fn ignores_a_paused_or_closed_stream() {
         .unwrap();
     assert!(mark_of(&api, id).await.is_some());
     assert!(!is_safe(&api, head_at(SHA), MERGE_TOOL, merge_args(12)).await);
+}
+
+/// Reads the marked head, but only after `change` has run on the database, as
+/// when the user acts while GitHub is answering.
+fn head_after<F>(db: &PgPool, change: impl Fn(PgPool) -> F + Send + Sync + 'static) -> PrStateCheck
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let db = db.clone();
+    Arc::new(move |_, _| {
+        let changed = change(db.clone());
+        Box::pin(async move {
+            changed.await;
+            Ok(PrState {
+                merged: false,
+                head_sha: SHA.into(),
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn doesnt_count_a_stream_the_user_changed_while_the_head_was_read() {
+    type Patch = fn(WorkStreamShip) -> UpdateStreamInput;
+    let patches: [(&str, Patch); 5] = [
+        ("unmarked", |ship| UpdateStreamInput {
+            ship: Some(Some(WorkStreamShip {
+                safe_to_ship: None,
+                ..ship
+            })),
+            ..UpdateStreamInput::default()
+        }),
+        ("marked at another commit", |ship| UpdateStreamInput {
+            ship: Some(Some(WorkStreamShip {
+                safe_to_ship: Some(SafeToShip {
+                    head_sha: NEW_SHA.into(),
+                    at: "2026-11-23T10:05:00.000Z".into(),
+                }),
+                ..ship
+            })),
+            ..UpdateStreamInput::default()
+        }),
+        ("paused", |_| UpdateStreamInput {
+            paused: Some(true),
+            ..UpdateStreamInput::default()
+        }),
+        ("closed", |_| UpdateStreamInput {
+            status: Some(WorkStreamStatus::Dropped),
+            ..UpdateStreamInput::default()
+        }),
+        ("moved to another stage", |ship| UpdateStreamInput {
+            ship: Some(Some(WorkStreamShip {
+                stage: ShipStage::Feedback,
+                ..ship
+            })),
+            ..UpdateStreamInput::default()
+        }),
+    ];
+    let mut still_counted = Vec::new();
+    for (name, patch) in patches {
+        let api = Api::new().await;
+        let id = marked_stream(api.db(), ShipStage::Merge).await;
+        let untouched = head_after(api.db(), |_| async {});
+        assert!(
+            is_safe(&api, untouched, MERGE_TOOL, merge_args(12)).await,
+            "{name}"
+        );
+        let check = head_after(api.db(), move |db| async move {
+            let ship = get_stream(&db, id).await.unwrap().unwrap().stream.ship;
+            update_stream(&db, id, patch(ship.unwrap()), UpdateOptions::default())
+                .await
+                .unwrap();
+        });
+        if is_safe(&api, check, MERGE_TOOL, merge_args(12)).await {
+            still_counted.push(name);
+        }
+    }
+    assert_eq!(still_counted, Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn asks_about_an_instruction_to_ship_or_land_the_pr_after_its_merge() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Deploy).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let tool = "send_workspace_instruction";
+    let safe = async |args: Value| is_safe(&api, head_at(SHA), tool, args).await;
+    assert!(safe(steer("deploy PR #12")).await);
+    assert!(safe(steer("now that PR #12 is merged, deploy it")).await);
+    for text in ["get PR #12 merged", "land PR #12", "ship PR #12"] {
+        assert!(!safe(steer(text)).await, "{text}");
+    }
 }
 
 #[tokio::test]

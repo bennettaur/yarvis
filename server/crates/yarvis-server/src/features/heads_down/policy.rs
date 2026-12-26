@@ -606,18 +606,84 @@ static NOT_A_PR_MERGE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)merge conflicts?|merge (in )?(the )?(main|master|base|origin)\b"));
 static MERGES_LATER: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\bauto[- ]?merge\b|\bmerge[- ]queue\b"));
-static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(PRs?|pull requests?)\b|#\d+"));
+static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\b(PRs?|pull requests?)\b|#\d+|/(?:pull|pulls|pullrequest|merge_requests)/\d+")
+});
 static MERGE_VERB: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b(squash[- ])?merge\b|\benqueue\b"));
 
+/// Mentions of merging or shipping that ask for neither: a merge that already
+/// happened or that other work waits for ("now that #11 is merged"), taking in
+/// the base branch, what blocks a merge, and Yarvis's own ship streams.
+static NOT_A_MERGE_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:now that|since|because|after|once|when|if|whether|until)\s+",
+        r"(?:(?:the|that|this|its?|your|base|parent|bottom|lower|PRs?|pull|requests?|branch|[\w./-]*#?\d+)(?:['’]s)?\s+)+",
+        r"(?:(?:is|are|was|were|has|have|had|been|gets|got|already|just|now)\s+)*merged\b",
+        r"|\bfrom merging\b|\bmerging (?:in )?(?:the )?(?:latest )?(?:main|master|base|origin)\b",
+        r"|\bship (?:streams?|stages?)\b",
+    ))
+});
+
+/// "make sure PR #12 is merged". Read before [`ALREADY_MERGED`] is taken out.
+static ENSURES_MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.?!;]|\.\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+    )
+});
+
+static ALREADY_MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:is|are|was|were|has|have|had|been|got|already|just|recently)\s+(?:merged|landed|shipped)\b",
+    )
+});
+
+/// Ways to ask for a merge that count once the instruction names a PR.
+/// `(?:[^.?!;]|\.\S)*` stays within a sentence, but not a line: a line break
+/// is typed as a space.
+static ASKS_TO_MERGE_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:land|ship|merging)\b",
+        r"|\b(?:landing|shipping)\s+(?:it|this|that|(?:the\s+|your\s+)?(?:PRs?|pull requests?)\b|\S*#\d)",
+        r"|\bcomplet(?:e|ing)\s+(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d)",
+        r"|\bbe\s+(?:merged|landed|shipped)\b",
+        r"|\b(?:get|getting|have|want|need|needs|like)\b(?:[^.?!;]|\.\S)*\b(?:merged|landed|shipped)\b",
+        r"|\b(?:get|getting|put|bring|pull|take)\b(?:[^.?!;]|\.\S)*\binto\s+(?:the\s+)?(?:main|master|trunk)\b",
+    ))
+});
+
+/// Ways to ask for a merge that count with no PR named, since a session takes
+/// them to mean its own.
+static ASKS_TO_MERGE_OWN_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:land|ship)\s+(?:it|this|that)\b",
+        r"|\bmerge\s+(?:it|this|that)\s*(?:$|[.,;:!?)]|\b(?:now|once|when|after|if|as|and|then|today|tonight|please|yourself)\b)",
+        r"|\bmerge\s+(?:now|once|when|after|if|as soon as)\b",
+        r"|\bgo ahead and merge\b|\bsquash(?:[- ]| and )merge\b",
+        r"|\bmerge\s+(?:\S+\s+){0,4}(?:in)?to\s+(?:the\s+)?(?:main|master|trunk|default branch|base branch)\b",
+    ))
+});
+
+/// "Fetch main and merge it": "it" is the base branch, not the session's PR.
+static MERGES_FETCHED_BASE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:fetch|pull|get|latest)\b(?:[^.?!;]|\.\S)*\b(?:main|master|base|upstream)\b(?:[^.?!;]|\.\S)*?\bmerge\s+(?:it|this|that)\b",
+    )
+});
+
 /// Whether an instruction to a workspace's session asks it to merge a PR.
-/// "Resolve the merge conflicts" or "merge main into the branch" doesn't.
-/// Any other mention of merging a PR counts, even "don't merge PR #12 until
-/// CI is green", which a session reads as a merge once CI is green: one
-/// missed here skips the feedback check, the working-hours hold and the
-/// merge alert. Invisible and fullwidth characters are read as the text they
-/// hide or stand for. Auto-merge and a merge queue count on their own, since
-/// a session can only apply them to its own PR; "enqueue" needs a PR named, like "merge" does.
+/// "Resolve the merge conflicts", "merge main into the branch" or "rebase now
+/// that #11 is merged" doesn't. Any other mention of merging a PR counts, even
+/// "don't merge PR #12 until CI is green", which a session reads as a merge
+/// once CI is green: one missed here skips the feedback check, the
+/// working-hours hold and the merge alert. Landing or shipping a PR and getting
+/// it merged count too. Invisible and fullwidth characters are read as the text
+/// they hide or stand for. Auto-merge, a merge queue and phrases like "merge it"
+/// count on their own, since a session takes them to mean its own PR; "enqueue"
+/// needs a PR named, like "merge" does.
+///
+/// This is a best-effort net. A list of words can't catch every way to ask for
+/// a merge, so nothing may treat `false` as proof that an instruction is safe.
 pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
     let Some(instruction) = instruction.filter(|i| !i.is_empty()) else {
         return false;
@@ -627,7 +693,18 @@ pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
     if MERGES_LATER.is_match(&text) {
         return true;
     }
-    NAMES_PR.is_match(&text) && MERGE_VERB.is_match(&text)
+    let names_pr = NAMES_PR.is_match(&text);
+    if names_pr && MERGE_VERB.is_match(&text) {
+        return true;
+    }
+    let text = MERGES_FETCHED_BASE.replace_all(&text, "");
+    if ASKS_TO_MERGE_OWN_PR.is_match(&text) {
+        return true;
+    }
+    let text = NOT_A_MERGE_REQUEST.replace_all(&text, "");
+    names_pr
+        && (ENSURES_MERGED.is_match(&text)
+            || ASKS_TO_MERGE_PR.is_match(&ALREADY_MERGED.replace_all(&text, "")))
 }
 
 /// What a call types into a workspace's session: the outer `None` for a call
@@ -871,6 +948,34 @@ fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) ->
     !later && !heads.is_empty() && heads.iter().all(|head| head.as_str() == Some(sha))
 }
 
+/// The ship streams with a safe-to-ship mark that are open, not paused and not
+/// done: all of them, or just `only`.
+async fn marked_streams(
+    db: &PgPool,
+    only: Option<Uuid>,
+) -> sqlx::Result<Vec<(Uuid, Json<WorkStreamShip>)>> {
+    sqlx::query_as(
+        "SELECT id, ship FROM work_streams
+         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
+           AND status::text = ANY($1) AND paused_at IS NULL
+           AND ($2::uuid IS NULL OR id = $2)",
+    )
+    .bind(open_statuses())
+    .bind(only)
+    .fetch_all(db)
+    .await
+}
+
+/// Whether the stream still ships the PR in `ship`, at the same stage and with
+/// the same mark. The user can unmark, pause or close it while its PR's head is
+/// being read.
+async fn still_marked(db: &PgPool, stream_id: Uuid, ship: &WorkStreamShip) -> sqlx::Result<bool> {
+    let now = marked_streams(db, Some(stream_id)).await?;
+    Ok(now.iter().any(|(_, Json(now))| {
+        now.safe_to_ship == ship.safe_to_ship && now.stage == ship.stage && now.url == ship.url
+    }))
+}
+
 /// Whether a call ships a PR the user marked safe to ship. All of these hold:
 ///
 /// - The PR's ship stream is open, not paused and not done.
@@ -885,6 +990,8 @@ fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) ->
 ///   names no other PR, and doesn't ask for a merge, commit or push.
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
+/// - The stream, read again after the head, is still open, not paused, at the
+///   same stage and with the same mark.
 ///
 /// What still asks the user is up to [`decide_call`].
 pub async fn is_safe_to_ship_call(
@@ -903,14 +1010,7 @@ pub async fn is_safe_to_ship_call(
     if workspace_id.is_none() && merge_target.is_none() {
         return Ok(false);
     }
-    let streams: Vec<(Uuid, Json<WorkStreamShip>)> = sqlx::query_as(
-        "SELECT id, ship FROM work_streams
-         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
-           AND status::text = ANY($1) AND paused_at IS NULL",
-    )
-    .bind(open_statuses())
-    .fetch_all(db)
-    .await?;
+    let streams = marked_streams(db, None).await?;
     if streams.is_empty() {
         return Ok(false);
     }
@@ -965,7 +1065,11 @@ pub async fn is_safe_to_ship_call(
             continue;
         }
         match check_pr(ship.repo.clone(), ship.number).await {
-            Ok(pr) if pr.head_sha == marked.head_sha => return Ok(true),
+            Ok(pr) if pr.head_sha == marked.head_sha => {
+                if still_marked(db, stream_id, &ship).await? {
+                    return Ok(true);
+                }
+            }
             Ok(_) => {
                 // Not fatal: the head check already left the call out.
                 if let Err(e) = drop_safe_to_ship(db, stream_id, &ship).await {
