@@ -608,11 +608,13 @@ mod page_check {
             .unwrap()
     }
 
+    /// The result with this read's fence nonce and address taken out.
     fn without_per_read_values(mut out: Value) -> Value {
-        for key in ["url", "warning", "title", "content"] {
-            out.as_object_mut().unwrap().remove(key);
-        }
-        out
+        out.as_object_mut().unwrap().remove("url").unwrap();
+        let content = out["content"].as_str().unwrap();
+        let tag = content[1..content.find('>').unwrap()].to_string();
+        assert!(tag.starts_with("web-page-"), "{tag}");
+        serde_json::from_str(&out.to_string().replace(&tag, "web-page")).unwrap()
     }
 
     #[tokio::test]
@@ -620,6 +622,27 @@ mod page_check {
         let app = App::new("ollama").await;
         app.decision_model_with(json!({})).await;
         answer(&app, "injection");
+        let title = "t".repeat(400);
+        let out = read(&app, &format!("<title>{title}</title><p>Recipe</p>")).await;
+        assert!(out["title"].as_str().unwrap().contains(&title));
+        assert!(out.get("check").is_none() && out.get("notice").is_none());
+        assert!(app.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_specialist_asks_nothing() {
+        let app = checking().await;
+        answer(&app, "injection");
+        app.write_agent(
+            "web-page-check",
+            &[
+                "kind: decision",
+                "choices: [clean, injection]",
+                "enabled: false",
+            ],
+            "Decide.",
+        )
+        .await;
         let out = read(&app, "<p>Recipe</p>").await;
         assert!(out.get("check").is_none() && out.get("notice").is_none());
         assert!(app.calls().is_empty());
@@ -685,6 +708,9 @@ mod page_check {
             assert_eq!(out["check"], "injection");
             let reason = out["checkReason"].as_str().unwrap();
             assert!(reason.contains(&format!("saw {flagged}")), "{reason}");
+            let notice = out["notice"].as_str().unwrap();
+            let says_hidden = notice.contains("text the page hides");
+            assert_eq!(says_hidden, flagged == "SECRET", "{notice}");
         }
     }
 

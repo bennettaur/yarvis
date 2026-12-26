@@ -356,9 +356,17 @@ async fn ask_specialist(
     match answer {
         Ok(answer) => Some(Ok(answer)),
         Err(e) => {
-            let e = redact_secrets(&e.to_string());
-            tracing::warn!("[decision] {name}: failed, falling back: {e}");
-            Some(Err(e))
+            let message = redact_secrets(&e.to_string());
+            match e {
+                // What the model answered can quote a web page or a message.
+                AskError::NoPick(_) => {
+                    tracing::warn!("[decision] {name}: picked no option, falling back");
+                }
+                AskError::Failed(_) => {
+                    tracing::warn!("[decision] {name}: failed, falling back: {message}");
+                }
+            }
+            Some(Err(message))
         }
     }
 }

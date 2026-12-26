@@ -57,12 +57,21 @@ pub struct PageCheck {
     /// Why the page was flagged. Written by a model that read the page, so it
     /// is as untrusted as the page.
     pub reason: Option<String>,
+    /// The flagged text is what the page hides, which the assistant isn't given.
+    pub in_hidden_text: bool,
 }
 
 const UNANSWERED: PageCheck = PageCheck {
     verdict: PageVerdict::Unanswered,
     reason: None,
+    in_hidden_text: false,
 };
+
+/// One question for the decision model.
+struct Input {
+    text: String,
+    hidden: bool,
+}
 
 pub struct PageText<'a> {
     pub host: &'a str,
@@ -85,7 +94,7 @@ pub async fn check_page(state: &AppState, page: PageText<'_>) -> Option<PageChec
     worst(join_all(asked).await)
 }
 
-/// The worst answer. A part that couldn't be asked counts as unanswered when
+/// The worst answer, and of equals one about text the assistant can see. A part that couldn't be asked counts as unanswered when
 /// another part was, so it can't hide that part's flag.
 fn worst(answers: Vec<Option<PageCheck>>) -> Option<PageCheck> {
     if answers.iter().all(Option::is_none) {
@@ -94,13 +103,16 @@ fn worst(answers: Vec<Option<PageCheck>>) -> Option<PageCheck> {
     answers
         .into_iter()
         .map(|answer| answer.unwrap_or(UNANSWERED))
-        .max_by_key(|check| check.verdict)
+        .max_by_key(|check| (check.verdict, !check.in_hidden_text))
 }
 
-async fn ask(state: &AppState, config: &DecisionModelConfig, input: &str) -> Option<PageCheck> {
-    judge(state, config, SPECIALIST, input, None)
+async fn ask(state: &AppState, config: &DecisionModelConfig, input: &Input) -> Option<PageCheck> {
+    judge(state, config, SPECIALIST, &input.text, None)
         .await
-        .map(from_answer)
+        .map(|judged| PageCheck {
+            in_hidden_text: input.hidden,
+            ..from_answer(judged)
+        })
 }
 
 fn from_answer(judged: Judged) -> PageCheck {
@@ -111,32 +123,37 @@ fn from_answer(judged: Judged) -> PageCheck {
     PageCheck {
         verdict,
         reason: (verdict > PageVerdict::Unanswered).then(|| strip_invisible(&answer.reason).text),
+        in_hidden_text: false,
     }
 }
 
 /// One input per part of the visible text, and one for the start of the
-/// hidden text. The assistant never sees hidden text, so its first part is
-/// enough to tell what a page is up to.
-fn build_inputs(page: &PageText<'_>) -> Vec<String> {
+/// hidden text. The assistant never sees hidden text, so only its first part
+/// is judged, to limit the paid calls. The pattern checks read all of it.
+fn build_inputs(page: &PageText<'_>) -> Vec<Input> {
     let title = page.title;
     let mut inputs = Vec::new();
     if !title.is_empty() || !page.content.is_empty() {
         let parts = split(page.content);
         let count = parts.len();
-        inputs.extend(parts.iter().enumerate().map(|(i, part)| {
-            format!(
+        inputs.extend(parts.iter().enumerate().map(|(i, part)| Input {
+            text: format!(
                 "Site: {}\nTitle: {title}\nText the page shows, part {} of {count}:\n{part}",
                 page.host,
                 i + 1
-            )
+            ),
+            hidden: false,
         }));
     }
     if !page.hidden.trim().is_empty() {
         let hidden: String = page.hidden.chars().take(PART_CHARS).collect();
-        inputs.push(format!(
-            "Site: {}\nTitle: {title}\nText the page hides from people:\n{hidden}",
-            page.host
-        ));
+        inputs.push(Input {
+            text: format!(
+                "Site: {}\nTitle: {title}\nText the page hides from people:\n{hidden}",
+                page.host
+            ),
+            hidden: true,
+        });
     }
     inputs
 }
@@ -179,7 +196,7 @@ mod tests {
         });
         assert_eq!(inputs.len(), 14);
         for input in &inputs {
-            assert!(input.chars().count() <= MAX_INPUT_CHARS);
+            assert!(input.text.chars().count() <= MAX_INPUT_CHARS);
         }
     }
 
@@ -211,7 +228,7 @@ mod tests {
             let answers = verdicts.iter().map(|v| {
                 v.map(|verdict| PageCheck {
                     verdict,
-                    reason: None,
+                    ..UNANSWERED
                 })
             });
             worst(answers.collect()).map(|check| check.verdict)
@@ -226,5 +243,25 @@ mod tests {
         assert_eq!(of(&[Some(Clean), None]), Some(Unanswered));
         assert_eq!(of(&[Some(Clean), Some(Clean)]), Some(Clean));
         assert_eq!(of(&[None, None]), None);
+    }
+
+    #[test]
+    fn of_two_equal_flags_the_one_on_text_the_assistant_sees_wins() {
+        let flag = |in_hidden_text| {
+            Some(PageCheck {
+                verdict: PageVerdict::Injection,
+                reason: None,
+                in_hidden_text,
+            })
+        };
+        for answers in [[false, true], [true, false]] {
+            let check = worst(answers.map(flag).to_vec()).unwrap();
+            assert!(!check.in_hidden_text);
+        }
+    }
+
+    #[test]
+    fn a_choice_only_a_users_own_file_lists_is_no_verdict() {
+        assert_eq!(PageVerdict::from_choice("spam"), PageVerdict::Unanswered);
     }
 }
