@@ -91,6 +91,7 @@ mod tasks;
 mod telegram;
 mod todos;
 mod tool_families;
+mod verification_reports;
 mod voice;
 mod voice_socket;
 mod web;

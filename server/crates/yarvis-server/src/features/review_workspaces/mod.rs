@@ -24,6 +24,7 @@ pub mod mutation_prompts;
 pub mod mutation_report;
 pub mod mutation_routes;
 pub mod mutation_testing;
+pub mod outcomes;
 pub mod patch_files;
 pub mod progress;
 pub mod queue;

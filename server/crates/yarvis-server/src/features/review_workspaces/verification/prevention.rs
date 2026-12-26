@@ -51,7 +51,7 @@ use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT, repo_path,
 };
 use crate::features::review_workspaces::checklist::{report_at_head, report_made_at};
-use crate::features::review_workspaces::replay::{Known, known_answers};
+use crate::features::review_workspaces::outcomes::{Known, known_answers};
 use crate::features::review_workspaces::routes_support::fail;
 use crate::features::review_workspaces::service::{
     ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, cached_file_at, get_review_pr,

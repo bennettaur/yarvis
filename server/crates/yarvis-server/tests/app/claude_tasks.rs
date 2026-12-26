@@ -26,7 +26,7 @@ use yarvis_server::features::claude_tasks::tools::tools;
 
 use crate::common::features::Api;
 
-static DISPATCHER: LazyLock<PathBuf> = LazyLock::new(|| {
+pub(crate) static DISPATCHER: LazyLock<PathBuf> = LazyLock::new(|| {
     let body = "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n";
     let path = std::env::temp_dir().join("yarvis-claude-tasks-fake-dispatch-v1");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(body) {
@@ -140,7 +140,7 @@ impl Fixture {
     }
 }
 
-fn result_line(overrides: Value) -> Value {
+pub(crate) fn result_line(overrides: Value) -> Value {
     let mut line = json!({
         "type": "result",
         "subtype": "success",

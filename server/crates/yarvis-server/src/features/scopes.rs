@@ -142,6 +142,11 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
         Methods::Writes,
         Scope::Admin,
     ),
+    (
+        "/api/verification-reports/settings",
+        Methods::Writes,
+        Scope::Admin,
+    ),
     ("/api/heads-down/config", Methods::Writes, Scope::Admin),
     ("/api/review-prep/config", Methods::Writes, Scope::Admin),
     (
@@ -455,6 +460,7 @@ mod tests {
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
             (Method::PUT, "/api/revert-investigations/settings"),
+            (Method::PUT, "/api/verification-reports/settings"),
             (Method::PATCH, "/api/review-prep/config"),
             (Method::PUT, "/api/factory/config"),
         ] {

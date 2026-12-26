@@ -222,6 +222,38 @@ pub async fn sync_reviews(
     })
 }
 
+/// Logs every review given since `from`, for a count that is made only once
+/// and so can't wait for the next runs to catch up.
+pub async fn sync_reviews_since(
+    db: &PgPool,
+    client: &GithubClient,
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let mut window = SyncWindow { from, to: now };
+    loop {
+        let read = client
+            .review_contributions(window.from, window.to)
+            .await
+            .map_err(|e| e.to_string())?;
+        record_review_contributions(db, &read.contributions, window)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !read.truncated {
+            return Ok(());
+        }
+        // The page cap cut it short, so it carries on from the last one it got.
+        let reached = read
+            .contributions
+            .last()
+            .and_then(|last| parse_time(&last.submitted_at));
+        match reached.filter(|at| *at > window.from) {
+            Some(at) => window.from = at,
+            None => return Err("GitHub's list of reviews didn't move on".into()),
+        }
+    }
+}
+
 async fn run(ctx: JobContext) -> Result<JobResult, String> {
     let Some(client) = github_client(&ctx.state).await? else {
         return Ok(JobResult {

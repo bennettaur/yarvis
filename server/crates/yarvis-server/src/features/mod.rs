@@ -57,6 +57,7 @@ pub mod startup;
 pub mod tasks;
 pub mod telegram;
 pub mod todos;
+pub mod verification_reports;
 pub mod verify;
 pub mod voice;
 pub mod web;
@@ -141,6 +142,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/signed-approvals", signed_approvals::router())
         .nest("/specialists", agents::router())
         .nest("/telegram", telegram::router())
+        .nest("/verification-reports", verification_reports::router())
         .nest("/wip", wip::router())
         .nest("/work-streams", work_streams::router())
         .nest("/workspaces", workspaces::routes::router())

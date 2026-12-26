@@ -33,6 +33,7 @@ import {
   MemoryPanel,
   OmniView,
   preloadPagesWhenIdle,
+  ReflectPanel,
   SessionsPanel,
   SettingsPanel,
   VoicePanel,
@@ -135,6 +136,9 @@ export default function App() {
   const [requestedReview, setRequestedReview] = useState<OpenReviewRequest | null>(null);
   // An issue the attention/WIP panel asked us to open. IssuesPanel consumes it.
   const [requestedIssue, setRequestedIssue] = useState<IssueSummary | null>(null);
+  // A verification report a bell item asked us to open. ReflectPanel consumes it.
+  const [requestedReport, setRequestedReport] = useState<string | null>(null);
+  const clearRequestedReport = useCallback(() => setRequestedReport(null), []);
   // A factory run a bell item asked us to open. FactoryPanel consumes it.
   const [requestedFactoryRun, setRequestedFactoryRun] = useState<string | null>(null);
   const clearRequestedFactoryRun = useCallback(() => setRequestedFactoryRun(null), []);
@@ -377,6 +381,10 @@ export default function App() {
           setRequestedFactoryRun(target.runId);
           setTab("factory");
           break;
+        case "verification-report":
+          setRequestedReport(target.reportId);
+          setTab("reflect");
+          break;
         case "artifact":
           handleOpenArtifact(target.id);
           break;
@@ -598,6 +606,13 @@ export default function App() {
           ) : tab === "review" ? (
             // Review lays out its own nav, tabs and scroll panes, like Workspaces.
             <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
+          ) : tab === "reflect" ? (
+            // Reflect scrolls its list and its report apart.
+            <ReflectPanel
+              requestedReportId={requestedReport}
+              onRequestConsumed={clearRequestedReport}
+              onOpen={navigateTo}
+            />
           ) : tab === "field" ? (
             // Full bleed: the field draws edge to edge and has no scroll.
             <AgentFieldPanel

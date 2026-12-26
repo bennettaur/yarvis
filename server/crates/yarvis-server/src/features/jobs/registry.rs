@@ -20,6 +20,7 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         jobs::consolidate::jobs(),
         scheduled_tasks::jobs(),
         review_prep::jobs(),
+        verification_reports::jobs(),
         digest::jobs(),
         workspaces::disk::jobs(),
         workspaces::env_file::jobs(),
