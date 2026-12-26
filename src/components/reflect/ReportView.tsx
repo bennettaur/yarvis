@@ -7,6 +7,7 @@ import type {
   VerificationReportDetail,
 } from "../../lib/verificationReports";
 import Suggestions from "./Suggestions";
+import UnreadComments from "./UnreadComments";
 
 const OUTCOMES: { id: ReportOutcome; label: string; hint: string; always?: boolean }[] = [
   {
@@ -59,7 +60,7 @@ export default function ReportView({
   onOpen: (target: AttentionNavTarget) => void;
 }) {
   const [openCheck, setOpenCheck] = useState<string | null>(null);
-  const { checks, silentChecks, failedChecks, items, reasons } = report;
+  const { checks, silentChecks, failedChecks, items, reasons, missed } = report;
   const answers = report.agreement.filter((row) => row.answered > 0);
   const shown = OUTCOMES.filter((o) => o.always || checks.some((c) => c[o.id] > 0));
 
@@ -76,6 +77,13 @@ export default function ReportView({
       </button>
     );
   };
+
+  const place = (path: string, line: number | null) => (
+    <span className="ml-1.5 font-mono text-zinc-500">
+      {path}
+      {line ? `:${line}` : ""}
+    </span>
+  );
 
   const itemsOf = (check: CheckTally) =>
     shown.flatMap((outcome) =>
@@ -141,12 +149,7 @@ export default function ReportView({
                                 </span>{" "}
                                 {item.title} <span className="text-zinc-500">in</span>{" "}
                                 {prLink(item.pr)}
-                                {item.path && (
-                                  <span className="ml-1.5 font-mono text-zinc-500">
-                                    {item.path}
-                                    {item.line ? `:${item.line}` : ""}
-                                  </span>
-                                )}
+                                {item.path && place(item.path, item.line)}
                               </li>
                             ))}
                           </ul>
@@ -180,6 +183,33 @@ export default function ReportView({
           </ul>
         </Section>
       )}
+
+      {missed.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-xs font-medium uppercase tracking-wide text-zinc-500">
+            Your comments where the report showed nothing ({missed.length})
+          </summary>
+          <ul className="mt-1.5 space-y-1.5">
+            {missed.map((m) => (
+              <li key={[m.pr, m.path, m.line, m.comment].join(" ")}>
+                <p className="line-clamp-2" title={m.comment}>
+                  {m.comment}
+                </p>
+                <span className="text-xs text-zinc-500">
+                  {prLink(m.pr)}
+                  {place(m.path, m.line)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <UnreadComments
+        reportId={report.id}
+        prs={report.commentsUnread}
+        accounts={report.accountsUnread}
+        onChanged={onChanged}
+      />
 
       {reasons.length > 0 && (
         <details>

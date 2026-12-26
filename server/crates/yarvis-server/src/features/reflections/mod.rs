@@ -1,4 +1,4 @@
-//! The weekly reflections on reviews given and received.
+//! The weekly reflections on reviews received and on the factory.
 
 pub mod gather;
 pub mod report;

@@ -47,6 +47,12 @@ export interface VerificationReportDetail {
   items: ReportItem[];
   agreement: Agreement[];
   reasons: { check: string; pr: string; title: string; reason: string }[];
+  /** The user's PR comments where the report showed nothing. */
+  missed: { pr: string; path: string; line: number | null; comment: string }[];
+  /** The PRs whose comments couldn't all be read, by label. */
+  commentsUnread: string[];
+  /** The providers that couldn't say who the user is: "GitHub", "Azure DevOps". */
+  accountsUnread: string[];
   suggestions: ReportSuggestions;
 }
 
@@ -100,6 +106,12 @@ export async function makeReport(): Promise<string> {
 export async function markReportOpened(id: string): Promise<void> {
   const res = await sidecarFetch(`${PATH}/${id}/opened`, { method: "POST" });
   await ensureOk(res, "marking the report as opened");
+}
+
+/** Reads the comments a report couldn't, and adds them to it. */
+export async function readCommentsAgain(id: string): Promise<void> {
+  const res = await sidecarFetch(`${PATH}/${id}/comments`, { method: "POST" });
+  await ensureOk(res, "reading the comments");
 }
 
 /** Asks for a report's suggestions again, after a run that failed. */

@@ -110,7 +110,6 @@ pub const IDLE_TOOLS: &[&str] = &[
     "finish_pass",
     "gather_factory_retro",
     "gather_generation_reflection",
-    "gather_review_reflection",
     "heads_down_status",
     "inspect_browser_page",
     "link_to_work_stream",

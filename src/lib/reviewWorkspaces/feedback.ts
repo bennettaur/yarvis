@@ -3,8 +3,8 @@ import type { ReportSection } from "./verification";
 
 /**
  * Client for the reviewer's feedback on a verification report's items:
- * whether each was right, why not, and what they did with it. The weekly
- * review reflection reads what is saved here to tune the checks.
+ * whether each was right, why not, and what they did with it. The Reflect
+ * page's reports count what is saved here.
  */
 
 /** Mirrors the server's `FEEDBACK_KINDS` (`review_workspaces/feedback.rs`). */

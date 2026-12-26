@@ -498,6 +498,10 @@ pub fn to_review_thread(thread: &Value) -> ReviewThread {
         line,
         start_line: if is_range { start_line } else { None },
         start_side: is_range.then_some(start_side),
+        original_line: thread["originalLine"].as_i64(),
+        original_start_line: thread["originalStartLine"]
+            .as_i64()
+            .filter(|_| start_side == side),
         side,
         is_resolved: truthy(&thread["isResolved"]),
         is_outdated: truthy(&thread["isOutdated"]),

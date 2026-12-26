@@ -42,14 +42,27 @@ on several commits counts once, with your newest answer.
 
 The last two show only when there are any. A finding the review page folds away
 because the second opinion disproved it, or because you rejected it on an
-earlier commit, was never shown, so it is left out unless you answered it there. Click a check to see its problems and open their PRs.
-Checks that raised nothing, or didn't finish on some commit, are named below the
-table.
+earlier commit, wasn't raised again, so on that commit it is left out unless you
+answered it there. Click a check to see its problems and open their PRs. Checks
+that raised nothing, or didn't finish on some commit, are named below the table.
 
 **Your answers** says how often you agreed with the suggested verdict, the risk
 level, the impact and the claims, and which way the others were off. It counts
 only the ones you answered, and gives a percentage from 10 answers up.
 **Reasons you wrote** opens to the reasons you gave with an answer.
+
+**Your comments where the report showed nothing** opens to the comments you left
+on GitHub or Azure DevOps that no problem in the report sits near: another file,
+or more than five lines away in the same one. It compares where you wrote it with
+what the checks had shown on any commit by your decision. A finding folded because
+you rejected it counts as shown, and one the second opinion disproved doesn't.
+Look there for what the checks missed. A question or a matter of taste lands there
+too, and so does a comment whose problem the report gave another line. It leaves out replies, comments with
+no file, comments posted from the report, your own PRs, and anything you wrote
+after your decision or before the previous one. They are read when the report is
+made. If a PR's comments couldn't all be read, the report is made without them
+and names the PR. **Try again** adds them later, but doesn't ask for suggestions
+again.
 
 The cost is what the checks on those commits cost, for information. It includes
 looking for ways to stop a finding recurring, which counts nowhere else in the
@@ -60,8 +73,9 @@ report.
 A report with at least 10 answers also gets up to 10 suggested changes to the
 checks, whether it was made on a schedule or with **Make one now**. Making it
 starts a Claude Code run on Sonnet with no tools, which reads the problems, what
-you did about them and your reasons. It is told which problems share a PR, but
-not the PR, repo or file. The line under each suggestion is counted by Yarvis,
+you did about them, your reasons and those comments. Links, mentions, file names
+and fenced code are taken out of the comments first. It is told which problems
+share a PR, but not the PR, repo or file. The line under each suggestion is counted by Yarvis,
 not written by the model. The page shows what the run cost, for information. If
 it fails, the report stays and **Try again** runs it once more.
 
@@ -81,10 +95,11 @@ PRs is left out, and the page says how many were. However it is written
 
 - the owner, the repo and the Azure project, and the owner's first word unless
   it is a common one such as "open"
-- the path and name of a file with a problem, and its folders and its name
-  without the ending when they are made of several words
-- words that look like code in a problem's title or in your reasons, such as
-  `ledger_sync`
+- the path and name of a file with a problem or such a comment, and its folders
+  and its name without the ending when they are made of several words
+- words that look like code in a problem's title, your reasons or your comments,
+  such as `ledger_sync`
+- the people, links and files your comments name, and their hyphenated words
 
 A single ordinary word, such as a folder called `ledger` or a customer's name in
 a reason, isn't caught, and neither is a description of your code. So read each

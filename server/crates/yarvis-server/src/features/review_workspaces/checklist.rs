@@ -833,6 +833,17 @@ impl PrRuns {
         Ok(None)
     }
 
+    /// Every commit a run was on, newest first.
+    pub fn heads(&self) -> Vec<String> {
+        let mut heads: Vec<String> = Vec::new();
+        for head in self.runs.iter().filter_map(RunRow::head_sha) {
+            if !heads.contains(&head) {
+                heads.push(head);
+            }
+        }
+        heads
+    }
+
     pub fn cost_at(&self, heads: &[String]) -> f64 {
         self.runs
             .iter()

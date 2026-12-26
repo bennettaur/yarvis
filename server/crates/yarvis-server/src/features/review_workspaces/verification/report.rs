@@ -636,7 +636,7 @@ fn mark_rejected(
 }
 
 /// Whether the reviewer's rejection is what folded `item`.
-fn is_rejected(item: &Value) -> bool {
+pub fn is_rejected(item: &Value) -> bool {
     item.get("rejectedBefore")
         .is_some_and(|before| before["folds"] == true)
 }

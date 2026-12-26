@@ -2,7 +2,6 @@
 //! routine's model only has to judge them. Every string a person wrote is
 //! plain here; the tools that hand this to a model fence it.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,7 +9,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use yarvis_db::Timestamp;
-use yarvis_forge::github::{ClientError, GithubClient, ReviewContributions};
+use yarvis_forge::github::{ClientError, GithubClient};
 use yarvis_forge::types::pr::{PrDetail, PrRef, PrSummary, ReviewComment};
 use yarvis_llm::error::redact_secrets;
 
@@ -18,10 +17,8 @@ use crate::AppState;
 use crate::features::github::github_client;
 use crate::features::revert_investigation::service::finished_write_ups;
 use crate::features::review_workspaces::checklist::stored_report_for;
-use crate::features::review_workspaces::drafts::{ReviewDraft, decided_drafts_since};
-use crate::features::review_workspaces::feedback::{FeedbackSince, ReportFeedback, feedback_since};
 use crate::features::review_workspaces::verification::CHECK_SECTIONS;
-use crate::features::review_workspaces::verification::report::{Report, is_folded};
+use crate::features::review_workspaces::verification::report::{Report, is_folded, is_rejected};
 
 /// How far apart two lines in one file can be and still count as the same spot.
 const LINE_WINDOW: i64 = 5;
@@ -30,14 +27,8 @@ const MAX_PRS: usize = 15;
 const MAX_COMMENTS_PER_PR: usize = 30;
 const MAX_FLAGS_PER_PR: usize = 30;
 const COMMENT_CHARS: usize = 600;
-/// Most feedback rows a reflection reads, newest first. Lower than the
-/// feedback list's own default because this prompt also carries every PR's
-/// comments and flags.
-const MAX_FEEDBACK: i64 = 120;
-/// The report's own text is only context for the user's verdict, so it is
-/// kept short.
-const FEEDBACK_ITEM_CHARS: usize = 300;
-const MAX_DRAFTS: i64 = 60;
+/// Titles are only context, so they are kept short.
+const TITLE_CHARS: usize = 300;
 const MAX_ROOT_CAUSES: i64 = 5;
 /// Room for a whole write-up, since its last section says what has to change.
 const ROOT_CAUSE_CHARS: usize = 12_000;
@@ -55,6 +46,9 @@ pub struct Flag {
     /// The second opinion disproved it or the user rejected it, so the report folded it away.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
+    /// The user's rejection is what folded it.
+    #[serde(skip)]
+    pub rejected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,45 +59,6 @@ pub struct Comment {
     pub body: String,
     /// Whether a flag sits on the same file near the same line.
     pub matched: bool,
-}
-
-/// The user's judgement of one report item, as they gave it in the review
-/// workspace.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemFeedback {
-    pub pr: String,
-    /// The report section that raised it, or `verdict` or `mutation` for those.
-    pub section: String,
-    /// What the item was: a finding, a claim gap, a risk concern, a
-    /// must-read, and so on.
-    pub kind: String,
-    pub title: String,
-    pub detail: String,
-    pub path: Option<String>,
-    pub line: Option<i64>,
-    /// The severity, risk level, score or verdict the report gave it.
-    pub report_rating: Option<String>,
-    /// `accepted`, `rejected` or `rerated`.
-    pub verdict: Option<String>,
-    /// For `rerated`: the level the user would give it.
-    pub rating: Option<String>,
-    /// The user's own reason, when they gave one.
-    pub reason: Option<String>,
-    /// What they did with it: posted it on the PR, added it to the
-    /// workspace, asked about it.
-    pub actions: Vec<String>,
-}
-
-/// One section's verdicts and actions, counted over the feedback returned.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct FeedbackTally {
-    pub section: String,
-    pub accepted: u32,
-    pub rejected: u32,
-    pub rerated: u32,
-    pub posted: u32,
-    pub asked: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,24 +88,6 @@ pub struct ReflectionWindow {
     pub to: String,
 }
 
-/// What the user did with a verification finding drafted as a review comment.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DraftOutcome {
-    pub pr: String,
-    /// Which part of the report the draft came from.
-    pub label: String,
-    pub path: String,
-    pub line: i32,
-    pub title: String,
-    /// The comment as drafted.
-    pub body: String,
-    /// The user's wording, when they changed it.
-    pub edited_body: Option<String>,
-    /// `accepted`, `edited` or `dropped`.
-    pub outcome: String,
-}
-
 /// A root-cause write-up from a revert investigation.
 #[derive(Debug, Clone, Serialize)]
 pub struct RootCauseNote {
@@ -158,23 +95,6 @@ pub struct RootCauseNote {
     pub pr: String,
     pub title: String,
     pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewReflection {
-    pub window: ReflectionWindow,
-    pub prs: Vec<ReflectedPr>,
-    /// Verified PRs only: comments on spots no flag covers.
-    pub unmatched_comments: usize,
-    /// Verified PRs only: flags with no comment of the user's near them, without the folded ones.
-    pub flags_without_comment: usize,
-    /// What the user did with drafted comments in the window, on any PR.
-    pub draft_outcomes: Vec<DraftOutcome>,
-    /// The user's item-by-item feedback on reports in the window, on any PR.
-    pub report_feedback: Vec<ItemFeedback>,
-    pub feedback_by_section: Vec<FeedbackTally>,
-    pub unavailable: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,11 +113,6 @@ pub struct GenerationReflection {
 #[async_trait]
 pub trait ReflectionGithub: Send + Sync {
     async fn viewer_login(&self) -> Result<String, ClientError>;
-    async fn review_contributions(
-        &self,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-    ) -> Result<ReviewContributions, ClientError>;
     async fn search(&self, query: &str) -> Result<Vec<PrSummary>, ClientError>;
     async fn pr_detail(
         &self,
@@ -211,14 +126,6 @@ pub trait ReflectionGithub: Send + Sync {
 impl ReflectionGithub for GithubClient {
     async fn viewer_login(&self) -> Result<String, ClientError> {
         Ok(self.viewer().await?.login)
-    }
-
-    async fn review_contributions(
-        &self,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-    ) -> Result<ReviewContributions, ClientError> {
-        GithubClient::review_contributions(self, from, to).await
     }
 
     async fn search(&self, query: &str) -> Result<Vec<PrSummary>, ClientError> {
@@ -237,8 +144,6 @@ impl ReflectionGithub for GithubClient {
 
 /// The newest verification report for a PR, by its ref key.
 pub type ReportLoader = Arc<dyn Fn(&str) -> Option<Report> + Send + Sync>;
-/// The feedback given since a date, newest first.
-pub type FeedbackLoader = Arc<dyn Fn() -> Result<FeedbackSince, String> + Send + Sync>;
 
 /// Stand-ins a test gives for what a reflection reads. Anything left `None`
 /// is read for real.
@@ -246,7 +151,6 @@ pub type FeedbackLoader = Arc<dyn Fn() -> Result<FeedbackSince, String> + Send +
 pub struct ReflectionDeps {
     pub github: Option<Arc<dyn ReflectionGithub>>,
     pub report: Option<ReportLoader>,
-    pub feedback: Option<FeedbackLoader>,
     pub now: Option<DateTime<Utc>>,
 }
 
@@ -296,104 +200,6 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
-/// `owner/repo#n` for a GitHub PR; any other key is passed through as it is.
-fn pr_label_of_ref_key(key: &str) -> String {
-    match PrRef::parse_key(key) {
-        Some(PrRef::Github {
-            owner,
-            repo,
-            number,
-        }) => pr_label(&owner, &repo, number),
-        _ => key.to_string(),
-    }
-}
-
-fn item_feedback_of(row: ReportFeedback) -> ItemFeedback {
-    let text = |key: &str| row.item.get(key).and_then(Value::as_str);
-    ItemFeedback {
-        pr: pr_label_of_ref_key(&row.ref_key),
-        title: clip(text("title").unwrap_or_default(), FEEDBACK_ITEM_CHARS),
-        detail: clip(text("detail").unwrap_or_default(), FEEDBACK_ITEM_CHARS),
-        path: text("path")
-            .filter(|p| !p.is_empty())
-            .map(|p| clip(p, FEEDBACK_ITEM_CHARS)),
-        line: row.item.get("line").and_then(Value::as_i64),
-        report_rating: text("rating").map(str::to_string),
-        // No one check answers for these, so they mustn't count against the
-        // section they are filed under.
-        section: match row.kind.as_str() {
-            "verdict" | "mutation" => row.kind.clone(),
-            _ => row.section,
-        },
-        kind: row.kind,
-        verdict: row.verdict,
-        rating: row.rating,
-        reason: row
-            .reason
-            .filter(|r| !r.is_empty())
-            .map(|r| clip(&r, COMMENT_CHARS)),
-        actions: row.actions,
-    }
-}
-
-/// Counts per section, in the order sections first appear.
-fn tally_feedback(items: &[ItemFeedback]) -> Vec<FeedbackTally> {
-    let mut tallies: Vec<FeedbackTally> = Vec::new();
-    for item in items {
-        let at = tallies
-            .iter()
-            .position(|t| t.section == item.section)
-            .unwrap_or_else(|| {
-                tallies.push(FeedbackTally {
-                    section: item.section.clone(),
-                    ..FeedbackTally::default()
-                });
-                tallies.len() - 1
-            });
-        let tally = &mut tallies[at];
-        match item.verdict.as_deref() {
-            Some("accepted") => tally.accepted += 1,
-            Some("rejected") => tally.rejected += 1,
-            Some("rerated") => tally.rerated += 1,
-            _ => {}
-        }
-        let did = |action: &str| u32::from(item.actions.iter().any(|a| a == action));
-        tally.posted += did("posted-pr");
-        tally.asked += did("asked");
-    }
-    tallies
-}
-
-/// Read from the database, so it is there even when GitHub isn't.
-async fn load_feedback(
-    state: &AppState,
-    from: DateTime<Utc>,
-    deps: &ReflectionDeps,
-    unavailable: &mut Vec<String>,
-) -> Vec<ItemFeedback> {
-    let loaded = match &deps.feedback {
-        Some(load) => load(),
-        None => match state.db.pool() {
-            Ok(db) => feedback_since(db, Timestamp(from), MAX_FEEDBACK)
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-    };
-    match loaded {
-        Ok(since) => {
-            if since.truncated {
-                unavailable.push("older report feedback (only the newest is read)".into());
-            }
-            since.feedback.into_iter().map(item_feedback_of).collect()
-        }
-        Err(e) => {
-            note_failed_read("report feedback", &e, unavailable);
-            Vec::new()
-        }
-    }
-}
-
 /// Logs a database read that failed and names what is missing from the result.
 fn note_failed_read(what: &str, error: &str, unavailable: &mut Vec<String>) {
     tracing::error!(
@@ -401,51 +207,6 @@ fn note_failed_read(what: &str, error: &str, unavailable: &mut Vec<String>) {
         redact_secrets(error)
     );
     unavailable.push(what.into());
-}
-
-/// The drafted comments the user accepted, edited or dropped since `from`,
-/// newest first.
-async fn load_draft_outcomes(
-    state: &AppState,
-    from: DateTime<Utc>,
-    unavailable: &mut Vec<String>,
-) -> Vec<DraftOutcome> {
-    let loaded = match state.db.pool() {
-        Ok(db) => decided_drafts_since(db, Timestamp(from), MAX_DRAFTS + 1)
-            .await
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
-    let mut drafts = match loaded {
-        Ok(drafts) => drafts,
-        Err(e) => {
-            note_failed_read("draft comments", &e, unavailable);
-            return Vec::new();
-        }
-    };
-    if drafts.len() as i64 > MAX_DRAFTS {
-        drafts.truncate(MAX_DRAFTS as usize);
-        unavailable.push("older draft comments (only the newest are read)".into());
-    }
-    drafts.into_iter().filter_map(draft_outcome_of).collect()
-}
-
-fn draft_outcome_of(draft: ReviewDraft) -> Option<DraftOutcome> {
-    let outcome = draft.outcome?;
-    Some(DraftOutcome {
-        pr: pr_label_of_ref_key(&draft.ref_key),
-        label: clip(&draft.label, FEEDBACK_ITEM_CHARS),
-        path: clip(&draft.path, FEEDBACK_ITEM_CHARS),
-        line: draft.line,
-        title: clip(&draft.title, FEEDBACK_ITEM_CHARS),
-        body: clip(&draft.body, COMMENT_CHARS),
-        // A draft that was edited and then dropped still holds the edit.
-        edited_body: draft
-            .edited_body
-            .filter(|_| outcome == "edited")
-            .map(|body| clip(&body, COMMENT_CHARS)),
-        outcome,
-    })
 }
 
 /// The write-ups of revert investigations that finished since `from`, newest
@@ -482,7 +243,7 @@ async fn load_root_causes(
         match write_up.text {
             Some(text) => notes.push(RootCauseNote {
                 pr,
-                title: clip(&write_up.original_title, FEEDBACK_ITEM_CHARS),
+                title: clip(&write_up.original_title, TITLE_CHARS),
                 text: clip(&text, ROOT_CAUSE_CHARS),
             }),
             None => unavailable.push(format!(
@@ -517,6 +278,7 @@ pub fn flags_of(report: Option<&Report>) -> Vec<Flag> {
                 line: item.get("line").and_then(Value::as_i64),
                 matched: false,
                 folded: is_folded(item),
+                rejected: is_rejected(item),
             });
         }
     };
@@ -643,105 +405,10 @@ fn totals(prs: &[ReflectedPr]) -> (usize, usize) {
     )
 }
 
-/// The PRs the user reviewed in the window, with the comments they left and
-/// what verification flagged on each. A comment and a flag match when they sit
-/// on the same file within [`LINE_WINDOW`] lines; the routine's model judges
-/// the rest by meaning.
-pub async fn gather_review_reflection(
-    state: &AppState,
-    days: i64,
-    deps: &ReflectionDeps,
-) -> Result<ReviewReflection, String> {
-    let now = deps.now();
-    let (from, window) = window_of(now, days);
-    let mut unavailable = Vec::new();
-    let report_feedback = load_feedback(state, from, deps, &mut unavailable).await;
-    let feedback_by_section = tally_feedback(&report_feedback);
-    let draft_outcomes = load_draft_outcomes(state, from, &mut unavailable).await;
-    let mut reflection = ReviewReflection {
-        window,
-        prs: Vec::new(),
-        unmatched_comments: 0,
-        flags_without_comment: 0,
-        draft_outcomes,
-        report_feedback,
-        feedback_by_section,
-        unavailable,
-    };
-    let Some(github) = deps.client(state).await? else {
-        reflection.unavailable.push("github (not signed in)".into());
-        return Ok(reflection);
-    };
-    let login = github.viewer_login().await.map_err(|e| e.to_string())?;
-    let reviewed = github
-        .review_contributions(from, now)
-        .await
-        .map_err(|e| e.to_string())?;
-    if reviewed.truncated {
-        reflection
-            .unavailable
-            .push("some reviews (GitHub's contribution window was cut short)".into());
-    }
-
-    let mut seen = HashSet::new();
-    let targets: Vec<_> = reviewed
-        .contributions
-        .iter()
-        .filter(|c| seen.insert(pr_label(&c.owner, &c.repo, c.number)))
-        .collect();
-    if targets.len() > MAX_PRS {
-        let older = targets.len() - MAX_PRS;
-        reflection
-            .unavailable
-            .push(format!("{older} older reviewed PRs"));
-    }
-
-    for c in targets.into_iter().take(MAX_PRS) {
-        let read = async {
-            let detail = github
-                .pr_detail(&c.owner, &c.repo, c.number)
-                .await
-                .map_err(|e| e.to_string())?;
-            if detail.author == login {
-                return Ok(None);
-            }
-            let target = Target {
-                owner: &c.owner,
-                repo: &c.repo,
-                number: c.number,
-                url: format!(
-                    "https://github.com/{}/{}/pull/{}",
-                    c.owner, c.repo, c.number
-                ),
-            };
-            let by_user = |comment: &ReviewComment| comment.author == login;
-            reflect_on(state, deps, target, &detail, &by_user)
-                .await
-                .map(Some)
-        };
-        let read: Result<Option<ReflectedPr>, String> = read.await;
-        match read {
-            Ok(pr) => reflection.prs.extend(pr),
-            Err(e) => {
-                tracing::error!(
-                    "[reflection] could not read a reviewed PR: {}",
-                    redact_secrets(&e)
-                );
-                reflection
-                    .unavailable
-                    .push(pr_label(&c.owner, &c.repo, c.number));
-            }
-        }
-    }
-    (
-        reflection.unmatched_comments,
-        reflection.flags_without_comment,
-    ) = totals(&reflection.prs);
-    Ok(reflection)
-}
-
 /// The user's PRs merged in the window, with the review comments other people
-/// left and what verification flagged. Bot comments are left out.
+/// left and what verification flagged. A comment and a flag match when they
+/// sit on the same file within [`LINE_WINDOW`] lines; the routine's model
+/// judges the rest by meaning. Bot comments are left out.
 pub async fn gather_generation_reflection(
     state: &AppState,
     days: i64,

@@ -57,7 +57,7 @@ macro_rules! review_candidate_fields {
 macro_rules! review_thread_fields {
     () => {
         "
-  id isResolved isOutdated path line startLine diffSide startDiffSide
+  id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide
   viewerCanReply viewerCanResolve viewerCanUnresolve
   comments(first:100){ totalCount nodes{ id author{__typename login} authorAssociation body createdAt url } }"
     };

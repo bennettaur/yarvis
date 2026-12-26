@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::types::pr::PrRef;
 
+use super::missed::{CheckedPr, MissedComment};
 use super::period::Period;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::reflections::gather::{Flag, flags_of, same_spot};
@@ -27,7 +28,7 @@ use crate::features::review_workspaces::verification::{
 pub const MIN_ANSWERS: usize = 10;
 
 /// How far a review's recorded commit and its event can be apart.
-const MARK_SLACK: Duration = Duration::minutes(5);
+pub(super) const MARK_SLACK: Duration = Duration::minutes(5);
 
 const DECISION_EVENTS: [&str; 3] = ["pr.approved", "pr.changes_requested", "pr.merged"];
 
@@ -136,6 +137,15 @@ pub struct ReportNumbers {
     pub items: Vec<ReportItem>,
     pub agreement: Vec<Agreement>,
     pub reasons: Vec<WrittenReason>,
+    /// The user's comments where the report showed nothing.
+    #[serde(default)]
+    pub missed: Vec<MissedComment>,
+    /// The PRs whose comments couldn't all be read.
+    #[serde(default)]
+    pub comments_unread: Vec<String>,
+    /// The providers that couldn't say who the user is, so none of their PRs were read.
+    #[serde(default)]
+    pub accounts_unread: Vec<String>,
 }
 
 fn count(n: usize, one: &str) -> String {
@@ -191,8 +201,11 @@ impl ReportNumbers {
 
 /// Counts the PRs the user approved, requested changes on or merged in the
 /// period, each by the report at every commit they reviewed since their
-/// decision before it.
-pub async fn gather_numbers(db: &PgPool, period: Period) -> sqlx::Result<ReportNumbers> {
+/// decision before it. The PRs come back too, for what their comments say.
+pub async fn gather_numbers(
+    db: &PgPool,
+    period: Period,
+) -> sqlx::Result<(ReportNumbers, Vec<CheckedPr>)> {
     let decided: Vec<(String, Timestamp)> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT payload->>'ref', max(occurred_at) FROM events \
          WHERE {IS_DECISION} AND occurred_at >= $2 AND occurred_at < $3 \
@@ -207,12 +220,14 @@ pub async fn gather_numbers(db: &PgPool, period: Period) -> sqlx::Result<ReportN
     let first_view = first_view(db).await?;
 
     let mut numbers = Tallies::default();
+    let mut checked = Vec::new();
     for (ref_key, decided_at) in &decided {
         let Some(pr) = PrRef::parse_key(ref_key) else {
             continue;
         };
         let runs = pr_runs(db, ref_key, *decided_at).await?;
-        let heads = reviewed_heads(db, ref_key, &runs, period, *decided_at).await?;
+        let since = decision_before(db, ref_key, period).await?;
+        let heads = reviewed_heads(db, ref_key, &runs, since, *decided_at).await?;
         let label = label_of(&pr);
         let could_record_views = first_view.is_some_and(|first| first <= *decided_at);
         let answered_runs = answered_runs(db, ref_key, *decided_at).await?;
@@ -245,11 +260,42 @@ pub async fn gather_numbers(db: &PgPool, period: Period) -> sqlx::Result<ReportN
         numbers.items.extend(items);
         numbers.read_answers(db, ref_key, &heads, &label).await?;
         numbers.prs.push(ReportPr {
-            label,
+            label: label.clone(),
             target: pr_nav_target(&pr),
         });
+        checked.push(CheckedPr {
+            spots: shown_spots(db, ref_key, &runs).await?,
+            pr,
+            label,
+            since,
+            decided_at: *decided_at,
+        });
     }
-    Ok(numbers.finish())
+    Ok((numbers.finish(), checked))
+}
+
+/// Where the PR's reports showed a problem, at every commit that had one, since
+/// the user may have read any of them.
+async fn shown_spots(
+    db: &PgPool,
+    ref_key: &str,
+    runs: &PrRuns,
+) -> sqlx::Result<Vec<(Option<String>, Option<i64>)>> {
+    let mut spots = Vec::new();
+    for head in runs.heads() {
+        let Some(found) = runs.report_at(db, &head).await? else {
+            continue;
+        };
+        let flags = flags_of(Some(&found.report));
+        let known = known_answers(db, ref_key, &head).await?;
+        let items = items_at(&flags, &known, "", |_| Outcome::Unknown);
+        spots.extend(items.into_iter().map(|i| (i.path, i.line)));
+        // The user saw a finding they rejected, so the checks didn't miss that
+        // place. One the second opinion folded was kept from them.
+        let rejected = flags.into_iter().filter(|f| f.rejected);
+        spots.extend(rejected.map(|f| (f.path, f.line)));
+    }
+    Ok(spots)
 }
 
 /// When Yarvis first recorded a report as opened. Whether an older one was
@@ -272,6 +318,23 @@ struct Reviewed {
     is_mark: bool,
 }
 
+/// The user's last decision on the PR before the period.
+async fn decision_before(
+    db: &PgPool,
+    ref_key: &str,
+    period: Period,
+) -> sqlx::Result<Option<Timestamp>> {
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT max(occurred_at) FROM events \
+         WHERE {IS_DECISION} AND payload->>'ref' = $2 AND occurred_at < $3"
+    )))
+    .bind(DECISION_EVENTS)
+    .bind(ref_key)
+    .bind(period.start)
+    .fetch_one(db)
+    .await
+}
+
 /// The commits this decision is about, newest first: those the user reviewed
 /// or answered something on since their decision before it, since a problem
 /// they posted on one is gone from the report on the next, once fixed. A
@@ -280,18 +343,9 @@ async fn reviewed_heads(
     db: &PgPool,
     ref_key: &str,
     runs: &PrRuns,
-    period: Period,
+    earlier: Option<Timestamp>,
     decided_at: Timestamp,
 ) -> sqlx::Result<Vec<String>> {
-    let earlier: Option<Timestamp> = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT max(occurred_at) FROM events \
-         WHERE {IS_DECISION} AND payload->>'ref' = $2 AND occurred_at < $3"
-    )))
-    .bind(DECISION_EVENTS)
-    .bind(ref_key)
-    .bind(period.start)
-    .fetch_one(db)
-    .await?;
     let reviewed: Vec<Reviewed> = sqlx::query_as(
         "SELECT head_sha, created_at AS at, true AS is_mark FROM pr_review_marks \
            WHERE ref_key = $1 \
@@ -690,6 +744,9 @@ impl Tallies {
             prs: self.prs,
             items: self.items,
             reasons: self.reasons,
+            missed: Vec::new(),
+            comments_unread: Vec::new(),
+            accounts_unread: Vec::new(),
         }
     }
 }
@@ -709,6 +766,7 @@ mod tests {
             line: Some(10),
             matched: false,
             folded,
+            rejected: false,
         }
     }
 

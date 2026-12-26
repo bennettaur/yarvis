@@ -618,6 +618,8 @@ fn thread(id: &str, comments: Vec<ReviewComment>) -> ReviewThread {
         line: Some(3),
         start_line: None,
         start_side: None,
+        original_line: None,
+        original_start_line: None,
         side: DiffSide::Right,
         is_resolved: false,
         is_outdated: false,

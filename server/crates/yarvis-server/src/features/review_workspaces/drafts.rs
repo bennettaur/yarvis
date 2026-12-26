@@ -204,24 +204,6 @@ async fn sync_locked(
     Ok(())
 }
 
-/// The drafts on any PR the reviewer accepted, edited or dropped that changed
-/// since `since`, newest first. Posting a draft or finding it out of date also
-/// counts as a change, so one decided earlier can come back.
-pub async fn decided_drafts_since(
-    db: &PgPool,
-    since: Timestamp,
-    limit: i64,
-) -> sqlx::Result<Vec<ReviewDraft>> {
-    sqlx::query_as(
-        "SELECT * FROM review_drafts WHERE outcome IS NOT NULL AND updated_at >= $1 \
-         ORDER BY updated_at DESC LIMIT $2",
-    )
-    .bind(since)
-    .bind(limit)
-    .fetch_all(db)
-    .await
-}
-
 /// What the reviewer accepted from a PR's verification drafts, posted or not.
 pub async fn agreed_drafts(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<Value>> {
     let rows: Vec<(String, String, String, i32)> = sqlx::query_as(
@@ -288,6 +270,9 @@ pub(crate) fn quote_unmentioned(text: &str) -> String {
         .join("\n")
 }
 
+/// What marks a comment as a finding of the report.
+pub const REPORT_COMMENT_MARK: &str = "(verification report: ";
+
 /// A finding as a comment: its title, then what the report said, quoted, and
 /// marked as coming from the report. The same format as the frontend's
 /// `findingCommentBody`. The text is model-written from the PR's code, so
@@ -305,7 +290,7 @@ pub fn draft_comment_body(
         None => label.to_string(),
     };
     let head = format!(
-        "**{}** (verification report: {tag})",
+        "**{}** {REPORT_COMMENT_MARK}{tag})",
         collapse_whitespace(&unmention(title))
     );
     let Some(detail) = detail.filter(|d| !d.trim().is_empty()) else {
