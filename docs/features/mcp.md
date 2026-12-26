@@ -148,7 +148,8 @@ Each MCP tool has a risk:
   or auto mode approves the call.
 - **High risk.** Deletes, deploys, merges, runs commands or messages people. It
   asks in chat unless you allow it there. Heads-down mode always asks, even if
-  you allowed it there.
+  you allowed it there, except to post a message you already
+  [agreed to](heads-down.md#posting-for-you).
 
 Yarvis suggests a rating from the tool's name, from whether it takes a web
 address, and from what the server says about it (its MCP `readOnlyHint` and

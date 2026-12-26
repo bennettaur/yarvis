@@ -948,9 +948,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hash). Never give an agent tool, the MCP endpoint, or the routes that add and
   edit servers a way to do either. Trust is void once the server's address or
   command changes. A tool rated `high`, suggested or confirmed, always asks in
-  heads-down mode, and auto mode there never approves one; the exception is the
-  merge of a PR the user marked safe to ship, when the call names the marked
-  commit and isn't auto-merge or a merge queue.
+  heads-down mode, and auto mode there never approves one; the exceptions are a
+  post the user agreed to (below) and the merge of a PR the user marked safe to
+  ship, when the call names the marked commit and isn't auto-merge or a merge
+  queue.
   A spoken turn ignores standing consent and ratings alike and asks for every MCP
   tool. A resync that finds a tool's description, schema or annotations changed
   drops its confirmed rating and resets its consent to
@@ -1002,6 +1003,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   conversation, since anything a pass wrote or read back can repeat one. When
   the call's stream can't be told, any comment on a live stream leaves the call
   to the user.
+  A pass posts to Slack or email only with the user's go-ahead for that exact
+  call (`heads_down/reply_approvals.rs`), whatever tools they allowed.
+  That go-ahead is the only approval the call needs, even on a tool rated
+  `high`, but a tool the user turned off is refused. A new posting tool goes in `POST_TOOLS` with every argument the question can show
+  in full. One left out is known only by its name and its server's
+  (`posts_message`): if that recognises it, the user approves each call, and if
+  not, it follows the ordinary rules for MCP tools.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.

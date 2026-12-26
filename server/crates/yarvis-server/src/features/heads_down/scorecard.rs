@@ -313,7 +313,8 @@ async fn count_questions(
     starts: &[DateTime<Utc>],
     weeks: &mut [WeekScore],
 ) -> sqlx::Result<()> {
-    // The same question as `ask_question` means it.
+    // The same question as `ask_question` means it. Questions about a post
+    // share a headline, and their situation shows which message each is about.
     let asked: Vec<(i32, i64, i64)> = sqlx::query_as(
         "SELECT width_bucket(q.created_at, $1) AS week, count(*),
              count(*) FILTER (WHERE CASE WHEN q.kind = 'approval' THEN EXISTS (
@@ -325,6 +326,8 @@ async fn count_questions(
                  SELECT 1 FROM heads_down_questions earlier
                  WHERE earlier.question = q.question
                    AND earlier.stream_id IS NOT DISTINCT FROM q.stream_id
+                   AND (q.tool_args IS NULL
+                        OR earlier.situation IS NOT DISTINCT FROM q.situation)
                    AND earlier.kind = q.kind AND earlier.created_at < q.created_at
                    AND earlier.answered_by IS DISTINCT FROM 'decision-model') END)
          FROM heads_down_questions q

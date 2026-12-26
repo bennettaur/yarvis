@@ -15,6 +15,7 @@ use yarvis_db::Timestamp;
 
 use super::attention::settle_question_attention;
 use super::config::{HeadsDownConfig, start_of_local_day};
+use super::reply_approvals::{SEND_IT, approved_post, no_later_refusal};
 use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
 use crate::features::chat::usage::{UsageTotals, usage_by_session};
 use crate::features::mcp::chat_tools::ToolReviewOutcome;
@@ -100,6 +101,9 @@ pub struct HeadsDownQuestion {
     pub action: Option<String>,
     pub tool_args: Option<Json<Value>>,
     pub args_hash: Option<String>,
+    /// The agreed reply this approval would post something else in place of.
+    #[serde(skip)]
+    pub replaces_question_id: Option<Uuid>,
     /// The MCP tool's content hash when the approval was raised.
     pub tool_hash: Option<String>,
     pub status: QuestionStatus,
@@ -527,9 +531,12 @@ pub struct QuestionInput {
     pub situation: Option<String>,
     pub options: Vec<String>,
     pub action: Option<String>,
+    /// The call an approval is for, or the post a question asks to make.
     pub tool_args: Option<Value>,
     /// The content hash of the MCP tool the call is to.
     pub tool_hash: Option<String>,
+    /// The agreed reply an approval would post something else in place of.
+    pub replaces: Option<Uuid>,
     pub decision_review: Option<ToolReviewOutcome>,
 }
 
@@ -545,6 +552,7 @@ impl QuestionInput {
             action: None,
             tool_args: None,
             tool_hash: None,
+            replaces: None,
             decision_review: None,
         }
     }
@@ -553,10 +561,17 @@ impl QuestionInput {
 /// Asks the user something, or returns the same question when it is already
 /// open, so a pass that asks again doesn't stack duplicates. An approval is
 /// the same question when it is for the same call. Two streams asking the same
-/// words get a question each, since each waits on its own.
+/// words get a question each, since each waits on its own. A question about a
+/// post is the same when the post is, except one whose message the user writes: two messages
+/// in one thread can each need a reply, so there what it says about them counts
+/// too.
 pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<HeadsDownQuestion> {
     let args_hash = (input.kind == QuestionKind::Approval)
         .then(|| hash_args(input.tool_args.as_ref().unwrap_or(&Value::Null)));
+    let tool_args = match input.kind {
+        QuestionKind::Approval => Some(Json(input.tool_args.clone().unwrap_or(Value::Null))),
+        QuestionKind::Question => input.tool_args.clone().map(Json),
+    };
     let existing: Option<HeadsDownQuestion> = match (&args_hash, &input.action) {
         (Some(hash), Some(action)) => {
             sqlx::query_as(
@@ -573,21 +588,33 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
             sqlx::query_as(
                 "SELECT * FROM heads_down_questions
                  WHERE status = 'open' AND kind = $1 AND question = $2
-                   AND stream_id IS NOT DISTINCT FROM $3",
+                   AND stream_id IS NOT DISTINCT FROM $3
+                   AND tool_args IS NOT DISTINCT FROM $4
+                   AND (tool_args IS NULL
+                        OR (action = $5
+                            AND (options ? $6 OR situation IS NOT DISTINCT FROM $7)))",
             )
             .bind(input.kind)
             .bind(&input.question)
             .bind(input.stream_id)
+            .bind(&tool_args)
+            .bind(&input.action)
+            .bind(SEND_IT)
+            .bind(&input.situation)
             .fetch_optional(db)
             .await?
         }
     };
     if let Some(existing) = existing {
-        if input.tool_hash.is_none() || input.tool_hash == existing.tool_hash {
+        let same_tool = input.tool_hash.is_none() || input.tool_hash == existing.tool_hash;
+        let same_reply =
+            input.replaces.is_none() || input.replaces == existing.replaces_question_id;
+        if same_tool && same_reply {
             return Ok(existing);
         }
-        // Its server has changed the tool since. A new question, so an answer
-        // to the one on the user's screen can't approve what they never saw.
+        // Its server has changed the tool since, or the user agreed to another
+        // version of the message. A new question, so an answer to the one on
+        // the user's screen can't approve what they never saw.
         if dismiss_question(db, existing.id).await? {
             // The user didn't dismiss it, so no pass is told they did.
             mark_replies_delivered(db, &[existing.id]).await?;
@@ -601,13 +628,11 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
         let args = input.tool_args.as_ref().unwrap_or(&Value::Null);
         retire_outdated_approvals(db, action, tool_hash, args).await?;
     }
-    let tool_args = (input.kind == QuestionKind::Approval)
-        .then(|| Json(input.tool_args.clone().unwrap_or(Value::Null)));
     sqlx::query_as(
         "INSERT INTO heads_down_questions
              (kind, question, stream_id, situation, options, action, tool_args, args_hash, tool_hash,
-              decision_review)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *",
+              decision_review, replaces_question_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *",
     )
     .bind(input.kind)
     .bind(&input.question)
@@ -619,6 +644,7 @@ pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<He
     .bind(args_hash)
     .bind(&input.tool_hash)
     .bind(input.decision_review.as_ref().map(Json))
+    .bind(input.replaces)
     .fetch_one(db)
     .await
 }
@@ -840,15 +866,23 @@ pub async fn answer_question(
         .as_deref()
         .map(str::trim)
         .filter(|a| !a.is_empty());
+    // A question's hash is set only here, so having one means the user agreed
+    // to that exact post.
+    let post = approved_post(&question, input).map_err(AnswerError::Refused)?;
     let row: Option<HeadsDownQuestion> = sqlx::query_as(
         "UPDATE heads_down_questions
          SET status = 'answered', choice = $2, answer = $3, answered_by = 'user', answered_at = now(),
-             decision_due_at = now()
+             args_hash = COALESCE($4, args_hash), tool_args = COALESCE($5, tool_args),
+             -- An answer about one message says nothing about the next one.
+             decision_due_at = CASE WHEN kind = 'question' AND tool_args IS NOT NULL
+                                    THEN NULL ELSE now() END
          WHERE id = $1 AND status = 'open' RETURNING *",
     )
     .bind(id)
     .bind(choice_label(text))
     .bind(answer)
+    .bind(post.as_ref().map(hash_args))
+    .bind(post.map(Json))
     .fetch_optional(db)
     .await?;
     row.ok_or(AnswerError::Refused(NO_OPEN_QUESTION))
@@ -875,22 +909,32 @@ pub async fn dismiss_question(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(Some(stream_id)) = dismissed {
-        // ask_user parks a stream with the question as its reason, so any other
-        // reason, such as a failed ship stage, isn't the question's to clear.
-        sqlx::query(
-            "UPDATE work_streams s SET status = 'active', waiting_on = NULL, updated_at = now()
-             WHERE s.id = $1 AND s.status = 'waiting-on-user'
-               AND EXISTS (SELECT 1 FROM heads_down_questions q
-                           WHERE q.stream_id = s.id AND q.question = s.waiting_on)
-               AND NOT EXISTS (SELECT 1 FROM heads_down_questions q
-                               WHERE q.stream_id = s.id AND q.status = 'open')",
-        )
-        .bind(stream_id)
-        .execute(&mut *tx)
-        .await?;
+        reactivate_stream(&mut *tx, stream_id).await?;
     }
     tx.commit().await?;
     Ok(dismissed.is_some())
+}
+
+/// Makes a stream active again when it waited on one of its questions and has
+/// none left open.
+pub(super) async fn reactivate_stream(
+    db: impl sqlx::PgExecutor<'_>,
+    stream_id: Uuid,
+) -> sqlx::Result<()> {
+    // ask_user parks a stream with the question as its reason, so any other
+    // reason, such as a failed ship stage, isn't the question's to clear.
+    sqlx::query(
+        "UPDATE work_streams s SET status = 'active', waiting_on = NULL, updated_at = now()
+         WHERE s.id = $1 AND s.status = 'waiting-on-user'
+           AND EXISTS (SELECT 1 FROM heads_down_questions q
+                       WHERE q.stream_id = s.id AND q.question = s.waiting_on)
+           AND NOT EXISTS (SELECT 1 FROM heads_down_questions q
+                           WHERE q.stream_id = s.id AND q.status = 'open')",
+    )
+    .bind(stream_id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Puts away every open question, and keeps every reply so far from later
@@ -1000,7 +1044,9 @@ pub async fn open_approval_exists(db: &PgPool, action: &str, args: &Value) -> sq
 }
 
 /// Whether raising this call again keeps the question already waiting, as
-/// [`ask_user`] decides it: a changed tool gets a new one.
+/// [`ask_user`] decides it: a changed tool gets a new one. It ignores
+/// `replaces`, so an approval asked again to show an agreed reply beside it
+/// carries no decision model verdict.
 pub async fn keeps_open_approval(
     db: &PgPool,
     action: &str,
@@ -1025,12 +1071,13 @@ pub async fn unspent_approvals(
     db: &PgPool,
     since: DateTime<Utc>,
 ) -> sqlx::Result<Vec<HeadsDownQuestion>> {
-    sqlx::query_as(
-        "SELECT * FROM heads_down_questions
+    sqlx::query_as(concat!(
+        "SELECT * FROM heads_down_questions q
          WHERE kind = 'approval' AND status = 'answered' AND choice = 'approve'
-           AND used_at IS NULL AND answered_at >= $1
-         ORDER BY answered_at LIMIT 20",
-    )
+           AND used_at IS NULL AND answered_at >= $1 AND ",
+        no_later_refusal!(),
+        " ORDER BY answered_at LIMIT 20",
+    ))
     .bind(since)
     .fetch_all(db)
     .await

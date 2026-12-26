@@ -5,6 +5,7 @@ use yarvis_server::features::agent_tools::risk::ToolRisk;
 use yarvis_server::features::heads_down::policy::{
     CallDecision, DecideOptions, MAX_PREPS_PER_PASS, decide_call, pass_confirmed_tools,
 };
+use yarvis_server::features::heads_down::reply_approvals::SEND_IT;
 use yarvis_server::features::heads_down::service::{pause_run, resume_run, stop_run};
 use yarvis_server::features::mcp::service::{McpServerInput, Transport, create_mcp_server};
 use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
@@ -438,10 +439,10 @@ async fn asks_before_steering_a_workspace_whose_stream_the_user_paused() {
 async fn runs_an_mcp_tool_unattended_only_with_the_users_consent_for_heads_down_mode() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:create_page";
     sqlx::query(
         "INSERT INTO agent_tools (id, source, name, content_hash, approval)
-         VALUES ($1, 'mcp', 'post_message', 'h', 'auto')",
+         VALUES ($1, 'mcp', 'create_page', 'h', 'auto')",
     )
     .bind(tool)
     .execute(api.db())
@@ -458,7 +459,7 @@ async fn runs_an_mcp_tool_unattended_only_with_the_users_consent_for_heads_down_
 async fn a_high_risk_tool_asks_even_when_the_user_allowed_it() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:delete_page";
     let args = json!({ "text": "hi" });
     for rating in [None, Some(ToolRisk::High)] {
         list_tool(api.db(), tool, true, rating).await;
@@ -791,7 +792,7 @@ mod factory_prs {
     async fn asks_before_a_message_that_names_a_factory_pr_but_not_one_that_doesnt() {
         let api = Api::new().await;
         let run = run(api.db(), None).await;
-        let post = "mcp:slack:post_message";
+        let post = "mcp:notion:create_page";
         allow_unattended(api.db(), post).await;
         factory_stream(api.db()).await;
 
@@ -814,6 +815,32 @@ mod factory_prs {
             decide(&api, &run, post, request("Review please: acme/billing#40")).await,
             Run
         );
+    }
+
+    #[tokio::test]
+    async fn posts_an_agreed_message_that_names_a_factory_pr_once() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let post = "mcp:work:slack_post_message";
+        allow_unattended(api.db(), post).await;
+        factory_stream(api.db()).await;
+        let args = json!({ "channel_id": "C1", "text": format!("Could you review {PR_URL}?") });
+        assert_eq!(decide(&api, &run, post, args.clone()).await, Ask);
+        let asked = ask_question(
+            api.db(),
+            &QuestionInput {
+                action: Some(post.into()),
+                tool_args: Some(args.clone()),
+                tool_hash: Some("h".into()),
+                ..QuestionInput::question("Send this message?")
+            },
+        )
+        .await
+        .unwrap();
+        answer(api.db(), asked.id, SEND_IT).await;
+
+        assert_eq!(decide(&api, &run, post, args.clone()).await, Run);
+        assert_eq!(decide(&api, &run, post, args).await, Ask);
     }
 
     /// The billing repo, registered.
