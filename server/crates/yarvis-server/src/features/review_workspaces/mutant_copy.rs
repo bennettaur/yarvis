@@ -3,7 +3,10 @@
 //! each run gets its own copy of the PR's worktree, dependencies and all, next
 //! to it in the review workspace's folder:
 //!
-//!   .review/<workspace id>/<refDomKey>-mutants-<mutation run id>
+//!   .review/<workspace id>/<refDomKey>-mutants-<copy id>
+//!
+//! The copy id is the mutation run's own. A claim's proof makes two, and keeps
+//! their ids on its row.
 //!
 //! On APFS the copy is a clonefile (`cp -c`), which shares blocks with the
 //! original until either side writes, so even a large `node_modules` costs
@@ -45,7 +48,7 @@ static COPY_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// Files at the top of the copy that would speak to the agent as instructions
 /// or configuration rather than as code. The run reads no settings, but these
 /// are what a PR would plant to try anyway, and no test needs them.
-const AGENT_FILES: [&str; 4] = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude"];
+pub const AGENT_FILES: [&str; 4] = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude"];
 
 /// Copying a large tree without clonefile, or committing it, can take a while.
 const COPY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -175,7 +178,7 @@ fn is_real_directory(path: &Path) -> bool {
 }
 
 /// Removes `path` whatever it is, unlinking a symlink rather than following it.
-fn remove_any(path: &Path) -> std::io::Result<()> {
+pub fn remove_any(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -484,12 +487,14 @@ pub async fn sweep_mutant_copies(
     }
 
     let ids: Vec<Uuid> = candidates.iter().map(|c| c.2).collect();
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, status FROM mutation_runs WHERE id = ANY($1)")
-            .bind(&ids)
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?;
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, status FROM mutation_runs WHERE id = ANY($1) \
+             UNION ALL SELECT unnest(copy_ids), status FROM claim_proofs WHERE copy_ids && $1",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let status_by_copy: HashMap<Uuid, String> = rows.into_iter().collect();
 
     let mut removed = 0;

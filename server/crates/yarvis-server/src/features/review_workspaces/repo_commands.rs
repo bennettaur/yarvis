@@ -22,7 +22,7 @@ use yarvis_llm::error::redact_secrets;
 
 use super::mutant_copy::{CopiedPr, create_mutant_copy, remove_mutant_copy};
 use super::mutants::{MutationPlan, PlannedTestCommand};
-use super::mutation_config::{MutationTestingConfig, get_mutation_testing_config};
+use super::mutation_config::get_mutation_testing_config;
 use super::mutation_executor::{
     ExecutionEvent, ExecutionInput, ExecutorError, execute_mutation_plan,
 };
@@ -298,21 +298,10 @@ async fn execute(
         ));
     }
     let mutation = &state.review_workspaces.mutation;
-    let mut blocked_ports = local_service_ports(state);
-    let listening = match &mutation.deps.exec.preflight {
-        Some(preflight) => preflight(),
-        None => match assert_session_helper_available() {
-            Ok(()) => listening_ephemeral_ports().await,
-            Err(e) => Err(e),
-        },
-    };
-    blocked_ports.extend(listening.map_err(|e| Refusal::NotRun(e.to_string()))?);
-    let settings = match &mutation.deps.config {
-        Some(config) => config.clone(),
-        None => get_mutation_testing_config(&state.settings)
-            .await
-            .map_err(|e| Refusal::Failed(e.to_string()))?,
-    };
+    let sandbox = sandbox_for(state)
+        .await
+        .map_err(|e| Refusal::NotRun(e.to_string()))?;
+    let timeout_cap = test_timeout_cap(state).await.map_err(Refusal::Failed)?;
     let root = state.workspaces.root();
     mutation.mark_copy_in_use(run_id, true);
     let copy = create_mutant_copy(
@@ -324,14 +313,7 @@ async fn execute(
     )
     .await;
     let result = match &copy {
-        Ok(copy) => {
-            let sandbox = SandboxPaths {
-                workspaces_root: root.to_path_buf(),
-                extra_blocked_ports: blocked_ports,
-                ..SandboxPaths::default()
-            };
-            run_in_copy(state, &copy.path, requested, &settings, sandbox, cancel).await
-        }
+        Ok(copy) => run_in_copy(state, &copy.path, requested, timeout_cap, sandbox, cancel).await,
         Err(e) => Err(Refusal::Failed(e.clone())),
     };
     if let Ok(copy) = copy
@@ -346,24 +328,49 @@ async fn execute(
     result
 }
 
-async fn run_in_copy(
+/// The sandbox a PR's commands run in, with the ports this machine's own
+/// services listen on closed. Errs where the sandbox can't be used.
+pub async fn sandbox_for(state: &AppState) -> Result<SandboxPaths, SandboxError> {
+    let mut blocked_ports = local_service_ports(state);
+    let listening = match &state.review_workspaces.mutation.deps.exec.preflight {
+        Some(preflight) => preflight(),
+        None => match assert_session_helper_available() {
+            Ok(()) => listening_ephemeral_ports().await,
+            Err(e) => Err(e),
+        },
+    };
+    blocked_ports.extend(listening?);
+    Ok(SandboxPaths {
+        workspaces_root: state.workspaces.root().to_path_buf(),
+        extra_blocked_ports: blocked_ports,
+        ..SandboxPaths::default()
+    })
+}
+
+/// The longest one command may run, from the mutation testing settings.
+pub async fn test_timeout_cap(state: &AppState) -> Result<Duration, String> {
+    let settings = match &state.review_workspaces.mutation.deps.config {
+        Some(config) => config.clone(),
+        None => get_mutation_testing_config(&state.settings)
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    Ok(Duration::from_secs(settings.test_timeout_cap_seconds))
+}
+
+/// Runs `commands` in a scratch copy, in the sandbox, for at most
+/// [`COMMANDS_TIMEOUT`]. Returns what finished, and what stopped the rest.
+pub async fn run_commands(
     state: &AppState,
     copy_path: &std::path::Path,
-    requested: &[CommandRequest],
-    settings: &MutationTestingConfig,
+    commands: Vec<PlannedTestCommand>,
+    allowed: AllowedCommands,
+    timeout_cap: Duration,
     sandbox: SandboxPaths,
     cancel: CancellationToken,
-) -> Result<Vec<RepoCommandResult>, Refusal> {
+) -> (Vec<BaselineResult>, Option<ExecutorError>) {
     let plan = MutationPlan {
-        test_commands: requested
-            .iter()
-            .enumerate()
-            .map(|(i, c)| PlannedTestCommand {
-                id: command_id(i),
-                argv: c.argv.clone(),
-                test_files: Vec::new(),
-            })
-            .collect(),
+        test_commands: commands,
         positive_controls: Vec::new(),
         mutants: Vec::new(),
         notes: String::new(),
@@ -383,11 +390,11 @@ async fn run_in_copy(
         ExecutionInput {
             copy_root: copy_path.to_path_buf(),
             plan,
-            allowed: AllowedCommands::RepoChecks,
+            allowed,
             changed_paths: HashSet::new(),
             changed_ranges: None,
             max_mutants: 0,
-            timeout_cap: Duration::from_secs(settings.test_timeout_cap_seconds),
+            timeout_cap,
             cancel: stop,
             sandbox,
             on_event: {
@@ -406,7 +413,37 @@ async fn run_in_copy(
     .await;
     deadline.abort();
     let baselines = std::mem::take(&mut *lock(&finished));
-    if let Err(e) = executed {
+    (baselines, executed.err())
+}
+
+async fn run_in_copy(
+    state: &AppState,
+    copy_path: &std::path::Path,
+    requested: &[CommandRequest],
+    timeout_cap: Duration,
+    sandbox: SandboxPaths,
+    cancel: CancellationToken,
+) -> Result<Vec<RepoCommandResult>, Refusal> {
+    let commands = requested
+        .iter()
+        .enumerate()
+        .map(|(i, c)| PlannedTestCommand {
+            id: command_id(i),
+            argv: c.argv.clone(),
+            test_files: Vec::new(),
+        })
+        .collect();
+    let (baselines, stopped) = run_commands(
+        state,
+        copy_path,
+        commands,
+        AllowedCommands::RepoChecks,
+        timeout_cap,
+        sandbox,
+        cancel,
+    )
+    .await;
+    if let Some(e) = stopped {
         if baselines.is_empty() {
             return Err(match e {
                 ExecutorError::Sandbox(e @ SandboxError::Unavailable(_)) => {

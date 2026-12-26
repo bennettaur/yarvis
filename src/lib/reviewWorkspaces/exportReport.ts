@@ -27,6 +27,7 @@ import {
   type FindingOpinion,
   findingListLabel,
   OPINION_LABEL,
+  PROOF_LABEL,
   secondOpinionSummary,
   THEME_RISK_LABEL,
   unclaimedLabel,
@@ -241,6 +242,7 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
       [
         c.evidence,
         c.test ? `Test:${locationSuffix(c.test.path, c.test.line)}` : null,
+        c.proof?.current ? `${PROOF_LABEL[c.proof.outcome]}: ${oneLine(c.proof.reason)}` : null,
         ...(c.behaviours ?? []).map(
           (b) => `Covers: ${oneLine(b.behaviour)}${locationSuffix(b.path, b.line)}`,
         ),

@@ -208,6 +208,18 @@ describe("a problem several sections reported", () => {
 });
 
 describe("verificationReportMarkdown", () => {
+  it("says what a claim's test showed in words", () => {
+    const items = report.claims?.items.map((c) => ({
+      ...c,
+      proof: { outcome: "not-proved" as const, reason: "Passes without it.", current: true },
+    }));
+    const md = verificationReportMarkdown(
+      input({ report: { ...report, claims: { items: items ?? [], gaps: [] } } }),
+      "n0nce",
+    );
+    expect(md).toContain("Not proved: Passes without it.");
+  });
+
   it("puts the report inside nonce-named tags, after a warning that it is data", () => {
     const md = verificationReportMarkdown(input(), "n0nce");
     const [warning, rest] = md.split("\n\n<verification-report-n0nce>\n\n");

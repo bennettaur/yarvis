@@ -1318,7 +1318,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   change. A run nobody is watching (review prep, a specialist) passes
   `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
   mutation testing's, and output that says a tool is missing makes a command
-  "couldn't run", never a pass. The server's own writes into the copy still
+  "couldn't run", never a pass. A claim's proof (`review_workspaces/claim_proof.rs`)
+  runs there too, behind mutation testing's gate and only from the user's route:
+  no agent, prep or replay may start one, and the model names a test, never a
+  command. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through

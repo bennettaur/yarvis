@@ -235,6 +235,10 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
             review_workspaces::mutation_testing::fail_interrupted_runs(&s, booted_at).await,
         );
         log_count(
+            "claim-proof",
+            review_workspaces::claim_proof::fail_interrupted_proofs(&s, booted_at).await,
+        );
+        log_count(
             "mutation-testing",
             review_workspaces::mutant_copy::sweep(&s).await,
         );

@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::claim_proof::{ClaimProofRun, attach_claim_proof};
 use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
 use super::patch_files::PATCH_LIMITS;
 use super::service::{
@@ -223,6 +224,9 @@ pub struct VerificationChecklist {
     pub named_tickets: Vec<String>,
     /// The sections the PR's repo runs when none are picked.
     pub default_sections: Vec<ReportSection>,
+    /// The newest run of the shown claims' tests. Its results are on the claims.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_proof: Option<ClaimProofRun>,
 }
 
 /// More runs than any PR's checklist needs, so a PR re-run for months can't make the read unbounded.
@@ -308,6 +312,15 @@ impl SectionAnswer {
     }
 }
 
+/// A PR's newest claim ledger.
+pub async fn newest_claims(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<SectionAnswer>> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    let results = newest_answers(db, &rows).await?;
+    Ok(results
+        .get(&ReportSection::Claims)
+        .map(|(row, report)| SectionAnswer::of(ReportSection::Claims, row, report)))
+}
+
 /// The report a PR's newest results make, read by ref alone: no workspace is
 /// needed, so it works for a PR whose review workspace is long gone. `None`
 /// when no section ever answered.
@@ -377,8 +390,18 @@ pub async fn verification_checklist(
         None
     };
 
+    let mut report = assemble_report(&answers, pr.head_sha.as_deref());
+    let claim_proof = match answers.iter().find(|a| a.section == ReportSection::Claims) {
+        Some(claims) => {
+            let shown = report.as_mut().and_then(|report| report.get_mut("claims"));
+            let head = pr.head_sha.as_deref();
+            attach_claim_proof(db, pr.id, head, &claims.run_id, shown).await?
+        }
+        None => None,
+    };
+
     Ok(VerificationChecklist {
-        report: assemble_report(&answers, pr.head_sha.as_deref()),
+        report,
         head_sha: pr.head_sha,
         themes: CHECKLIST_THEMES
             .into_iter()
@@ -388,6 +411,7 @@ pub async fn verification_checklist(
         size,
         named_tickets: last_named_tickets(&rows),
         default_sections,
+        claim_proof,
     })
 }
 

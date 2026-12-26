@@ -17,6 +17,7 @@ import {
   mutationTarget,
   type NotCovered,
   type PageItem,
+  proofOutcome,
   type ReviewPage,
   riskLevelTarget,
   themeTarget,
@@ -43,6 +44,7 @@ import {
   type ImpactBand,
   type InstructedCheck,
   OPINION_LABEL,
+  PROOF_LABEL,
   REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
@@ -641,6 +643,7 @@ function ClaimItem({
         {covering && <span className="text-[11px] text-zinc-500">see {covering}</span>}
       </div>
       <p className="text-xs text-zinc-400">{c.evidence}</p>
+      {c.proof?.current && <p className="text-xs text-zinc-400">{c.proof.reason}</p>}
       {c.behaviours?.map((b) => (
         <p
           key={`${b.behaviour}:${b.path}:${b.line}`}
@@ -1429,6 +1432,9 @@ function Fold({
   );
 }
 
+/** Claims whose test showed them, so there is nothing left to read. */
+const FOLDED_PROOF = ["proved", "unchanged"] as const;
+
 /** The claims counted, with the unmet ones last, as "raised above". */
 function claimsDetail(claims: readonly VerificationClaim[]): string {
   const raised = claims.filter((c) => isUnmetClaim(c.status)).length;
@@ -1557,6 +1563,7 @@ export default function VerificationReportView({
   onOpenMutation,
   tools,
   checks,
+  claimProof,
 }: {
   page: ReviewPage;
   report: VerificationReport | null;
@@ -1573,7 +1580,24 @@ export default function VerificationReportView({
   tools?: React.ReactNode;
   /** The checklist and its run controls, folded with the scores. */
   checks?: React.ReactNode;
+  /** The claims' tests and the button that runs them. Once they all `ran`, it folds in with the claims. */
+  claimProof?: { ran: boolean; panel: React.ReactNode };
 }) {
+  const claimItems = (claims: readonly VerificationClaim[]) => (
+    <ul className="space-y-1.5">
+      {claims.map((c) => (
+        <ClaimItem
+          key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
+          claim={c}
+          onOpen={onOpen}
+          viewed={viewed}
+          current={page.currentSections.has("claims")}
+          actions={actions}
+        />
+      ))}
+    </ul>
+  );
+  const proofInFold = !!claimProof?.ran && page.claims.length > 0;
   const ctx: ItemContext = { report, onOpen, viewed, actions, upstack, onOpenMutation };
   const checksFold = useRef<HTMLDetailsElement>(null);
   const needsAnswer = useRef<HTMLElement>(null);
@@ -1711,6 +1735,8 @@ export default function VerificationReportView({
         />
       )}
 
+      {!proofInFold && claimProof?.panel}
+
       <div className="divide-y divide-zinc-800 border-y border-zinc-800">
         <Fold title="Low findings" count={page.low.length}>
           {list(page.low)}
@@ -1728,23 +1754,22 @@ export default function VerificationReportView({
         >
           {report?.claims?.unclaimed && (
             <p className="text-xs text-zinc-500">
-              Replaces Claims. Tested: a test checks it. Argued: only the code shows it. Unverified:
-              the code can't show it, or the line given for it isn't there. No tests were run for
-              this.
+              Replaces Claims. Proved: its test fails without the change and passes with it. Weaker
+              proof: without the change it can't load. Unchanged: it passes both ways. Tested: a
+              test checks it, but no run has shown it. Argued: only the code shows it. Unverified:
+              the code can't show it, or the line given for it isn't there.
             </p>
           )}
-          <ul className="space-y-1.5">
-            {page.claims.map((c) => (
-              <ClaimItem
-                key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
-                claim={c}
-                onOpen={onOpen}
-                viewed={viewed}
-                current={page.currentSections.has("claims")}
-                actions={actions}
-              />
-            ))}
-          </ul>
+          {claimItems(page.claims.filter((c) => !FOLDED_PROOF.some((o) => o === proofOutcome(c))))}
+          {FOLDED_PROOF.map((outcome) => {
+            const shown = page.claims.filter((c) => proofOutcome(c) === outcome);
+            return (
+              <Fold key={outcome} title={PROOF_LABEL[outcome]} count={shown.length}>
+                {claimItems(shown)}
+              </Fold>
+            );
+          })}
+          {proofInFold && claimProof.panel}
         </Fold>
         <Fold title={page.unclaimedLabel} count={page.unclaimed.length}>
           <p className="text-xs text-zinc-500">

@@ -1445,6 +1445,51 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("posts a claim whose test failed on the test, under what went wrong", async () => {
+    const sent: string[] = [];
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          claims: {
+            items: [
+              {
+                claim: "Retries",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "e",
+                path: "src/a.ts",
+                line: 9,
+                test: { path: "src/a.test.ts", line: 3 },
+                proof: { outcome: "failed", reason: "Its test fails.", current: true },
+              },
+            ],
+            gaps: [],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+        actions: {
+          poster: {
+            toPr: async (f, section) => {
+              sent.push(`${section} ${f.path}:${f.line}`);
+              return undefined;
+            },
+          },
+        },
+      }),
+    );
+    try {
+      const find = (label: string) =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+      find("Post to PR")?.click();
+      await waitFor(() => find("Posted to PR") != null, "the posted state");
+      expect(sent).toEqual(["Claim ledger: test fails src/a.test.ts:3"]);
+    } finally {
+      unmount();
+    }
+  });
+
   it("holds the button while the post is in flight", async () => {
     let release = () => {};
     const { host, unmount } = await mountForInteraction(

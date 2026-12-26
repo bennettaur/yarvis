@@ -35,6 +35,7 @@ import {
   type FindingOpinion,
   findingListLabel,
   type ImpactBand,
+  PROOF_LABEL,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -51,6 +52,7 @@ import {
   type VerificationMustRead,
   type VerificationReport,
   type VerificationUpstack,
+  wrongProof,
 } from "./verification";
 
 /** Most must-reads shown before the rest fold away. */
@@ -94,8 +96,17 @@ const SUPPORT_LABEL: Record<ClaimSupport, string> = {
   unverified: "Unverified",
 };
 
+/** What a claim's test showed on this commit. */
+export const proofOutcome = ({ proof }: VerificationClaim) =>
+  proof?.current ? proof.outcome : undefined;
+
 /** What a claim's badge says: how well it is backed when it holds, else what is wrong with it. */
-export function claimBadge({ status, support }: VerificationClaim): string {
+export function claimBadge(claim: VerificationClaim): string {
+  const { status, support } = claim;
+  const outcome = proofOutcome(claim);
+  if (outcome === "proved" || outcome === "weak" || outcome === "unchanged") {
+    return PROOF_LABEL[outcome];
+  }
   if (!support || status === "missing") return CLAIM_LABEL[status];
   if (status === "partial" || (status === "contradicted" && support === "unverified")) {
     return `${CLAIM_LABEL[status]}, ${SUPPORT_LABEL[support].toLowerCase()}`;
@@ -130,6 +141,8 @@ export interface ItemTarget {
   kind: FeedbackKind;
   /** Its title, path and line key the saved feedback, so they must not change. */
   item: FeedbackItem & { severity?: Severity };
+  /** Where a comment or question goes, when that isn't the item's own line. */
+  place?: { path: string; line?: number };
   lines?: { start: number; end: number };
   canPost: boolean;
   /** A risk the reviewer accepts, rather than a finding they agree with. */
@@ -313,12 +326,20 @@ export function themeTarget(theme: ChangeTheme): ItemTarget {
 }
 
 export function claimTarget(c: VerificationClaim): ItemTarget {
+  const wrong = wrongProof(c);
   return {
     section: "claims",
-    sectionLabel: `${claimsLabel(c)}: ${CLAIM_LABEL[c.status].toLowerCase()}`,
+    sectionLabel: `${claimsLabel(c)}: ${(wrong ? PROOF_LABEL[wrong.outcome] : CLAIM_LABEL[c.status]).toLowerCase()}`,
     kind: "claim",
-    item: { title: c.claim, detail: c.evidence, rating: c.status, path: c.path, line: c.line },
-    canPost: isUnmetClaim(c.status),
+    item: {
+      title: c.claim,
+      detail: wrong?.reason ?? c.evidence,
+      rating: c.status,
+      path: c.path,
+      line: c.line,
+    },
+    place: wrong ? c.test : undefined,
+    canPost: isUnmetClaim(c.status) || !!wrong,
   };
 }
 
@@ -914,6 +935,22 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
 
   const foldedClaims: VerificationClaim[] = [];
   for (const claim of report?.claims?.items ?? []) {
+    const wrong = wrongProof(claim);
+    if (wrong) {
+      place(needs, {
+        severity: "medium",
+        badge: `claim ${PROOF_LABEL[wrong.outcome].toLowerCase()}`,
+        title: claim.claim,
+        details: [{ text: wrong.reason }],
+        path: claim.test?.path,
+        line: claim.test?.line,
+        foundBy: [`${claimsLabel(claim)}, from ${claim.source}`],
+        current: isCurrent("claims"),
+        source: { kind: "claim" },
+        target: claimTarget(claim),
+      });
+      continue;
+    }
     if (!isUnmetClaim(claim.status)) {
       foldedClaims.push(claim);
       continue;

@@ -67,6 +67,9 @@ pub struct BaselineResult {
     /// a dependency or the network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
+    /// All of the output kept, for a claim's proof to read. Never stored or sent.
+    #[serde(skip)]
+    pub output: String,
 }
 
 /// What a repo verification's command reads of the baseline that ran it.
@@ -305,6 +308,7 @@ mod tests {
                 problem: None,
                 excerpt: String::new(),
                 missing: None,
+                output: String::new(),
             }],
             positive_controls: control
                 .map(|c| vec![mutant(c, "control-unit")])

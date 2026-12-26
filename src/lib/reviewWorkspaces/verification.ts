@@ -309,8 +309,44 @@ export const MAX_NAMED_TICKETS = 5;
 
 export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | "unverifiable";
 
-/** How well a claim is backed. No run proves one yet, so there is no level above `tested`. */
+/** How well a claim is backed by the code. Whether its test proves it is `proof`'s to say. */
 export type ClaimSupport = "tested" | "argued" | "unverified";
+
+export type ProofOutcome =
+  | "proved"
+  | "weak"
+  | "unchanged"
+  | "not-proved"
+  | "failed"
+  | "flaky"
+  | "couldnt-run"
+  | "not-run";
+
+export const PROOF_LABEL: Record<ProofOutcome, string> = {
+  proved: "Proved",
+  weak: "Weaker proof",
+  unchanged: "Unchanged",
+  "not-proved": "Not proved",
+  failed: "Test fails",
+  flaky: "Flaky test",
+  "couldnt-run": "Couldn't run",
+  "not-run": "Not run",
+};
+
+export interface ClaimProof {
+  outcome: ProofOutcome;
+  reason: string;
+  /** False once the PR has moved past the commit it ran on; it counts for nothing then. */
+  current: boolean;
+}
+
+export type WrongProof = ClaimProof & { outcome: "not-proved" | "failed" | "flaky" };
+
+/** The proof that counts against a claim: its test ran on this head and didn't show it. */
+export function wrongProof({ proof }: { proof?: ClaimProof }): WrongProof | null {
+  const wrong = ["not-proved", "failed", "flaky"].includes(proof?.outcome ?? "");
+  return proof?.current && wrong ? (proof as WrongProof) : null;
+}
 
 export interface VerificationClaim {
   claim: string;
@@ -324,6 +360,10 @@ export interface VerificationClaim {
   line?: number;
   /** The test that checks it, on a `tested` claim. */
   test?: { path: string; line?: number };
+  /** The test at `test` whose run could prove it. */
+  proofTest?: { name: string; reason: string; slow?: boolean | null; keepsBehaviour: boolean };
+  /** What running that test on the base and head showed. */
+  proof?: ClaimProof;
   /** What the code does that this claim accounts for. */
   behaviours?: SeenBehaviour[];
   /**
@@ -628,6 +668,16 @@ export interface VerificationChecklist {
   namedTickets: string[];
   /** The sections the PR's repo runs when none are picked. */
   defaultSections: ReportSection[];
+  /** The newest run of the shown claims' tests. Its results are on the claims. */
+  claimProof?: ClaimProofRun;
+}
+
+export interface ClaimProofRun {
+  id: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  /** Why no test ran. */
+  error: string | null;
+  current: boolean;
 }
 
 const path = (workspaceId: string, prId: string) =>
@@ -645,6 +695,26 @@ export async function verificationChecklist(
   return report
     ? { ...checklist, report: { ...report, mustRead: report.mustRead ?? [] } }
     : checklist;
+}
+
+/** Runs the shown claims' tests on the PR's base and head. */
+export async function startClaimProof(
+  workspaceId: string,
+  prId: string,
+  body: { headSha: string; claimsRunId: string; confirmRunTests: boolean },
+): Promise<{ runId: string; existing: boolean }> {
+  const res = await sidecarFetch(`/api/review-workspaces/${workspaceId}/prs/${prId}/claim-proofs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  await ensureOk(res, "run the claims' tests");
+  return res.json();
+}
+
+export async function cancelClaimProof(workspaceId: string, prId: string): Promise<void> {
+  const url = `/api/review-workspaces/${workspaceId}/prs/${prId}/claim-proofs/cancel`;
+  await ensureOk(await sidecarFetch(url, { method: "POST" }), "stop the claims' tests");
 }
 
 export type EvidenceSeverity = "high" | "medium" | "low" | "info";

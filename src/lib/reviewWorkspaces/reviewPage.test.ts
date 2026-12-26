@@ -3,6 +3,7 @@ import { draftComments } from "./decision";
 import type { MutationRun } from "./mutation";
 import {
   claimBadge,
+  claimCounts,
   type ItemTarget,
   impactTarget,
   mutationTarget,
@@ -18,6 +19,7 @@ import {
   DEFAULT_SECTIONS,
   type EvidenceEntry,
   type EvidenceItem,
+  type ProofOutcome,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -610,6 +612,53 @@ describe("the list", () => {
       "Verified",
       "Can't tell",
     ]);
+  });
+
+  it("brings up only a claim its test ran for and didn't show", () => {
+    const proved = (outcome: ProofOutcome, current = true) =>
+      claim({
+        claim: outcome,
+        status: "verified",
+        support: "tested",
+        test: { path: "a.test.ts", line: 3 },
+        path: "a.ts",
+        line: 9,
+        proof: { outcome, reason: `why ${outcome}`, current },
+      });
+    const outcomes = [
+      "proved",
+      "weak",
+      "unchanged",
+      "not-proved",
+      "failed",
+      "flaky",
+      "couldnt-run",
+      "not-run",
+    ] as const;
+    const shown = page({ claims: { items: outcomes.map((o) => proved(o)), gaps: [] } });
+    expect(shown.needsAnswer.map((n) => [n.badge, n.path, n.details])).toEqual([
+      ["claim not proved", "a.test.ts", [{ text: "why not-proved" }]],
+      ["claim test fails", "a.test.ts", [{ text: "why failed" }]],
+      ["claim flaky test", "a.test.ts", [{ text: "why flaky" }]],
+    ]);
+    expect(shown.verdict).toBe("unknown");
+    expect(shown.assessment.concerns).toContain("3 claims their tests don't show");
+    expect(shown.claims.map(claimBadge)).toEqual([
+      "Proved",
+      "Weaker proof",
+      "Unchanged",
+      "Tested",
+      "Tested",
+    ]);
+    // Posted on the test, but still the claim's own feedback.
+    const target = shown.needsAnswer[1]?.target;
+    expect(target?.sectionLabel).toEndWith(": test fails");
+    expect(target?.place).toEqual({ path: "a.test.ts", line: 3 });
+    expect([target?.item.path, target?.item.line]).toEqual(["a.ts", 9]);
+
+    const stale = page({ claims: { items: outcomes.map((o) => proved(o, false)), gaps: [] } });
+    expect(stale.needsAnswer).toEqual([]);
+    expect(claimCounts(stale.claims)).toBe("8 tested");
   });
 
   it("lists a covered claim by itself when its finding is folded or can't be told", () => {

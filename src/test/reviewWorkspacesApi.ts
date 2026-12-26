@@ -80,6 +80,8 @@ mock.module("../lib/reviewWorkspaces/api", () => ({
 mock.module("../lib/reviewWorkspaces/verification", () => ({
   ...verification,
   startVerification: through(verification, "startVerification"),
+  startClaimProof: through(verification, "startClaimProof"),
+  cancelClaimProof: through(verification, "cancelClaimProof"),
   verificationChecklist: through(verification, "verificationChecklist"),
   verificationEvidence: through(verification, "verificationEvidence"),
   verificationUpstack: through(verification, "verificationUpstack"),
