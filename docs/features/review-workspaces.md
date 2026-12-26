@@ -732,6 +732,54 @@ of them read it.
 Under the checklist, the tab names the binary files, any diffs that will be
 cut off, and the bulk the agents will only skim.
 
+### Stopping a problem from recurring
+
+When a finding is like ones you agreed with on other PRs of the same repo, the
+report can suggest a check that would catch it for you, on one line under the
+finding:
+
+> Stop this recurring with a lint rule: Ban `Date.now()` in `jobs/` · seen
+> on 3 other PRs · 1 likely false alarm · runs in `bun run check`
+
+It suggests a lint rule, hook, test or small tool of the repo's own, always
+inside a command the repo already runs, never a new CI step. Open the line for
+the past cases, each linked to its PR, the correct code it would also flag, and
+where the command is defined. Most reports have none, and then nothing is shown.
+What looking for them cost at this commit is under the checklist, whether or not
+it found any.
+
+**Dismiss** drops it for the whole repo, and one like it isn't suggested
+again. Rejecting the finding hides its suggestion too. A finding the
+[second opinion](#second-opinion) folded gets none. When a check runs again and words the finding differently, or another
+check reports it instead, the suggestion stays with it.
+If that finding may now be a security problem, the suggestion is hidden unless
+Yarvis can tell that the repo is private.
+
+Yarvis looks for these by itself once the checks on a PR and the second opinion
+that follows them have finished, with one more read-only agent run on the harness the checks used and the model and
+effort of the **Improvements** check. It runs only when there are findings it
+hasn't been asked about at this commit, and past cases on at least two other
+PRs: problems you agreed with, posted, or added to a workspace, from the checks
+that found something here. If you answered the same problem at several commits
+of a PR, your newest answer counts. Reasons you typed are never given to it.
+Cancelling the second opinion, or a check it waits for, stops this too, until
+the next check you run finishes.
+
+Yarvis then looks up every line the agent cites. It drops a suggestion that
+cites one that isn't there, would have caught problems on fewer than two other
+PRs, or would raise as many false alarms as the PRs it would have helped. The
+command has to be a script in `package.json`, or a whole command that a CI workflow, git
+hook, Makefile, mise or similar config file runs, and has to be the same
+before the PR. The false alarms are the ones the agent
+found, so there can be more.
+
+Findings that may be a security problem are left out unless Yarvis can tell that
+the repo is private, since a check for a hole points at the hole. That is every
+security and malicious-intent finding, and any other that its check didn't say
+is no security problem. Past cases follow the same rule, so one from a report
+made before the checks answered that is left out too, as is one whose report
+can't be read any more.
+
 ### Comparing a change to the checks
 
 After changing what the checks do, run them again on PRs you have already

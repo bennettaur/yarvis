@@ -28,6 +28,7 @@ import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspac
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
+  dismissPreventionSuggestion,
   type EvidenceItem,
   type EvidenceSeverity,
   findingCommentBody,
@@ -558,6 +559,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
+  const preventionCost = checklist.data?.preventionCostUsd;
   const proofRun = checklist.data?.claimProof;
   // Between the last check and the second opinion nothing runs, though more is to come.
   const secondOpinionPending = !!checklist.data?.secondOpinionPending;
@@ -759,6 +761,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     headSha,
     mutation: mutationRun,
     upstack,
+    prevention: checklist.data?.prevention,
     verdictOn,
   });
   // Built on click, so polling a running check doesn't rebuild it every few seconds.
@@ -961,6 +964,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         );
       })}
 
+      {preventionCost != null && (
+        <p className="text-[11px] text-zinc-500">
+          Looking for ways to stop problems recurring: {usd(preventionCost)}
+        </p>
+      )}
+
       <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
         <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
           More tickets for the change map and claims
@@ -1005,6 +1014,10 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               upstack={upstack}
               diffSource={{ workspaceId, pr }}
               onOpenMutation={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+              onDismissPrevention={async (id) => {
+                await dismissPreventionSuggestion(id);
+                await refresh();
+              }}
               tools={
                 checklist.data && (
                   <CopyButton

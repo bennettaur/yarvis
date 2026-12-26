@@ -19,6 +19,7 @@ import {
   DEFAULT_SECTIONS,
   type EvidenceEntry,
   type EvidenceItem,
+  type PreventionSuggestion,
   type ProofOutcome,
   type RepoCommand,
   type ReportSection,
@@ -1043,5 +1044,61 @@ describe("what a drafted comment is about", () => {
         .join("|");
     expect(drafted).toHaveLength(5);
     expect(drafted.map(parts).sort()).toEqual(shown.map(parts).sort());
+  });
+});
+
+describe("what would stop a problem from recurring", () => {
+  const suggestion = (id: string, ...caught: string[]): PreventionSuggestion => ({
+    id,
+    kind: "lint-rule",
+    change: "Ban it",
+    findings: caught.map((title) => ({ section: "bugs", title, path: null, line: null })),
+    check: { name: "bun run check", path: "package.json", line: 9 },
+    pastCases: [],
+    falseAlarms: [],
+  });
+  const report = {
+    bugs: check(finding("worst", { severity: "high" }), finding("minor", { severity: "low" })),
+    quality: check(finding("elsewhere")),
+  };
+  const shownOn = (input: Partial<ReviewPageInput>) => {
+    const p = page(report, input);
+    return [...p.needsAnswer, ...p.low, ...p.followUps, ...p.disproved, ...p.rejected].flatMap(
+      (i) => (i.prevention ? [[i.title, i.prevention.id]] : []),
+    );
+  };
+
+  it("shows once, on the worst finding it would have caught", () => {
+    expect(shownOn({ prevention: [suggestion("a", "worst", "minor")] })).toEqual([["worst", "a"]]);
+    // Another check's finding of the same name isn't the one it is about.
+    expect(shownOn({ prevention: [suggestion("a", "elsewhere")] })).toEqual([]);
+  });
+
+  it("goes on the finding at its line when two share a title", () => {
+    const twice = [3, 40].map((line) => finding("same", { path: "a.ts", line, severity: "high" }));
+    const about = { section: "bugs", title: "same", path: "a.ts", line: 40 };
+    const p = page(
+      { bugs: check(...twice) },
+      { prevention: [{ ...suggestion("a"), findings: [about] }] },
+    );
+    expect(p.needsAnswer.filter((i) => i.prevention).map((i) => i.line)).toEqual([40]);
+  });
+
+  it("gives each finding at most one", () => {
+    const prevention = [suggestion("a", "worst", "minor"), suggestion("b", "worst", "minor")];
+    expect(shownOn({ prevention })).toEqual([
+      ["worst", "a"],
+      ["minor", "b"],
+    ]);
+  });
+
+  it("leaves out a finding the reviewer rejected, wherever that shows", () => {
+    const rejecting = (title: string) => ({
+      prevention: [suggestion("a", "worst", "minor")],
+      verdictOn: (t: ItemTarget) => (t.item.title === title ? ("rejected" as const) : null),
+    });
+    expect(shownOn(rejecting("worst"))).toEqual([["minor", "a"]]);
+    expect(shownOn(rejecting("minor"))).toEqual([["worst", "a"]]);
+    expect(shownOn({ ...rejecting("minor"), prevention: [suggestion("a", "minor")] })).toEqual([]);
   });
 });

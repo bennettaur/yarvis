@@ -1,6 +1,7 @@
 import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
 import type { RunChoice } from "../pr/models";
+import type { PrRef } from "../pr/types";
 
 /**
  * Client for a review PR's verification checklist: starting a run for each
@@ -671,10 +672,34 @@ export interface VerificationChecklist {
   namedTickets: string[];
   /** The sections the PR's repo runs when none are picked. */
   defaultSections: ReportSection[];
+  /** What would stop a finding in the report from recurring, newest first. */
+  prevention?: PreventionSuggestion[];
+  /** What looking for those cost at this head, over every run. */
+  preventionCostUsd?: number | null;
   /** Set while the second opinion waits for the checks, or runs. */
   secondOpinionPending?: true;
   /** The newest run of the shown claims' tests. Its results are on the claims. */
   claimProof?: ClaimProofRun;
+}
+
+/** Mirrors the server's `PreventionSuggestion` (`review_workspaces/verification/prevention.rs`). */
+export interface PreventionSuggestion {
+  id: string;
+  kind: "lint-rule" | "hook" | "test" | "custom-tool";
+  change: string;
+  /** The report's findings it would have caught, most severe first. */
+  findings: { section: string; title: string; path: string | null; line: number | null }[];
+  /** The command it joins, and the line that defines it. */
+  check: { name: string; path: string; line: number };
+  /** Problems on the repo's other PRs that the reviewer agreed with. */
+  pastCases: { pr: PrRef; title: string; path: string | null; line: number | null }[];
+  falseAlarms: { path: string; line: number }[];
+}
+
+/** Dismisses a suggestion for the whole repo: one like it isn't made again. */
+export async function dismissPreventionSuggestion(id: string): Promise<void> {
+  const res = await sidecarFetch(`/api/prevention-suggestions/${id}/dismiss`, { method: "POST" });
+  await ensureOk(res, "dismiss the suggestion");
 }
 
 export interface ClaimProofRun {

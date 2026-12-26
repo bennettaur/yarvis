@@ -142,7 +142,7 @@ fn title_words(title: &str) -> HashSet<String> {
         .collect()
 }
 
-fn same_idea(a: &str, b: &str) -> bool {
+pub(crate) fn same_idea(a: &str, b: &str) -> bool {
     if a.trim().to_lowercase() == b.trim().to_lowercase() {
         return true;
     }

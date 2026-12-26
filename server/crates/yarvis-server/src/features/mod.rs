@@ -128,6 +128,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
         )
         .nest("/pr", pr::routes::router())
         .nest("/pr-models", pr::model_routes::router())
+        .nest(
+            "/prevention-suggestions",
+            review_workspaces::verification::prevention::router(),
+        )
         .nest("/questions", questions::router())
         .nest("/repos", workspaces::routes::repos_router())
         .nest("/review-prep", review_prep::router())

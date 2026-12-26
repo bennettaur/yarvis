@@ -53,6 +53,13 @@ comments and one numbered interdiff per file changed since their last review,
 laid out the same way, and checks the answer against them and against what
 the agent read.
 
+The suggestions under the report's findings are the `prevention-suggester`
+agent alone, run once the checks have ended
+(`review_workspaces/verification/prevention.rs`). The server gives it the
+findings and the problems the user agreed with on the repo's other PRs, looks
+up every line it cites, and drops a suggestion that doesn't hold up. Its
+inputs and trust rules are in its own file.
+
 Every verification agent takes its inputs and trust rules from
 `shared/inputs-and-trust.md`, which `plugins.rs` puts in place of the
 `<!-- yarvis-review:inputs-and-trust -->` line when it writes a run's copy;

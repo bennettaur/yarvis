@@ -1,7 +1,9 @@
 import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
 import { parsePatch } from "../../../lib/pr/diff";
+import { refNumber } from "../../../lib/pr/ref";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
+import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
 import {
   approachTarget,
   attentionChanges,
@@ -45,6 +47,7 @@ import {
   type InstructedCheck,
   OPINION_LABEL,
   PROOF_LABEL,
+  type PreventionSuggestion,
   REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
@@ -1232,6 +1235,102 @@ function ProblemActions({
   );
 }
 
+const PREVENTION_LABEL: Record<PreventionSuggestion["kind"], string> = {
+  "lint-rule": "a lint rule",
+  hook: "a hook",
+  test: "a test",
+  "custom-tool": "a custom check",
+};
+
+const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What would stop a problem from recurring: one line, with what backs it a click away. */
+function Prevention({
+  suggestion: s,
+  onOpen,
+  onDismiss,
+}: {
+  suggestion: PreventionSuggestion;
+  onOpen: OpenLocation;
+  onDismiss?: (id: string) => Promise<void>;
+}) {
+  const [dismissing, setDismissing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dismiss = async () => {
+    setDismissing(true);
+    setError(null);
+    try {
+      await onDismiss?.(s.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDismissing(false);
+    }
+  };
+  const alarms = s.falseAlarms.length;
+  const pastPrs = new Set(s.pastCases.map((c) => refNumber(c.pr))).size;
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">
+        Stop this recurring with {PREVENTION_LABEL[s.kind]}: {s.change} · seen on{" "}
+        {counted(pastPrs, "other PR")} ·{" "}
+        {alarms > 0 && <>{counted(alarms, "likely false alarm")} · </>}runs in{" "}
+        <code>{s.check.name}</code>
+      </summary>
+      <div className="mt-1 ml-3 space-y-1 text-zinc-400">
+        <div>
+          <span className="text-zinc-500">You agreed with:</span>
+          <ul className="space-y-0.5">
+            {s.pastCases.map((c, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: past cases have no id and never reorder while shown
+              <li key={i}>
+                <button type="button" onClick={() => openExternal(prWebUrl(c.pr))} className={LINK}>
+                  #{refNumber(c.pr)}
+                </button>{" "}
+                {c.title}
+              </li>
+            ))}
+          </ul>
+        </div>
+        {alarms > 0 && (
+          <div>
+            <span className="text-zinc-500">Would also flag:</span>
+            <ul className="space-y-0.5">
+              {s.falseAlarms.map((a) => (
+                <li key={`${a.path}:${a.line}`}>
+                  <Location path={a.path} line={a.line} onOpen={onOpen} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div>
+          <span className="text-zinc-500">Joins:</span>{" "}
+          <Location path={s.check.path} line={s.check.line} onOpen={onOpen} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={() => void dismiss()}
+              disabled={dismissing}
+              title="Yarvis won't suggest this again in this repo."
+              className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+            >
+              Dismiss
+            </button>
+          )}
+          {error && (
+            <span role="alert" className="text-red-400">
+              {error}
+            </span>
+          )}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 interface ItemContext {
   report: VerificationReport | null;
   onOpen: OpenLocation;
@@ -1239,6 +1338,7 @@ interface ItemContext {
   actions?: ReportActions;
   upstack: VerificationUpstack | null;
   onOpenMutation?: () => void;
+  onDismissPrevention?: (id: string) => Promise<void>;
 }
 
 /** One problem: its title and place, what goes wrong and the fix, who found it, and its actions. */
@@ -1297,6 +1397,14 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
       </div>
       {showsReason(item) && <OpinionNote opinion={opinion} onOpen={onOpen} />}
       <MoreDetail item={item} mitigations={mitigations} onOpen={onOpen} />
+      {item.prevention && (
+        <Prevention
+          key={item.prevention.id}
+          suggestion={item.prevention}
+          onOpen={onOpen}
+          onDismiss={ctx.onDismissPrevention}
+        />
+      )}
       <ProblemActions
         item={item}
         risk={risk}
@@ -1579,6 +1687,7 @@ export default function VerificationReportView({
   upstack = null,
   diffSource,
   onOpenMutation,
+  onDismissPrevention,
   tools,
   checks,
   claimProof,
@@ -1594,6 +1703,7 @@ export default function VerificationReportView({
   /** Where a must-read's diff snippet is read from. */
   diffSource?: DiffSource;
   onOpenMutation?: () => void;
+  onDismissPrevention?: (id: string) => Promise<void>;
   /** Buttons at the end of the verdict line. */
   tools?: React.ReactNode;
   /** The checklist and its run controls, folded with the scores. */
@@ -1616,7 +1726,15 @@ export default function VerificationReportView({
     </ul>
   );
   const proofInFold = !!claimProof?.ran && page.claims.length > 0;
-  const ctx: ItemContext = { report, onOpen, viewed, actions, upstack, onOpenMutation };
+  const ctx: ItemContext = {
+    report,
+    onOpen,
+    viewed,
+    actions,
+    upstack,
+    onOpenMutation,
+    onDismissPrevention,
+  };
   const checksFold = useRef<HTMLDetailsElement>(null);
   const needsAnswer = useRef<HTMLElement>(null);
   const notCovered = useRef<HTMLElement>(null);

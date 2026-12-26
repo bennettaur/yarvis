@@ -1836,6 +1836,28 @@ fn the_second_opinion_never_replaces_what_another_check_said() {
 }
 
 #[test]
+fn a_kept_finding_may_be_a_security_problem_when_a_dropped_copy_may() {
+    let copy = |security: Value| {
+        finding(
+            "Migration locks the users table",
+            json!({ "path": "src/a.ts", "line": 4, "security": security }),
+        )
+    };
+    let kept = |of_copy: Value| {
+        let report = report_with(json!({
+            "bugs": { "status": "issues", "findings": [copy(json!(false))] },
+            "quality": { "status": "issues", "findings": [copy(of_copy)] },
+        }));
+        let deduped = dedupe_findings(report.as_object().unwrap(), &mut ReportAudit::default());
+        assert!(titles(&deduped, "quality").is_empty());
+        deduped["bugs"]["findings"][0]["security"].clone()
+    };
+    assert_eq!(kept(json!(true)), true);
+    assert_eq!(kept(Value::Null), true);
+    assert_eq!(kept(json!(false)), false);
+}
+
+#[test]
 fn keeps_a_security_hole_as_a_finding_that_holds_the_pr_not_as_a_risk_concern() {
     let hole = || {
         at(

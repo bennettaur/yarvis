@@ -261,6 +261,68 @@ describe("VerificationTab", () => {
     expect(text).toContain("No test for eviction");
   });
 
+  it("offers what would stop a finding from recurring, until it is dismissed", async () => {
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: {
+        status: "issues",
+        findings: [{ title: "Reads the clock", detail: "d", severity: "high", path: "src/a.ts" }],
+      },
+    };
+    const state = checklist({ items: answered(report), report });
+    const dismissed: string[] = [];
+    let refuse = true;
+    stubReviewApi({
+      dismissPreventionSuggestion: async (id) => {
+        if (refuse) throw new Error("the server is down");
+        dismissed.push(id);
+        reread = state;
+      },
+    });
+    const host = await mount({
+      ...state,
+      prevention: [
+        {
+          id: "s1",
+          kind: "lint-rule",
+          change: "Ban Date.now() in jobs/",
+          findings: [{ section: "tests", title: "Reads the clock", path: "src/a.ts", line: null }],
+          check: { name: "bun run check", path: "package.json", line: 12 },
+          pastCases: [3, 5, 5].map((number) => ({
+            pr: { provider: "github", owner: "acme", repo: "web", number },
+            title: `Clock in job ${number}`,
+            path: null,
+            line: null,
+          })),
+          falseAlarms: [{ path: "src/clock.ts", line: 4 }],
+        },
+      ],
+      preventionCostUsd: 0.12,
+    });
+    const line = () =>
+      [...host.querySelectorAll("summary")].find((s) =>
+        s.textContent?.startsWith("Stop this recurring"),
+      );
+    expect(line()?.textContent).toBe(
+      "Stop this recurring with a lint rule: Ban Date.now() in jobs/ · seen on 2 other PRs · 1 likely false alarm · runs in bun run check",
+    );
+    const text = textOf(line()?.parentElement?.innerHTML ?? "");
+    for (const said of ["#3 Clock in job 3", "src/clock.ts:4", "package.json:12"]) {
+      expect(text).toContain(said);
+    }
+    // Once, with what the checks cost.
+    expect(host.textContent?.split("$0.12")).toHaveLength(2);
+    expect(text).not.toContain("$0.12");
+
+    button(host, "Dismiss")?.click();
+    await waitFor(() => !!host.textContent?.includes("the server is down"));
+    expect(line()).toBeDefined();
+    refuse = false;
+    button(host, "Dismiss")?.click();
+    await waitFor(() => line() === undefined);
+    expect(dismissed).toEqual(["s1"]);
+  });
+
   /** What a section or row of the page says, by its accessible name. */
   const area = (host: Element, label: string) =>
     textOf(host.querySelector(`section[aria-label="${label}"]`)?.innerHTML ?? "");
