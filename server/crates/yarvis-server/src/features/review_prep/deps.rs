@@ -13,7 +13,6 @@ use super::size_tier::{SizeTierThresholds, get_size_tier_config};
 use crate::AppState;
 use crate::features::github::github_client;
 use crate::features::github::reviewing::{is_merged_or_closed, is_review_complete};
-use crate::features::pr::guide_run::{GuideKickoff, GuideKickoffOptions, kick_off_guide};
 use crate::features::pr::start_review_tools::open_stack_refs;
 use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::kickoff::KickoffDeps;
@@ -28,8 +27,6 @@ pub trait PrepHooks: Send + Sync {
     async fn load_stack(&self, pr: &PrRef) -> Result<Vec<PrRef>, String>;
     async fn prep_config(&self) -> ReviewPrepConfig;
     async fn size_tiers(&self) -> SizeTierThresholds;
-    /// Starts the Story walkthrough quietly.
-    async fn kick_off_story(&self, pr: &PrRef) -> Result<GuideKickoff, String>;
     /// Which of `refs` don't need the user's review, by ref key: see
     /// [`needs_no_review`]. A backlogged PR in the answer leaves the backlog,
     /// and a stack layer in it isn't started. `None` when the provider can't
@@ -120,14 +117,6 @@ impl PrepHooks for DefaultPrepHooks {
 
     async fn size_tiers(&self) -> SizeTierThresholds {
         get_size_tier_config(&self.state.settings).await
-    }
-
-    async fn kick_off_story(&self, pr: &PrRef) -> Result<GuideKickoff, String> {
-        let options = GuideKickoffOptions {
-            quiet: true,
-            ..GuideKickoffOptions::default()
-        };
-        kick_off_guide(&self.state, pr, options).await
     }
 
     async fn not_needing_review(&self, refs: &[PrRef]) -> Result<Option<HashSet<String>>, String> {

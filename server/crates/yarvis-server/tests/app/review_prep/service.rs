@@ -20,6 +20,7 @@ use yarvis_server::features::review_prep::size_tier::SizeTierThresholds;
 use yarvis_server::features::review_workspaces::verification::{ReportSection, default_sections};
 
 use super::{EVERY_PR_NORMAL, PrepEnv, github};
+use crate::github::setup;
 use crate::review_workspaces_core::fixture::sh;
 
 async fn prep(env: &PrepEnv, pr: &PrRef) -> PrepResult {
@@ -331,12 +332,15 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
         "{body}"
     );
     assert!(!body.contains("without a result"), "{body}");
-    assert!(env.hooks.stories_started.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn adds_the_flow_diagram_and_starts_the_story_walkthrough_on_a_big_pr() {
-    let env = PrepEnv::new().await;
+async fn adds_the_flow_diagram_on_a_big_pr_and_starts_no_guided_review() {
+    let mut env = PrepEnv::new().await;
+    // Writing a guide starts by reading the PR from GitHub, which nothing else here does.
+    let (with_github, fake_github) = setup(Some("ghp_test")).await;
+    env.api.state.forge = with_github.state.forge.clone();
+    env.api.state.secrets = with_github.state.secrets.clone();
     *env.hooks.size_tiers.lock().unwrap() = SizeTierThresholds {
         big_min_files: 1,
         ..EVERY_PR_NORMAL
@@ -351,14 +355,19 @@ async fn adds_the_flow_diagram_and_starts_the_story_walkthrough_on_a_big_pr() {
 
     assert_eq!(env.state_of(&github(1)).await.as_deref(), Some("ready"));
     assert!(run_sections(&env).await.contains(&"flow".to_string()));
-    assert_eq!(*env.hooks.stories_started.lock().unwrap(), [github(1)]);
     let items = env.prep_items().await;
     let body = items[0]["body"].as_str().unwrap();
     assert!(body.contains("Big PR ("), "{body}");
-    assert!(
-        body.contains("the flow diagram ran too. The Story walkthrough is still being written."),
-        "{body}"
-    );
+    assert!(body.contains("the flow diagram ran too."), "{body}");
+    assert!(!body.contains("walkthrough"), "{body}");
+    // The checks may ask whether the repo is private, so only reads of the PR count.
+    let mut asked = fake_github.seen();
+    asked.retain(|s| {
+        s.body["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("pullRequest(number:$number)"))
+    });
+    assert!(asked.is_empty(), "{asked:?}");
 }
 
 #[tokio::test]

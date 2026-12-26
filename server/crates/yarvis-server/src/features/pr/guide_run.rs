@@ -172,8 +172,6 @@ pub struct WriteGuideInput {
     pub cancel: tokio_util::sync::CancellationToken,
     /// Replaces the guide agent, for tests.
     pub run_tour: Option<RunTour>,
-    /// Saves the guide without its "ready" bell item, for a caller that reports it in its own.
-    pub quiet: bool,
 }
 
 /// Runs the guide agent and saves what it hands in, replacing any guide the
@@ -188,7 +186,6 @@ pub async fn write_guide(db: &PgPool, input: WriteGuideInput) -> Result<(PrGuide
         url,
         cancel,
         run_tour,
-        quiet,
     } = input;
     let options = GenerateTourOptions {
         cancel,
@@ -217,7 +214,7 @@ pub async fn write_guide(db: &PgPool, input: WriteGuideInput) -> Result<(PrGuide
     )
     .await
     .map_err(|e| e.to_string())?;
-    if !quiet && let Err(e) = announce_guide_ready(db, &pr_ref, &guide).await {
+    if let Err(e) = announce_guide_ready(db, &pr_ref, &guide).await {
         tracing::error!("[pr] couldn't announce the guide: {e}");
     }
     let mut event = NewEvent::new(EventType::PrGuideGenerated);
@@ -287,8 +284,6 @@ const GUIDE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub struct GuideKickoffOptions {
     /// Replace a guide the PR already has.
     pub regenerate: bool,
-    /// No bell item when it is ready; a failure still raises one.
-    pub quiet: bool,
     /// Replaces the provider, for tests.
     pub source: Option<Arc<dyn PrCodeSource>>,
     /// Replaces the guide agent, for tests.
@@ -357,7 +352,6 @@ pub async fn kick_off_guide(
         url: Some(pr_web_url(pr, azure_org_url.as_deref())),
         cancel: tokio_util::sync::CancellationToken::new(),
         run_tour: options.run_tour,
-        quiet: options.quiet,
     };
     let pr = pr.clone();
     tokio::spawn(async move {

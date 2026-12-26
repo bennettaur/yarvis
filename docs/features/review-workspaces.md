@@ -225,7 +225,7 @@ with a leading `/head/` (for example `/head/app`).
 
 ### Guided review
 
-**Guided review** in the PR bar opens the
+**Guided review** in the PR bar's **⋯** opens the
 [guided review](pr-review.md#take-a-guided-review) as a tab: the tour down
 the side and the current step beside it. Next, Back, a step, a flagged finding
 or a covered file each open that place in a diff tab, and moving past a step
@@ -236,8 +236,7 @@ the current step.
 ### Story
 
 **Story** in the PR bar walks you through the PR one theme at a time, the
-work that matters most first. The guided review orders the reading by how the code calls itself;
-the story orders it by what the change is for. The chapters come from the
+work that matters most first. The chapters come from the
 verification report's [change map](#verification-report): core themes first,
 then supporting ones, then outliers, the riskiest first within each, and a
 last chapter for any changed file no theme names. If the PR has no change
@@ -1481,16 +1480,18 @@ branch, refresh, open on GitHub or Azure DevOps, and copy link. Once you have
 approved the PR, **Approve** is replaced by a **✓ Approved** label in both
 places. It comes back if the author asks you to review again. It also has:
 
-- **Guided review**, **Story** and **Ask Claude**, which open those tabs (see
-  [Guided review](#guided-review), [Story](#story) and [Ask Claude](#ask-claude)).
+- **Story** and **Ask Claude**, which open those tabs (see [Story](#story)
+  and [Ask Claude](#ask-claude)).
 - **Workspace session**, when the PR is connected to a workspace, which opens
   that workspace's agent session (see [Workspace session](#workspace-session)).
-- **⋯**, with **Update checkout**, which fetches the PR's latest commits,
-  **Mark reviewed here**, which records the checkout's commit as where you
-  last reviewed (see [Since last review](#since-last-review)),
+- **⋯**, with **Guided review**, which opens that tab (see
+  [Guided review](#guided-review)), **Update checkout**, which fetches the
+  PR's latest commits, **Mark reviewed here**, which records the checkout's
+  commit as where you last reviewed (see [Since last review](#since-last-review)),
   **Remove from workspace**, which takes the PR and its checkout out, and
   **Mutation testing**, which opens that tab (see
-  [Mutation testing](#mutation-testing)).
+  [Mutation testing](#mutation-testing)). An archived workspace has only
+  **Guided review** there.
 
 **Merge** and auto-merge are pinned to the commit you reviewed, the one the
 checkout is on. If someone has pushed since, GitHub refuses the merge; update
@@ -1564,8 +1565,7 @@ PR, it:
      are left out of a small PR; normal and big PRs get them with the repo's
      default checks.
    - A **big** PR (500 changed lines or more, or 10 files or more) gets the
-     repo's default checks plus the flow diagram, and its Story walkthrough
-     is written at the same time, so both are ready when you open it.
+     repo's default checks plus the flow diagram.
    - Anything between gets the repo's default checks.
 
    Lockfiles, test snapshots, migration metadata and other generated files
