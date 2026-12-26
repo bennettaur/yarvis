@@ -38,41 +38,50 @@ function giveLayout(pane: HTMLElement, startAt = 900, startHeight = 1000) {
     },
     grow: (to: number) => {
       height = to;
-      observer.resized();
+      observer.resized(content);
     },
     hide: () => {
-      // Padding still counts while a pane is hidden, so the scroller sees
-      // content below the fold.
+      // The content's own padding (`p-4`, top and bottom) still counts while the
+      // pane is hidden, so the scroller sees content below the fold.
       content.style.paddingBottom = "32px";
       hidden = true;
-      observer.resized();
+      observer.resized(pane, content);
     },
     show: () => {
       content.style.paddingBottom = "";
       hidden = false;
-      observer.resized();
+      observer.resized(pane, content);
     },
   };
 }
 
 /**
  * Stands in for the browser's ResizeObserver, which happy-dom never fires, so a
- * test can say when the thread's height changes.
+ * test can say which elements changed size. Only what observes one of them runs.
  */
 function captureResizeObserver() {
   const real = globalThis.ResizeObserver;
-  const callbacks: ResizeObserverCallback[] = [];
+  const observers = new Map<ResizeObserverCallback, Set<Element>>();
   globalThis.ResizeObserver = class {
+    private targets = new Set<Element>();
     constructor(callback: ResizeObserverCallback) {
-      callbacks.push(callback);
+      observers.set(callback, this.targets);
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
   } as unknown as typeof ResizeObserver;
   return {
-    resized: () => {
-      for (const callback of callbacks) callback([], {} as ResizeObserver);
+    resized: (...elements: Element[]) => {
+      for (const [callback, targets] of observers) {
+        if (elements.some((element) => targets.has(element))) callback([], {} as ResizeObserver);
+      }
     },
     restore: () => {
       globalThis.ResizeObserver = real;
@@ -121,7 +130,7 @@ describe("Conversation", () => {
       scrollTo(options);
     }) as typeof pane.scrollTo;
 
-    observer.resized();
+    observer.resized(pane);
     await waitFor(() => pane.scrollTop === 900, "the pane to open at the newest message");
     expect(scrolls).toEqual([{ top: 900, behavior: "auto" }]);
   });
@@ -149,10 +158,6 @@ describe("Conversation", () => {
     ["a sideways wheel", [new WheelEvent("wheel", { deltaX: 40, bubbles: true })]],
     ["the End key", [new KeyboardEvent("keydown", { key: "End", bubbles: true })]],
     ["Space", [new KeyboardEvent("keydown", { key: " ", bubbles: true })]],
-    [
-      "a touch",
-      [new Event("touchmove", { bubbles: true }), new Event("touchend", { bubbles: true })],
-    ],
   ])("keeps following the reply after %s at the newest message", async (_name, events) => {
     const { pane } = await mountThread();
     const { scrollTo, grow } = giveLayout(pane);
@@ -161,6 +166,86 @@ describe("Conversation", () => {
 
     grow(1400);
     await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+  });
+
+  it.each(["touchend", "touchcancel"])(
+    "keeps following when new text arrives during a touch that ends in %s",
+    async (end) => {
+      const { pane } = await mountThread();
+      const { scrollTo, grow } = giveLayout(pane);
+      scrollTo(900);
+      pane.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+      grow(1400);
+      await nextFrames();
+      pane.dispatchEvent(new Event(end, { bubbles: true }));
+
+      await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+    },
+  );
+
+  it("follows again after a touch drags the thread down to the newest message", async () => {
+    const { pane } = await mountThread();
+    const { scrollTo, grow } = giveLayout(pane);
+    scrollTo(900);
+    scrollTo(300);
+    pane.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    scrollTo(900);
+    pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    pane.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    grow(1400);
+    await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+  });
+
+  it("keeps following when the thread gets shorter during a touch", async () => {
+    const { pane } = await mountThread();
+    const { scrollTo, grow } = giveLayout(pane);
+    scrollTo(900);
+    pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    grow(800);
+    scrollTo(700);
+    pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    pane.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    grow(1400);
+    await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+  });
+
+  it("stays where a touch dragged the thread up to, after new text moved it down", async () => {
+    const { pane } = await mountThread();
+    const { scrollTo, grow } = giveLayout(pane);
+    scrollTo(900);
+    pane.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    grow(1400);
+    await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+    pane.dispatchEvent(new Event("touchmove", { bubbles: true }));
+    scrollTo(1000);
+    pane.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    grow(1800);
+    await nextFrames();
+    expect(pane.scrollTop).toBe(1000);
+  });
+
+  it("stays where the user is reading on a tap partway up the thread", async () => {
+    const { pane } = await mountThread();
+    const { scrollTo, grow } = giveLayout(pane);
+    scrollTo(900);
+    scrollTo(300);
+    pane.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    pane.dispatchEvent(new Event("touchend", { bubbles: true }));
+
+    grow(1400);
+    await nextFrames();
+    expect(pane.scrollTop).toBe(300);
+  });
+
+  it("has screen readers announce text added to a reply", async () => {
+    const { pane } = await mountThread();
+    const log = pane.querySelector('[role="log"]');
+    expect(log?.getAttribute("aria-relevant")).toBe("additions text");
   });
 
   it.each([
@@ -182,9 +267,21 @@ describe("Conversation", () => {
 
   it("keeps following after a wheel up on a thread that fits its pane", async () => {
     const { pane } = await mountThread();
-    const { scrollTo, grow } = giveLayout(pane, 0, 100);
-    scrollTo(0);
+    const { grow } = giveLayout(pane, 0, 100);
     pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+
+    grow(1400);
+    await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
+  });
+
+  it("keeps following after a wheel on a thread that got short enough to fit its pane", async () => {
+    const { pane } = await mountThread();
+    const { scrollTo, grow } = giveLayout(pane);
+    scrollTo(900);
+    scrollTo(0);
+    grow(100);
+    await nextFrames();
+    pane.dispatchEvent(new WheelEvent("wheel", { deltaY: 200, bubbles: true }));
 
     grow(1400);
     await waitFor(() => pane.scrollTop === 1300, "the pane to follow the reply");
@@ -231,6 +328,7 @@ describe("Conversation", () => {
     scrollTo(900);
     hide();
     await nextFrames();
+    pane.dispatchEvent(new Event("scroll"));
     grow(1400);
     await nextFrames();
 

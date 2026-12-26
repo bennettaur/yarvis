@@ -142,8 +142,8 @@ The toolbar under the message box holds the rest:
 The Chat tab stays loaded when you switch to another page, so a long answer keeps
 streaming while you do something else. The thread follows a reply as it
 arrives. Scroll up and it stops following; the arrow button at the bottom of
-the thread jumps back to the newest message. If you switch to another chat or
-page, the thread is where you left it when you come back.
+the thread jumps back to the newest message. If you scroll up and switch to
+another chat or page, the thread is where you left it when you come back.
 
 ### Sending
 

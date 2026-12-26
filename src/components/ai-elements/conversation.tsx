@@ -8,7 +8,6 @@ import {
   type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
-  type TouchEvent,
   type UIEvent,
   useEffect,
   useRef,
@@ -35,8 +34,6 @@ export const Conversation = ({ className, ...props }: ConversationProps) => (
 /**
  * Message Scroller lists the ways a pane can still scroll in `data-scrollable`,
  * and leaves out "end" while the thread is at, or following, its newest message.
- * It updates that on a scroll or resize, so an input handler reads the state
- * from before the input.
  */
 const isAtNewest = (pane: HTMLElement) => !pane.dataset.scrollable?.includes("end");
 
@@ -62,13 +59,17 @@ function canScrollThreadUp(pane: HTMLElement, target: EventTarget) {
  *
  * - Any wheel, touch or scroll key, even one that can't move the thread, such
  *   as a trackpad coasting on at the bottom. The input handlers run after the
- *   scroller's own and follow again unless the thread is about to scroll up.
+ *   scroller's own. If the thread was at its newest message, they follow again
+ *   unless it is about to scroll up.
  * - A hidden pane, such as a chat behind another tab. It measures zero, which
  *   the scroller takes for a scroll up, so it follows again once shown.
  */
 function useKeepFollowing() {
   const { scrollToEnd } = useMessageScroller();
   const paneRef = useRef<HTMLDivElement>(null);
+  // As of the last scroll while visible. `data-scrollable` alone isn't enough:
+  // once the scroller has let go, new text or hiding the pane adds "end" to it,
+  // though the user hasn't moved.
   const wasAtNewest = useRef(true);
 
   useEffect(() => {
@@ -87,8 +88,9 @@ function useKeepFollowing() {
     return () => observer.disconnect();
   }, [scrollToEnd]);
 
-  const followIfAtNewest = (pane: HTMLElement) => {
-    if (isAtNewest(pane)) scrollToEnd({ behavior: "auto" });
+  const followIfAtNewest = (event: UIEvent<HTMLElement>) => {
+    // A thread that gets shorter can reach its newest message with no scroll.
+    if (wasAtNewest.current || isAtNewest(event.currentTarget)) scrollToEnd({ behavior: "auto" });
   };
 
   return {
@@ -98,17 +100,16 @@ function useKeepFollowing() {
       if (pane.clientHeight > 0) wasAtNewest.current = isAtNewest(pane);
     },
     onWheel: (event: WheelEvent<HTMLElement>) => {
-      const pane = event.currentTarget;
-      if (event.deltaY < 0 && canScrollThreadUp(pane, event.target)) return;
-      followIfAtNewest(pane);
+      if (event.deltaY < 0 && canScrollThreadUp(event.currentTarget, event.target)) return;
+      followIfAtNewest(event);
     },
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
-      const pane = event.currentTarget;
-      if (isScrollUpKey(event) && canScrollThreadUp(pane, event.target)) return;
-      followIfAtNewest(pane);
+      if (isScrollUpKey(event) && canScrollThreadUp(event.currentTarget, event.target)) return;
+      followIfAtNewest(event);
     },
-    // By the time the finger lifts, a drag has already moved the thread.
-    onTouchEnd: (event: TouchEvent<HTMLElement>) => followIfAtNewest(event.currentTarget),
+    // By the time the finger lifts, a drag up has already scrolled the thread.
+    onTouchEnd: followIfAtNewest,
+    onTouchCancel: followIfAtNewest,
   };
 }
 

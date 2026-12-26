@@ -257,4 +257,22 @@ describe("ChatMessages", () => {
     expect(html).toContain("is-assistant");
     expect(html).toContain("is-user");
   });
+
+  it("puts the user's words in a bubble at the end and a reply bare at the start", async () => {
+    const page = document.createElement("div");
+    page.innerHTML = await render({
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "done" },
+      ],
+    });
+    const turns = [...page.querySelectorAll<HTMLElement>('[data-slot="message"]')].map((turn) => {
+      const bubble = turn.querySelector<HTMLElement>('[data-slot="bubble"]');
+      return [bubble?.textContent, turn.dataset.align, bubble?.dataset.variant];
+    });
+    expect(turns).toEqual([
+      ["hi", "end", "muted"],
+      ["done", "start", "ghost"],
+    ]);
+  });
 });

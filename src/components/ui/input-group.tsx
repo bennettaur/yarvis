@@ -5,7 +5,7 @@ import { Button } from "./button";
 /**
  * shadcn/ui's input group (radix-nova), cut down to a textarea with a toolbar
  * below it. A disabled button or `<option>` in the toolbar doesn't dim the
- * whole group, as it would upstream; only the textarea dims itself.
+ * whole group, as it would upstream; each control dims only itself.
  */
 function InputGroup({ className, ...props }: ComponentProps<"div">) {
   return (

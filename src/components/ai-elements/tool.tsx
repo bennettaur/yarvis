@@ -72,9 +72,13 @@ export const ToolHeader = ({
       <TraceIcon className={iconClass}>
         <Icon />
       </TraceIcon>
-      <TraceTitle className="font-mono">{name}</TraceTitle>
+      <TraceTitle className="font-mono" title={name}>
+        {name}
+      </TraceTitle>
       {server && (
-        <TraceDescription className="min-w-0 shrink truncate">on {server}</TraceDescription>
+        <TraceDescription className="min-w-0 shrink truncate" title={server}>
+          on {server}
+        </TraceDescription>
       )}
       <span className="shrink-0">{label}</span>
       {durationMs !== undefined && (

@@ -9,8 +9,9 @@ import { Button } from "./button";
 
 /**
  * shadcn/ui's message scroller (radix-nova). `MessageScrollerItem` is left out:
- * it is for pinning a turn to the top of the pane, and threads here follow the
- * newest text instead. So are the edge fades and the button's scroll-to-start
+ * it is for pinning a turn to the top of the pane, scrolling to a message by id
+ * and holding the reader's place when older messages load above, and threads
+ * here only follow the newest text. So are the edge fades and the button's scroll-to-start
  * direction. A scroll past the thread's end carries on to the page, where
  * upstream contains it, because the heads-down thread sits inside a page that
  * scrolls.
