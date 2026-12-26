@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -132,10 +133,10 @@ pub enum MergeRisk {
 pub struct MergeAnnouncement {
     /// "owner/repo", or empty when the merge call didn't name one.
     pub repo: String,
-    /// `None` for a merge a workspace's session was told to make, where the
-    /// PR isn't known.
+    /// `None` for an instruction to a workspace's session that mentions
+    /// merging, where the PR isn't known.
     pub number: Option<i64>,
-    /// The workspace whose session was told to merge, for those.
+    /// The workspace whose session gets the instruction, for those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     /// The PR's own title, as the pass read it.
@@ -150,11 +151,15 @@ pub fn merge_key(repo: &str, number: i64) -> String {
     format!("{}#{number}", repo.trim().to_lowercase())
 }
 
-fn key_of(merge: &MergeAnnouncement) -> String {
+/// One alert per PR, or per instruction when the PR isn't known: `why` quotes
+/// the instruction, so one that only mentions merging can't replace the alert
+/// for one that merges. Hashed, since a key ending in `#12` reads as PR 12's.
+pub(super) fn key_of(merge: &MergeAnnouncement) -> String {
     match merge.number {
         None => format!(
-            "workspace:{}",
-            merge.workspace_id.as_deref().unwrap_or_default()
+            "workspace:{}:{:x}",
+            merge.workspace_id.as_deref().unwrap_or_default(),
+            Sha256::digest(&merge.why)
         ),
         Some(number) => merge_key(&merge.repo, number),
     }
@@ -214,10 +219,10 @@ pub async fn has_pending_merge_alert(db: &PgPool, repo: &str, number: i64) -> sq
     Ok(pending_merge_alert(db, repo, number).await?.is_some())
 }
 
-/// Tells the user a pass is merging a PR. The item carries the merge in its
-/// payload, which is what makes the app pop it up over whatever page is
-/// open. Announcing a PR again updates its alert, but never lowers the risk
-/// shown.
+/// Tells the user a pass is merging a PR, or sending an instruction that
+/// mentions merging. The item carries the merge in its payload, which is what
+/// makes the app pop it up over whatever page is open. Announcing a PR again
+/// updates its alert, but never lowers the risk shown.
 pub async fn announce_merge(db: &PgPool, merge: &MergeAnnouncement) -> sqlx::Result<()> {
     let mut shown = merge.clone();
     if let Some(number) = merge.number
@@ -241,7 +246,7 @@ pub async fn announce_merge(db: &PgPool, merge: &MergeAnnouncement) -> sqlx::Res
         _ => AttentionNavTarget::HeadsDown,
     };
     let title = match shown.number {
-        None => "Heads down told a workspace to merge a PR".to_string(),
+        None => "Heads down is sending an instruction that mentions merging".to_string(),
         Some(number) => format!("Heads down is merging {}#{number}", shown.repo),
     };
     let mut item = NewAttention::new(
@@ -250,7 +255,7 @@ pub async fn announce_merge(db: &PgPool, merge: &MergeAnnouncement) -> sqlx::Res
         AttentionCategory::Build,
         title,
     );
-    // One item per PR: announcing the same merge again updates it.
+    // Announcing the same merge again updates its item.
     item.session_key = Some(format!("{MERGE_KEY_PREFIX}{}", key_of(&shown)));
     item.body = Some(
         [shown.title.as_deref(), Some(shown.why.as_str())]
@@ -277,6 +282,20 @@ mod tests {
         assert!(was_announced(&announced, "", 12));
         assert!(!was_announced(&announced, "", 1));
         assert!(!was_announced(&announced, "acme/web", 12));
+    }
+
+    #[test]
+    fn gives_each_workspace_its_own_alert_for_the_same_instruction() {
+        let to = |workspace: &str| MergeAnnouncement {
+            repo: String::new(),
+            number: None,
+            workspace_id: Some(workspace.into()),
+            title: None,
+            risk: MergeRisk::Unknown,
+            why: "Merge the PR".into(),
+        };
+        assert_eq!(key_of(&to("w1")), key_of(&to("w1")));
+        assert_ne!(key_of(&to("w1")), key_of(&to("w2")));
     }
 
     #[test]

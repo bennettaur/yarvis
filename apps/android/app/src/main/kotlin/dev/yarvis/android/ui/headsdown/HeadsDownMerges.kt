@@ -14,7 +14,7 @@ private const val MERGE_PREFIX = "heads-down-merge:"
 data class MergeAnnouncement(
     /** "owner/repo", or empty when the merge call didn't name one. */
     val repo: String = "",
-    /** Null when a workspace's session was told to merge, and the PR isn't known. */
+    /** Null for an instruction to a workspace's session that mentions merging, where the PR isn't known. */
     val number: Int? = null,
     val title: String? = null,
     /** The pass's own judgment: "low", "medium", "high", or "unknown" when it merged without announcing it first. */
@@ -23,10 +23,14 @@ data class MergeAnnouncement(
 ) {
     val label: String
         get() = when {
-            number == null -> "A PR in a workspace"
+            number == null -> "A workspace's session"
             repo.isEmpty() -> "#$number"
             else -> "$repo#$number"
         }
+
+    /** What the alert says heads-down mode is doing. An instruction that mentions merging may not ask for a merge. */
+    val heading: String
+        get() = if (number == null) "Heads down is sending an instruction that mentions merging" else "Heads down is merging a PR"
 
     val url: String? get() = number?.let { pullRequestUrl(repo, it) }
 }

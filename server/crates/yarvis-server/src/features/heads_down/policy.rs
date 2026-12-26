@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::attention::{
     MergeAnnouncement, MergeReview, MergeRisk, announce_merge, ask_user, has_pending_merge_alert,
-    merge_key, was_announced,
+    key_of, merge_key, was_announced,
 };
 use super::auto_approve::{
     AutoApproveCall, PassReview, PassReviewContext, approval_question, approval_situation,
@@ -1425,8 +1425,9 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
 }
 
 /// Raises the merge alert for a merge the pass didn't announce first: an MCP
-/// merge call, or an instruction telling a workspace's session to merge. It
-/// never replaces an alert already up for the same PR.
+/// merge call, or an instruction to a workspace's session that mentions
+/// merging, which the alert quotes since it may not ask for a merge. It never
+/// replaces an alert already up for the same PR.
 async fn alert_unannounced_merge(
     db: &PgPool,
     tool: &str,
@@ -1445,25 +1446,21 @@ async fn alert_unannounced_merge(
                 return Ok(());
             }
         }
-        let key = format!(
-            "{BACKSTOP}workspace:{}",
-            workspace_id.as_deref().unwrap_or("null")
-        );
-        if !claim_key(announced, key) {
+        let merge = MergeAnnouncement {
+            repo: String::new(),
+            number: None,
+            workspace_id,
+            title: None,
+            risk: MergeRisk::Unknown,
+            why: format!(
+                "It is sending this to the workspace's session:\n\n{}",
+                displayed_session_text(tool, args).unwrap_or_default()
+            ),
+        };
+        if !claim_key(announced, format!("{BACKSTOP}{}", key_of(&merge))) {
             return Ok(());
         }
-        return announce_merge(
-            db,
-            &MergeAnnouncement {
-                repo: String::new(),
-                number: None,
-                workspace_id,
-                title: None,
-                risk: MergeRisk::Unknown,
-                why: "Told a workspace's session to merge without announcing it first, so it didn't say how risky it is.".into(),
-            },
-        )
-        .await;
+        return announce_merge(db, &merge).await;
     }
     let Some(target) = merge_call_target(tool, args) else {
         return Ok(());

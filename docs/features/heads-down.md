@@ -941,9 +941,13 @@ away, or **Open PR** to look at the PR. Like a window that opens on its own,
 it ignores clicks and Escape for about a second, and no button has keyboard
 focus, so a click or keypress meant for the page under it can't answer it. It
 waits again whenever what it shows changes. The alert is also in the attention
-bell. If it merges through an MCP tool, or tells a workspace's session to
-merge, without announcing the merge first, you still get the alert, marked
-**Risk not assessed**.
+bell. If it merges through an MCP tool without announcing the merge first, you
+still get the alert, marked **Risk not assessed**.
+
+You also get one if it hasn't announced a merge and sends a workspace's session
+an instruction that mentions merging a PR. The instruction may only be about
+review comments, so the alert doesn't call it a merge. It says an instruction
+is being sent, shows its text, and is marked **Risk not assessed** too.
 
 ## When it needs you
 

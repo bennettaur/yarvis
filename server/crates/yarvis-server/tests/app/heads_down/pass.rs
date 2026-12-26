@@ -1193,6 +1193,65 @@ mod a_heads_down_pass {
     }
 
     #[tokio::test]
+    async fn gives_the_next_pass_the_directions_the_user_denied_a_held_merge_with() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let instruction = "Merge the PR now.";
+        let asks = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "s1",
+                    "send_workspace_instruction",
+                    json!({
+                        "workspaceId": PASS_WORKSPACE_ID,
+                        "instruction": instruction,
+                        "callReason": "it is approved",
+                    }),
+                ),
+                call_part(
+                    "s2",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "merging" }),
+                ),
+            ]),
+            stop(),
+        ]);
+        let (loader, _) = recording_loader(Some("no token"));
+        pass_with(
+            &api,
+            &run,
+            PassOptions {
+                model: Some(asks),
+                merge_feedback: Some(loader),
+                ..PassOptions::default()
+            },
+        )
+        .await;
+
+        let held: Uuid = sqlx::query_scalar("SELECT id FROM heads_down_questions")
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+        answer_question(
+            api.db(),
+            held,
+            &AnswerInput {
+                choice: Some("deny".into()),
+                answer: Some("Fix the null check first".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let next = PassModel::new(vec![stop()]);
+        pass(&api, &run, &next).await;
+        let prompt = next.prompt(0);
+        assert!(prompt.contains("Answer: deny (Fix the null check first)"));
+        assert!(prompt.contains("so it is held"));
+        assert!(prompt.contains(instruction));
+    }
+
+    #[tokio::test]
     async fn checks_a_merge_the_pass_tells_a_session_to_make_and_holds_it_for_the_user() {
         let api = configured(base_config()).await;
         let run = run(&api, None).await;

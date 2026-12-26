@@ -174,7 +174,7 @@ const MERGE_RISKS: readonly MergeRisk[] = ["low", "medium", "high", "unknown"];
 export interface MergeAnnouncement {
   /** "owner/repo", or empty when the merge call didn't name one. */
   repo: string;
-  /** Null when a workspace's session was told to merge, and the PR isn't known. */
+  /** Null for an instruction to a workspace's session that mentions merging, where the PR isn't known. */
   number: number | null;
   workspaceId?: string | null;
   /** The PR's own title, as the pass read it. */

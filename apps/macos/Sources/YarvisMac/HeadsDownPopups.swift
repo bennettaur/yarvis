@@ -125,8 +125,9 @@ private struct HeadsDownQuestionDialog: View {
 /// input already on its way can't answer it.
 private let mergePopupArmingDelay: Duration = .milliseconds(1200)
 
-/// Pops up over any page when heads-down mode merges a PR. The merge doesn't
-/// wait on the user; this makes sure they notice it. Got it, or Escape,
+/// Pops up over any page when heads-down mode merges a PR, or sends a
+/// workspace's session an instruction that mentions merging. Neither waits on
+/// the user; this makes sure they notice it. Got it, or Escape,
 /// dismisses the attention item behind it.
 private struct HeadsDownMergeAlertSheet: View {
     let model: HeadsDownModel
@@ -151,7 +152,7 @@ private struct HeadsDownMergeAlertSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("HEADS DOWN IS MERGING A PR").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                            Text(merge.heading.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.orange)
                             Text(merge.label).font(.title3.weight(.semibold))
                             if let title = merge.title {
                                 (Text("PR title: ").foregroundColor(.secondary) + Text(title)).font(.callout)
@@ -163,7 +164,7 @@ private struct HeadsDownMergeAlertSheet: View {
                     }
                     Text(merge.why).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     if remaining > 0 {
-                        Text("\(remaining) more merge\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
+                        Text("\(remaining) more alert\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(20)
@@ -186,7 +187,7 @@ private struct HeadsDownMergeAlertSheet: View {
         // Escape waits too, or a stray one would dismiss a merge never seen.
         .onExitCommand { if armed { model.dismissMerge(item) } }
         .frame(width: 520)
-        .accessibilityLabel("Heads down is merging \(merge.label)")
+        .accessibilityLabel(merge.number == nil ? merge.heading : "Heads down is merging \(merge.label)")
     }
 
     private var openLabel: String {
