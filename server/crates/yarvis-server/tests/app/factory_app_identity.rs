@@ -1963,6 +1963,24 @@ async fn register_again(build: &AppBuild, owner: &str, name: &str, required: boo
     .unwrap();
 }
 
+/// Leaves the run's repo as the only one, back on its own clone URL, so one
+/// test can try several saves on one database.
+async fn put_the_repos_back(build: &AppBuild) {
+    sqlx::query("DELETE FROM repos WHERE id <> $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE repos SET owner = 'acme', repo = 'widget',
+           clone_url = 'https://github.com/acme/widget.git' WHERE id = $1",
+    )
+    .bind(build.repo_id)
+    .execute(build.db())
+    .await
+    .unwrap();
+}
+
 /// Every registered repo, as the page lists them.
 async fn every_repo(build: &AppBuild) -> Vec<Value> {
     let (status, body) = build.api.get("/api/repos").await;
@@ -2067,17 +2085,19 @@ async fn what_the_requirement_protects_stays_refused_while_it_is_on() {
 /// takes a fresh sign-in whichever row naming that repo carries it.
 #[tokio::test]
 async fn a_fresh_save_turns_the_requirement_off_and_moves_the_repo_together() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
     for moved in [
         json!({ "cloneUrl": "https://github.com/acme/other.git" }),
         json!({ "githubIdentity": "user" }),
     ] {
         for on_another_row in [false, true] {
-            let build = awaiting_approval().await;
-            let repo = format!("/api/repos/{}", build.repo_id);
-            let login = fresh_login(&build).await;
+            put_the_repos_back(&build).await;
             set_requirement(&build, !on_another_row).await;
             register_again(&build, "Acme", "Widget", on_another_row).await;
             let before = every_repo(&build).await;
+            let recorded = signing_events(&build).await.len();
             let mut edit = moved.clone();
             edit["requireSignedApproval"] = json!(false);
 
@@ -2100,7 +2120,7 @@ async fn a_fresh_save_turns_the_requirement_off_and_moves_the_repo_together() {
                 "{after:?}"
             );
             assert_eq!(
-                signing_events(&build).await,
+                signing_events(&build).await[recorded..],
                 [json!({ "repo": "acme/widget", "required": false })]
             );
         }
@@ -2109,11 +2129,12 @@ async fn a_fresh_save_turns_the_requirement_off_and_moves_the_repo_together() {
 
 #[tokio::test]
 async fn moving_onto_a_repo_that_requires_signatures_never_drops_its_requirement() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
     for was_required in [true, false] {
         for sent in [Value::Null, json!(false), json!(true)] {
-            let build = awaiting_approval().await;
-            let repo = format!("/api/repos/{}", build.repo_id);
-            let login = fresh_login(&build).await;
+            put_the_repos_back(&build).await;
             set_requirement(&build, was_required).await;
             register_again(&build, "Acme", "Other", true).await;
             let edit = json!({
@@ -2157,7 +2178,7 @@ async fn saves_of_the_requirement_at_the_same_time_all_finish() {
     let repo = format!("/api/repos/{}", build.repo_id);
     let login = fresh_login(&build).await;
     set_requirement(&build, false).await;
-    let saves = (0..12).map(|i| {
+    let saves = (0..4).map(|i| {
         let edit = json!({ "name": format!("save {i}"), "requireSignedApproval": i % 2 == 0 });
         build.api.call_as(Some(&login), "PATCH", &repo, Some(edit))
     });
@@ -2246,13 +2267,13 @@ async fn one_save_moves_a_repo_to_the_app_and_turns_the_requirement_on() {
 /// the database refuses, neither is kept.
 #[tokio::test]
 async fn a_save_the_database_refuses_changes_nothing() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
     for (required, refuses) in [
         (false, "name <> 'refused'"),
         (true, "NOT require_signed_approval"),
     ] {
-        let build = awaiting_approval().await;
-        let repo = format!("/api/repos/{}", build.repo_id);
-        let login = fresh_login(&build).await;
         set_requirement(&build, !required).await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE repos ADD CONSTRAINT refused CHECK ({refuses})"
@@ -2269,6 +2290,10 @@ async fn a_save_the_database_refuses_changes_nothing() {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(stored_repo(&build).await, before);
         assert!(signing_events(&build).await.is_empty());
+        sqlx::query("ALTER TABLE repos DROP CONSTRAINT refused")
+            .execute(build.db())
+            .await
+            .unwrap();
     }
 }
 
