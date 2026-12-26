@@ -303,16 +303,31 @@ export async function createRepo(input: CreateRepoInput): Promise<Repo> {
   return res.json();
 }
 
-/** Saves all of `patch` or none of it. Changing `requireSignedApproval` may ask for a code. */
-export const updateRepo = (id: string, patch: UpdateRepoInput): Promise<Repo> =>
+/**
+ * Saves all of `patch` or none of it. Changing `requireSignedApproval` may ask
+ * for a code. `maybeStored` is called when the save fails in a way that leaves
+ * it unknown whether the server saved.
+ */
+export const updateRepo = (
+  id: string,
+  patch: UpdateRepoInput,
+  maybeStored?: () => void,
+): Promise<Repo> =>
+  // Only the save itself counts: a code check that fails stored nothing.
   withFreshCode(async () => {
-    const res = await sidecarFetch(`/api/repos/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (!res.ok) return readError(res, "update repo");
-    return res.json();
+    try {
+      const res = await sidecarFetch(`/api/repos/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) return await readError(res, "update repo");
+      return await res.json();
+    } catch (e) {
+      const refused = e instanceof SidecarError && e.status < 500;
+      if (!refused) maybeStored?.();
+      throw e;
+    }
   });
 
 export interface EnvTemplateWarning {

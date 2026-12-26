@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { SidecarError } from "../lib/api";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
@@ -61,6 +60,8 @@ interface Draft {
    *  an old form can't undo a change made elsewhere. Null when a change was
    *  sent and its answer was lost, so the next save sends the setting again. */
   signedApprovalBefore: boolean | null;
+  /** Whether the repo built as the app when this form opened. */
+  openedOnApp: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -92,6 +93,7 @@ function blankDraft(): Draft {
     envTtlMinutes: "",
     requireSignedApproval: false,
     signedApprovalBefore: false,
+    openedOnApp: false,
   };
 }
 
@@ -119,6 +121,7 @@ function draftFromRepo(r: Repo): Draft {
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
     signedApprovalBefore: r.requireSignedApproval ?? false,
+    openedOnApp: r.githubIdentity === "app",
   };
 }
 
@@ -238,26 +241,27 @@ export default function ReposSection() {
       if (draft.id) {
         const id = draft.id;
         // Only a repo on the app identity can require signatures.
-        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
-        const signingChanged = draft.signedApprovalBefore !== requireSignedApproval;
-        try {
-          await updateRepo(id, {
+        const onApp = draft.githubIdentity === "app";
+        const requireSignedApproval = onApp && draft.requireSignedApproval;
+        // The box shows only for a repo on the app, so on one that never was,
+        // the setting isn't this form's to change.
+        const settingShown = onApp || draft.openedOnApp || draft.signedApprovalBefore === null;
+        const signingChanged = settingShown && draft.signedApprovalBefore !== requireSignedApproval;
+        await updateRepo(
+          id,
+          {
             ...payload,
             githubIdentity: draft.githubIdentity,
             minBuilderIsolation: draft.minBuilderIsolation || null,
             containerBuilds: draft.containerBuilds,
             protectedPaths: draft.protectedPaths.split("\n"),
             ...(signingChanged ? { requireSignedApproval } : {}),
-          });
-        } catch (e) {
-          // A refused save stored nothing. Any other failure may have come
-          // after the server saved.
-          const refused = e instanceof SidecarError && e.status < 500;
-          if (signingChanged && !refused) {
+          },
+          () => {
+            if (!signingChanged) return;
             setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore: null } : d));
-          }
-          throw e;
-        }
+          },
+        );
       } else {
         await createRepo(payload);
       }

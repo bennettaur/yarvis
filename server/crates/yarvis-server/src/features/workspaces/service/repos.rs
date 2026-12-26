@@ -69,7 +69,7 @@ pub struct UpdateRepoInput {
 pub struct UpdatedRepo {
     pub repo: Repo,
     /// The `owner/repo` whose signed-approval requirement the save changed.
-    pub signing_changed_on: Option<String>,
+    pub signing_changed_repo: Option<String>,
 }
 
 /// The paths as the review compares them: from the repo's root, with no
@@ -236,7 +236,8 @@ pub async fn update_repo(
     if signing_change.is_some() && !may_change_signing {
         return Err(WorkspaceError::NeedsFreshSignIn);
     }
-    if repo_requires_signed_approval(&mut *tx, id).await? {
+    // A fresh save that turns the requirement off may also move the repo.
+    if signing_change != Some(false) && repo_requires_signed_approval(&mut *tx, id).await? {
         if let Some(url) = &patch.clone_url
             && !find_registered_repo(&mut *tx, url)
                 .await?
@@ -336,6 +337,7 @@ pub async fn update_repo(
         query.push(", owner = ").push_bind(parsed.owner);
         query.push(", repo = ").push_bind(parsed.repo);
     }
+    // Turned off before the edit, so it covers the repo a new clone URL leaves.
     if signing_change == Some(false) {
         set_signing(&mut *tx, &saved, false).await?;
     }
@@ -350,13 +352,13 @@ pub async fn update_repo(
         repo.require_signed_approval = true;
     }
     tx.commit().await?;
-    let signing_changed_on = signing_change.map(|required| {
-        let of = if required { &repo } else { &saved };
-        format!("{}/{}", of.owner, of.repo)
+    let signing_changed_repo = signing_change.map(|required| {
+        let named = if required { &repo } else { &saved };
+        format!("{}/{}", named.owner, named.repo)
     });
     Ok(Some(UpdatedRepo {
         repo,
-        signing_changed_on,
+        signing_changed_repo,
     }))
 }
 

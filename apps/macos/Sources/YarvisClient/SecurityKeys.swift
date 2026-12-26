@@ -145,25 +145,27 @@ extension YarvisClient {
 
     /// Saves an open repo's form on top of the repo as the server has it now,
     /// all of it or none. `code` answers the server's request for a fresh
-    /// code, as in `withFreshCode`. `unanswered` hears what was sent when the
-    /// save failed but the server may have stored it.
+    /// code, as in `withFreshCode`. `maybeStored` hears what was sent when the
+    /// save failed but the server may have stored some of it.
     public func saveRepo(id: String, _ d: ReposRules.Draft,
                          code: @Sendable (_ refusal: String?) async -> String?,
-                         unanswered: @MainActor @Sendable (_ update: RepoInput) -> Void) async throws {
+                         maybeStored: @MainActor @Sendable (_ update: RepoInput) -> Void) async throws {
         guard let latest = try await repos().first(where: { $0.id == id }) else {
             throw SettingsFormError("This repo was removed somewhere else.")
         }
         let update = try ReposRules.update(d, latest: latest).get()
-        let stored: Repo
-        do {
-            stored = try await withFreshCode(code) { try await self.updateRepo(id: id, update) }
-        } catch {
-            if mayHaveLanded(error) { await unanswered(update) }
-            throw error
+        // Only the save itself counts: a code check that fails stored nothing.
+        let stored = try await withFreshCode(code) {
+            do {
+                return try await self.updateRepo(id: id, update)
+            } catch {
+                if mayHaveLanded(error) { await maybeStored(update) }
+                throw error
+            }
         }
         // A server too old to know the field ignores it and saves the rest.
         if let required = update.requireSignedApproval, stored.requireSignedApproval != required {
-            await unanswered(update)
+            await maybeStored(update)
             throw SettingsFormError("This Yarvis server is too old to change Require a signed approval here. "
                 + "The rest was saved. Update the server, then save again.")
         }

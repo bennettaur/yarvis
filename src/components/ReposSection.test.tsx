@@ -115,11 +115,12 @@ describe("ReposSection signed approvals", () => {
         : { identity },
     );
 
-  /** Has every save fail with `error`. */
-  const failSaves = (error: Error) =>
+  /** Has every save fail with `error`, telling the form whether it may be stored. */
+  const failSaves = (error: Error, stored = false) =>
     stubReposApi({
-      updateRepo: async (id: string, input: UpdateRepoInput) => {
+      updateRepo: async (id: string, input: UpdateRepoInput, maybeStored?: () => void) => {
         updates.push({ id, input });
+        if (stored) maybeStored?.();
         throw error;
       },
     });
@@ -171,9 +172,9 @@ describe("ReposSection signed approvals", () => {
 
   /** Unticks the box in a save that fails with `error`, then ticks it again
    *  in one that goes through. */
-  async function putBackAfter(error: Error) {
+  async function putBackAfter(error: Error, stored: boolean) {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
-    failSaves(error);
+    failSaves(error, stored);
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
     await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
@@ -193,7 +194,7 @@ describe("ReposSection signed approvals", () => {
     ["an error on the server", new SidecarError("update repo failed: 500", 500)],
     ["a lost connection", new TypeError("Load failed")],
   ])("sends the setting again after %s, since it may have been saved", async (_, error) => {
-    await putBackAfter(error);
+    await putBackAfter(error, true);
     expect(asked()).toEqual([
       { identity: "app", required: false },
       { identity: "app", required: true },
@@ -201,8 +202,54 @@ describe("ReposSection signed approvals", () => {
   });
 
   it("forgets a setting the server refused to save", async () => {
-    await putBackAfter(new SidecarError("update repo failed: reauth_required", 403));
+    await putBackAfter(new SidecarError("update repo failed: reauth_required", 403), false);
     expect(asked()).toEqual([{ identity: "app", required: false }, { identity: "app" }]);
+  });
+
+  it("keeps the edits in the form when the code prompt is cancelled", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    failSaves(new SidecarError("update repo failed: reauth_required", 403));
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    signedBox(host)?.click();
+    await waitFor(() => signedBox(host)?.checked === false, "the box unticked");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("reauth_required") ?? false, "the error");
+    expect(signedBox(host)?.checked).toBe(false);
+    expect(asked()).toEqual([{ identity: "app", required: false }]);
+  });
+
+  it("leaves alone a requirement on a repo that builds as the user", async () => {
+    // Another row naming the same repo can turn it on for this one too.
+    listed = { ...REPO, githubIdentity: "user", requireSignedApproval: true };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => identitySelect(host) !== undefined, "the edit form");
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(asked()).toEqual([{ identity: "user" }]);
+  });
+
+  it("asks for signatures again when the repo goes back to the app after a lost answer", async () => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: true };
+    failSaves(new TypeError("Load failed"), true);
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box");
+    pick(host, "user");
+    await waitFor(() => !signedBox(host), "the box gone");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("Load failed") ?? false, "the error");
+    letSavesThrough();
+    pick(host, "app");
+    await waitFor(() => signedBox(host)?.checked === true, "the ticked box back");
+    button(host, "Save")?.click();
+    await waitFor(() => button(host, "Save") === undefined, "the form closed");
+    expect(asked()).toEqual([
+      { identity: "user", required: false },
+      { identity: "app", required: true },
+    ]);
   });
 
   it("holds the form still while a save runs", async () => {

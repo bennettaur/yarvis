@@ -208,6 +208,8 @@ private let signedRepo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUr
 private final class RepoServer: @unchecked Sendable {
     enum Answer {
         case saves, refuses, needsCode
+        /// Wants a code, then fails to check it.
+        case cannotCheckTheCode
         /// Fails with an error that doesn't say whether it saved.
         case breaks
         /// Too old to know `requireSignedApproval`, so it saves the rest.
@@ -240,11 +242,12 @@ private final class RepoServer: @unchecked Sendable {
         let (session, id) = StubProtocol.session { [self] req, body in
             switch (req.httpMethod, answer) {
             case ("GET", _): return (200, try! JSONEncoder().encode([repo].compactMap { $0 }))
+            case ("POST", .cannotCheckTheCode): return (500, json(#"{"error":"it broke"}"#))
             case ("POST", _):
                 answer = .saves
                 return (200, json("{}"))
             case (_, .refuses): return (400, json(#"{"error":"bad clone URL"}"#))
-            case (_, .needsCode): return (403, json(#"{"error":"reauth_required"}"#))
+            case (_, .needsCode), (_, .cannotCheckTheCode): return (403, json(#"{"error":"reauth_required"}"#))
             case (_, .breaks): return (500, json(#"{"error":"it broke"}"#))
             default: return (200, patched(body))
             }
@@ -277,7 +280,7 @@ private final class RepoServer: @unchecked Sendable {
 
     @MainActor private func save(_ c: YarvisClient, _ form: OpenForm, code: String? = nil) async throws {
         try await c.saveRepo(id: "r", form.draft, code: { _ in code },
-                             unanswered: { form.draft.recordUnanswered($0) })
+                             maybeStored: { form.draft.recordMaybeStored($0) })
     }
 
     @Test func sendsOnlyTheEditOverTheRepoAsItIsNow() async throws {
@@ -328,14 +331,15 @@ private final class RepoServer: @unchecked Sendable {
     }
 
     /// Nothing was stored, so an edit put back has nothing to undo.
-    @Test(arguments: [RepoServer.Answer.refuses, .needsCode])
+    @Test(arguments: [RepoServer.Answer.refuses, .needsCode, .cannotCheckTheCode])
     @MainActor private func forgetsAnEditTheServerRefused(_ refusal: RepoServer.Answer) async throws {
         let server = RepoServer(refusal)
         let (c, id) = server.client()
         let form = OpenForm(ReposRules.Draft(saved))
         form.draft.setupScript = "bun install"
         form.draft.requireSignedApproval = false
-        await #expect(throws: YarvisError.self) { try await save(c, form) }
+        let code = refusal == .cannotCheckTheCode ? "123456" : nil
+        await #expect(throws: YarvisError.self) { try await save(c, form, code: code) }
 
         server.answer = .saves
         form.draft.setupScript = ""
@@ -365,12 +369,15 @@ private final class RepoServer: @unchecked Sendable {
         #expect(patches(id).first == patches(id).last)
     }
 
-    @Test func aCancelledCodeSavesNothing() async throws {
+    @Test @MainActor func aCancelledCodeSavesNothingAndKeepsTheEdits() async throws {
         let (c, id) = RepoServer(.needsCode).client()
         var d = ReposRules.Draft(saved)
         d.requireSignedApproval = false
-        await #expect(throws: YarvisError.reauthRequired) { try await save(c, d) }
+        d.name = "renamed"
+        let form = OpenForm(d)
+        await #expect(throws: YarvisError.reauthRequired) { try await save(c, form) }
         #expect(methods(id) == ["PATCH"])
+        #expect(form.draft == d)
     }
 
     /// The server may have made a change it answered with an error, so ticking

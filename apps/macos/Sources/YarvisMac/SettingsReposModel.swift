@@ -123,7 +123,7 @@ final class ReposTabModel {
                 try await client.saveRepo(
                     id: id, d,
                     code: { [app = settings.app] in await app.askForCode(refusal: $0) },
-                    unanswered: { self.draft?.recordUnanswered($0) })
+                    maybeStored: { self.draft?.recordMaybeStored($0) })
             } else {
                 try await client.createRepo(try ReposRules.input(d).get())
             }

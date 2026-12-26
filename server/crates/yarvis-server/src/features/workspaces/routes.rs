@@ -372,7 +372,7 @@ async fn update_repo(
             .map_err(bad_request)?
             .ok_or_else(ApiError::not_found)?,
     };
-    if let (Some(changed), Ok(Fresh { device, .. })) = (&updated.signing_changed_on, &fresh) {
+    if let (Some(changed), Ok(Fresh { device, .. })) = (&updated.signing_changed_repo, &fresh) {
         let required = updated.repo.require_signed_approval;
         // An error here would tell the client a finished save had failed.
         if let Err(e) = record_signing_change(&state, device, changed, required).await {

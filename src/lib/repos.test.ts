@@ -32,6 +32,46 @@ describe("updateRepo", () => {
       server.restore();
     }
   });
+
+  it("sends nothing more when the user cancels the code", async () => {
+    const server = stubServerRoutes({
+      "PATCH /api/sidecar/api/repos/r1": () =>
+        Response.json({ error: "reauth_required" }, { status: 403 }),
+    });
+    const removePrompter = setCodePrompter(async () => null);
+    try {
+      const patch = { name: "renamed", requireSignedApproval: false };
+      await expect(updateRepo("r1", patch)).rejects.toMatchObject({ status: 403 });
+      expect(server.calls).toEqual([{ route: "PATCH /api/sidecar/api/repos/r1", body: patch }]);
+    } finally {
+      removePrompter();
+      server.restore();
+    }
+  });
+
+  it.each([
+    ["the server fails", 500, 200, true],
+    ["the server refuses the save", 400, 200, false],
+    ["the code check fails", 403, 500, false],
+  ])("says whether the save may be stored when %s", async (_, save, check, expected) => {
+    const error = save === 403 ? "reauth_required" : "no";
+    const server = stubServerRoutes({
+      "PATCH /api/sidecar/api/repos/r1": () => Response.json({ error }, { status: save }),
+      "POST /api/auth/reverify": () => Response.json({ error: "no" }, { status: check }),
+    });
+    const removePrompter = setCodePrompter(async () => "123456");
+    let maybeStored = false;
+    const saving = updateRepo("r1", { name: "renamed" }, () => {
+      maybeStored = true;
+    });
+    try {
+      await expect(saving).rejects.toThrow();
+      expect(maybeStored).toBe(expected);
+    } finally {
+      removePrompter();
+      server.restore();
+    }
+  });
 });
 
 describe("parseRepoRemote", () => {

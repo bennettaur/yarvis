@@ -638,7 +638,10 @@ Devices and the account (token needed):
     `requireSignedApproval`, with any other fields to change. Everything is
     saved or nothing is. A save that changes the setting has to be fresh; one
     that leaves it out, or sends the value it already has, doesn't. A save
-    that turns it on covers the repo as it is after the other changes.
+    that turns it on covers the repo as it is after the other changes. One
+    that turns it off can also point the repo at another one or take it off
+    the app identity. A repo another entry requires signatures for keeps
+    needing them.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.
