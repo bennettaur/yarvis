@@ -29,7 +29,18 @@ use crate::features::workspaces::files::resolve_in_worktree;
 /// can be the PR's own account of itself.
 static PROSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)((^|/)(\.changes|\.changeset|changelog\.d)/.*|\.(md|markdown|mdx|mdc|txt|rst|adoc|asciidoc)|(^|/)(readme|changelog|changes|history|news|\.cursorrules))$",
+        r"(?i)(\.(md|markdown|mdx|mdc|txt|rst|adoc|asciidoc)|(^|/)(readme|changelog|changes|history|news|\.cursorrules))$",
+    )
+    .expect("valid pattern")
+});
+/// Folders of change notes, whose files can have any extension.
+static IN_NOTES_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|/)(\.changes|\.changeset|changelog\.d)/").expect("valid pattern")
+});
+/// Code in languages whose comments can't be blanked here.
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\.(sh|bash|zsh|fish|ps1|rb|php|pl|lua|sql|cs|scala|clj|ex|exs|erl|hs|dart|zig|r|jl|groovy|gradle|vue|svelte)$",
     )
     .expect("valid pattern")
 });
@@ -58,7 +69,15 @@ pub(super) static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
 
 pub fn is_prose(path: &str) -> bool {
     // A `changes.ts` is code, and leaving it out would hide what it does.
-    PROSE.is_match(path) && !NOT_PROSE.is_match(path) || NOTES.is_match(path) && !is_known(path)
+    let is_code = is_known(path) || CODE.is_match(path);
+    PROSE.is_match(path) && !NOT_PROSE.is_match(path)
+        || (NOTES.is_match(path) || IN_NOTES_FOLDER.is_match(path)) && !is_code
+}
+
+/// Whether a changed file may do something, as code can, rather than hold
+/// values or text.
+pub fn is_code_like(path: &str) -> bool {
+    !is_prose(path) && !DATA.is_match(path)
 }
 
 /// The folder in what [`copy_files`] makes that holds the copy.
@@ -184,7 +203,8 @@ pub fn blind_sources(worktree: &Path, sources: Vec<PatchSource>) -> BlindSources
     BlindSources {
         sources: sources
             .into_iter()
-            .filter(|s| !is_prose(&s.path))
+            // Code renamed to prose, or back, still changes what the code does.
+            .filter(|s| !is_prose(&s.path) || s.old_path.as_deref().is_some_and(|p| !is_prose(p)))
             .map(blind)
             .collect(),
         not_blanked,

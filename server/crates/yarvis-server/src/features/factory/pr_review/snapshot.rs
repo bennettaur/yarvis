@@ -7,9 +7,12 @@
 //! commit. The snapshot repo is in no sandbox's write grants, isn't in a
 //! workspace folder and borrows no objects from the clone. The head commit
 //! is exported, read-only, into the review's context folder, and its diff
-//! is taken against where it left the base.
+//! is taken against where it left the base, whole for the reviewer and file by
+//! file for its blind readers.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::process::Command;
@@ -17,10 +20,15 @@ use yarvis_forge::types::pr::{PrHead, is_commit_sha};
 use yarvis_git::runner::{GitRunner, git};
 
 use super::floor::{
-    FloorInput, LOCKFILES, app_flag, binary_paths, case_clashes, changed_files_text, parse_raw,
+    Change, FloorInput, LOCKFILES, app_flag, binary_paths, case_clashes, changed_files_text,
+    parse_raw,
 };
 use super::reviewer::{CHANGES_FILE, DIFF_FILE, EXPORT_DIR};
 use crate::AppState;
+use crate::features::review_workspaces::patch_files::{
+    BoxError, PatchRead, PatchSource, PatchText, bulk_kind,
+};
+use crate::features::review_workspaces::since_review::count_changes;
 use crate::features::workspaces::integrity::{check_before_write, describe_findings};
 
 /// About a sixth of the reviewer's context. Past it, the reviewer reads the
@@ -83,6 +91,10 @@ pub struct Snapshot {
     pub head_sha: String,
     pub diff_truncated: bool,
     pub app_flag: Option<String>,
+    /// Every path in the head commit's tree, those the export left out included.
+    pub files: Vec<String>,
+    /// Each changed file, its patch read when it is written out.
+    pub sources: Vec<PatchSource>,
 }
 
 /// Settings that would make git run a program or read attributes from
@@ -360,16 +372,130 @@ pub async fn take(
         }
     }
     let case_clashes = case_clashes(tree.paths.iter().map(String::as_str));
+    let app_flag = app_flag(&FloorInput {
+        changes: &changes,
+        protected: checkout.protected_paths,
+        binary: &binary,
+        case_clashes: &case_clashes,
+        diff_truncated,
+    });
+    let sources = changes
+        .iter()
+        .map(|change| {
+            let binary = binary.contains(&change.new);
+            patch_source(
+                state.workspaces.git_arc(),
+                repo,
+                (&base, sha),
+                change,
+                binary,
+            )
+        })
+        .collect();
     Ok(Snapshot {
         head_sha: sha.to_string(),
         diff_truncated,
-        app_flag: app_flag(&FloorInput {
-            changes: &changes,
-            protected: checkout.protected_paths,
-            binary: &binary,
-            case_clashes: &case_clashes,
-            diff_truncated,
-        }),
+        app_flag,
+        files: tree.paths,
+        sources,
+    })
+}
+
+/// One changed file for the blind readers. `range` is where the PR left its
+/// base, then its head.
+fn patch_source(
+    runner: Arc<dyn GitRunner>,
+    repo: &Path,
+    range: (&str, &str),
+    change: &Change,
+    binary: bool,
+) -> PatchSource {
+    let status = match change.status {
+        'A' => "added",
+        'D' => "deleted",
+        'R' => "renamed",
+        'C' => "copied",
+        _ => "modified",
+    };
+    let old_path = (change.old != change.new).then(|| change.old.clone());
+    let read: PatchRead = {
+        let (repo, path, old_path) = (repo.to_path_buf(), change.new.clone(), old_path.clone());
+        let (base, head) = (range.0.to_string(), range.1.to_string());
+        Arc::new(move || {
+            let (runner, repo) = (runner.clone(), repo.clone());
+            let (base, head) = (base.clone(), head.clone());
+            let paths: Vec<String> = [Some(&path), old_path.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|path| format!(":(literal){path}"))
+                .collect();
+            Box::pin(async move {
+                file_patch(&*runner, &repo, (&base, &head), &paths)
+                    .await
+                    .map_err(BoxError::from)
+            })
+        })
+    };
+    PatchSource {
+        path: change.new.clone(),
+        old_path,
+        status: status.into(),
+        additions: 0,
+        deletions: 0,
+        binary,
+        unavailable: None,
+        skim: skim(change),
+        marked_by_pr: false,
+        read,
+    }
+}
+
+/// The kind of bulk a changed file is, which nobody reads line by line.
+fn skim(change: &Change) -> Option<String> {
+    let bulk = |path: &str| bulk_kind(path, &BTreeSet::new(), true);
+    let is_lockfile = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        LOCKFILES.iter().any(|l| l.eq_ignore_ascii_case(name)) || bulk(path) == Some("lockfile")
+    };
+    // Both names, or code could be moved to a lockfile's name to hide it.
+    if is_lockfile(&change.old) && is_lockfile(&change.new) {
+        return Some("lockfile".into());
+    }
+    // A file the PR adds, moves or copies may hold code of its own, minified or not.
+    if matches!(change.status, 'A' | 'R' | 'C') {
+        return None;
+    }
+    bulk(&change.new).map(Into::into)
+}
+
+/// The patch of the file at `paths`, its old path included when it moved.
+async fn file_patch(
+    runner: &dyn GitRunner,
+    repo: &Path,
+    (base, head): (&str, &str),
+    paths: &[String],
+) -> Result<PatchText, String> {
+    let mut args = vec![
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        "-M",
+        base,
+        head,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let patch = run_git(runner, repo, &args, None)
+        .await
+        .map_err(|e| format!("couldn't read a changed file's diff: {e}"))?;
+    let (additions, deletions) = count_changes(&patch);
+    Ok(PatchText {
+        patch,
+        complete: true,
+        additions: Some(additions),
+        deletions: Some(deletions),
     })
 }
 
@@ -519,7 +645,82 @@ fn remove_symlinks(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use yarvis_git::runner::HardenedGitRunner;
+
     use super::*;
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn each_changed_file_has_a_patch_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git_in(repo, &["init", "-q"]);
+        std::fs::write(repo.join("old.rs"), "one\ntwo\nthree\nfour\n").unwrap();
+        std::fs::write(repo.join("a*.rs"), "a\n").unwrap();
+        std::fs::write(repo.join("ab.rs"), "b\n").unwrap();
+        git_in(repo, &["add", "."]);
+        git_in(repo, &["commit", "-qm", "base"]);
+        let base = git_in(repo, &["rev-parse", "HEAD"]);
+        std::fs::remove_file(repo.join("old.rs")).unwrap();
+        std::fs::write(repo.join("new.rs"), "one\ntwo\nthree\nfive\nsix\n").unwrap();
+        std::fs::write(repo.join("a*.rs"), "aa\n").unwrap();
+        std::fs::write(repo.join("ab.rs"), "bb\n").unwrap();
+        git_in(repo, &["add", "-A"]);
+        git_in(repo, &["commit", "-qm", "head"]);
+        let head = git_in(repo, &["rev-parse", "HEAD"]);
+
+        let raw = git_in(repo, &["diff", "-M", "--raw", "-z", &base, &head]);
+        let mut patches = Vec::new();
+        for change in parse_raw(&raw) {
+            let runner = Arc::new(HardenedGitRunner::with_env(BTreeMap::new()));
+            let source = patch_source(runner, repo, (&base, &head), &change, false);
+            let text = (source.read)().await.unwrap();
+            assert_eq!(text.patch.matches("diff --git").count(), 1, "{text:?}");
+            patches.push((source, text));
+        }
+        let (moved, text) = patches.iter().find(|(s, _)| s.path == "new.rs").unwrap();
+        assert_eq!(moved.status, "renamed");
+        assert_eq!(moved.old_path.as_deref(), Some("old.rs"));
+        assert_eq!((text.additions, text.deletions), (Some(2), Some(1)));
+        // A name git would read as a pattern names only itself.
+        let (_, starred) = patches.iter().find(|(s, _)| s.path == "a*.rs").unwrap();
+        assert!(starred.patch.contains("+aa"), "{starred:?}");
+        assert!(!starred.patch.contains("+bb"), "{starred:?}");
+    }
+
+    #[test]
+    fn only_bulk_the_base_already_had_is_skimmed() {
+        let kind = |status: &str, path: &str| {
+            let moved = status.starts_with(['R', 'C']);
+            let from = if moved { "src/lib.js\0" } else { "" };
+            let raw = format!(":100644 100644 a b {status}\0{from}{path}\0");
+            skim(&parse_raw(&raw)[0])
+        };
+        assert_eq!(kind("M", "app/uv.lock").as_deref(), Some("lockfile"));
+        assert_eq!(kind("M", "vendor/lib.js").as_deref(), Some("vendored"));
+        assert_eq!(kind("A", "vendor/lib.js"), None);
+        assert_eq!(kind("R90", "vendor/lib.js"), None);
+        assert_eq!(kind("M", "web/a.min.js").as_deref(), Some("minified"));
+        for status in ["A", "R90", "C90"] {
+            assert_eq!(kind(status, "web/a.min.js"), None, "{status}");
+        }
+        assert_eq!(kind("A", "app/uv.lock").as_deref(), Some("lockfile"));
+        assert_eq!(kind("R90", "app/uv.lock"), None);
+        assert_eq!(kind("M", "src/lib.js"), None);
+    }
 
     #[test]
     fn a_base_branch_git_could_misread_is_refused() {

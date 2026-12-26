@@ -36,7 +36,7 @@ pub const MAX_NOTE_CHARS: usize = 2000;
 /// What the assistant hears when a note was kept rather than delivered.
 pub const NOTE_SAVED: &str = "Saved on the run. The next step that talks to the planner's or builder's session will read it. If no such step comes (say, the PR passes review and ships), the note is never delivered, and the run's page marks it undelivered.";
 
-const NOTE_EVENT: &str = "user_note";
+pub(super) const NOTE_EVENT: &str = "user_note";
 const NOTE_TAG: &str = "user-note";
 
 /// What leaving a note did.

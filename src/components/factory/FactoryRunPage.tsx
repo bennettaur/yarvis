@@ -24,6 +24,7 @@ import {
   type RefineVerdict,
   reportFactoryProblem,
   retryFactoryTicket,
+  type SeenBehaviour,
   setFactoryRunPaused,
   tellFactoryRun,
   ticketName,
@@ -326,8 +327,14 @@ function PrReviews({ reviews, offset = 0 }: { reviews: PrReview[]; offset?: numb
           </span>
           {": "}
           {prReviewOutcome(review)}
+          {review.costUsd != null ? ` · $${review.costUsd.toFixed(2)}` : ""}
           {review.diffTruncated ? <span className="text-amber-400"> (Diff cut short)</span> : null}
           {review.appFlag ? <p className="mt-0.5 text-amber-400">{review.appFlag}</p> : null}
+          {review.ledgerNotes?.map((note) => (
+            <p key={note} className="mt-0.5 text-amber-400">
+              {note}
+            </p>
+          ))}
           {review.needsHuman ? (
             <NeedsHuman who="reviewer" reason={review.needsHumanReason} />
           ) : null}
@@ -358,9 +365,74 @@ function PrReviews({ reviews, offset = 0 }: { reviews: PrReview[]; offset?: numb
               ))}
             </ul>
           ) : null}
+          <MinorExtras review={review} />
+          <AskedFor review={review} offset={offset} />
+          {review.commentsNote ? (
+            <p className="mt-0.5 text-zinc-500">{review.commentsNote}</p>
+          ) : null}
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The small things the change does that nobody asked for, which don't hold it
+ *  up. The rest are among the findings. */
+function MinorExtras({ review }: { review: PrReview }) {
+  const minor = review.uncovered?.filter((item) => item.minor) ?? [];
+  if (minor.length === 0) return null;
+  return (
+    <details className="mt-0.5">
+      <summary className="cursor-pointer text-zinc-500">
+        {minor.length} minor change{minor.length === 1 ? "" : "s"} nobody asked for
+      </summary>
+      <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
+        {minor.map((item, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a review's list never reorders
+          <li key={i}>
+            <Behaviour item={item} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function Behaviour({ item }: { item: SeenBehaviour }) {
+  return (
+    <>
+      {item.behaviour}{" "}
+      <span className="text-zinc-500">
+        ({item.path}
+        {item.line ? `:${item.line}` : ""})
+      </span>
+    </>
+  );
+}
+
+/** What asks for each thing the change does, so a wrong match can be seen. */
+function AskedFor({ review, offset }: { review: PrReview; offset: number }) {
+  const covered = review.covered ?? [];
+  if (covered.length === 0) return null;
+  return (
+    <details className="mt-0.5">
+      <summary className="cursor-pointer text-zinc-500">
+        {covered.length} change{covered.length === 1 ? "" : "s"} matched to what asked for{" "}
+        {covered.length === 1 ? "it" : "them"}
+      </summary>
+      <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
+        {covered.map((item, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a review's list never reorders
+          <li key={i}>
+            <Behaviour item={item} />
+            {": "}
+            {item.quote
+              ? `“${item.quote}”`
+              : `criterion ${item.criteria.map((n) => n + offset).join(", ")}`}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

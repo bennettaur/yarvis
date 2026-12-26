@@ -629,13 +629,46 @@ Read, Grep and Glob only: no commands, no edits, no network, no MCP servers
 and no settings files. The ticket and the criteria reach it fenced, and it
 is told that the builder it judges wrote everything it reads, so text that
 argues for the change is a finding, not evidence. It can't run the tests,
-so it judges from the code. It runs for up to 20 minutes.
+so it judges from the code.
+
+A reviewer that has read the ticket tends to find what it expects, so the
+review starts with agents that haven't. They read a copy of the changed code
+with its comments and docs removed, see nothing of the ticket, the criteria or
+the PR's text, and list what the code does. The reviewer then ties each item on
+that list to a criterion, or quotes the words that ask for it from the ticket
+(for a ticket split from a larger one, from its own part) or from what you told
+the builder: an answer to its question, an option you picked, what you wrote
+with **Fix again**, or a note on the run, which counts for all of its tickets.
+Yarvis checks that the quote is really there: at least three words in a row, or
+a whole title or option. What the builder wrote, its questions and the PR's
+description included, never counts. The run's page lists each change with the
+criterion, or your whole sentence, it was matched to, folded, so you can spot a
+wrong match. What is left is something nobody asked for:
+
+- it becomes an "outside the ticket" finding and turns a pass into a **fix**,
+  even though the reviewer passed the PR. If you do want it, say so with **Fix
+  again**, or ship the PR as is;
+- one the agents called minor, such as a reworded log line, holds nothing up,
+  unless the reviewer disagrees and sends it back itself. The run's page lists
+  those, folded, under the review.
+
+A pass goes to you instead, with what was left out, when those agents didn't
+cover all of the change: one failed twice or didn't finish reading, its list
+was still full after it was asked for the rest, a file had lines past 2,000
+characters, or code the repo already had in `vendor/`, `dist/` or a minified
+file changed, which they aren't given. They aren't given docs or lockfiles
+either, and a PR with nothing else has only the reviewer. Where Yarvis can't
+remove a file's comments, the page says so, and that holds nothing up.
+
+All of it together runs for up to 40 minutes. The run's page shows what each
+review cost.
 
 It answers **pass** or **fix**, with its verdict on each criterion and up to
-15 findings. Each finding is an unmet criterion, a bug, a change outside the
+15 findings of its own. Each finding is an unmet criterion, a bug, a change outside the
 ticket, a safety problem or something else, with a file and line where it
 can. A pass that leaves a criterion unmet, or carries an unmet, bug or
-safety finding, counts as an answer in the wrong shape. A run's page shows
+safety finding, counts as an answer in the wrong shape. An "outside the
+ticket" finding makes it a fix. A run's page shows
 every review, labelled as the reviewer's words, and notes when the diff was
 cut short.
 
@@ -673,7 +706,8 @@ cut short.
   - instructions agents read (`.claude/`, `.cursor/`, `.codex/`, `.yarvis/`,
     `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`,
     `.cursorrules`, `.windsurfrules`, `.clinerules`, `CODEOWNERS`,
-    `.mcp.json`);
+    `.mcp.json`, and prompts in `agents/definitions/` or
+    `heads_down/routines/`);
   - git hooks and shell setup (`.githooks/` and `.husky/` at any depth,
     lefthook and pre-commit config, `.gitattributes`, `.gitmodules`,
     `.envrc`);
@@ -690,12 +724,14 @@ cut short.
     itself, so the credential is on GitHub already. The request names the
     kind of secret and where it is, never the value. When the diff was too
     big for the reviewer to see whole, the check couldn't read all of it
-    either, and the request says the credential scan is incomplete.
+    either, and the request says the credential scan is incomplete;
+  - a pass where part of the change wasn't checked against the ticket.
 
   The request says which, in the app's words.
 
-A crash, a timeout or an answer in the wrong shape is retried once. A second
-failure waits for you ("Factory PR review failed").
+An agent that crashes or answers in the wrong shape is started again once. If
+the reviewer fails again, or the review runs out of time, the whole review is
+retried once. A second failure waits for you ("Factory PR review failed").
 
 ## Shipping
 

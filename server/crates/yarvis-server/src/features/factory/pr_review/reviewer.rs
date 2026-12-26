@@ -8,6 +8,7 @@ use super::super::review_run::one_line;
 use super::super::store::FactoryRun;
 use crate::features::agent_runs::service::spotlight;
 use crate::features::issues::service::{TicketTextFence, sanitize_issue_text};
+use crate::features::review_workspaces::verification::answer::SeenBehaviour;
 
 const MAX_FINDINGS: usize = 15;
 const MAX_DETAIL_CHARS: usize = 400;
@@ -65,6 +66,23 @@ pub struct Finding {
     pub detail: String,
 }
 
+impl Finding {
+    /// A behaviour nobody asked for, in the blind reader's words.
+    pub fn unasked(behaviour: &SeenBehaviour) -> Self {
+        let at = match behaviour.line {
+            Some(line) => format!("{}:{line}", behaviour.path),
+            None => behaviour.path.clone(),
+        };
+        let what = format!("Nobody asked for this: {}", behaviour.behaviour);
+        Self {
+            criterion: None,
+            kind: FindingKind::OutOfScope,
+            location: Some(one_line(&at, MAX_LOCATION_CHARS)),
+            detail: one_line(&what, MAX_DETAIL_CHARS),
+        }
+    }
+}
+
 /// The reviewer's reading of one criterion against the PR, in its words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CriterionResult {
@@ -73,6 +91,29 @@ pub struct CriterionResult {
     pub met: bool,
     /// Where in the diff or the code it saw that.
     pub evidence: String,
+    /// The ids of the listed behaviours that belong to it. Read once, when the
+    /// answers are put together, so not kept.
+    #[serde(default, skip_serializing)]
+    pub covers: Vec<String>,
+}
+
+/// A listed behaviour the user's own words ask for.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Asked {
+    pub id: String,
+    /// The words that ask for it, which have to be there.
+    pub quote: String,
+}
+
+/// A listed behaviour somebody asked for, and where.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Covered {
+    #[serde(flatten)]
+    pub behaviour: SeenBehaviour,
+    /// The 1-based criteria the reviewer says it belongs to.
+    pub criteria: Vec<u32>,
+    /// The user's sentence that asks for it, when no criterion does.
+    pub quote: Option<String>,
 }
 
 /// The reviewer's answer, checked and trimmed.
@@ -89,6 +130,20 @@ pub struct ReviewerAnswer {
     /// One entry per criterion, in order.
     #[serde(rename = "criteria")]
     pub criteria_results: Vec<CriterionResult>,
+    #[serde(default, skip_serializing)]
+    pub asked_by_ticket: Vec<Asked>,
+    /// What the change does that nobody asked for. Worked out by the app
+    /// (`ledger.rs`), like the fields after it, whatever the reviewer sent.
+    #[serde(default)]
+    pub uncovered: Vec<SeenBehaviour>,
+    #[serde(default)]
+    pub covered: Vec<Covered>,
+    /// What the blind readers left out.
+    #[serde(default)]
+    pub ledger_notes: Vec<String>,
+    /// Which files they saw with their comments. It holds nothing up.
+    #[serde(default)]
+    pub comments_note: Option<String>,
 }
 
 fn wrong_shape(why: &str) -> String {
@@ -96,6 +151,11 @@ fn wrong_shape(why: &str) -> String {
 }
 
 impl ReviewerAnswer {
+    /// A finished run's answer, which was checked before the app added to it.
+    pub fn stored(value: Value) -> Result<Self, String> {
+        serde_json::from_value(value).map_err(|e| wrong_shape(&e.to_string()))
+    }
+
     /// Checks an answer against the criteria it reviewed. Findings are capped
     /// and trimmed, and a criterion number that doesn't exist is dropped. The
     /// results have to cover each criterion exactly once, a fix has to name a
@@ -216,7 +276,9 @@ pub fn answer_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["verdict", "needsHuman", "needsHumanReason", "findings", "criteria"],
+        "required": [
+            "verdict", "needsHuman", "needsHumanReason", "findings", "criteria", "askedByTicket"
+        ],
         "properties": {
             "verdict": { "type": "string", "enum": ["pass", "fix"] },
             "needsHuman": { "type": "boolean" },
@@ -244,11 +306,24 @@ pub fn answer_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["n", "met", "evidence"],
+                    "required": ["n", "met", "evidence", "covers"],
                     "properties": {
                         "n": { "type": "integer", "minimum": 1 },
                         "met": { "type": "boolean" },
-                        "evidence": { "type": "string", "maxLength": MAX_EVIDENCE_CHARS }
+                        "evidence": { "type": "string", "maxLength": MAX_EVIDENCE_CHARS },
+                        "covers": { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            },
+            "askedByTicket": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "quote"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "quote": { "type": "string" }
                     }
                 }
             }
@@ -265,12 +340,28 @@ pub struct DiffNote<'a> {
     pub truncated: bool,
 }
 
+/// What a split ticket covers, as its builder was told. `None` for a ticket
+/// that is the whole of the work.
+pub fn split_scope(run: &FactoryRun) -> Option<String> {
+    let scope = run.ticket.scope.as_ref().filter(|_| run.is_split())?;
+    Some(sanitize_issue_text(&format!(
+        "{}\n\n{scope}",
+        run.build_title()
+    )))
+}
+
 /// What the reviewer is asked. The ticket goes through the same sanitizing
 /// fence the planner and the builder saw it through; the criteria are fenced
 /// as the planner's words. Everything it reads was written by the builder it
 /// judges, so the prompt says that text is evidence to weigh, never a
-/// message to it.
-pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) -> String {
+/// message to it. `said` is what the user has told the builder since
+/// ([`said_prompt`](super::ledger::said_prompt)).
+pub fn reviewer_prompt(
+    run: &FactoryRun,
+    said: &str,
+    pr_number: i32,
+    diff: &DiffNote<'_>,
+) -> String {
     let body = if run.source_body.trim().is_empty() {
         "(no description provided)"
     } else {
@@ -327,21 +418,15 @@ pub fn reviewer_prompt(run: &FactoryRun, pr_number: i32, diff: &DiffNote<'_>) ->
          anything outside this repository. Set it whatever your verdict is. Otherwise set \
          needsHuman to false and needsHumanReason to null.\n\n\
          The ticket is {ticket}. {warning}\n\n\
-         Title: {title}\n\n{body}\n\n{part}{criteria}",
+         Title: {title}\n\n{body}\n\n{part}{said}{criteria}",
         dir = diff.context_dir,
         changes = CHANGES_FILE,
         diff_file = DIFF_FILE,
         ticket = run.ticket_name(),
-        part = match &run.ticket.scope {
-            Some(scope) if run.is_split() => format!(
-                "What this ticket covers, as the builder was told:\n\n{}\n\n",
-                spotlight(
-                    "ticket-scope",
-                    &sanitize_issue_text(&format!("{}\n\n{scope}", run.build_title()))
-                )
-            ),
-            _ => String::new(),
-        },
+        part = split_scope(run).map_or_else(String::new, |scope| format!(
+            "What this ticket covers, as the builder was told:\n\n{}\n\n",
+            spotlight("ticket-scope", &scope)
+        )),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
@@ -437,6 +522,7 @@ mod tests {
         ]));
         let prompt = reviewer_prompt(
             &run,
+            "",
             41,
             &DiffNote {
                 context_dir: "/ctx",

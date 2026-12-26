@@ -360,7 +360,7 @@ pub fn repo_section_refusal(
 /// what to find. Without reading groups (no patch to read whole) a grouped
 /// section runs once with no GROUP line.
 pub fn section_parts(section: ReportSection, task: &str, groups: usize) -> Vec<RunPart> {
-    let agent = section.agent().to_string();
+    let agent = Some(section.agent().to_string());
     if !report::is_grouped(section) || groups == 0 {
         return vec![RunPart {
             description: "the whole PR".into(),
@@ -1228,14 +1228,14 @@ mod tests {
         assert!(
             tests
                 .iter()
-                .all(|p| p.agent == "yarvis-review:test-reviewer")
+                .all(|p| p.agent.as_deref() == Some("yarvis-review:test-reviewer"))
         );
         assert_eq!(section_parts(S::Risk, task, 3).len(), 3);
         let flow = section_parts(S::Flow, task, 3);
         assert_eq!(flow.len(), 1);
         assert_eq!(
-            (flow[0].agent.as_str(), flow[0].prompt.as_str()),
-            ("yarvis-review:flow-diagram", task)
+            (flow[0].agent.as_deref(), flow[0].prompt.as_str()),
+            (Some("yarvis-review:flow-diagram"), task)
         );
         let ungrouped = section_parts(S::Quality, task, 0);
         assert_eq!(ungrouped.len(), 1);
@@ -1244,8 +1244,8 @@ mod tests {
         let repo = section_parts(S::RepoVerify, task, 3);
         assert_eq!(repo.len(), 1);
         assert_eq!(
-            (repo[0].agent.as_str(), repo[0].prompt.as_str()),
-            ("yarvis-review:repo-verifier", task)
+            (repo[0].agent.as_deref(), repo[0].prompt.as_str()),
+            (Some("yarvis-review:repo-verifier"), task)
         );
     }
 

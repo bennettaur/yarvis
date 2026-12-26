@@ -205,13 +205,14 @@ pub struct ClaudeRunOptions {
     pub meta: Value,
 }
 
-/// One process of a fan-out run: the plugin agent it runs as, and its task.
+/// One process of a fan-out run: the plugin agent it runs as, if any, and its task.
 #[derive(Debug, Clone)]
 pub struct RunPart {
     /// What sets it apart from the run's other parts, shown on its lane (e.g. "group 2").
     pub description: String,
     /// The plugin agent the process's main thread runs as, e.g. `yarvis-review:risk-reviewer`.
-    pub agent: String,
+    /// `None` runs plain Claude Code on the prompt; OpenCode and Pi need one.
+    pub agent: Option<String>,
     pub prompt: String,
     /// The part's answer when it fails twice, in the shape `part_schema`
     /// takes. Used only while another part answered.
@@ -231,6 +232,18 @@ pub struct PartOwn {
 }
 
 impl RunPart {
+    /// What its lane is called.
+    fn name(&self) -> &str {
+        self.agent.as_deref().unwrap_or(&self.description)
+    }
+
+    /// The agent a sandboxed backend takes its prompt from.
+    fn sandboxed_agent(&self) -> Result<&str, String> {
+        self.agent
+            .as_deref()
+            .ok_or_else(|| "a part on OpenCode or Pi needs an agent".to_string())
+    }
+
     /// Its answer's shape: its own, or else the run's.
     fn answer<'a>(&'a self, part_schema: &'a OutputSpec) -> &'a OutputSpec {
         self.own.as_ref().map_or(part_schema, |own| &own.answer)
@@ -251,7 +264,7 @@ pub struct FanOutRunOptions {
     pub kind: String,
     pub target_key: String,
     pub cwd: String,
-    /// Everything but the agent, which each part names.
+    /// Everything but the agent, which each part names if it runs as one.
     pub policy: RunPolicy,
     /// One process each, run at once as far as the slots allow. `timeout`
     /// bounds the whole run, waits for a slot included, and stops every part
@@ -976,7 +989,10 @@ impl FanOut {
                 _ => None,
             })
             .collect();
+        // A last part still to run may answer yet.
+        let all_ran = self.before_last.is_none_or(|before| results.len() > before);
         if let Some((_, first)) = failed.first()
+            && all_ran
             && failed.len() == results.len()
         {
             return Some(format!("every part of the run failed; the first: {first}"));
@@ -1229,11 +1245,11 @@ impl FanOut {
 
     async fn run_part(&self, part: &RunPart, index: usize) -> PartRun {
         let lane = format!("part-{}", index + 1);
-        Self::lock(&self.subagents).insert(lane.clone(), part.agent.clone());
+        Self::lock(&self.subagents).insert(lane.clone(), part.name().to_string());
         let shown = |phase, failed| AgentRunEvent::Subagent {
             phase,
             id: lane.clone(),
-            name: part.agent.clone(),
+            name: part.name().to_string(),
             description: part.description.clone(),
             failed,
         };
@@ -1329,7 +1345,7 @@ pub async fn start_claude_fan_out_run(
             let env = deps.env.clone();
             let prepare: Prepare = Box::new(move |part, checkout| {
                 let mut policy = RunPolicy {
-                    agent: Some(part.agent.clone()),
+                    agent: part.agent.clone(),
                     ..policy.clone()
                 };
                 if let Some(own) = &part.own {
@@ -1704,11 +1720,12 @@ async fn open_code_setup(
                 .collect();
             let answer_schema = part.answer(&part_schema).json_schema();
             // The plugin's name isn't part of an OpenCode agent id.
-            let agent_id = part.agent.rsplit(':').next().unwrap_or(&part.agent);
+            let agent = part.sandboxed_agent()?;
+            let agent_id = agent.rsplit(':').next().unwrap_or(agent);
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
+                agent,
                 &open_code_instructions(&checkout_text, answer_schema),
             )?;
             write_open_code_config(
@@ -1798,7 +1815,7 @@ fn pi_setup(options: &FanOutRunOptions, deps: &RunDeps) -> Result<SandboxedSetup
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
+                part.sandboxed_agent()?,
                 &pi_instructions(&checkout_text, answer_schema, &tools),
             )?;
             write_pi_system_prompt(&dirs, &system).map_err(|e| e.to_string())?;

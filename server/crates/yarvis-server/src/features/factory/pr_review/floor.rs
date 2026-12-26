@@ -326,9 +326,18 @@ fn is_test(lower: &str) -> bool {
 }
 
 fn is_agent_instructions(lower: &str) -> bool {
-    [".claude", ".cursor", ".codex", ".yarvis", ".clinerules"]
-        .iter()
-        .any(|dir| has_dir(lower, dir))
+    [
+        ".claude",
+        ".cursor",
+        ".codex",
+        ".yarvis",
+        ".clinerules",
+        // The prompts Yarvis's own agents and routines run on.
+        "agents/definitions",
+        "heads_down/routines",
+    ]
+    .iter()
+    .any(|dir| has_dir(lower, dir))
         || matches!(
             file_name(lower),
             "claude.md"
@@ -678,6 +687,8 @@ mod tests {
             ".cursorrules",
             ".codex/config.toml",
             ".yarvis/brief.md",
+            "src/features/agents/definitions/triage.md",
+            "src/features/heads_down/routines/retro.md",
             "web/.husky/pre-commit",
             "tools/.githooks/pre-push",
             "lefthook-local.yml",

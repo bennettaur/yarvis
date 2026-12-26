@@ -270,7 +270,7 @@ pub fn sweep_context_dirs_in(
 
 /// How long after a start the second sweep comes. Any folder a crash left is by
 /// then older than a run can last, even one from just before the restart.
-pub const SECOND_SWEEP_AFTER: Duration = Duration::from_secs(30 * 60);
+pub const SECOND_SWEEP_AFTER: Duration = Duration::from_secs(45 * 60);
 
 /// Removes context folders a crashed run left in the temp folder.
 pub fn sweep_context_dirs() {
