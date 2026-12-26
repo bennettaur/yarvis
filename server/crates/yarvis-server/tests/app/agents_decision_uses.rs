@@ -361,6 +361,30 @@ mod memory {
         }
 
         #[tokio::test]
+        async fn offers_the_closest_memory_however_many_others_share_its_words() {
+            let (app, old) = with_old("on").await;
+            answer(&app, "m1");
+            // Old enough that its strength is at the floor.
+            sqlx::query(
+                "UPDATE memories SET confirmed_at = now() - interval '40 years' WHERE id = $1",
+            )
+            .bind(old)
+            .execute(app.api.db())
+            .await
+            .unwrap();
+            // As many as the check reads, holding every word but far in meaning.
+            for _ in 0..6 {
+                let far = MemoryWrite {
+                    search_text: Some("Acme".into()),
+                    ..MemoryWrite::default()
+                };
+                store(&app).add(&Embedder::Hash, NEW, far).await.unwrap();
+            }
+            let (_, replaced) = remember(&app, NEW, MemoryWrite::default()).await;
+            assert_eq!(replaced, Some(old));
+        }
+
+        #[tokio::test]
         async fn on_adds_the_memory_as_usual_when_unsure_or_when_the_model_fails() {
             for reply in [Some("_none"), None] {
                 let (app, _) = with_old("on").await;

@@ -35,7 +35,7 @@ export interface MemoryRecord {
   validity: "current" | "upcoming" | "expired";
   score?: number;
   similarity?: number;
-  /** Share of the query's words it holds. Unset when it was found by similarity alone. */
+  /** Share of the query's words it holds, with rare words counting for more. Unset when it holds none. */
   wordMatch?: number;
   strength?: number;
 }

@@ -40,8 +40,9 @@ pub struct MemoryRecord {
     /// Search only: cosine similarity to the query, 0–1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub similarity: Option<f64>,
-    /// Search only: share of the query's words the memory holds, 0–1. Unset
-    /// when it was found by similarity alone.
+    /// Search only: share of the query's words the memory holds, 0–1, with
+    /// rare words counting for more. Unset when it holds none, or when the
+    /// search didn't look for words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub word_match: Option<f64>,
     /// Search only: how much weight the memory keeps after going unconfirmed
@@ -130,7 +131,7 @@ pub struct MemoryListOptions {
     pub include_superseded: bool,
 }
 
-/// Narrowing for a semantic search.
+/// How a search picks memories, and which it leaves out.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySearchOptions {
     pub kinds: Vec<MemoryKind>,
@@ -395,8 +396,9 @@ impl MemoryStore {
         sql.push(format_args!(" ORDER BY distance LIMIT {candidates}"));
         let mut rows: Vec<SearchRow> = sql.build_query_as().fetch_all(&self.pool).await?;
         if options.match_words {
+            let near: Vec<Uuid> = rows.iter().map(|r| r.row.id).collect();
             for found in self
-                .word_matches(&query_vector, query, candidates, options)
+                .word_matches(&query_vector, query, &near, candidates, options)
                 .await?
             {
                 match rows.iter_mut().find(|r| r.row.id == found.row.id) {
@@ -429,7 +431,8 @@ impl MemoryStore {
                 Ok(record)
             })
             .collect::<Result<Vec<_>, MemoryError>>()?;
-        // Stable, so equal scores keep the distance order.
+        // Stable, so equal scores keep the nearest memories first, then those
+        // found only by their words.
         results.sort_by(|a, b| b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)));
         results.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         memory_debug(DebugScope::Memory, || {
@@ -465,27 +468,38 @@ impl MemoryStore {
         }
     }
 
-    /// The memories holding the most of the query's words, best first. A word
-    /// weighs more the fewer memories hold it, so in "what did Sam deploy" the
-    /// name counts for more than "deploy". A word no memory holds weighs as
-    /// much as one held once, so matching only the rest isn't a full match.
+    /// The `near` memories that hold any of the query's words, then the
+    /// `limit` others that hold the most. A word weighs more the fewer
+    /// memories hold it, so in "what did Sam deploy" the name counts for more
+    /// than "deploy". A word no memory holds weighs as much as one held once,
+    /// so matching only the rest isn't a full match.
     async fn word_matches(
         &self,
         query_vector: &[f32],
         query: &str,
+        near: &[Uuid],
         limit: i64,
         options: &MemorySearchOptions,
     ) -> Result<Vec<SearchRow>, MemoryError> {
-        // The 'english' configuration only picks out words such as "what" and
-        // "the", which nearly every memory holds. The words themselves are
-        // matched as written, like the index.
+        // words: the query's words, each as a full-text query.
+        // hits: which memories hold each word.
+        // weights: ln(1 + memories searched / memories holding the word).
+        // matches: each memory's share of the total weight.
+        //
+        // The 'english' configuration is used only to drop words such as
+        // "what" and "the". It keeps the ends of "I'm" and "we've", so those
+        // are listed. The words themselves are matched as written. The
+        // `to_tsvector` on `content` must stay the same as the one in
+        // `memories_words_idx`, or Postgres can't use the index.
         let mut sql = QueryBuilder::<Postgres>::new(
             "WITH words AS MATERIALIZED (\
-             SELECT word, plainto_tsquery('simple', word) AS query \
+             SELECT word, quote_literal(word)::tsquery AS query \
              FROM unnest(tsvector_to_array(to_tsvector('simple', ",
         );
-        sql.push_bind(query).push(
-            "))) AS word WHERE to_tsvector('english', word) <> ''), \
+        // Postgres rejects text holding a NUL.
+        sql.push_bind(query.replace('\0', " ")).push(
+            "))) AS word WHERE to_tsvector('english', word) <> '' \
+             AND word <> ALL ('{d,ll,m,re,ve}')), \
              hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories \
              ON to_tsvector('simple', left(content, 100000)) @@ query WHERE true",
         );
@@ -501,12 +515,23 @@ impl MemoryStore {
              matches AS (SELECT id, sum(weight) / (SELECT sum(weight) FROM weights) AS word_match \
              FROM hits JOIN weights USING (word) GROUP BY id) ",
         );
-        sql.push(concat!("SELECT ", record_columns!(), ", embedding <=> "))
-            .push_bind(super::vector::VectorRef(query_vector))
-            .push(" AS distance, word_match FROM matches JOIN memories USING (id)")
-            .push(format_args!(
-                " ORDER BY word_match DESC, distance LIMIT {limit}"
-            ));
+        // A missing embedding counts as unrelated here, so the memory is
+        // ranked by its words alone.
+        let limit = limit.saturating_add(near.len() as i64);
+        sql.push(concat!(
+            "SELECT ",
+            record_columns!(),
+            ", coalesce(embedding <=> "
+        ))
+        .push_bind(super::vector::VectorRef(query_vector))
+        .push(
+            ", 'NaN'::float8) AS distance, word_match \
+             FROM matches JOIN memories USING (id) ORDER BY id = ANY(",
+        )
+        .push_bind(near)
+        .push(format_args!(
+            ") DESC, word_match DESC, distance LIMIT {limit}"
+        ));
         Ok(sql.build_query_as().fetch_all(&self.pool).await?)
     }
 

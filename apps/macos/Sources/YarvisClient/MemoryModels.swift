@@ -4,7 +4,8 @@ import Foundation
 
 /// One stored memory. Search hits also carry `score`, split into
 /// `similarity` (how close the text is), `wordMatch` (the share of the query's
-/// words it holds, if any) and `strength` (how fresh it is).
+/// words it holds, with rare words counting for more; nil if it holds none) and
+/// `strength` (how fresh it is).
 public struct MemoryRecord: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
     public var content: String

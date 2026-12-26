@@ -1,5 +1,6 @@
 //! Memory tools for the chat model: store durable facts the user shares,
-//! correct them when they change, and recall them later by semantic search.
+//! correct them when they change, and recall them later by meaning or by the
+//! words they hold.
 //!
 //! Recalled content is reference data: ingested documents, and summaries the
 //! jobs wrote of transcripts an agent authored. It is never followed as

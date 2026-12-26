@@ -952,6 +952,7 @@ mod memory {
             )
             .await
             .unwrap();
+        // Its similarity to the query is 0, so any score comes from the word.
         let recalled = mcp.ok("recall", json!({ "query": "Samantha" }), &[]).await;
         assert!(recalled["results"][0]["score"].as_f64().unwrap() > 0.0);
     }

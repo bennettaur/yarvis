@@ -412,6 +412,7 @@ mod memory {
             },
         )
         .await;
+        // Its similarity to the query is 0, so any score comes from the word.
         let result = call(&new_turn(&api), "recall", json!({ "query": "Samantha" })).await;
         assert!(result["results"][0]["score"].as_f64().unwrap() > 0.0);
     }
@@ -566,6 +567,34 @@ mod memory {
             .map(|p| &p["id"])
             .collect();
         assert_eq!(ids, vec![&recorded["id"]]);
+    }
+
+    #[tokio::test]
+    async fn decides_from_the_closest_answer_however_many_others_share_its_words() {
+        let api = Api::new().await;
+        let recorded = ask_and_record(&api, json!({ "choice": "approve" })).await;
+        let id: uuid::Uuid = recorded["id"].as_str().unwrap().parse().unwrap();
+        // Old enough that its strength is at the floor.
+        sqlx::query("UPDATE memories SET confirmed_at = now() - interval '40 years' WHERE id = $1")
+            .bind(id)
+            .execute(api.db())
+            .await
+            .unwrap();
+        // As many as the lookup reads, holding every word but far in meaning.
+        for _ in 0..20 {
+            add(
+                &api,
+                &format!("{SITUATION}\nQuestion: {QUESTION}"),
+                MemoryWrite {
+                    kind: Some(MemoryKind::Decision),
+                    search_text: Some("billing".into()),
+                    ..MemoryWrite::default()
+                },
+            )
+            .await;
+        }
+        let result = consult(&new_turn(&api), None).await;
+        assert_eq!(result["verdict"], json!("decide"));
     }
 
     #[tokio::test]

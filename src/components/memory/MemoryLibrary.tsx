@@ -38,7 +38,7 @@ function validityNote(m: MemoryRecord): string {
   return m.validity === "expired" ? ` · expired ${until}` : ` · until ${until}`;
 }
 
-/** A search hit's match score split into how well the text and its words matched and how fresh the memory is. */
+/** A search hit's match score split into how close the text is, the share of the query's words it holds and how fresh it is. */
 function scoreBreakdown(m: MemoryRecord): string | undefined {
   if (m.similarity == null || m.strength == null) return undefined;
   const words = m.wordMatch == null ? "" : ` · ${(m.wordMatch * 100).toFixed(0)}% of words`;

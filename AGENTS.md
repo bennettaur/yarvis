@@ -1585,13 +1585,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     recall, flagged and ranked lower, because the agent can only re-check a
     claim it can see. A correction closes the old claim's window where the
     replacement starts, which is what lets `asOf` answer for the past. Recall
-    ranks by similarity, raised by the query's words a memory holds, scaled by
-    a strength that decays from the last confirmation (`memory/ranking.rs`).
-    Only recall matches words (`match_words`): decision precedents and
-    replacement checks compare similarity with fixed thresholds. Strength is computed at query time, so
-    nothing rewrites rows on a timer, and only an explicit confirmation resets
-    it. Being retrieved does not count, since every top-k hit would reinforce
-    itself.
+    ranks by similarity, raised when a memory holds the query's words, then
+    scaled by a strength that decays from the last confirmation
+    (`memory/ranking.rs`). Only recall matches words (`match_words`): decision
+    precedents and replacement checks compare similarity with fixed thresholds.
+    Strength is computed at query time, so nothing rewrites rows on a timer, and
+    only an explicit confirmation resets it. Being retrieved does not count,
+    since every top-k hit would reinforce itself.
 - `tasks` holds one list, and `owner` splits it: what the user intends to do,
   and what the assistant has taken on (its todos, which `features/todos.rs`
   reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task

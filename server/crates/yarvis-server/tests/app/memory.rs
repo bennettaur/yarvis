@@ -1145,10 +1145,74 @@ mod word_search {
         ];
         add(&store, "Priya owns search", unrelated_vector()).await;
 
-        let mut found = matched(&store, "What do I know about Samantha?", by_words()).await;
+        let query = "What do I know about Samantha?";
+        let mut found = matched(&store, query, by_words()).await;
         found.sort();
         expected.sort();
         assert_eq!(found, expected);
+        // Both halves find these, and each still comes back once.
+        assert_eq!(search(&store, query, by_words()).await.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn counts_the_words_of_a_near_memory_that_many_others_match_better() {
+        let (_api, store) = setup().await;
+        // More than the word half returns, all holding the rarer word.
+        for n in 0..25 {
+            add(&store, &format!("Samantha {n}"), unrelated_vector()).await;
+        }
+        for n in 0..30 {
+            add(&store, &format!("deploy {n}"), unrelated_vector()).await;
+        }
+        let near = add(&store, "deploy", MemoryWrite::default()).await;
+
+        let hits = search(&store, "Samantha deploy", by_words()).await;
+        assert_eq!(hits[0].id, near);
+        assert!(hits[0].word_match.is_some());
+    }
+
+    #[tokio::test]
+    async fn counts_a_word_no_memory_holds_against_a_full_match() {
+        let (_api, store) = setup().await;
+        add(&store, "Samantha owns billing", unrelated_vector()).await;
+        let hits = search(&store, "Samantha kubernetes", by_words()).await;
+        assert!((hits[0].word_match.unwrap() - 0.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn fully_matches_a_url_the_memory_holds() {
+        let (_api, store) = setup().await;
+        let url = "https://github.com/a/b/pull/12?w=1#x";
+        add(&store, &format!("see {url}"), unrelated_vector()).await;
+        let hits = search(&store, url, by_words()).await;
+        assert!((hits[0].word_match.unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn ranks_a_memory_with_no_embedding_by_its_words() {
+        let (api, store) = setup().await;
+        // Enough near misses to keep it out of the vector half, which sorts
+        // it last.
+        for n in 0..25 {
+            let content = format!("billing note, part {n}");
+            add(&store, &content, MemoryWrite::default()).await;
+        }
+        let bare = add(&store, "Samantha billing", MemoryWrite::default()).await;
+        sqlx::query("UPDATE memories SET embedding = NULL WHERE id = $1")
+            .bind(bare)
+            .execute(api.db())
+            .await
+            .unwrap();
+        let hits = search(&store, "Samantha billing", by_words()).await;
+        let hit = hits.iter().find(|h| h.id == bare).unwrap();
+        assert_eq!(hit.similarity, Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn reads_a_nul_in_the_query_as_a_space() {
+        let (_api, store) = setup().await;
+        let id = add(&store, "Samantha owns billing", unrelated_vector()).await;
+        assert_eq!(matched(&store, "\0Samantha\0", by_words()).await, [id]);
     }
 
     #[tokio::test]
@@ -1218,8 +1282,14 @@ mod word_search {
     #[tokio::test]
     async fn matches_nothing_by_words_that_carry_no_meaning_or_by_punctuation() {
         let (_api, store) = setup().await;
-        add(&store, "what the team is about", unrelated_vector()).await;
-        for query in ["what is it about?", "!! & | :* ( \\ '", " "] {
+        let content = "what the team is about, and I'm sure we've said they'll go";
+        add(&store, content, unrelated_vector()).await;
+        for query in [
+            "what is it about?",
+            "I'm we've they'll you're he'd don't",
+            "!! & | :* ( \\ '",
+            " ",
+        ] {
             assert!(
                 matched(&store, query, by_words()).await.is_empty(),
                 "{query}"
