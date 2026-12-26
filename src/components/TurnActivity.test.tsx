@@ -146,12 +146,17 @@ describe("TurnActivity", () => {
     expect(text).toContain("Used 2 tool calls · 2 pages flagged");
     expect(text).toContain("Possible prompt injection");
     expect(text).toContain("Possibly malicious page");
+    const one = textOf(await renderToHtml(<TurnActivity activity={[injection]} collapsed />));
+    expect(one).toContain("Used 1 tool call · 1 page flagged");
 
     const unflagged = [
       page('{"check":"clean","content":"{\\"check\\":\\"injection\\""}'),
       page('{"check":"unanswered"'),
       page('{"content":"x"}'),
       { ...injection, server: "Fetcher" },
+      { ...injection, name: "web_search" },
+      { ...injection, status: "error" as const },
+      page(`Page: ${injection.result}`),
     ].map((call, i) => ({ ...call, id: `u${i}` }));
     const quiet = textOf(await renderToHtml(<TurnActivity activity={unflagged} collapsed />));
     expect(quiet).not.toContain("flagged");
