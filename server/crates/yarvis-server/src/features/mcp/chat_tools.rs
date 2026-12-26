@@ -24,7 +24,7 @@ use super::trust::trusted_server_ids;
 use crate::AppState;
 use crate::error::ApiError;
 use crate::features::agent_tools::categories::{ToolCategories, same_category};
-use crate::features::agent_tools::registry::sync_builtins;
+use crate::features::agent_tools::registry::{builtin_id_for_name, sync_builtins};
 use crate::features::agent_tools::risk::runs_by_rating;
 use crate::features::agent_tools::store::{RegistryTool, ToolApproval, list_registry_tools};
 use crate::features::chat::tool_family::{
@@ -446,6 +446,10 @@ pub enum StandingConsent {
     UntilUntrustedRead,
 }
 
+/// Swaps one of a turn's tools for a stand-in. Given `builtin:<name>`,
+/// `mcp:<server>:<tool>`, or the bare name of a pass's own or a meta tool.
+pub type ToolStandIn = Arc<dyn Fn(&str, Arc<dyn Tool>) -> Arc<dyn Tool> + Send + Sync>;
+
 /// Inputs to one turn's tool set.
 pub struct ToolsetOptions {
     pub session_id: String,
@@ -470,6 +474,8 @@ pub struct ToolsetOptions {
     pub reviewer: Option<ToolCallReviewer>,
     /// Overrides `state.mcp.live_tools()`, for tests.
     pub live_tools: Option<Vec<McpLiveTool>>,
+    /// Applied to every tool before the approval wrapper, for a replay.
+    pub stand_in: Option<ToolStandIn>,
 }
 
 impl ToolsetOptions {
@@ -488,6 +494,7 @@ impl ToolsetOptions {
             is_user_given_url: Arc::new(|_| false),
             reviewer: None,
             live_tools: None,
+            stand_in: None,
         }
     }
 }
@@ -511,13 +518,25 @@ pub async fn assemble_agent_toolset(
 ) -> Result<AgentToolset, ApiError> {
     // Read before the registry, so a tool redefined in between is never paired
     // with the consent its old definition had.
-    let live = options
+    let mut live = options
         .live_tools
         .take()
         .unwrap_or_else(|| state.mcp.live_tools());
     let registry = read_registry_with_builtins(state, &options.families).await?;
     let trusted_servers = trusted_server_ids(state).await;
-    let meta = meta_tools(state, &options.session_id);
+    let mut meta = meta_tools(state, &options.session_id);
+    if let Some(stand_in) = options.stand_in.take() {
+        for tool in options.families.iter_mut().flat_map(|f| &mut f.tools) {
+            let id = builtin_id_for_name(&tool.tool.spec().name);
+            tool.tool = stand_in(&id, tool.tool.clone());
+        }
+        for tool in options.extra_tools.iter_mut().chain(&mut meta) {
+            *tool = stand_in(&tool.spec().name, tool.clone());
+        }
+        for tool in &mut live {
+            tool.tool = stand_in(&tool.registry_id, tool.tool.clone());
+        }
+    }
     Ok(build_toolset(
         &registry,
         &trusted_servers,

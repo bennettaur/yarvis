@@ -149,7 +149,10 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         }
         _ => None,
     };
-    let model = pass_model_choice(&state, &hd).await.ok().flatten();
+    let model = pass_model_choice(&state.secrets, &state.settings, &hd)
+        .await
+        .ok()
+        .flatten();
     Ok(Json(json!({
         "run": run,
         "lastPass": last,

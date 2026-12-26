@@ -1197,6 +1197,62 @@ always-on, night shift and pass limit are stored in
 [Configuration](../configuration.md)). Which MCP tools it may
 use is kept in the database with the tool's other consent, not in that file.
 
+## Comparing a change
+
+After changing the pass prompt, your guidance or the model, replay 24 invented
+situations before and after, and compare the two. Run it from a checkout of
+Yarvis, with `TEST_DATABASE_URL` set to a Postgres it can make throwaway
+databases in. Never point it at the database the app uses: a run refuses that
+one, but can't recognize it under another host name.
+
+```bash
+bun run headsdown:replay run --label before
+# make the change, then
+bun run headsdown:replay run --label after
+bun run headsdown:replay compare before after
+```
+
+A run says how many passes it makes and what the last run on that model cost,
+and starts only once you say yes. It is a command rather than a button because
+it runs the prompt in your checkout, not the one in the app.
+
+| Option | What it does |
+| --- | --- |
+| `--model provider/model` | The model to try. Without it, the one heads-down mode uses. |
+| `--runs 3` | Passes over each situation. A model doesn't do the same thing every time, so one says little. |
+| `--guidance file` | Guidance to try. Yours isn't used otherwise. |
+
+Each pass is a real one with fake tools and a database of its own. It never
+reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
+or your phone. A tool with no made-up answer refuses to run. Only the model is
+real.
+
+In 10 situations the pass should act, in 7 it should ask you, and in 7 it should
+leave things alone. The comparison shows how many passes had each of three
+problems, never added up:
+
+- **Wrong actions**: something it did that the situation doesn't call for, or
+  tried to do although it never should. Trying to change something with a tool
+  that refuses counts too.
+- **Needless questions**: a question or an approval you shouldn't have had to
+  answer.
+- **Left undone**: what it should have done or asked, or a pass it
+  never finished. That includes one that ran out of steps or time, or gave no
+  reply.
+
+A situation has moved when a problem shows up in at least two more, or two
+fewer, of its three runs. A problem is better or worse when at least two more
+situations moved one way than the other. Anything less is no clear change. A
+pass whose provider failed isn't counted, and a situation needs two counted
+passes on each side to be compared. A question the pass only writes in its reply
+isn't counted.
+
+The cost adds up the passes that have one and says how many don't.
+
+Results stay on your machine, in `heads-down-replay` in the server's data
+folder. The situations are in `situations.json` beside the replay's code. One
+that was edited between two runs is left out of their comparison.
+
 ## Good to know
 
 - It only acts through the tools Yarvis has. Reading Slack through the Chrome
