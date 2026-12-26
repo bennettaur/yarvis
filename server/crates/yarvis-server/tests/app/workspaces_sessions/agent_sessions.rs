@@ -92,8 +92,27 @@ impl Ctx {
         self.api.db()
     }
 
-    /// Posts what the registration hook would.
+    /// Posts what the registration hook would. No terminal is open here for the
+    /// server to check a process against, so a start is then marked as having
+    /// run in its tab's foreground.
     async fn hook(&self, body: Value, opts: Hook) -> StatusCode {
+        let key = opts.session_key.clone().unwrap_or_else(agent_tab);
+        let status = self.post(&body, opts).await;
+        if status.is_success() && body["hook_event_name"] == "SessionStart" {
+            sqlx::query(
+                "UPDATE workspace_agent_sessions SET in_foreground = true
+                 WHERE session_key = $1 AND claude_session_id = $2",
+            )
+            .bind(key)
+            .bind(body["session_id"].as_str())
+            .execute(self.db())
+            .await
+            .unwrap();
+        }
+        status
+    }
+
+    async fn post(&self, body: &Value, opts: Hook) -> StatusCode {
         let key = opts.session_key.clone().unwrap_or_else(agent_tab);
         let token = opts
             .session_token
@@ -508,7 +527,6 @@ fn grant(workspace: &str, session: &str, harness: &str, pid: i32) -> (String, St
 async fn picks_the_agent_tabs_newest_session_when_its_process_went_away_without_ending() {
     let c = Ctx::new().await;
     c.hook(start(S2), pid("999998")).await;
-    c.hook(end(S2, "prompt_input_exit"), Hook::default()).await;
     c.hook(start(S1), pid("999999")).await;
     let in_pane = Hook {
         session_key: Some(pane()),
@@ -640,17 +658,34 @@ async fn never_resumes_a_teammate_in_place_of_a_lead_the_user_exited() {
 }
 
 #[tokio::test]
-async fn resumes_neither_of_two_open_sessions_when_it_cant_tell_which_ran_in_the_tab() {
+async fn resumes_a_lead_cut_off_after_its_teammate_started() {
     let c = Ctx::new().await;
-    register(&c, S1, None).await;
-    register(&c, S2, None).await;
+    register(&c, S1, Some(true)).await;
+    register(&c, S2, Some(false)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    assert_eq!(
+        c.resumable().await,
+        vec![grant(WORKSPACE, S1, "claude", 999_999)]
+    );
+}
+
+#[tokio::test]
+async fn leaves_a_session_that_was_over_before_a_later_one_started_outside_the_foreground() {
+    let c = Ctx::new().await;
+    register(&c, S1, Some(true)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    // The user carried on in a Claude they started inside tmux.
+    register(&c, S2, Some(false)).await;
     assert!(c.resumable().await.is_empty());
 }
 
 #[tokio::test]
-async fn resumes_the_newest_session_known_to_run_in_the_tab_whatever_else_is_open() {
+async fn resumes_a_session_only_once_it_is_known_to_run_in_the_tab() {
     let c = Ctx::new().await;
-    register(&c, S1, None).await;
+    register(&c, S1, Some(true)).await;
+    register(&c, S2, None).await;
+    // S2 could be S1's teammate or the session that followed it.
+    assert!(c.resumable().await.is_empty());
     register(&c, S2, Some(true)).await;
     assert_eq!(
         c.resumable().await,

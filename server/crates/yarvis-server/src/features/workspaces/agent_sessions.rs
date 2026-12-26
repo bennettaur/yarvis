@@ -258,6 +258,9 @@ struct ResumeRow {
     pid: i32,
     harness: Option<String>,
     in_foreground: Option<bool>,
+    /// Whether a session outside the tab's foreground started after this one
+    /// ended.
+    superseded: bool,
     unfinished: bool,
 }
 
@@ -275,10 +278,10 @@ pub async fn find_resumable(state: &AppState) -> Result<Vec<ResumeGrant>, sqlx::
 /// still running. A workspace still owed its kick-off prompt is left out,
 /// since the kick-off starts its session.
 ///
-/// A session that registered from outside the tab's foreground, such as an
-/// agent team's teammate in a tmux pane, is never the tab's session. When it
-/// isn't known where the newest one ran and another is unfinished too, either
-/// could be a teammate, so nothing is resumed.
+/// The session must be known to have run in the tab's foreground. One outside
+/// it, such as an agent team's teammate in a tmux pane, is passed over for the
+/// lead. The lead was still running when its teammates started, so a session
+/// that had already ended by then isn't their lead and stays ended.
 ///
 /// Must run before anything calls [`reap_and_list_agent_sessions`], which
 /// closes these same rows as `process-gone`.
@@ -290,6 +293,12 @@ pub async fn find_resumable_with(
         "SELECT s.workspace_id, w.name AS workspace_name, w.root_path,
                 w.pending_issue_prompt, s.claude_session_id, s.pid, s.harness,
                 s.in_foreground,
+                EXISTS (
+                    SELECT 1 FROM workspace_agent_sessions later
+                    WHERE later.session_key = s.session_key
+                      AND later.in_foreground IS FALSE
+                      AND later.started_at > s.ended_at
+                ) AS superseded,
                 ",
         unfinished!(),
         " AS unfinished
@@ -305,10 +314,6 @@ pub async fn find_resumable_with(
     .fetch_all(db)
     .await?;
 
-    let mut unfinished_in: HashMap<Uuid, usize> = HashMap::new();
-    for r in rows.iter().filter(|r| r.unfinished) {
-        *unfinished_in.entry(r.workspace_id).or_default() += 1;
-    }
     let mut seen = HashSet::new();
     let mut grants = Vec::new();
     for r in rows {
@@ -320,7 +325,7 @@ pub async fn find_resumable_with(
         if !r.unfinished || r.pending_issue_prompt.is_some() || is_alive(r.pid) {
             continue;
         }
-        if r.in_foreground.is_none() && unfinished_in[&r.workspace_id] > 1 {
+        if r.in_foreground != Some(true) || r.superseded {
             continue;
         }
         if !is_claude_session_uuid(&r.claude_session_id) {
