@@ -17,14 +17,14 @@
     "@remotion/player": "^4.0.530",
     "@remotion/tailwind-v4": "^4.0.530",
     "@remotion/transitions": "^4.0.530",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "remotion": "^4.0.530",
     "tailwindcss": "^4.3.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
-    "@types/react": "^19.2.17",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
     "typescript": "^5.9",
