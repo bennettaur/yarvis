@@ -21,6 +21,7 @@ import {
   type ReportSection,
   type VerificationChecklist,
   type VerificationEvidence,
+  type VerificationFinding,
   type VerificationReport,
   type VerificationSize,
 } from "../../../lib/reviewWorkspaces/verification";
@@ -229,8 +230,8 @@ const row = (host: HTMLElement, label: string) =>
  * Types into a text field through the prototype's value setter, since React's
  * value tracker swallows the change event when the property is assigned directly.
  */
-function typeInto(input: HTMLInputElement, value: string): void {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
@@ -373,7 +374,7 @@ describe("VerificationTab", () => {
     expect(checks.open).toBe(true);
   });
 
-  it("folds a low finding the reviewer rejected, with a count", async () => {
+  it("leaves a rejected low finding under low findings when the server didn't fold it for that", async () => {
     invalidate("");
     const finding = { title: "Mocks the cache", detail: "d", severity: "low" as const };
     const report: VerificationReport = {
@@ -395,8 +396,97 @@ describe("VerificationTab", () => {
       },
     ];
     const host = await mount(checklist({ items: answered(report), report }));
-    await waitFor(() => foldTitles(host).includes("Rejected (1)"), "the fold");
-    expect(foldTitles(host).join()).not.toContain("Low findings");
+    await waitFor(() => foldTitles(host).includes("Low findings (1)"), "the fold");
+    expect(foldTitles(host).join()).not.toContain("You rejected");
+  });
+
+  const earlier = (runId: string, title: string) => {
+    const item = { title, detail: "d", rating: "medium", path: "src/cache.test.ts", line: 4 };
+    const itemKey = feedbackItemKey("finding", item);
+    return { runId, section: "tests" as const, kind: "finding" as const, itemKey, item };
+  };
+  const rejectedBefore = {
+    reason: "The cache is real here.",
+    answers: [earlier("old-2", "Mocks the cache"), earlier("old-1", "Mocks a cache")],
+  };
+  const folding = {
+    folded: true as const,
+    rejectedBefore: { ...rejectedBefore, folds: true as const },
+  };
+  const again = {
+    title: "Mocks the cache",
+    detail: "d",
+    severity: "medium" as const,
+    path: "src/cache.test.ts",
+    line: 9,
+  };
+  const withTests = (finding: VerificationFinding) => {
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: { status: "issues", findings: [finding] },
+    };
+    return checklist({ items: answered(report), report });
+  };
+
+  it("folds a finding the reviewer rejected before with their reason, and undoes every rejection of it", async () => {
+    invalidate("");
+    const host = await mount(withTests({ ...again, ...folding }));
+    const title = "You rejected this before (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.startsWith("You rejected"),
+    );
+    expect(fold?.textContent).toContain("The cache is real here.");
+    // The title says it once.
+    expect(fold?.textContent?.split("You rejected this before")).toHaveLength(2);
+    for (const label of ["Post to PR", "Bring back", "Reject…"]) {
+      expect(fold?.textContent).not.toContain(label);
+    }
+    expect(textOf(row(host, "Test quality").innerHTML)).toContain("1 rejected");
+
+    reread = withTests(again);
+    button(host, "Undo")?.click();
+    await waitFor(() => !foldTitles(host).join().includes("You rejected"), "it back in view");
+    expect(savedFeedback).toEqual(rejectedBefore.answers.map((a) => ({ ...a, verdict: null })));
+    expect(area(host, "Needs an answer")).toContain("Mocks the cache");
+  });
+
+  it("leaves a finding that may not fold in view, saying it was rejected before", async () => {
+    invalidate("");
+    const host = await mount(withTests({ ...again, severity: "high", rejectedBefore }));
+    const shown = () => area(host, "Needs an answer");
+    await waitFor(() => shown().includes("You rejected this before"), "the note");
+    expect(shown()).toContain("The cache is real here.");
+    expect(button(host, "Reject…")).toBeDefined();
+    expect(button(host, "Post to PR")).toBeDefined();
+    expect(foldTitles(host).join()).not.toContain("You rejected");
+  });
+
+  it("offers to bring back what the second opinion folded, with a rejection of one like it noted", async () => {
+    invalidate("");
+    const noted = { folded: true as const, rejectedBefore: { reason: "No cache.", answers: [] } };
+    const host = await mount(withTests({ ...again, ...noted }));
+    const title = "Disproved by the second opinion (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    expect(host.textContent).toContain("You rejected one like this before");
+    expect(host.textContent).toContain("No cache.");
+    expect(button(host, "Bring back")).toBeDefined();
+    // The rejection is of another finding, so there is nothing here to take back.
+    expect(button(host, "Undo")).toBeUndefined();
+  });
+
+  it("asks the server what folds once a finding is rejected, with no second opinion", async () => {
+    invalidate("");
+    const host = await mount(withTests(again));
+    await waitFor(() => !!button(host, "Reject…"), "the finding");
+    button(host, "Reject…")?.click();
+    const box = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Why"]');
+    await waitFor(() => !!box(), "the reason box");
+    typeInto(box() as HTMLTextAreaElement, "Not a mock.");
+    await waitFor(() => button(host, "Save rejection")?.disabled === false, "save enabled");
+    reread = withTests({ ...again, ...folding });
+    button(host, "Save rejection")?.click();
+    await waitFor(() => foldTitles(host).includes("You rejected this before (1)"), "the fold");
   });
 
   const disproved = {
@@ -633,15 +723,15 @@ describe("VerificationTab", () => {
         updatedAt: "",
       },
     ];
-    const host = await mount(
-      checklist({
-        items: {
-          ...answered(report),
-          risk: { latest: run({ id: "r-risk" }), result: run({ id: "r-risk" }) },
-        },
-        report,
-      }),
-    );
+    // A saved verdict re-reads the checklist, which hasn't changed.
+    reread = checklist({
+      items: {
+        ...answered(report),
+        risk: { latest: run({ id: "r-risk" }), result: run({ id: "r-risk" }) },
+      },
+      report,
+    });
+    const host = await mount(reread);
     const item = (title: string) =>
       [...host.querySelectorAll("li")]
         .reverse()
@@ -1058,6 +1148,12 @@ describe("resultVerdict", () => {
       resultVerdict("bugs", { ...base, bugs: { status: "issues", findings } });
     expect(bugs(folded, finding("medium"))).toEqual({ text: "1 finding", tone: "warn" });
     expect(bugs(folded)).toEqual({ text: "1 disproved", tone: "good" });
+    const noted = { ...folded, rejectedBefore: { reason: "no", answers: [] } };
+    const rejected = {
+      ...folded,
+      rejectedBefore: { ...noted.rejectedBefore, folds: true as const },
+    };
+    expect(bugs(noted, rejected)).toEqual({ text: "1 disproved, 1 rejected", tone: "good" });
   });
 
   it("sums up a second opinion, which is clean only when it settled everything", () => {

@@ -7,7 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
-import type { FeedbackItem, FeedbackKind } from "./feedback";
+import type { FeedbackItem, FeedbackKind, RejectedBefore } from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
@@ -223,8 +223,9 @@ export interface DraftComment {
   pickedByDefault: boolean;
   /** The report item it came from, so posting it is kept as feedback on that item. Absent for CI. */
   about?: { section: ReportSection; kind: FeedbackKind; item: FeedbackItem };
-  /** The second opinion disproved what it is about, so it isn't offered. */
+  /** What it is about is out of view: disproved, or with `rejectedBefore`, rejected. */
   folded?: true;
+  rejectedBefore?: RejectedBefore;
 }
 
 interface DraftInput {
@@ -233,6 +234,7 @@ interface DraftInput {
   kind?: FeedbackKind;
   rating?: string;
   folded?: true;
+  rejectedBefore?: RejectedBefore;
   source: string;
   title: string;
   detail: string;
@@ -253,7 +255,7 @@ export const withFix = (f: { detail: string; fix?: string }) =>
  * numbers may point at different code now; `currentSections` names those.
  * So do only lines in `changedPaths`, when given: GitHub refuses a comment on
  * a file the PR doesn't change, which a bug or improvement can cite.
- * What the second opinion's disproof folded is marked, so a form can keep one
+ * What the server folded is marked, so a form can keep one
  * the reviewer already picked.
  */
 export function draftComments(
@@ -265,7 +267,8 @@ export function draftComments(
   const drafts: DraftComment[] = [];
   const ids = new Set<string>();
   const add = (input: DraftInput) => {
-    const { section, kind, rating, source, path, line, pickedByDefault, folded, ...f } = input;
+    const { section, kind, rating, source, path, line, pickedByDefault, ...rest } = input;
+    const { folded, rejectedBefore, ...f } = rest;
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -284,7 +287,7 @@ export function draftComments(
         section !== "evidence" && {
           about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
         }),
-      ...(folded && { folded }),
+      ...(folded && { folded, rejectedBefore }),
     });
   };
 

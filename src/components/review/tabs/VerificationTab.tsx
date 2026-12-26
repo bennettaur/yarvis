@@ -218,9 +218,11 @@ export function resultVerdict(
       if (!check) return null;
       if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
       const inView = check.findings.filter((f) => !f.folded);
-      const disproved = check.findings.length - inView.length;
       if (inView.length === 0) {
-        return { text: disproved > 0 ? `${disproved} disproved` : "Pass", tone: "good" };
+        const rejected = check.findings.filter((f) => f.rejectedBefore?.folds).length;
+        const disproved = check.findings.length - rejected;
+        const folded = [disproved && `${disproved} disproved`, rejected && `${rejected} rejected`];
+        return { text: folded.filter(Boolean).join(", ") || "Pass", tone: "good" };
       }
       const high = inView.some((f) => f.severity === "high");
       return {
@@ -628,7 +630,6 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     [ctx.prRef, ctx.pr.headSha, ctx.pr.mergeBaseSha, linked],
   );
   const { feedback, save: saveFeedback } = useVerificationFeedback(workspaceId, pr.id);
-  const hasSecondOpinion = !!checklist.data?.report?.secondOpinion;
   const reportActions = useMemo((): ReportActions => {
     const controller: FeedbackController = {
       runFor: (section) => items.find((i) => i.section === section)?.result?.id ?? null,
@@ -636,11 +637,10 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         feedback.find((f) => f.section === section && f.runId === runId && f.itemKey === itemKey),
       save: async (input) => {
         await saveFeedback(input);
-        // The server decides what folds, and agreeing with a finding or posting it brings it back.
-        const agrees = input.verdict !== undefined || input.action === "posted-pr";
-        if (agrees && hasSecondOpinion) {
+        // The server decides what folds: a rejection may, and agreeing or posting brings it back.
+        if (input.verdict !== undefined || input.action === "posted-pr") {
           void refresh();
-          // Its draft comes back too, which a diff already open must show.
+          // Its draft goes or comes back too, which a diff already open must show.
           invalidatePrefix(draftsPrefix(pr.id));
         }
       },
@@ -661,17 +661,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         return insight.answer;
       },
     };
-  }, [
-    poster,
-    items,
-    feedback,
-    saveFeedback,
-    hasSecondOpinion,
-    refresh,
-    pr.id,
-    ctx.prRef,
-    ctx.pr.headSha,
-  ]);
+  }, [poster, items, feedback, saveFeedback, refresh, pr.id, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(

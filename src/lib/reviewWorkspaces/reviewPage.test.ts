@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { draftComments } from "./decision";
+import type { FeedbackItem } from "./feedback";
 import type { MutationRun } from "./mutation";
 import {
   claimBadge,
@@ -470,27 +471,38 @@ describe("what folds", () => {
     expect(page(report(true)).reasons).toEqual([]);
   });
 
-  it("settles a rejected low finding, follow-up or risk concern, but not a disputed concern", () => {
+  it("puts what the server folded for a rejection with what the reviewer rejected, and leaves the rest in view", () => {
+    const rejectedBefore = { reason: "Made up", answers: [] };
+    const folding = {
+      rejectedBefore: { ...rejectedBefore, folds: true as const },
+      folded: true as const,
+    };
+    const shown = page({
+      bugs: check(finding("again", folding)),
+      quality: check(
+        finding("both", { ...folding, secondOpinion: disagree }),
+        finding("noted", { rejectedBefore, folded: true, secondOpinion: disagree }),
+      ),
+      tests: check(finding("worse", { rejectedBefore, severity: "high" })),
+      security: check(finding("hole", { rejectedBefore })),
+    });
+    expect(titles(shown.rejected).sort()).toEqual(["again", "both"]);
+    expect(titles(shown.disproved)).toEqual(["noted"]);
+    expect(titles(shown.needsAnswer)).toEqual(["worse", "hole"]);
+    expect(shown.needsAnswer.map((i) => i.rejectedBefore?.reason)).toEqual(["Made up", "Made up"]);
+  });
+
+  it("folds nothing for a rejection the server didn't fold it for", () => {
     const report = {
-      bugs: check(finding("low", { severity: "low" })),
+      bugs: check(finding("low", { severity: "low" }), finding("hole")),
       improvements: check(finding("idea")),
       risk: risk({ concerns: [finding("concern", { severity: "high", secondOpinion: disagree })] }),
     };
-    expect(titles(page(report).needsAnswer)).toEqual(["concern"]);
-    const seen: ItemTarget[] = [];
-    const rejected = page(report, {
-      verdictOn: (target) => {
-        seen.push(target);
-        return "rejected";
-      },
-    });
-    expect(titles(rejected.rejected)).toEqual(["concern", "idea", "low"]);
-    expect(rejected.needsAnswer).toEqual([]);
-    expect(seen.map((t) => [t.section, t.kind])).toEqual([
-      ["bugs", "finding"],
-      ["improvements", "finding"],
-      ["risk", "concern"],
-    ]);
+    const shown = page(report, { verdictOn: () => "rejected" });
+    expect(shown.rejected).toEqual([]);
+    expect(titles(shown.needsAnswer)).toEqual(["concern", "hole"]);
+    expect(titles(shown.low)).toEqual(["low"]);
+    expect(titles(shown.followUps)).toEqual(["idea"]);
   });
 });
 
@@ -1100,5 +1112,14 @@ describe("what would stop a problem from recurring", () => {
     expect(shownOn(rejecting("worst"))).toEqual([["minor", "a"]]);
     expect(shownOn(rejecting("minor"))).toEqual([["worst", "a"]]);
     expect(shownOn({ ...rejecting("minor"), prevention: [suggestion("a", "minor")] })).toEqual([]);
+    const answer = { runId: "r", section: "bugs", kind: "finding", itemKey: "k" } as const;
+    const suggests = (answers: (typeof answer & { item: FeedbackItem })[]) => {
+      const hole = finding("hole", { rejectedBefore: { reason: "no", answers } });
+      const shown = page({ bugs: check(hole) }, { prevention: [suggestion("a", "hole")] });
+      return shown.needsAnswer.map((i) => !!i.prevention);
+    };
+    expect(suggests([{ ...answer, item: { title: "hole", detail: "" } }])).toEqual([false]);
+    // Only one like it was rejected.
+    expect(suggests([])).toEqual([true]);
   });
 });

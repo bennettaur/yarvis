@@ -128,7 +128,13 @@ function RequestChangesForm({
               ) : (
                 <span className="text-[11px] text-zinc-500">in the summary</span>
               )}
-              {d.folded && <span className="text-amber-300">disproved by the second opinion</span>}
+              {d.folded && (
+                <span className="text-amber-300">
+                  {d.rejectedBefore?.folds
+                    ? "you rejected this"
+                    : "disproved by the second opinion"}
+                </span>
+              )}
               {posted.has(d.id) && <span className="text-emerald-400">posted</span>}
             </label>
             {isPicked(d) && !posted.has(d.id) && (

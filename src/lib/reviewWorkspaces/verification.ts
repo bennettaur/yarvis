@@ -2,6 +2,7 @@ import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
 import type { RunChoice } from "../pr/models";
 import type { PrRef } from "../pr/types";
+import type { RejectedBefore } from "./feedback";
 
 /**
  * Client for a review PR's verification checklist: starting a run for each
@@ -58,8 +59,10 @@ export interface VerificationFinding {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
-  /** Set by the server when the second opinion's disproof takes it out of view. */
+  /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
   folded?: true;
+  /** Set by the server when the reviewer rejected it, or one like it. */
+  rejectedBefore?: RejectedBefore;
 }
 
 /**
@@ -133,8 +136,10 @@ export interface VerificationConcern {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
-  /** Set by the server when the second opinion's disproof takes it out of view. */
+  /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
   folded?: true;
+  /** Set by the server when the reviewer rejected it, or one like it. */
+  rejectedBefore?: RejectedBefore;
 }
 
 /**

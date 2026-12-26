@@ -4,6 +4,8 @@
 //! back to see which checks help and which are noise, so the reason is the
 //! reviewer's own words and the item is stored as the report showed it.
 
+use std::collections::HashSet;
+
 use axum::body::Bytes;
 use axum::extract::{Path, State as AxumState};
 use axum::routing::{get, post};
@@ -18,6 +20,7 @@ use super::agent_context::clip;
 use super::drafts::agreed_drafts;
 use super::routes_support::{fail, pr_ids};
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
+use super::verification::answer::Severity;
 use super::verification::{ReportSection, VERIFICATION_RUN_KIND, run_sections};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -216,6 +219,7 @@ struct FeedbackRow {
     reason: Option<String>,
     actions: sqlx::types::Json<Vec<FeedbackAction>>,
     updated_at: Timestamp,
+    verdict_at: Option<Timestamp>,
 }
 
 /// A feedback row as it is read back. `item` is the report's text, which a
@@ -258,7 +262,7 @@ impl From<FeedbackRow> for ReportFeedback {
 }
 
 const FEEDBACK_COLUMNS: &str = "id, ref_key, run_id, section, kind, item_key, item, verdict, \
-     rating, reason, actions, updated_at";
+     rating, reason, actions, updated_at, verdict_at";
 
 /// Checks the run is one of this PR's verification runs and wrote `section`,
 /// so feedback can't be filed against a check that never ran, and returns the
@@ -354,11 +358,12 @@ pub async fn save_feedback(
     .await?;
 
     // The rating and reason belong to the verdict, so clearing it clears them.
-    let (verdict, rating, reason) = match &input.verdict {
+    let (verdict, rating, reason, verdict_at) = match &input.verdict {
         None => (
             existing.verdict.clone(),
             existing.rating.clone(),
             existing.reason.clone(),
+            existing.verdict_at,
         ),
         Some(verdict) => (
             verdict.clone(),
@@ -370,9 +375,15 @@ pub async fn save_feedback(
                 .reason
                 .clone()
                 .filter(|r| verdict.is_some() && !r.is_empty()),
+            verdict.is_some().then_some(now),
         ),
     };
     let mut actions = existing.actions.0.clone();
+    // Done again after rejecting the item, it says something new: they changed their mind.
+    if let Some(rejected_at) = verdict_at.filter(|_| verdict.as_deref() == Some("rejected")) {
+        let since = rejected_at.to_js_string();
+        actions.retain(|a| Some(&a.action) != input.action.as_ref() || a.at >= since);
+    }
     if let Some(action) = &input.action
         && !actions.iter().any(|a| &a.action == action)
     {
@@ -383,7 +394,8 @@ pub async fn save_feedback(
     }
     let row: FeedbackRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE verification_feedback SET verdict = $2, rating = $3, reason = $4, \
-         actions = $5, item = $6, updated_at = $7 WHERE id = $1 RETURNING {FEEDBACK_COLUMNS}"
+         actions = $5, item = $6, updated_at = $7, verdict_at = $8 \
+         WHERE id = $1 RETURNING {FEEDBACK_COLUMNS}"
     )))
     .bind(existing.id)
     .bind(verdict)
@@ -392,6 +404,7 @@ pub async fn save_feedback(
     .bind(sqlx::types::Json(&actions))
     .bind(&input.item)
     .bind(now)
+    .bind(verdict_at)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -416,26 +429,74 @@ pub async fn feedback_for_pr(
 }
 
 /// Whether the reviewer agreed with an item, from the verdict they gave it or what
-/// they did with it. `None` when neither says.
+/// they did with it, whichever came last. `None` when neither says. A rejection stands when
+/// `verdict_at` is missing, as on older rows.
 pub fn agreed_by_feedback(
     verdict: Option<&str>,
+    verdict_at: Option<Timestamp>,
     rating: Option<&str>,
     actions: &[FeedbackAction],
 ) -> Option<bool> {
+    let mut agreeing = actions.iter().filter(|a| agrees(a));
     match verdict {
-        Some("rejected") => Some(false),
+        Some("rejected") => Some(verdict_at.is_some_and(|at| {
+            let since = at.to_js_string();
+            agreeing.any(|a| a.at >= since)
+        })),
         Some("rerated") => Some(rating != Some("none")),
         Some(_) => Some(true),
-        None => actions
-            .iter()
-            .any(|a| a.action == "posted-pr" || a.action == "added-workspace")
-            .then_some(true),
+        None => agreeing.next().is_some().then_some(true),
     }
 }
 
-/// The findings, gaps and concerns the reviewer agreed with on any of a PR's reports, by
-/// their feedback or by accepting the comment drafted from one.
-pub async fn agreed_items(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<Value>> {
+/// Whether doing this with an item says it is right.
+fn agrees(action: &FeedbackAction) -> bool {
+    action.action == "posted-pr" || action.action == "added-workspace"
+}
+
+/// What the reviewer said of the findings, gaps and concerns on any of a PR's reports.
+#[derive(Debug, Default)]
+pub struct ItemAnswers {
+    /// What they agreed with, by their feedback or by accepting the comment drafted from it.
+    pub agreed: Vec<Agreed>,
+    pub rejected: Vec<Rejected>,
+}
+
+/// A draft's row keeps neither the run it came from nor when it was accepted.
+#[derive(Debug, Clone)]
+pub struct Agreed {
+    pub item: Value,
+    pub run_id: Option<String>,
+    pub at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rejected {
+    pub id: Uuid,
+    pub run_id: String,
+    pub section: String,
+    pub kind: String,
+    pub item_key: String,
+    pub item: Value,
+    pub reason: Option<String>,
+    pub at: Timestamp,
+    /// The reviewer also did something with it, and an older row doesn't say which came last.
+    #[serde(skip)]
+    pub undated: bool,
+    /// The runs whose findings were on the page then, this one's included.
+    #[serde(skip)]
+    pub page: HashSet<String>,
+    /// How each finding of this title that the reviewer rejected on that page was rated. Empty
+    /// when they may have left one, since a later finding may be that one.
+    #[serde(skip)]
+    pub covers: Vec<Option<Severity>>,
+    /// The other checks' copies of it on that page, which its card named, with their runs.
+    #[serde(skip)]
+    pub copies: Vec<(String, Value)>,
+}
+
+pub async fn item_answers(db: &PgPool, ref_key: &str) -> sqlx::Result<ItemAnswers> {
     let rows: Vec<FeedbackRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {FEEDBACK_COLUMNS} FROM verification_feedback \
          WHERE ref_key = $1 AND kind IN ('finding', 'gap', 'concern')"
@@ -443,19 +504,55 @@ pub async fn agreed_items(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<Value>
     .bind(ref_key)
     .fetch_all(db)
     .await?;
-    let mut agreed = agreed_drafts(db, ref_key).await?;
-    let by_feedback = rows
-        .into_iter()
-        .filter(|row| {
-            agreed_by_feedback(
-                row.verdict.as_deref(),
-                row.rating.as_deref(),
-                &row.actions.0,
-            ) == Some(true)
-        })
-        .map(|row| row.item);
-    agreed.extend(by_feedback);
-    Ok(agreed)
+    let drafts = agreed_drafts(db, ref_key).await?;
+    let mut answers = ItemAnswers {
+        agreed: drafts
+            .into_iter()
+            .map(|item| Agreed {
+                item,
+                run_id: None,
+                at: None,
+            })
+            .collect(),
+        rejected: Vec::new(),
+    };
+    for row in rows {
+        // An older row only has when it last changed.
+        let at = row.verdict_at.unwrap_or(row.updated_at);
+        let verdict = row.verdict.as_deref();
+        let agreed = agreed_by_feedback(
+            verdict,
+            row.verdict_at,
+            row.rating.as_deref(),
+            &row.actions.0,
+        );
+        if agreed == Some(true) {
+            let acted = row.actions.0.iter().filter(|a| agrees(a));
+            let acted = acted.filter_map(|a| Timestamp::parse(&a.at)).max();
+            let said = verdict.filter(|v| *v != "rejected").map(|_| at);
+            answers.agreed.push(Agreed {
+                item: row.item,
+                run_id: Some(row.run_id.to_string()),
+                at: acted.max(said),
+            });
+        } else if verdict == Some("rejected") {
+            answers.rejected.push(Rejected {
+                id: row.id,
+                run_id: row.run_id.to_string(),
+                section: row.section,
+                kind: row.kind,
+                item_key: row.item_key,
+                item: row.item,
+                reason: row.reason,
+                at,
+                undated: row.verdict_at.is_none() && !row.actions.0.is_empty(),
+                page: HashSet::new(),
+                covers: Vec::new(),
+                copies: Vec::new(),
+            });
+        }
+    }
+    Ok(answers)
 }
 
 /// Records, once per run, when the reviewer first had these runs' results on
@@ -588,7 +685,7 @@ mod tests {
 
     #[test]
     fn feedback_says_agreed_rejected_or_nothing() {
-        let agreed = |verdict, rating| agreed_by_feedback(verdict, rating, &[]);
+        let agreed = |verdict, rating| agreed_by_feedback(verdict, None, rating, &[]);
         assert_eq!(agreed(Some("accepted"), None), Some(true));
         assert_eq!(agreed(Some("rejected"), None), Some(false));
         assert_eq!(agreed(Some("rerated"), Some("low")), Some(true));
@@ -598,9 +695,34 @@ mod tests {
                 action: action.into(),
                 at: "2026-03-01T09:00:00Z".into(),
             };
-            agreed_by_feedback(None, None, &[action])
+            agreed_by_feedback(None, None, None, &[action])
         };
         assert_eq!(did("posted-pr"), Some(true));
         assert_eq!(did("asked"), None);
+    }
+
+    #[test]
+    fn posting_an_item_after_rejecting_it_agrees_with_it() {
+        let rejected_at = Timestamp::parse("2026-03-01T09:00:00Z");
+        let after = |rejected_at, action: &str, at: &str| {
+            let action = FeedbackAction {
+                action: action.into(),
+                at: at.into(),
+            };
+            agreed_by_feedback(Some("rejected"), rejected_at, None, &[action])
+        };
+        let did = |action, at| after(rejected_at, action, at);
+        assert_eq!(did("posted-pr", "2026-03-01T09:05:00.000Z"), Some(true));
+        assert_eq!(
+            did("added-workspace", "2026-03-01T09:05:00.000Z"),
+            Some(true)
+        );
+        assert_eq!(did("asked", "2026-03-01T09:05:00.000Z"), Some(false));
+        assert_eq!(did("posted-pr", "2026-03-01T08:55:00.000Z"), Some(false));
+        // An older row doesn't say when it was rejected.
+        assert_eq!(
+            after(None, "posted-pr", "2026-03-01T09:05:00.000Z"),
+            Some(false)
+        );
     }
 }

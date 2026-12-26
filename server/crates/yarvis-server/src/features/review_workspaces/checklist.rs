@@ -6,23 +6,24 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::claim_proof::{ClaimProofRun, attach_claim_proof};
 use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
-use super::feedback::agreed_items;
+use super::feedback::{ItemAnswers, Rejected, item_answers};
 use super::patch_files::PATCH_LIMITS;
 use super::service::{
     DiffFacts, PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr,
     review_diff_facts, safe_message,
 };
+use super::verification::answer::Severity;
 use super::verification::prevention::{PreventionSuggestion, cost_at_head, suggestions_at_head};
 use super::verification::report::{
-    AGREED_KEY, CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, alike, cross_check,
-    findings_key,
+    AGREED_KEY, CHECK_FAILED_TITLE, Likeness, REJECTED_KEY, Rejection, Report, ReportAudit,
+    UNREAD_KEY, alike, cross_check, findings_key, likeness, same_item, same_title,
 };
 use super::verification::run::VerificationDeps;
 use super::verification::second_opinion::{
@@ -310,32 +311,198 @@ pub struct SectionAnswer {
     pub report: Report,
 }
 
-/// Marks what the reviewer agreed with in `answers`, at this head or an earlier one, so
-/// the second opinion folds none of it. A replay skips this: it measures what would have folded.
-async fn mark_agreed(
+/// Marks what the reviewer agreed with or rejected in `answers`, at this head or an earlier
+/// one, so the second opinion folds nothing they agreed with, and what they rejected folds.
+/// A replay skips this: it measures what the checks would have shown.
+async fn mark_answered(
     db: &PgPool,
     ref_key: &str,
     answers: &mut [SectionAnswer],
 ) -> sqlx::Result<()> {
-    if !answers
-        .iter()
-        .any(|a| a.section == ReportSection::SecondOpinion)
-    {
-        return Ok(());
+    let mut said = item_answers(db, ref_key).await?;
+    if !said.rejected.is_empty() {
+        let pages = pages_rejected_on(db, ref_key, &said.rejected).await?;
+        set_pages(&mut said.rejected, &pages);
     }
-    let agreed = agreed_items(db, ref_key).await?;
+    mark_items(answers, &said);
+    Ok(())
+}
+
+/// A finding on the page when the reviewer rejected one, with the run it came from.
+type OnPage = (String, Value);
+
+/// The runs on the page when a rejection was made, and their findings.
+type Page = (HashSet<String>, Vec<OnPage>);
+
+/// Each rejection's page.
+async fn pages_rejected_on(
+    db: &PgPool,
+    ref_key: &str,
+    rejected: &[Rejected],
+) -> sqlx::Result<Vec<Page>> {
+    // Not the caller's rows, which may be those of one head.
+    let rows = verification_run_rows(db, ref_key).await?;
+    // Rejections made between the same two runs share a page.
+    let mut known: HashMap<Vec<Uuid>, Page> = HashMap::new();
+    let mut pages = Vec::with_capacity(rejected.len());
+    for r in rejected {
+        let ended: Vec<RunRow> = rows
+            .iter()
+            .filter(|row| row.finished_at.is_some_and(|at| at <= r.at))
+            .cloned()
+            .collect();
+        let ids: Vec<Uuid> = ended.iter().map(|row| row.id).collect();
+        if !known.contains_key(&ids) {
+            let answers = newest_answers(db, &ended).await?;
+            let shown = answers.iter().filter_map(|(section, (row, report))| {
+                let found = report.get(section.as_str())?.get(findings_key(*section)?)?;
+                Some((row.id.to_string(), found.as_array()?))
+            });
+            let mut page = Page::default();
+            for (run, found) in shown {
+                page.1
+                    .extend(found.iter().map(|f| (run.clone(), f.clone())));
+                page.0.insert(run);
+            }
+            known.insert(ids.clone(), page);
+        }
+        pages.push(known[&ids].clone());
+    }
+    Ok(pages)
+}
+
+/// How a finding was rated when the reviewer rejected it.
+fn rated(r: &Rejected) -> Option<Severity> {
+    r.item["rating"].as_str().and_then(Severity::parse)
+}
+
+/// Sets each rejection's page, how the findings of its title rejected there were rated, and the
+/// copies rejected with it.
+fn set_pages(rejected: &mut [Rejected], pages: &[Page]) {
+    let covers: Vec<Vec<Option<Severity>>> = rejected
+        .iter()
+        .zip(pages)
+        .map(|(r, (runs, findings))| {
+            // Rejected on an answer that had been replaced, so what was beside it isn't known.
+            if !runs.contains(&r.run_id) {
+                return Vec::new();
+            }
+            let of_title: Vec<&Rejected> = rejected
+                .iter()
+                .filter(|q| !q.undated && runs.contains(&q.run_id) && same_title(&q.item, &r.item))
+                .collect();
+            let found: Vec<&OnPage> = findings
+                .iter()
+                .filter(|(_, found)| same_title(found, &r.item))
+                .collect();
+            let left = found.iter().any(|(run, item)| {
+                let twins = found
+                    .iter()
+                    .filter(|(other, twin)| other == run && twin.get("line") == item.get("line"));
+                let answered = of_title.iter().filter(|q| {
+                    likeness(item, &q.item, q.run_id == *run, true) > Some(Likeness::Similar)
+                });
+                twins.count() > answered.count()
+            });
+            if left {
+                return Vec::new();
+            }
+            // Two checks' copies of one finding are one, shown with the higher rating.
+            let mut findings: Vec<(&Rejected, Option<Severity>)> = Vec::new();
+            for q in of_title {
+                let copy = |(f, _): &&mut (&Rejected, _)| {
+                    f.run_id != q.run_id && same_item(&f.item, &q.item)
+                };
+                match findings.iter_mut().find(copy) {
+                    // `Severity` orders High first, so the least is the most severe.
+                    Some((_, most)) => *most = most.iter().copied().chain(rated(q)).min(),
+                    None => findings.push((q, rated(q))),
+                }
+            }
+            findings.into_iter().map(|(_, rated)| rated).collect()
+        })
+        .collect();
+    for ((r, (runs, findings)), covers) in rejected.iter_mut().zip(pages).zip(covers) {
+        if runs.contains(&r.run_id) {
+            let copies = findings
+                .iter()
+                .filter(|(run, found)| *run != r.run_id && same_item(found, &r.item));
+            r.copies = copies.cloned().collect();
+        }
+        r.page = runs.clone();
+        r.covers = covers;
+    }
+}
+
+fn mark_items(answers: &mut [SectionAnswer], said: &ItemAnswers) {
     // Every section's, since another check may be the one to report it next time.
     for answer in answers {
+        let run = answer.run_id.as_str();
         let items = findings_key(answer.section)
             .and_then(|key| answer.report.get_mut(answer.section.as_str())?.get_mut(key))
             .and_then(Value::as_array_mut);
         for item in items.into_iter().flatten() {
-            if agreed.iter().any(|a| alike(item, a)) {
+            let agreed: Vec<(Likeness, Option<Timestamp>)> = said
+                .agreed
+                .iter()
+                .filter_map(|a| {
+                    let same_run = a.run_id.as_deref() == Some(run);
+                    Some((likeness(item, &a.item, same_run, false)?, a.at))
+                })
+                .collect();
+            // Agreeing with something closer outweighs a rejection, and so does agreeing later
+            // with something as close.
+            let stands = |near: Likeness, at: Timestamp| {
+                agreed.iter().all(|(a, agreed_at)| {
+                    *a < near || (*a == near && agreed_at.is_some_and(|agreed_at| agreed_at < at))
+                })
+            };
+            let held: Vec<(Likeness, &Rejected)> = said
+                .rejected
+                .iter()
+                .filter_map(|r| {
+                    let near = likeness(item, &r.item, r.run_id == run, r.page.contains(run))?;
+                    stands(near, r.at).then_some((near, r))
+                })
+                .collect();
+            let of_this = |near: &Likeness| *near == Likeness::SameFinding;
+            let this = held.iter().filter(|(near, _)| of_this(near));
+            let this: Vec<Option<Severity>> = this.map(|(_, r)| rated(r)).collect();
+            let own = held.iter().map(|(near, r)| {
+                let covers = if of_this(near) { &this } else { &r.covers };
+                json!(Rejection {
+                    likeness: *near,
+                    covers: if r.undated {
+                        Vec::new()
+                    } else {
+                        covers.clone()
+                    },
+                    as_copy: false,
+                    answer: json!(r),
+                })
+            });
+            let as_copy = said.rejected.iter().filter_map(|r| {
+                let near =
+                    |(from, copy): &OnPage| likeness(item, copy, from == run, r.page.contains(run));
+                let near = r.copies.iter().filter_map(near).max()?;
+                stands(near, r.at).then(|| {
+                    json!(Rejection {
+                        likeness: near,
+                        covers: Vec::new(),
+                        as_copy: true,
+                        answer: json!(r),
+                    })
+                })
+            });
+            let rejections: Vec<Value> = own.chain(as_copy).collect();
+            if said.agreed.iter().any(|a| alike(item, &a.item)) {
                 item[AGREED_KEY] = true.into();
+            }
+            if !rejections.is_empty() {
+                item[REJECTED_KEY] = rejections.into();
             }
         }
     }
-    Ok(())
 }
 
 impl SectionAnswer {
@@ -372,7 +539,7 @@ pub async fn stored_report_for(db: &PgPool, ref_key: &str) -> sqlx::Result<Optio
             Some(SectionAnswer::of(section, row, report))
         })
         .collect();
-    mark_agreed(db, ref_key, &mut answers).await?;
+    mark_answered(db, ref_key, &mut answers).await?;
     let head = newest(&answers).and_then(|a| a.head_sha.clone());
     Ok(assemble_report(&answers, head.as_deref()))
 }
@@ -416,7 +583,7 @@ pub async fn verification_checklist(
     )
     .await?;
 
-    mark_agreed(db, &pr.ref_key, &mut answers).await?;
+    mark_answered(db, &pr.ref_key, &mut answers).await?;
     let kickoffs = &state.review_workspaces.kickoffs;
     let second_opinion_pending = second_opinion_on && kickoffs.expects_second_opinion(&pr.ref_key);
 
@@ -604,7 +771,7 @@ async fn report_from(
                 .then(|| SectionAnswer::of(section, row, report))
         })
         .collect();
-    mark_agreed(db, ref_key, &mut current).await?;
+    mark_answered(db, ref_key, &mut current).await?;
     Ok(assemble_report(&current, Some(head_sha)))
 }
 
@@ -1059,9 +1226,8 @@ mod tests {
         );
     }
 
-    use serde_json::json;
-
     use crate::features::review_workspaces::coverage::LaneGap;
+    use crate::features::review_workspaces::feedback::Agreed;
 
     #[test]
     fn says_what_a_checks_answer_leaves_out() {
@@ -1470,6 +1636,550 @@ mod tests {
             assert!(!is_folded(shown[0]));
             assert!(shown[0].get(AGREED_KEY).is_none());
         }
+    }
+
+    /// The reviewer's rejection of `item`, `minutes_ago`, on a run no longer shown.
+    fn rejection(item: Value, minutes_ago: i64) -> Rejected {
+        Rejected {
+            id: Uuid::new_v4(),
+            run_id: format!("run {minutes_ago}"),
+            section: "quality".into(),
+            kind: "finding".into(),
+            item_key: item["title"].to_string(),
+            item: with(item, json!({ "rating": "medium" })),
+            reason: Some(format!("wrong {minutes_ago}")),
+            at: minutes(minutes_ago),
+            undated: false,
+            page: HashSet::new(),
+            covers: Vec::new(),
+            copies: Vec::new(),
+        }
+    }
+
+    fn agreed(item: Value, at: Option<Timestamp>) -> Agreed {
+        Agreed {
+            item,
+            run_id: at.map(|_| "agreed".into()),
+            at,
+        }
+    }
+
+    fn minutes(ago: i64) -> Timestamp {
+        Timestamp(chrono::Utc::now() - chrono::Duration::minutes(ago))
+    }
+
+    /// The run [`shown`] gives a section's findings.
+    fn run_of(section: ReportSection) -> String {
+        format!("{}@h1", section.as_str())
+    }
+
+    /// The findings, gaps and concerns shown for `found`, by section, once the reviewer has `said`
+    /// that. What they rejected was all there was of its title then, but for what was `left`.
+    fn shown_after(
+        said: &ItemAnswers,
+        found: &[(ReportSection, Vec<Value>)],
+        left: &[OnPage],
+    ) -> Vec<Value> {
+        let mut answers: Vec<SectionAnswer> = found
+            .iter()
+            .map(|(section, found)| {
+                let key = findings_key(*section).unwrap();
+                let body = json!({ "status": "issues", key: found });
+                answer(*section, "h1", json!({ section.as_str(): body }), 0)
+            })
+            .collect();
+        let mut said = ItemAnswers {
+            agreed: said.agreed.clone(),
+            rejected: said.rejected.clone(),
+        };
+        let page: Vec<OnPage> = said
+            .rejected
+            .iter()
+            .map(|r| (r.run_id.clone(), r.item.clone()))
+            .chain(left.iter().cloned())
+            .collect();
+        let pages: Vec<_> = said
+            .rejected
+            .iter()
+            .map(|r| {
+                let on_page = |run: &String| *run == r.run_id || left.iter().any(|(l, _)| l == run);
+                let found: Vec<OnPage> = page
+                    .iter()
+                    .filter(|(run, _)| on_page(run))
+                    .cloned()
+                    .collect();
+                (found.iter().map(|(run, _)| run.clone()).collect(), found)
+            })
+            .collect();
+        set_pages(&mut said.rejected, &pages);
+        mark_items(&mut answers, &said);
+        let report = assemble_report(&answers, Some("h1")).unwrap();
+        found
+            .iter()
+            .flat_map(|(section, _)| {
+                report[section.as_str()][findings_key(*section).unwrap()]
+                    .as_array()
+                    .unwrap()
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn shown(said: &ItemAnswers, found: &[(ReportSection, Vec<Value>)]) -> Vec<Value> {
+        shown_after(said, found, &[])
+    }
+
+    /// Whether each finding is folded, and whether it carries the reviewer's rejection.
+    fn folds(found: &[Value]) -> Vec<(bool, bool)> {
+        found
+            .iter()
+            .map(|f| (is_folded(f), f.get("rejectedBefore").is_some()))
+            .collect()
+    }
+
+    fn rejected(items: Vec<Rejected>) -> ItemAnswers {
+        ItemAnswers {
+            agreed: vec![],
+            rejected: items,
+        }
+    }
+
+    fn harmless(over: Value) -> Value {
+        with(with(finding(), json!({ "security": false })), over)
+    }
+
+    #[test]
+    fn a_rejection_folds_the_same_finding_again_unless_it_could_matter_more_now() {
+        use ReportSection::{Claims, Malice, Quality, RepoVerify, Risk, Security};
+        let said = rejected(vec![rejection(finding(), 5)]);
+        let folds = |section: ReportSection, over: Value| {
+            let shown = shown(&said, &[(section, vec![harmless(over)])]);
+            assert_eq!(shown[0]["rejectedBefore"]["reason"], "wrong 5");
+            assert!(shown[0].get(REJECTED_KEY).is_none());
+            assert_eq!(
+                shown[0]["rejectedBefore"]["folds"] == true,
+                is_folded(&shown[0])
+            );
+            is_folded(&shown[0])
+        };
+        // Its line moved, and its title was quoted differently.
+        assert!(folds(Quality, json!({ "line": 90 })));
+        assert!(folds(Quality, json!({ "title": "`B` is never  read." })));
+        assert!(folds(Quality, json!({ "severity": "low" })));
+        for section in [RepoVerify, Claims, Risk] {
+            assert!(folds(section, json!({})), "{section:?}");
+        }
+
+        for (section, over) in [
+            (Quality, json!({ "severity": "high" })),
+            (Quality, json!({ "severity": null })),
+            (Quality, json!({ "security": true })),
+            (Quality, json!({ "security": null })),
+            (Claims, json!({ "security": true })),
+            (Risk, json!({ "severity": "high" })),
+            (Security, json!({})),
+            (Malice, json!({})),
+        ] {
+            assert!(!folds(section, over.clone()), "{section:?} {over}");
+        }
+    }
+
+    #[test]
+    fn a_finding_like_a_rejected_one_only_says_so() {
+        let said = rejected(vec![rejection(
+            with(
+                finding(),
+                json!({ "title": "Missing null check in parseUser" }),
+            ),
+            5,
+        )]);
+        let other = json!({ "title": "Missing null check in parseToken" });
+        let shown = shown(&said, &[(ReportSection::Quality, vec![harmless(other)])]);
+        assert_eq!(folds(&shown), [(false, true)]);
+        // Taking that rejection back would bring back the other finding.
+        assert_eq!(shown[0]["rejectedBefore"]["answers"], json!([]));
+
+        for over in [
+            json!({ "title": "The lock is never released" }),
+            json!({ "path": "src/b.ts" }),
+        ] {
+            let found = vec![harmless(over)];
+            assert_eq!(
+                folds(&shown_after(&said, &[(ReportSection::Quality, found)], &[])),
+                [(false, false)]
+            );
+        }
+    }
+
+    #[test]
+    fn the_closest_rejection_decides_and_then_the_newest() {
+        let folds = |closest: (&str, i64), other: (&str, &str, i64)| {
+            let mut near = rejection(finding(), closest.1);
+            near.item["rating"] = closest.0.into();
+            let mut far = rejection(with(finding(), json!({ "title": other.0 })), other.2);
+            far.item["rating"] = other.1.into();
+            let found = vec![harmless(json!({}))];
+            let shown = shown(
+                &rejected(vec![far, near]),
+                &[(ReportSection::Quality, found)],
+            );
+            is_folded(&shown[0])
+        };
+        let (same, similar) = ("b is never read", "b is read never");
+        // It is rated medium now.
+        assert!(folds(("medium", 9), (similar, "low", 5)));
+        assert!(!folds(("low", 9), (similar, "medium", 5)));
+        assert!(folds(("medium", 5), (same, "low", 9)));
+        assert!(!folds(("low", 5), (same, "medium", 9)));
+    }
+
+    #[test]
+    fn a_finding_rated_higher_than_when_it_was_rejected_stays() {
+        let folds = |rating: Value| {
+            let mut said = rejection(finding(), 5);
+            said.item["rating"] = rating;
+            let found = vec![harmless(json!({}))];
+            let shown = shown(&rejected(vec![said]), &[(ReportSection::Quality, found)]);
+            is_folded(&shown[0])
+        };
+        assert!(folds(json!("medium")));
+        assert!(folds(json!("high")));
+        assert!(!folds(json!("low")));
+        assert!(!folds(Value::Null));
+    }
+
+    #[test]
+    fn findings_of_one_title_fold_only_when_all_of_them_were_rejected() {
+        let two = || {
+            let found = [json!({ "line": 40 }), json!({ "line": 90 })].map(harmless);
+            [(ReportSection::Quality, found.to_vec())]
+        };
+        let one = rejection(finding(), 5);
+        let mut other = rejection(with(finding(), json!({ "line": 60 })), 4);
+        // Either could be the one that was rejected.
+        assert_eq!(
+            folds(&shown(&rejected(vec![one.clone()]), &two())),
+            [(false, true), (false, true)]
+        );
+        let lower = [
+            json!({ "line": 40 }),
+            json!({ "line": 90, "severity": "low" }),
+        ]
+        .map(harmless);
+        assert_eq!(
+            folds(&shown(
+                &rejected(vec![one.clone()]),
+                &[(ReportSection::Quality, lower.to_vec())]
+            )),
+            [(false, true), (false, true)]
+        );
+        // Rejecting one finding on two runs is still one finding.
+        assert_eq!(
+            folds(&shown(&rejected(vec![one.clone(), other.clone()]), &two())),
+            [(false, true), (false, true)]
+        );
+        // So is one that two checks reported.
+        let copy = rejection(with(finding(), json!({ "line": 3 })), 4);
+        assert_eq!(
+            folds(&shown_after(
+                &rejected(vec![one.clone(), copy]),
+                &two(),
+                // Puts both rejections on one page.
+                &[(
+                    one.run_id.clone(),
+                    with(finding(), json!({ "title": "Other" }))
+                )]
+            )),
+            [(false, true), (false, true)]
+        );
+        // Nor can one of two findings at the same line be told from the other.
+        let twin = [(one.run_id.clone(), finding())];
+        let again = [(ReportSection::Quality, vec![harmless(json!({}))])];
+        assert_eq!(
+            folds(&shown_after(&rejected(vec![one.clone()]), &again, &twin)),
+            [(false, true)]
+        );
+        other.run_id = one.run_id.clone();
+        assert_eq!(
+            folds(&shown(&rejected(vec![one, other]), &two())),
+            [(true, true), (true, true)]
+        );
+    }
+
+    #[test]
+    fn a_finding_folds_only_for_as_many_rejected_ones_rated_as_high() {
+        let of = |line: u32, rating: &str| json!({ "line": line, "severity": rating });
+        // One rated low and one rated medium, rejected in either order.
+        for (low_ago, medium_ago) in [(5, 4), (4, 5)] {
+            let mut low = rejection(with(finding(), json!({ "line": 40 })), low_ago);
+            low.item["rating"] = "low".into();
+            let mut medium = rejection(with(finding(), json!({ "line": 90 })), medium_ago);
+            (low.run_id, medium.run_id) = ("one".into(), "one".into());
+            let said = rejected(vec![low, medium]);
+            let folded = |now: &[Value]| {
+                let found = now.iter().cloned().map(harmless).collect();
+                let shown = shown(&said, &[(ReportSection::Quality, found)]);
+                shown.iter().map(is_folded).collect::<Vec<_>>()
+            };
+            assert_eq!(folded(&[of(40, "low"), of(90, "medium")]), [true, true]);
+            assert_eq!(
+                folded(&[of(40, "medium"), of(90, "medium")]),
+                [false, false]
+            );
+            assert_eq!(folded(&[of(90, "medium")]), [true]);
+            assert_eq!(folded(&[of(40, "low"), of(90, "low")]), [true, true]);
+
+            // Two checks' copies of one finding, each rejected on its own card.
+            let mut low = rejection(finding(), low_ago);
+            low.item["rating"] = "low".into();
+            let medium = rejection(finding(), medium_ago);
+            let page = [low.run_id.clone(), medium.run_id.clone()]
+                .map(|run| (run, with(finding(), json!({ "title": "Other" }))));
+            let again = [(ReportSection::Quality, vec![harmless(json!({}))])];
+            let shown = shown_after(&rejected(vec![low, medium]), &again, &page);
+            assert_eq!(folds(&shown), [(true, true)]);
+        }
+    }
+
+    #[test]
+    fn a_finding_left_beside_the_rejected_one_never_folds_for_it() {
+        let said = rejected(vec![rejection(finding(), 5)]);
+        let again = [(
+            ReportSection::Quality,
+            vec![harmless(json!({ "line": 90 }))],
+        )];
+        let left = |run: &str, over: Value| {
+            let left = [(run.to_string(), with(finding(), over))];
+            folds(&shown_after(&said, &again, &left))
+        };
+        let run = said.rejected[0].run_id.as_str();
+        assert_eq!(left(run, json!({ "line": 3 })), [(false, true)]);
+        assert_eq!(left("tests", json!({ "line": 40 })), [(false, true)]);
+        // Another check's copy of it, or another problem.
+        assert_eq!(left("tests", json!({ "line": 3 })), [(true, true)]);
+        assert_eq!(
+            left(run, json!({ "title": "The lock is never released" })),
+            [(true, true)]
+        );
+    }
+
+    #[test]
+    fn on_the_run_it_was_made_on_a_rejection_is_of_that_line_alone() {
+        use ReportSection::{Quality, Tests};
+        let mut said = rejection(finding(), 5);
+        said.run_id = run_of(Quality);
+        let said = rejected(vec![said]);
+        let found = [json!({}), json!({ "line": 3 })].map(harmless).to_vec();
+        let left = [
+            (run_of(Quality), found[1].clone()),
+            (run_of(Tests), harmless(json!({ "line": 90 }))),
+        ];
+        let found = [(Quality, found), (Tests, vec![left[1].1.clone()])];
+        assert_eq!(
+            folds(&shown_after(&said, &found, &left)),
+            [(true, true), (false, false), (false, false)]
+        );
+    }
+
+    #[test]
+    fn undoing_a_rejection_names_every_answer_that_would_fold_it_again() {
+        let moved = with(finding(), json!({ "line": 40 }));
+        let reworded = with(finding(), json!({ "title": "b is read never" }));
+        let said = rejected(vec![
+            rejection(finding(), 5),
+            rejection(moved, 9),
+            rejection(reworded, 7),
+        ]);
+        let shown = shown(
+            &said,
+            &[(ReportSection::Quality, vec![harmless(json!({}))])],
+        );
+        let before = &shown[0]["rejectedBefore"];
+        assert_eq!(before["reason"], "wrong 5");
+        let runs: Vec<&Value> = before["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| &a["runId"])
+            .collect();
+        assert_eq!(runs, ["run 5", "run 9"]);
+        assert_eq!(before["answers"][1]["item"]["line"], 40);
+    }
+
+    #[test]
+    fn only_agreeing_later_with_something_as_close_cancels_a_rejection() {
+        let rejected_title = "b is never read";
+        let folds = |title: &str, at: Option<Timestamp>| {
+            let said = ItemAnswers {
+                agreed: vec![agreed(with(finding(), json!({ "title": title })), at)],
+                rejected: vec![rejection(finding(), 5)],
+            };
+            let found = vec![harmless(json!({}))];
+            folds(&shown(&said, &[(ReportSection::Quality, found)]))[0]
+        };
+        assert_eq!(folds(rejected_title, Some(minutes(9))), (true, true));
+        assert_eq!(folds(rejected_title, Some(minutes(1))), (false, false));
+        assert_eq!(folds("b is read never", Some(minutes(1))), (true, true));
+        // An accepted draft doesn't say when.
+        assert_eq!(folds(rejected_title, None), (false, false));
+        assert_eq!(folds("b is read never", None), (true, true));
+    }
+
+    #[test]
+    fn an_older_agreement_with_that_very_finding_outweighs_rejecting_a_similar_one() {
+        let said = ItemAnswers {
+            agreed: vec![agreed(finding(), Some(minutes(9)))],
+            rejected: vec![rejection(
+                with(finding(), json!({ "title": "b is read never" })),
+                5,
+            )],
+        };
+        let found = vec![harmless(json!({}))];
+        let shown = shown(&said, &[(ReportSection::Quality, found)]);
+        assert!(shown[0].get("rejectedBefore").is_none());
+    }
+
+    #[test]
+    fn one_the_second_opinion_folds_stays_its_own_when_the_rejection_only_notes_it() {
+        let said = rejected(vec![rejection(
+            with(finding(), json!({ "title": "b is read never" })),
+            5,
+        )]);
+        let mut answers = [answer(
+            ReportSection::Quality,
+            "h1",
+            json!({ "quality": { "status": "issues", "findings": [
+                with(disproved(), json!({ "security": false })),
+            ] } }),
+            0,
+        )];
+        mark_items(&mut answers, &said);
+        let report = judged(&[(
+            ReportSection::Quality,
+            answers[0].report["quality"]["findings"][0].clone(),
+        )]);
+        let shown = &report["quality"]["findings"][0];
+        assert!(is_folded(shown), "{shown}");
+        assert_eq!(shown["rejectedBefore"]["reason"], "wrong 5");
+        assert!(shown["rejectedBefore"].get("folds").is_none());
+    }
+
+    #[test]
+    fn a_problem_several_checks_report_folds_once_unless_one_of_them_forbids_it() {
+        use ReportSection::{Quality, Security, Tests};
+        let said = rejected(vec![rejection(finding(), 5)]);
+        let folds = |section: ReportSection, over: Value| {
+            let found = [
+                (Quality, vec![harmless(json!({}))]),
+                (section, vec![harmless(over)]),
+            ];
+            let shown = shown(&said, &found);
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            assert_eq!(
+                shown[0]["rejectedBefore"]["answers"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(1)
+            );
+            is_folded(&shown[0])
+        };
+        assert!(folds(Tests, json!({})));
+        assert!(!folds(Tests, json!({ "severity": "high" })));
+        assert!(!folds(Tests, json!({ "security": true })));
+        assert!(!folds(Security, json!({})));
+    }
+
+    #[test]
+    fn a_problem_several_checks_report_stays_when_only_some_of_the_reports_were_rejected() {
+        use ReportSection::{Quality, Tests};
+        let reworded = || json!({ "title": "b is read never" });
+        let found = [
+            (Tests, vec![harmless(reworded())]),
+            (Quality, vec![harmless(json!({}))]),
+        ];
+        // The dropped copy has the rejected title, and the finding kept in view only a similar one.
+        let mut said = rejected(vec![rejection(finding(), 5)]);
+        assert_eq!(folds(&shown(&said, &found)), [(false, true)]);
+        said.rejected
+            .push(rejection(with(finding(), reworded()), 4));
+        assert_eq!(folds(&shown(&said, &found)), [(true, true)]);
+        said.agreed = vec![agreed(with(finding(), reworded()), Some(minutes(1)))];
+        assert_eq!(folds(&shown(&said, &found)), [(false, true)]);
+    }
+
+    #[test]
+    fn rejecting_a_finding_rejects_the_copies_its_card_named() {
+        use ReportSection::{Quality, Tests};
+        let reworded = || with(finding(), json!({ "title": "b is read never" }));
+        let found = |copy: Value| {
+            let copy = with(reworded(), copy);
+            [
+                (Tests, vec![harmless(json!({}))]),
+                (Quality, vec![with(copy, json!({ "security": false }))]),
+            ]
+        };
+        let copy = |run: &str| [(run.to_string(), reworded())];
+        let mut one = rejection(finding(), 5);
+        // On a later run of both checks.
+        let mut said = rejected(vec![one.clone()]);
+        let again = |said: &ItemAnswers, over: Value, copy: &[OnPage]| {
+            folds(&shown_after(said, &found(over), copy))
+        };
+        assert_eq!(again(&said, json!({}), &copy("quality")), [(true, true)]);
+        // The copy wasn't there then, or has become another one.
+        assert_eq!(again(&said, json!({}), &[]), [(false, true)]);
+        let other = json!({ "title": "b is never read here" });
+        assert_eq!(again(&said, other, &copy("quality")), [(false, true)]);
+        // It was a finding of its own then, which they left.
+        let apart = [("quality".into(), with(reworded(), json!({ "line": 90 })))];
+        assert_eq!(again(&said, json!({}), &apart), [(false, true)]);
+        said.agreed = vec![agreed(reworded(), Some(minutes(1)))];
+        assert_eq!(again(&said, json!({}), &copy("quality")), [(false, true)]);
+
+        // On the runs it was rejected on.
+        one.run_id = run_of(Tests);
+        let said = rejected(vec![one]);
+        let shown = copy(&run_of(Quality));
+        assert_eq!(again(&said, json!({}), &shown), [(true, true)]);
+        // The other check has since run again and reports it for the first time.
+        assert_eq!(again(&said, json!({}), &[]), [(false, true)]);
+        let high = json!({ "severity": "high" });
+        assert_eq!(again(&said, high, &shown), [(false, true)]);
+    }
+
+    #[test]
+    fn a_rejection_with_an_action_that_may_have_come_later_only_says_so() {
+        let mut said = rejection(finding(), 5);
+        said.undated = true;
+        let again = [(ReportSection::Quality, vec![harmless(json!({}))])];
+        let shown = |said: &Rejected| folds(&shown(&rejected(vec![said.clone()]), &again));
+        assert_eq!(shown(&said), [(false, true)]);
+        said.run_id = run_of(ReportSection::Quality);
+        assert_eq!(shown(&said), [(false, true)]);
+        said.undated = false;
+        assert_eq!(shown(&said), [(true, true)]);
+    }
+
+    #[test]
+    fn a_rejected_finding_takes_its_must_read_flag_along() {
+        let summary = json!({ "summary": "s", "mustRead": [{
+            "path": "src/a.ts", "reason": "r", "flags": [{ "note": "b is never read", "line": 2 }],
+        }] });
+        let quality =
+            json!({ "quality": { "status": "issues", "findings": [harmless(json!({}))] } });
+        let mut answers = [
+            answer(ReportSection::Summary, "h1", summary, 0),
+            answer(ReportSection::Quality, "h1", quality, 0),
+        ];
+        let mut said = rejection(finding(), 5);
+        said.covers = vec![Some(Severity::Medium)];
+        mark_items(&mut answers, &rejected(vec![said]));
+        let report = assemble_report(&answers, Some("h1")).unwrap();
+        assert!(is_folded(&report["quality"]["findings"][0]));
+        let flags = report["mustRead"][0]["flags"]
+            .as_array()
+            .map_or(0, Vec::len);
+        assert_eq!(flags, 0);
     }
 
     #[test]

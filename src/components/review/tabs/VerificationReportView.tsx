@@ -2,7 +2,7 @@ import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
 import { parsePatch } from "../../../lib/pr/diff";
 import { refNumber } from "../../../lib/pr/ref";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
-import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
+import { feedbackItemKey, type RejectedBefore } from "../../../lib/reviewWorkspaces/feedback";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
 import {
   approachTarget,
@@ -378,17 +378,20 @@ function ItemActions({
   target,
   current,
   folded,
+  rejectedBefore,
   actions,
 }: {
   target: ItemTarget;
   current: boolean;
   folded?: boolean;
+  rejectedBefore?: RejectedBefore;
   actions?: ReportActions;
 }) {
   return (
     <ReportItemActions
       {...target}
       folded={folded}
+      rejectedBefore={rejectedBefore}
       actions={current ? actions : actions && { feedback: actions.feedback }}
     />
   );
@@ -1203,10 +1206,16 @@ function ProblemActions({
 }) {
   const { source, target } = item;
   if (target) {
-    // A disproved item is brought back before it can be posted.
+    // A folded item is brought back before it can be posted.
     const allowed = item.folded && actions ? { ...actions, poster: undefined } : actions;
     return (
-      <ItemActions target={target} current={item.current} folded={item.folded} actions={allowed} />
+      <ItemActions
+        target={target}
+        current={item.current}
+        folded={item.folded}
+        rejectedBefore={item.rejectedBefore}
+        actions={allowed}
+      />
     );
   }
   if (source.kind === "risk" && risk) {
@@ -1883,7 +1892,7 @@ export default function VerificationReportView({
         <Fold title="Disproved by the second opinion" count={page.disproved.length}>
           {list(page.disproved)}
         </Fold>
-        <Fold title="Rejected" count={page.rejected.length}>
+        <Fold title="You rejected this before" count={page.rejected.length}>
           {list(page.rejected)}
         </Fold>
         <Fold
