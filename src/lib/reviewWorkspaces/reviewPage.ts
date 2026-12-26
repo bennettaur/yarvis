@@ -37,6 +37,7 @@ import {
   findingListLabel,
   type ImpactBand,
   PROOF_LABEL,
+  type PreventionSuggestion,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -186,6 +187,8 @@ export interface PageItem {
   /** Unmet claims about this same problem. */
   claims: VerificationClaim[];
   source: ItemSource;
+  /** What would stop this kind of problem from recurring. */
+  prevention?: PreventionSuggestion;
   /** Absent for what CI, a scanner or mutation testing said. */
   target?: ItemTarget;
 }
@@ -257,6 +260,7 @@ export interface ReviewPageInput {
   headSha: string | null;
   mutation?: MutationRun | null;
   upstack?: VerificationUpstack | null;
+  prevention?: readonly PreventionSuggestion[];
   /** The reviewer's saved verdict on an item. */
   verdictOn?: (target: ItemTarget) => FeedbackVerdict | null | undefined;
 }
@@ -1067,6 +1071,27 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   needs.sort((a, b) => rank(a) - rank(b) || safetyFirst(a) - safetyFirst(b) || lineFirst(a, b));
   const byRank = (a: PageItem, b: PageItem) =>
     RANK[a.severity] - RANK[b.severity] || lineFirst(a, b);
+
+  // One the reviewer rejected, or the second opinion folded away, isn't worth preventing.
+  const preventable = [...needs, ...folds.low, ...folds.followUps].filter(
+    (i) => i.target && verdictOn?.(i.target) !== "rejected",
+  );
+  for (const suggestion of input.prevention ?? []) {
+    // Its findings come most severe first, so it shows once, on the worst one in view.
+    for (const f of suggestion.findings) {
+      const item = preventable.find(
+        (i) =>
+          !i.prevention &&
+          i.target?.section === f.section &&
+          i.title === f.title &&
+          (i.path ?? null) === f.path &&
+          (i.line ?? null) === f.line,
+      );
+      if (!item) continue;
+      item.prevention = suggestion;
+      break;
+    }
+  }
 
   const raisedAbove = (m: VerificationMustRead) => {
     const { lines, flags } = m;

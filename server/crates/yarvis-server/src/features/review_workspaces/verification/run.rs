@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+use yarvis_agent_cli::AgentRunFinalStatus;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_agent_cli::claude_cli::ClaudeEffort as CliEffort;
 use yarvis_agent_cli::plugins::PluginName;
@@ -63,6 +64,7 @@ use super::blind_side::{BlindSide, READER};
 use super::citations::Citations;
 use super::ledger::{LEDGER_FILE, Ledger};
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
+use super::prevention::PreventionRun;
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
     findings_key, is_grouped, parse_report, report_schema, section_answer_schema,
@@ -77,8 +79,8 @@ use super::{
 
 /// Read-only tools: the agents read the checkout and the context, and nothing
 /// else. Each process is one agent's whole job, so it delegates nothing.
-const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
-const DISALLOWED_TOOLS: [&str; 9] = [
+pub(super) const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
+pub(super) const DISALLOWED_TOOLS: [&str; 9] = [
     "Bash",
     "Write",
     "Edit",
@@ -92,7 +94,7 @@ const DISALLOWED_TOOLS: [&str; 9] = [
 /// A runaway guard on one agent's turns, not a throttle: an agent reads its
 /// group in pages of 800 lines, a few patches a turn, and a run that runs out
 /// of turns has nothing to show for them. The run's timeout bounds it too.
-const MAX_TURNS: u32 = 150;
+pub(super) const MAX_TURNS: u32 = 150;
 
 /// The file the user's `verify` playbook is written to, in a playbook check's context.
 const PLAYBOOK_FILE: &str = "playbook.md";
@@ -102,7 +104,7 @@ const PLAYBOOK_FILE: &str = "playbook.md";
 pub const REPLAY_INSTANCE: &str = "review-replay";
 
 /// One check-and-start at a time per PR, so two clicks can't start a check twice.
-static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
+pub(super) static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
 
 /// The PR at one commit: what a report was made against.
 pub fn target_key_for(ref_key: &str, head_sha: &str) -> String {
@@ -234,7 +236,10 @@ pub fn require_checkout(root: &Path, pr: &ReviewWorkspacePr) -> ReviewResult<Str
 }
 
 /// The PR's running verification runs, by the sections they write.
-async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(ReportSection, Uuid)>> {
+pub(super) async fn running_sections(
+    db: &PgPool,
+    ref_key: &str,
+) -> sqlx::Result<Vec<(ReportSection, Uuid)>> {
     let rows: Vec<(Uuid, Value)> = sqlx::query_as(
         "SELECT id, meta FROM agent_runs WHERE kind = $1 AND status = 'running' \
          AND meta->>'refKey' = $2 ORDER BY started_at DESC",
@@ -256,10 +261,10 @@ async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(Repor
 
 /// A harness a section runs with.
 #[derive(Clone)]
-struct RunHarness {
-    id: String,
-    kind: HarnessKind,
-    deps: RunDeps,
+pub(super) struct RunHarness {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub deps: RunDeps,
 }
 
 /// The run dependencies for `harness`: the configured Claude Code build for
@@ -295,7 +300,7 @@ async fn harness_run(
     })
 }
 
-fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
+pub(super) fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
     match kind {
         HarnessKind::ClaudeCode => Ok(FanOutBackend::ClaudeCode),
         HarnessKind::Opencode => Ok(FanOutBackend::OpenCode),
@@ -309,7 +314,7 @@ fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
 /// The model a section's run is started with: the Claude Code alias itself,
 /// or the OpenCode or Pi model the harness's settings give that alias. Fails
 /// when such a harness has none for it, naming what to set.
-fn harness_model(
+pub(super) fn harness_model(
     harness: &RunHarness,
     settings: &VerificationRunConfig,
     model: VerificationModel,
@@ -1199,6 +1204,17 @@ async fn start_section_run(
 
     let db = state.db.pool()?.clone();
     let run_id = handle.id;
+    let prevention = inputs.replay.is_none().then(|| PreventionRun {
+        state: (*state).clone(),
+        workspace_id: pr.workspace_id,
+        pr_id: pr.id,
+        ref_key: pr.ref_key.clone(),
+        head_sha: head_sha.clone(),
+        harness: inputs.harness.clone(),
+        settings: settings.clone(),
+        choice: inputs.choice,
+        run_id,
+    });
     let recorded = tokio::spawn(async move {
         // The context folder goes when this task ends, whatever the outcome.
         let _context = context;
@@ -1225,6 +1241,10 @@ async fn start_section_run(
         }
         if let Err(e) = record_audit(&db, run_id, &audit).await {
             tracing::error!("[verification] could not record the audit: {e}");
+        }
+        let cancelled = outcome.is_ok_and(|o| o.status == AgentRunFinalStatus::Cancelled);
+        if let Some(prevention) = prevention.filter(|_| !cancelled) {
+            tokio::spawn(prevention.after_section());
         }
     });
     Ok((run_id, recorded))

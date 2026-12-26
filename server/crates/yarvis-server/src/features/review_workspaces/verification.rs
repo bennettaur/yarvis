@@ -16,6 +16,7 @@ pub mod blind_side;
 mod citations;
 pub mod ledger;
 pub mod material;
+pub mod prevention;
 pub mod report;
 #[cfg(test)]
 mod report_tests;

@@ -622,7 +622,9 @@ async fn start_verification_route(
         let pr = get_review_pr(state.db.pool()?, id, pr_id)
             .await
             .map_err(fail)?;
-        let checks = state.review_workspaces.kickoffs.awaited(pr, judged);
+        let fresh = started.runs.iter().filter(|r| !r.existing);
+        let fresh = fresh.map(|r| r.run_id).collect();
+        let checks = state.review_workspaces.kickoffs.awaited(pr, judged, fresh);
         second_opinion_in_background(&state, deps, checks);
     }
     let status = if started.runs.iter().any(|r| !r.existing) {

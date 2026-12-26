@@ -373,7 +373,7 @@ pub async fn verify_and_wait(
     // A PR removed meanwhile gets no second opinion, but its checks still count.
     if let Ok(pr) = get_review_pr(state.db.pool()?, ran.workspace_id, ran.pr_id).await {
         let kickoffs = &state.review_workspaces.kickoffs;
-        let checks = kickoffs.awaited(pr, ran.judged_run_ids);
+        let checks = kickoffs.awaited(pr, ran.judged_run_ids, ran.run_ids.clone());
         // One that fails folds nothing, so the report is still whole without it.
         second_opinion_after(state, deps, checks, is_cancelled, on_runs).await;
     }

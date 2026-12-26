@@ -4,8 +4,9 @@
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
+use yarvis_db::Timestamp;
 
-use super::{ReplayPr, replay_set};
+use super::replay_set;
 use crate::features::reflections::gather::{Flag, flags_of, same_spot};
 use crate::features::review_workspaces::checklist::ReplayedReport;
 use crate::features::review_workspaces::drafts::drafted_from;
@@ -17,16 +18,19 @@ use crate::features::review_workspaces::verification::report::{
 /// A problem on a PR that the user has already judged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Known {
-    title: String,
-    path: Option<String>,
-    line: Option<i64>,
+pub struct Known {
+    pub title: String,
+    pub path: Option<String>,
+    pub line: Option<i64>,
     /// Whether the user agreed with it; otherwise they rejected it.
-    agreed: bool,
+    pub agreed: bool,
     /// The sections it came from. A replay without any of them can't be
     /// expected to report it, and none can report one from outside them.
     #[serde(skip)]
-    sections: Vec<String>,
+    pub sections: Vec<String>,
+    /// When they answered.
+    #[serde(skip)]
+    pub updated_at: Timestamp,
 }
 
 /// One replay of one PR.
@@ -73,10 +77,11 @@ pub async fn compare_replays(db: &PgPool, labels: &[String]) -> sqlx::Result<Rep
             let mut items = replays.iter().flatten().flat_map(|r| &r.items);
             items.any(|i| i.section.as_str() == section)
         };
-        let (known, left_out): (Vec<Known>, Vec<Known>) = known_answers(db, &pr)
-            .await?
-            .into_iter()
-            .partition(|k| k.sections.iter().any(ran));
+        let (known, left_out): (Vec<Known>, Vec<Known>) =
+            known_answers(db, &pr.ref_key, &pr.head_sha)
+                .await?
+                .into_iter()
+                .partition(|k| k.sections.iter().any(ran));
         let sides = replays
             .into_iter()
             .map(|r| r.map(|replayed| side_of(replayed, &known, &left_out)))
@@ -132,50 +137,61 @@ fn alike(known: &Known, (title, path, line): (&str, Option<&str>, Option<i64>)) 
             || same_spot((known.path.as_deref(), known.line), (path, line)))
 }
 
-/// The problems the user judged on a PR at its replayed head, from their
+/// The problems the user judged on a PR at one head, from their
 /// feedback on the report and the comments they drafted from it. Several runs
 /// at one head report a problem again, so only its newest answer counts.
-async fn known_answers(db: &PgPool, pr: &ReplayPr) -> sqlx::Result<Vec<Known>> {
+pub async fn known_answers(db: &PgPool, ref_key: &str, head_sha: &str) -> sqlx::Result<Vec<Known>> {
     type Actions = sqlx::types::Json<Vec<FeedbackAction>>;
-    type Feedback = (String, Value, Option<String>, Option<String>, Actions);
+    type Feedback = (
+        String,
+        Value,
+        Option<String>,
+        Option<String>,
+        Actions,
+        Timestamp,
+    );
     let feedback: Vec<Feedback> = sqlx::query_as(
-        "SELECT section, item, verdict, rating, actions FROM verification_feedback \
+        "SELECT section, item, verdict, rating, actions, updated_at FROM verification_feedback \
          WHERE ref_key = $1 AND head_sha = $2 AND kind IN ('finding', 'gap', 'concern') \
          ORDER BY updated_at DESC",
     )
-    .bind(&pr.ref_key)
-    .bind(&pr.head_sha)
+    .bind(ref_key)
+    .bind(head_sha)
     .fetch_all(db)
     .await?;
-    let drafts: Vec<(String, String, String, i32, String)> = sqlx::query_as(
-        "SELECT source_key, title, path, line, outcome FROM review_drafts \
+    let drafts: Vec<(String, String, String, i32, String, Timestamp)> = sqlx::query_as(
+        "SELECT source_key, title, path, line, outcome, updated_at FROM review_drafts \
          WHERE ref_key = $1 AND head_sha = $2 AND outcome IS NOT NULL ORDER BY updated_at DESC",
     )
-    .bind(&pr.ref_key)
-    .bind(&pr.head_sha)
+    .bind(ref_key)
+    .bind(head_sha)
     .fetch_all(db)
     .await?;
-    let feedback = feedback
-        .into_iter()
-        .filter_map(|(section, item, verdict, rating, actions)| {
-            let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
-            Some(Known {
-                title: text("title")?,
-                path: text("path"),
-                line: item.get("line").and_then(Value::as_i64),
-                agreed: agreed_by_feedback(verdict.as_deref(), rating.as_deref(), &actions.0)?,
-                sections: vec![section],
-            })
-        });
-    let drafts = drafts
-        .into_iter()
-        .map(|(source_key, title, path, line, outcome)| Known {
-            title,
-            path: Some(path),
-            line: Some(line.into()),
-            agreed: outcome != "dropped",
-            sections: drafted_from(&source_key).into_iter().collect(),
-        });
+    let feedback =
+        feedback
+            .into_iter()
+            .filter_map(|(section, item, verdict, rating, actions, updated_at)| {
+                let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
+                Some(Known {
+                    title: text("title")?,
+                    path: text("path"),
+                    line: item.get("line").and_then(Value::as_i64),
+                    agreed: agreed_by_feedback(verdict.as_deref(), rating.as_deref(), &actions.0)?,
+                    sections: vec![section],
+                    updated_at,
+                })
+            });
+    let drafts =
+        drafts.into_iter().map(
+            |(source_key, title, path, line, outcome, updated_at)| Known {
+                title,
+                path: Some(path),
+                line: Some(line.into()),
+                agreed: outcome != "dropped",
+                sections: drafted_from(&source_key).into_iter().collect(),
+                updated_at,
+            },
+        );
     let mut known: Vec<Known> = Vec::new();
     // Feedback first: a verdict on the report says it more plainly than a draft.
     for answer in feedback.chain(drafts) {
@@ -201,6 +217,7 @@ mod tests {
             line,
             agreed: true,
             sections: Vec::new(),
+            updated_at: Timestamp::now(),
         }
     }
 

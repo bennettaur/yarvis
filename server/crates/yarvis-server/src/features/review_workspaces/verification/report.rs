@@ -323,7 +323,7 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                         line,
                     });
                     let kept_item = &mut kept_items[earlier.item_at];
-                    note_duplicate(kept_item, finding_list, severity_rank(&item));
+                    note_duplicate(kept_item, finding_list, &item);
                     carry_opinion(kept_item, &item);
                     copies.push((earlier.list_at, earlier.item_at, item));
                     continue;
@@ -410,8 +410,9 @@ fn take_list(lists: &mut [(FindingList, Vec<Value>)], list: FindingList) -> Vec<
 }
 
 /// Records on the kept copy of a problem that `list` reported it too, and
-/// raises its severity to `severity` when that is higher.
-fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
+/// raises its severity to `copy`'s when that is higher.
+fn note_duplicate(kept: &mut Value, list: FindingList, copy: &Value) {
+    let severity = severity_rank(copy);
     // `Severity` orders High first, so less is more severe.
     let raise = severity < severity_rank(kept);
     let Some(kept) = kept.as_object_mut() else {
@@ -419,6 +420,10 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
     };
     if raise {
         kept.insert("severity".into(), to_value(severity));
+    }
+    // It stays a possible security problem when either was.
+    if copy["security"] != false {
+        kept.insert("security".into(), true.into());
     }
     let also = kept
         .entry("alsoIn")

@@ -9,10 +9,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use yarvis_forge::types::pr::AllPrFiles;
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::Response;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::{Semaphore, watch};
@@ -34,8 +37,8 @@ use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
 use yarvis_server::features::review_workspaces::kickoff::{
-    KickoffDeps, KickoffOptions, KickoffResult, kick_off_verification, resume_second_opinions,
-    second_opinion_after,
+    AwaitedChecks, KickoffDeps, KickoffOptions, KickoffResult, kick_off_verification,
+    resume_second_opinions, second_opinion_after,
 };
 use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
 use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
@@ -56,8 +59,10 @@ use yarvis_server::features::review_workspaces::verification::{
 };
 use yarvis_server::harness::HarnessKind;
 
+use super::review_workspaces_core::fixture::{sh, write};
 use super::review_workspaces_core::kickoff::fake_claude as fake_program;
 use super::review_workspaces_core::{Env, Gate, github, github_json};
+use crate::github::{Fake as FakeGithub, setup as setup_github};
 
 fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
@@ -367,7 +372,8 @@ printf '%s' "$YARVIS_TEST_HARNESS_KEY" > "{d}/env.$$" && mv "{d}/env.$$" "{d}/en
 ctx=""; name=""; prev=""
 for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; [ "$prev" = "--agent" ] && name="${{a#yarvis-review:}}"; prev="$a"; done
 {{ pwd; printf '%s\n' "$@"; printf '%s\n' "$input"; }} > "{d}/given.$$" && mv "{d}/given.$$" "{d}/given-$name.txt"
-while [ -d "{d}" ] && [ ! -f "{d}/release" ]; do sleep 0.02; done
+[ -f "$ctx/cases.md" ] && cp "$ctx/cases.md" "{d}/cases.$$" && mv "{d}/cases.$$" "{d}/cases.txt"
+while [ -d "{d}" ] && {{ [ ! -f "{d}/release" ] || [ -f "{d}/hold-$name" ]; }}; do sleep 0.02; done
 [ -f "{d}/read-nothing" ] || printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
 # Asked to put its citations right: keep the prompt, and give the test's answer when it has one.
 case "$input" in *"You have already answered this task"*)
@@ -723,6 +729,820 @@ impl Verify {
         }
         self.runs_done().await;
     }
+}
+
+// Prevention suggestions
+
+impl Verify {
+    /// With a `lint` script on the PR's base, and a suggester that answers with `changes`.
+    async fn preventing(changes: &[&str]) -> Self {
+        let v = Self::new().await;
+        let remote = &v.env.remote;
+        let package = "{\n  \"scripts\": {\n    \"lint\": \"biome lint .\"\n  }\n}\n";
+        write(&remote.work, "package.json", package);
+        sh(&remote.work, &["add", "-A"]);
+        sh(&remote.work, &["commit", "-q", "-m", "a lint script"]);
+        sh(&remote.work, &["checkout", "-q", "feature"]);
+        sh(&remote.work, &["merge", "-q", "--no-edit", "main"]);
+        sh(&remote.work, &["checkout", "-q", "main"]);
+        let refs = ["main:main", "feature:refs/pull/1/head"];
+        sh(&remote.work, &["push", "-q", &remote.url, refs[0], refs[1]]);
+        v.suggests(changes);
+        v
+    }
+
+    /// [`Self::preventing`] on a registered repo, with a hole found on this
+    /// PR and agreed with on two others.
+    async fn preventing_holes_on_github(change: &str) -> (Self, FakeGithub) {
+        let mut v = Self::preventing(&[change]).await;
+        let (github_api, fake_github) = setup_github(Some("ghp_test")).await;
+        v.env.api.state.forge = github_api.state.forge.clone();
+        v.env.api.state.secrets = github_api.state.secrets.clone();
+        sqlx::query(
+            "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path) \
+             VALUES ('r', 'o', 'r', 'https://github.com/o/r.git', '/tmp/r')",
+        )
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+        let mut report = report();
+        report["security"] = json!({
+            "status": "issues", "findings": [at("Anyone can call the export", 1)],
+        });
+        write_agent_answers(v.fake.path(), &report).unwrap();
+        v.answered("gh:o/r/2", "security", "An old hole", "accepted")
+            .await;
+        v.answered("gh:o/r/3", "security", "Another old hole", "accepted")
+            .await;
+        (v, fake_github)
+    }
+
+    /// A finished run of `section` that reported `titles` in src/old.ts.
+    async fn past_report(&self, ref_key: &str, section: &str, titles: &[&str]) {
+        let findings: Vec<Value> = titles
+            .iter()
+            .map(|title| {
+                json!({
+                    "title": title, "detail": "d", "severity": "medium",
+                    "path": "src/old.ts", "line": 3, "security": false,
+                })
+            })
+            .collect();
+        let mut result = json!({});
+        result[section] = json!({ "status": "issues", "findings": findings });
+        self.insert_run(Seed {
+            ref_key,
+            sections: Some(&[section]),
+            result: Some(result),
+            ..Seed::report("past", 60)
+        })
+        .await;
+    }
+
+    /// The user's answer to a finding, without the report it was on.
+    async fn past_feedback(
+        &self,
+        ref_key: &str,
+        section: &str,
+        title: &str,
+        verdict: Option<&str>,
+    ) {
+        let posted = json!([{ "action": "posted-pr", "at": "2026-03-01T09:00:00Z" }]);
+        sqlx::query(
+            "INSERT INTO verification_feedback \
+               (ref_key, run_id, head_sha, section, kind, item_key, item, verdict, actions) \
+             VALUES ($1, gen_random_uuid(), 'past', $2, 'finding', $3, $4, $5, $6)",
+        )
+        .bind(ref_key)
+        .bind(section)
+        .bind(title)
+        .bind(json!({ "title": title, "detail": "d", "path": "src/old.ts", "line": 3 }))
+        .bind(verdict)
+        .bind(if verdict.is_none() { posted } else { json!([]) })
+        .execute(self.env.api.db())
+        .await
+        .unwrap();
+    }
+
+    /// The user's answer to a problem another PR's report had.
+    async fn answered(&self, ref_key: &str, section: &str, title: &str, verdict: &str) {
+        self.past_report(ref_key, section, &[title]).await;
+        self.past_feedback(ref_key, section, title, Some(verdict))
+            .await;
+    }
+
+    /// The user agreed with a quality finding on two other PRs.
+    async fn agreed_on_two_prs(&self) {
+        self.answered("gh:o/r/2", "quality", "c is never read", "accepted")
+            .await;
+        self.answered("gh:o/r/3", "quality", "d is dead code", "accepted")
+            .await;
+    }
+
+    /// The suggester's answer, each change joining the base's `lint` script.
+    fn suggests(&self, changes: &[&str]) {
+        let suggestions: Vec<Value> = changes
+            .iter()
+            .map(|change| {
+                json!({
+                    "kind": "lint-rule", "change": change,
+                    "findings": ["F1"], "pastCases": ["P1", "P2"],
+                    "check": {
+                        "name": "bun run lint", "path": "package.json", "line": 3,
+                        "quote": "\"lint\": \"biome lint .\"",
+                    },
+                    "falseAlarms": [
+                        { "path": "src/a.ts", "line": 2, "quote": "export const b = 3;" },
+                    ],
+                })
+            })
+            .collect();
+        let line = json!({
+            "type": "result", "subtype": "success", "is_error": false, "result": "done",
+            "total_cost_usd": 0.01, "duration_ms": 1000, "session_id": "session-1",
+            "structured_output": { "suggestions": suggestions },
+        });
+        let file = self.fake_file("answers/prevention-suggester.jsonl");
+        std::fs::write(file, format!("{line}\n")).unwrap();
+    }
+
+    /// The changes the report suggests, once there are any.
+    async fn suggested(&self, ws: &str, pr: &str) -> Vec<Value> {
+        self.env
+            .until("a suggestion", || async {
+                self.checklist(ws, pr).await["prevention"] != json!([])
+            })
+            .await;
+        let list = self.checklist(ws, pr).await["prevention"].clone();
+        list.as_array().unwrap().clone()
+    }
+
+    /// Waits until each run is done with its answer: it holds its context folder until then.
+    async fn answers_settled(&self) {
+        self.env
+            .until("the context folders to go", || async {
+                context_dirs(self).is_empty()
+            })
+            .await;
+    }
+
+    async fn prevention_runs(&self) -> usize {
+        let runs = self.runs().await;
+        let looked = runs
+            .iter()
+            .filter(|(_, _, _, meta)| meta["findings"].is_array());
+        looked.count()
+    }
+
+    async fn dismiss(&self, id: &str) -> StatusCode {
+        let path = format!("/api/prevention-suggestions/{id}/dismiss");
+        self.env.api.call("POST", &path, None).await.0
+    }
+}
+
+#[tokio::test]
+async fn suggests_what_would_stop_a_finding_the_user_keeps_agreeing_with() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let mut report = report();
+    report["security"] = json!({
+        "status": "issues", "findings": [at("Anyone can call the export", 1)],
+    });
+    write_agent_answers(v.fake.path(), &report).unwrap();
+    let (ws, pr, _) = v.ready().await;
+
+    // Two on one PR aren't enough: a run now would use this head's finding up.
+    let on_one = ["c is never read", "Stale note on retries"];
+    v.past_report("gh:O/R/2", "quality", &on_one).await;
+    for title in on_one {
+        v.past_feedback("gh:O/R/2", "quality", title, Some("accepted"))
+            .await;
+    }
+    v.run_to_end(&ws, &pr, &["quality", "security"]).await;
+    v.answered("gh:o/r/3", "quality", "d is dead code", "accepted")
+        .await;
+    v.answered("gh:o/r/4", "quality", "Rejected one", "rejected")
+        .await;
+    v.answered("gh:o/r/1", "quality", "From this PR", "accepted")
+        .await;
+    v.answered("gh:o/r2/5", "quality", "From another repo", "accepted")
+        .await;
+    v.answered(
+        "gh:o/r/6",
+        "bugs",
+        "From a check with no finding here",
+        "accepted",
+    )
+    .await;
+    v.answered("gh:o/r/7", "security", "An old hole", "accepted")
+        .await;
+    // The user answered the quality copy of what the security check also found.
+    v.past_report("gh:o/r/8", "security", &["Copy of a hole"])
+        .await;
+    v.answered("gh:o/r/8", "quality", "Copy of a hole", "accepted")
+        .await;
+    v.past_feedback(
+        "gh:o/r/9",
+        "quality",
+        "Its report is gone",
+        Some("accepted"),
+    )
+    .await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+
+    let list = v.suggested(&ws, &pr).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    let suggestion = &list[0];
+    assert_eq!(suggestion["kind"], "lint-rule");
+    assert_eq!(suggestion["change"], "Ban exports nothing imports");
+    assert_eq!(suggestion["findings"][0]["section"], "quality");
+    assert_eq!(suggestion["findings"][0]["title"], "b is never read");
+    assert_eq!(
+        suggestion["check"],
+        json!({ "name": "bun run lint", "path": "package.json", "line": 3 })
+    );
+    assert_eq!(
+        suggestion["falseAlarms"],
+        json!([{ "path": "src/a.ts", "line": 2 }])
+    );
+    let numbers: std::collections::BTreeSet<u64> = suggestion["pastCases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["pr"]["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [2, 3].into());
+
+    let cases = v.read_fake("cases.txt");
+    assert!(cases.contains("c is never read") && cases.contains("d is dead code"));
+    for left_out in [
+        "Rejected one",
+        "From this PR",
+        "From another repo",
+        "From a check with no finding here",
+        // Nothing says the repo is private.
+        "Anyone can call the export",
+        "An old hole",
+        "Copy of a hole",
+        "Its report is gone",
+    ] {
+        assert!(!cases.contains(left_out), "{left_out}: {cases}");
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_repo_known_to_be_private_gets_suggestions_for_holes_too() {
+    let (v, fake_github) =
+        Verify::preventing_holes_on_github("Require a login on every export").await;
+    fake_github.always(json!({ "private": true }));
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["security"]).await;
+
+    let list = v.suggested(&ws, &pr).await;
+    assert_eq!(list[0]["findings"][0]["section"], "security");
+    let evidence: bool = sqlx::query_scalar("SELECT security_evidence FROM prevention_suggestions")
+        .fetch_one(v.env.api.db())
+        .await
+        .unwrap();
+    assert!(evidence);
+    v.finish().await;
+}
+
+/// GitHub says the repo is private, but only once the sender does.
+fn private_once_told(github: &FakeGithub) -> watch::Sender<bool> {
+    let (answer, held) = watch::channel(false);
+    github.answer(move |_| {
+        let mut held = held.clone();
+        let body = futures_util::stream::once(async move {
+            let _ = held.wait_for(|answered| *answered).await.is_ok();
+            Ok::<_, std::convert::Infallible>(json!({ "private": true }).to_string())
+        });
+        Response::new(Body::from_stream(body))
+    });
+    answer
+}
+
+#[tokio::test]
+async fn a_check_starts_while_github_is_asked_whether_the_repo_is_private() {
+    let (v, fake_github) =
+        Verify::preventing_holes_on_github("Require a login on every export").await;
+    let answer = private_once_told(&fake_github);
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["security"]).await;
+    v.env
+        .until("the question to GitHub", || async {
+            !fake_github.seen().is_empty()
+        })
+        .await;
+
+    let hold = v.fake_file("hold-performance-reviewer");
+    std::fs::write(&hold, "").unwrap();
+    // Shorter than the wait for GitHub's answer, which would let a late start through.
+    let start = v.verify_sections(&ws, &pr, &["performance"]);
+    let (status, _) = tokio::time::timeout(Duration::from_secs(10), start)
+        .await
+        .expect("the check starts before GitHub answers");
+    assert_eq!(status, StatusCode::ACCEPTED);
+    answer.send_replace(true);
+    std::fs::remove_file(hold).unwrap();
+
+    v.suggested(&ws, &pr).await;
+    let after_the_check: bool = sqlx::query_scalar(
+        "SELECT bool_and(looked.started_at >= checked.finished_at) \
+         FROM agent_runs looked, agent_runs checked \
+         WHERE looked.kind = 'prevention-suggestions' \
+           AND checked.meta->'sections' = '[\"performance\"]'",
+    )
+    .fetch_one(v.env.api.db())
+    .await
+    .unwrap();
+    assert!(after_the_check);
+    assert_eq!(v.prevention_runs().await, 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn posting_a_problem_or_drafting_a_comment_on_it_is_agreeing_with_it() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.past_report("gh:o/r/2", "quality", &["Posted to the PR"])
+        .await;
+    v.past_feedback("gh:o/r/2", "quality", "Posted to the PR", None)
+        .await;
+    for (ref_key, title, outcome) in [
+        ("gh:o/r/3", "Drafted as a comment", "accepted"),
+        ("gh:o/r/4", "Dropped from the drafts", "dropped"),
+    ] {
+        v.past_report(ref_key, "quality", &[title]).await;
+        sqlx::query(
+            "INSERT INTO review_drafts \
+               (ref_key, source, source_key, label, path, line, head_sha, title, body, outcome) \
+             VALUES ($1, 'verification', $2, '', 'src/old.ts', 3, 'past', $3, '', $4)",
+        )
+        .bind(ref_key)
+        .bind(format!("quality:src/old.ts:{title}"))
+        .bind(title)
+        .bind(outcome)
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    }
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+
+    v.suggested(&ws, &pr).await;
+    let cases = v.read_fake("cases.txt");
+    assert!(cases.contains("Posted to the PR") && cases.contains("Drafted as a comment"));
+    assert!(!cases.contains("Dropped from the drafts"), "{cases}");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_dismissed_suggestion_stays_away_and_a_finding_is_asked_about_once() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    assert_eq!(v.dismiss("nope").await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        v.dismiss(&Uuid::nil().to_string()).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(v.dismiss(&id).await, StatusCode::OK);
+    assert_eq!(v.dismiss(&id).await, StatusCode::OK);
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+
+    let mut report = report();
+    report["quality"]["findings"] = json!([
+        at("b is never read", 2),
+        at("The value was changed without saying why", 1),
+    ]);
+    write_agent_answers(v.fake.path(), &report).unwrap();
+    v.suggests(&[
+        "Ban exports that nothing imports",
+        "Require a reason on constants",
+    ]);
+    std::fs::remove_file(v.fake_file("cases.txt")).unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+
+    let list = v.suggested(&ws, &pr).await;
+    let changes: Vec<&Value> = list.iter().map(|s| &s["change"]).collect();
+    assert_eq!(changes, ["Require a reason on constants"]);
+    let cases = v.read_fake("cases.txt");
+    assert!(cases.contains("without saying why"));
+    assert!(!cases.contains("b is never read"), "{cases}");
+    // Both runs, though only one has a suggestion on show.
+    assert_eq!(v.checklist(&ws, &pr).await["preventionCostUsd"], 0.02);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn dismissing_a_suggestion_on_one_pr_drops_one_like_it_on_another() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+
+    let (on_another,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO prevention_suggestions \
+           (repo_key, ref_key, head_sha, kind, change, findings, joined_check, past_cases, \
+            false_alarms, security_evidence) \
+         SELECT repo_key, 'gh:o/r/9', 'other', kind, 'Ban exports that nothing imports', \
+                findings, joined_check, past_cases, false_alarms, security_evidence \
+         FROM prevention_suggestions RETURNING id",
+    )
+    .fetch_one(v.env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(v.dismiss(&on_another.to_string()).await, StatusCode::OK);
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_suggestion_dismissed_on_another_pr_isnt_made_again() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    sqlx::query(
+        "INSERT INTO prevention_suggestions \
+           (repo_key, ref_key, head_sha, kind, change, findings, joined_check, past_cases, \
+            false_alarms, security_evidence, status) \
+         VALUES ('gh:o/r', 'gh:o/r/9', 'other', 'lint-rule', 'Ban exports that nothing imports', \
+                 '[]', '{}', '[]', '[]', false, 'dismissed')",
+    )
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.wait_for_fake("cases.txt").await;
+    v.answers_settled().await;
+    let made: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM prevention_suggestions WHERE status = 'pending'")
+            .fetch_one(v.env.api.db())
+            .await
+            .unwrap();
+    assert_eq!(made, 0);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_suggestion_follows_its_finding_when_it_is_reworded_or_another_check_takes_it() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+
+    let mut reworded = report();
+    reworded["quality"]["findings"] = json!([at("Nothing ever read the b export", 2)]);
+    write_agent_answers(v.fake.path(), &reworded).unwrap();
+    v.suggests(&["Something else entirely"]);
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let about = |list: &Value| {
+        let finding = &list["prevention"][0]["findings"][0];
+        (finding["section"].clone(), finding["title"].clone())
+    };
+    assert_eq!(
+        about(&v.checklist(&ws, &pr).await),
+        (json!("quality"), json!("Nothing ever read the b export"))
+    );
+
+    // The tests check reports the same problem, and keeps it from the quality check.
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    assert_eq!(
+        about(&v.checklist(&ws, &pr).await),
+        (json!("tests"), json!("b is never read, and untested"))
+    );
+    v.answers_settled().await;
+    assert_eq!(v.prevention_runs().await, 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn checks_ending_together_start_one_run_and_its_cost_shows_though_it_suggests_nothing() {
+    let v = Verify::preventing(&[]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality", "performance", "comments"])
+        .await;
+    v.env
+        .until("what the run cost", || async {
+            v.checklist(&ws, &pr).await["preventionCostUsd"] == 0.01
+        })
+        .await;
+    v.answers_settled().await;
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+    assert_eq!(v.prevention_runs().await, 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_suggestion_whose_finding_turns_out_to_be_a_hole_shows_only_on_a_private_repo() {
+    let (v, fake_github) = Verify::preventing_holes_on_github("Ban exports nothing imports").await;
+    fake_github.always(json!({ "private": false }));
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+    assert!(fake_github.seen().is_empty());
+
+    let mut hole = report();
+    let mut finding = at("b is never read", 2);
+    finding["security"] = json!(true);
+    hole["quality"]["findings"] = json!([finding]);
+    write_agent_answers(v.fake.path(), &hole).unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+    v.env
+        .until("the question to GitHub", || async {
+            !fake_github.seen().is_empty()
+        })
+        .await;
+
+    // Asked again when the next check ends.
+    fake_github.always(json!({ "private": true }));
+    v.run_to_end(&ws, &pr, &["performance"]).await;
+    let list = v.suggested(&ws, &pr).await;
+    assert_eq!(list[0]["findings"][0]["title"], "b is never read");
+    assert_eq!(list[0].get("securityEvidence"), None);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn an_idea_whose_finding_is_gone_can_be_suggested_again_and_shows_once() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+
+    let first = at("b is never read", 2);
+    let second = at("The value was changed without saying why", 1);
+    let mut changed = report();
+    changed["quality"]["findings"] = json!([second]);
+    write_agent_answers(v.fake.path(), &changed).unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let list = v.suggested(&ws, &pr).await;
+    assert_eq!(list[0]["findings"][0]["title"], second["title"]);
+
+    changed["quality"]["findings"] = json!([first, second]);
+    write_agent_answers(v.fake.path(), &changed).unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    assert_eq!(v.suggested(&ws, &pr).await.len(), 1);
+    v.finish().await;
+}
+
+impl Verify {
+    /// Whether `run` may look for suggestions, once the PR's second opinions have settled.
+    async fn may_look_after(&self, run: &str) -> bool {
+        let kickoffs = &self.env.api.state.review_workspaces.kickoffs;
+        kickoffs
+            .second_opinion_settled("gh:o/r/1", run.parse().unwrap())
+            .await
+    }
+
+    /// Checks that the one suggestions run came after the performance check.
+    async fn suggested_only_after_performance(&self, ws: &str, pr: &str) {
+        self.run_to_end(ws, pr, &["performance"]).await;
+        self.settled().await;
+        self.suggested(ws, pr).await;
+        let runs = self.runs().await;
+        let at = |wanted: &dyn Fn(&Value) -> bool| runs.iter().position(|r| wanted(&r.3));
+        let checked = at(&|m| m["sections"] == json!(["performance"]));
+        let looked = at(&|m| m["findings"].is_array());
+        assert!(checked.is_some() && checked < looked, "{runs:?}");
+        assert_eq!(self.prevention_runs().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_one_check_of_a_batch_starts_no_suggestions_for_the_others() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    // The second opinion never judges the summary.
+    let sections = ["summary", "quality", "bugs"];
+    let (_, started) = v.verify_sections(&ws, &pr, &sections).await;
+    let runs = started["runs"].as_array().unwrap();
+    let run = |section: &str| {
+        let run = runs.iter().find(|r| r["section"] == section).unwrap();
+        run["runId"].as_str().unwrap()
+    };
+    v.cancel(run("bugs")).await;
+    v.release();
+    v.settled().await;
+    assert!(v.has_result(&ws, &pr, "quality").await);
+    assert!(!v.may_look_after(run("quality")).await);
+    assert!(!v.may_look_after(run("summary")).await);
+    v.suggested_only_after_performance(&ws, &pr).await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_started_after_a_cancelled_one_looks_for_suggestions_whichever_settles_last() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    let bugs = v.start_held(&ws, &pr, "bugs").await;
+    v.cancel(&bugs).await;
+    v.settled().await;
+    let state = &v.env.api.state;
+    let (ws_id, pr_id) = (ws.parse().unwrap(), pr.parse().unwrap());
+    let pr_row = get_review_pr(v.env.api.db(), ws_id, pr_id).await.unwrap();
+    let cancelled = vec![bugs.parse().unwrap()];
+    let kickoffs = &state.review_workspaces.kickoffs;
+    let checks = kickoffs.awaited(pr_row, cancelled.clone(), cancelled);
+
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.settled().await;
+    second_opinion_after(state, &v.kickoff_deps(), checks, &|| false, &|_| {}).await;
+    v.suggested(&ws, &pr).await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn cancelling_the_second_opinion_starts_no_suggestions() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    write_agent_answers(v.fake.path(), &report_with_second_opinion()).unwrap();
+    v.deps.second_opinion.lock().unwrap().enabled = true;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    // The second opinion that runs in the end folds the finding those are like.
+    for ref_key in ["gh:o/r/2", "gh:o/r/3"] {
+        let title = format!("Missed on {ref_key}");
+        v.answered(ref_key, "secondOpinion", &title, "accepted")
+            .await;
+    }
+    let hold = v.fake_file("hold-second-opinion");
+    std::fs::write(&hold, "").unwrap();
+    let quality = v.start_held(&ws, &pr, "quality").await;
+    v.release();
+    v.env
+        .until("the second opinion's process", || async {
+            v.fake_file("given-second-opinion.txt").exists()
+        })
+        .await;
+    let runs = v.second_opinions().await;
+    let running = runs.iter().find(|r| r.1 == "running").unwrap();
+    v.cancel(&running.0.to_string()).await;
+    v.settled().await;
+    assert!(!v.may_look_after(&quality).await);
+    std::fs::remove_file(hold).unwrap();
+    v.suggested_only_after_performance(&ws, &pr).await;
+    v.finish().await;
+}
+
+impl Verify {
+    /// Keeps a second opinion of the PR on its way until the result is dropped.
+    async fn second_opinion_due(&self, ws: &str, pr: &str) -> AwaitedChecks {
+        let (ws, pr) = (ws.parse().unwrap(), pr.parse().unwrap());
+        let pr = get_review_pr(self.env.api.db(), ws, pr).await.unwrap();
+        let kickoffs = &self.env.api.state.review_workspaces.kickoffs;
+        kickoffs.awaited(pr, Vec::new(), Vec::new())
+    }
+
+    /// Ends the wait for `due`, and checks the one suggestions run started only after it.
+    async fn suggested_only_after(&self, due: AwaitedChecks, ws: &str, pr: &str) {
+        let ended = chrono::Utc::now();
+        drop(due);
+        self.suggested(ws, pr).await;
+        let started: Vec<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+            "SELECT started_at FROM agent_runs WHERE kind = 'prevention-suggestions'",
+        )
+        .fetch_all(self.env.api.db())
+        .await
+        .unwrap();
+        assert_eq!(started.len(), 1);
+        assert!(started[0] >= ended, "{started:?} {ended}");
+    }
+}
+
+#[tokio::test]
+async fn no_suggestions_run_starts_while_a_second_opinion_is_due() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    let due = v.second_opinion_due(&ws, &pr).await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    // Time enough for a run that didn't wait to start.
+    v.run_to_end(&ws, &pr, &["performance"]).await;
+    v.suggested_only_after(due, &ws, &pr).await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_that_comes_due_while_github_is_asked_is_waited_for_too() {
+    let (v, fake_github) =
+        Verify::preventing_holes_on_github("Require a login on every export").await;
+    let answer = private_once_told(&fake_github);
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["security"]).await;
+    v.env
+        .until("the question to GitHub", || async {
+            !fake_github.seen().is_empty()
+        })
+        .await;
+    let due = v.second_opinion_due(&ws, &pr).await;
+    answer.send_replace(true);
+    v.run_to_end(&ws, &pr, &["performance"]).await;
+    v.suggested_only_after(due, &ws, &pr).await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn suggestions_wait_for_the_second_opinion_and_leave_out_what_it_folds() {
+    let v = Verify::preventing(&["Ban imports nothing uses"]).await;
+    write_agent_answers(v.fake.path(), &report_with_second_opinion()).unwrap();
+    v.deps.second_opinion.lock().unwrap().enabled = true;
+    let (ws, pr, _) = v.ready().await;
+    // Enough to ask about either finding by itself.
+    for section in ["tests", "secondOpinion"] {
+        for ref_key in ["gh:o/r/2", "gh:o/r/3"] {
+            let title = format!("Seen by {section} on {ref_key}");
+            v.answered(ref_key, section, &title, "accepted").await;
+        }
+    }
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.settled().await;
+
+    let list = v.suggested(&ws, &pr).await;
+    assert_eq!(list[0]["findings"][0]["section"], "secondOpinion");
+    let cases = v.read_fake("cases.txt");
+    assert!(cases.contains("leaves a dead import behind"), "{cases}");
+    assert!(!cases.contains("b is never read"), "{cases}");
+    v.answers_settled().await;
+    assert_eq!(v.prevention_runs().await, 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_push_while_it_looks_for_suggestions_drops_them() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    let hold = v.fake_file("hold-prevention-suggester");
+    std::fs::write(&hold, "").unwrap();
+    v.verify_sections(&ws, &pr, &["quality"]).await;
+    v.release();
+    v.wait_for_fake("cases.txt").await;
+
+    let pushed = v.env.remote.push_to_pr("src/c.ts", "export const c = 9;\n");
+    v.env
+        .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+        .await;
+    v.env
+        .until("the refresh", || async { v.head_sha(&pr).await == pushed })
+        .await;
+    std::fs::remove_file(hold).unwrap();
+    v.runs_done().await;
+    v.answers_settled().await;
+    let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM prevention_suggestions")
+        .fetch_one(v.env.api.db())
+        .await
+        .unwrap();
+    assert_eq!(saved, 0);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_check_starts_no_run() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    // A finding no run has been asked about.
+    let head = v.head_sha(&pr).await;
+    v.insert_run(Seed {
+        sections: Some(&["quality"]),
+        result: Some(json!({ "quality": report()["quality"] })),
+        ..Seed::report(&head, 5)
+    })
+    .await;
+    let (_, started) = v.verify_sections(&ws, &pr, &["bugs"]).await;
+    let run = started["runs"][0]["runId"].as_str().unwrap();
+    let (status, body) = v
+        .env
+        .api
+        .call("POST", &format!("/api/agent-runs/{run}/cancel"), None)
+        .await;
+    assert!(status.is_success(), "{body}");
+    v.runs_done().await;
+    v.answers_settled().await;
+
+    // The next check to finish is what starts it.
+    v.run_to_end(&ws, &pr, &["performance"]).await;
+    v.suggested(&ws, &pr).await;
+    let runs = v.runs().await;
+    let at = |wanted: &dyn Fn(&Value) -> bool| runs.iter().position(|(_, _, _, m)| wanted(m));
+    let checked = at(&|m| m["sections"] == json!(["performance"]));
+    let looked = at(&|m| m["findings"].is_array());
+    assert!(checked.is_some() && checked < looked, "{runs:?}");
+    v.finish().await;
 }
 
 #[tokio::test]
@@ -1145,7 +1965,8 @@ impl Verify {
         let (ws, pr) = (ws.parse().unwrap(), pr.parse().unwrap());
         let pr = get_review_pr(self.env.api.db(), ws, pr).await.unwrap();
         let ids = self.runs().await.iter().map(|r| r.0).collect();
-        let checks = state.review_workspaces.kickoffs.awaited(pr, ids);
+        let kickoffs = &state.review_workspaces.kickoffs;
+        let checks = kickoffs.awaited(pr, ids, Vec::new());
         second_opinion_after(state, &self.kickoff_deps(), checks, is_cancelled, on_runs).await;
     }
 }
@@ -1201,7 +2022,7 @@ async fn a_second_opinion_already_going_is_waited_out_and_followed_by_one_on_the
     let (ws_id, pr_id) = (ws.parse().unwrap(), pr.parse().unwrap());
     let pr_row = get_review_pr(v.env.api.db(), ws_id, pr_id).await.unwrap();
     let kickoffs = &state.review_workspaces.kickoffs;
-    let checks = kickoffs.awaited(pr_row, vec![tests_run]);
+    let checks = kickoffs.awaited(pr_row, vec![tests_run], vec![tests_run]);
     let deps = v.kickoff_deps();
     let end_it = async {
         assert_eq!(seen.recv().await, Some(old));

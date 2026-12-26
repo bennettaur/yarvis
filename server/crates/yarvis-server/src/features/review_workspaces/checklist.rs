@@ -19,6 +19,7 @@ use super::service::{
     DiffFacts, PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr,
     review_diff_facts, safe_message,
 };
+use super::verification::prevention::{PreventionSuggestion, cost_at_head, suggestions_at_head};
 use super::verification::report::{
     AGREED_KEY, CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, alike, cross_check,
     findings_key,
@@ -226,6 +227,10 @@ pub struct VerificationChecklist {
     pub named_tickets: Vec<String>,
     /// The sections the PR's repo runs when none are picked.
     pub default_sections: Vec<ReportSection>,
+    /// What would stop a finding in the report from recurring, newest first.
+    pub prevention: Vec<PreventionSuggestion>,
+    /// What looking for those cost at this head. `None` when nothing was spent.
+    pub prevention_cost_usd: Option<f64>,
     /// Set while the second opinion waits to start by itself, or runs, on this server.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_opinion_pending: bool,
@@ -437,6 +442,12 @@ pub async fn verification_checklist(
         }
         None => None,
     };
+    let mut prevention = Vec::new();
+    let mut prevention_cost_usd = None;
+    if let (Some(head_sha), Some(report)) = (&pr.head_sha, &report) {
+        prevention = suggestions_at_head(db, &pr.ref_key, head_sha, report).await?;
+        prevention_cost_usd = cost_at_head(db, &pr.ref_key, head_sha).await?;
+    }
 
     Ok(VerificationChecklist {
         report,
@@ -449,6 +460,8 @@ pub async fn verification_checklist(
         size,
         named_tickets: last_named_tickets(&rows),
         default_sections,
+        prevention,
+        prevention_cost_usd,
         second_opinion_pending,
         claim_proof,
     })
@@ -563,6 +576,17 @@ pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result
     };
     let rows = verification_run_rows(db, &pr.ref_key).await?;
     report_from(db, &pr.ref_key, &rows, head_sha).await
+}
+
+/// The report a PR's checks made at one head, whatever has run at others since.
+pub async fn report_made_at(
+    db: &PgPool,
+    ref_key: &str,
+    head_sha: &str,
+) -> sqlx::Result<Option<Report>> {
+    let mut rows = verification_run_rows(db, ref_key).await?;
+    rows.retain(|r| r.head_sha().as_deref() == Some(head_sha));
+    report_from(db, ref_key, &rows, head_sha).await
 }
 
 async fn report_from(
