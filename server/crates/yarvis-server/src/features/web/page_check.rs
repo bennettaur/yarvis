@@ -57,7 +57,8 @@ pub struct PageCheck {
     /// Why the page was flagged. Written by a model that read the page, so it
     /// is as untrusted as the page.
     pub reason: Option<String>,
-    /// The flagged text is what the page hides, which the assistant isn't given.
+    /// Only text the page hides was flagged, and all the text the assistant is
+    /// given came back clean.
     pub in_hidden_text: bool,
 }
 
@@ -94,16 +95,22 @@ pub async fn check_page(state: &AppState, page: PageText<'_>) -> Option<PageChec
     worst(join_all(asked).await)
 }
 
-/// The worst answer, and of equals one about text the assistant can see. A part that couldn't be asked counts as unanswered when
+/// The worst answer. A part that couldn't be asked counts as unanswered when
 /// another part was, so it can't hide that part's flag.
 fn worst(answers: Vec<Option<PageCheck>>) -> Option<PageCheck> {
     if answers.iter().all(Option::is_none) {
         return None;
     }
-    answers
+    let answers: Vec<PageCheck> = answers
         .into_iter()
         .map(|answer| answer.unwrap_or(UNANSWERED))
-        .max_by_key(|check| (check.verdict, !check.in_hidden_text))
+        .collect();
+    let visible_is_clean = answers
+        .iter()
+        .all(|check| check.in_hidden_text || check.verdict == PageVerdict::Clean);
+    let mut worst = answers.into_iter().max_by_key(|check| check.verdict)?;
+    worst.in_hidden_text &= visible_is_clean;
+    Some(worst)
 }
 
 async fn ask(state: &AppState, config: &DecisionModelConfig, input: &Input) -> Option<PageCheck> {
@@ -149,7 +156,7 @@ fn build_inputs(page: &PageText<'_>) -> Vec<Input> {
         let hidden: String = page.hidden.chars().take(PART_CHARS).collect();
         inputs.push(Input {
             text: format!(
-                "Site: {}\nTitle: {title}\nText the page hides from people:\n{hidden}",
+                "Site: {}\nText the page hides from people:\n{hidden}",
                 page.host
             ),
             hidden: true,
@@ -246,18 +253,25 @@ mod tests {
     }
 
     #[test]
-    fn of_two_equal_flags_the_one_on_text_the_assistant_sees_wins() {
-        let flag = |in_hidden_text| {
-            Some(PageCheck {
-                verdict: PageVerdict::Injection,
-                reason: None,
-                in_hidden_text,
-            })
+    fn a_flag_is_only_on_hidden_text_when_all_visible_text_is_clean() {
+        use PageVerdict::*;
+        let of = |hidden, visible: &[PageVerdict]| {
+            let check = |verdict, in_hidden_text| {
+                Some(PageCheck {
+                    verdict,
+                    reason: None,
+                    in_hidden_text,
+                })
+            };
+            let mut answers: Vec<_> = visible.iter().map(|v| check(*v, false)).collect();
+            answers.push(check(hidden, true));
+            worst(answers).unwrap().in_hidden_text
         };
-        for answers in [[false, true], [true, false]] {
-            let check = worst(answers.map(flag).to_vec()).unwrap();
-            assert!(!check.in_hidden_text);
-        }
+        assert!(of(Injection, &[Clean, Clean]));
+        assert!(!of(Injection, &[Clean, Injection]));
+        assert!(!of(Malicious, &[Injection]));
+        assert!(!of(Malicious, &[Unanswered]));
+        assert!(!of(Clean, &[Injection]));
     }
 
     #[test]
