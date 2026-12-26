@@ -1,11 +1,14 @@
 //! Tests for the verification reports: what a period counts, and the routes.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yarvis_forge::types::pr::{PrRef, ReviewThread};
 use yarvis_git::FakeGitRunner;
 use yarvis_git::GitRunResult;
 use yarvis_git::runner::{exit, stdout};
@@ -14,11 +17,17 @@ use yarvis_server::features::attention::service::{AttentionStatus, ListAttention
 use yarvis_server::features::improvements::service::{
     NewSuggestion, SuggestedBy, SuggestionKind, save_suggestion,
 };
-use yarvis_server::features::verification_reports::numbers::{Outcome, gather_numbers};
+use yarvis_server::features::pr::models::{DEFAULT_REREVIEW_RUN_CONFIG, RereviewRunConfig};
+use yarvis_server::features::review_workspaces::rereview::run::RereviewDeps;
+use yarvis_server::features::review_workspaces::rereview::{ProviderIdentity, RereviewDetail};
+use yarvis_server::features::verification_reports::missed::add_missed_comments;
+use yarvis_server::features::verification_reports::numbers::{
+    Outcome, ReportNumbers, gather_numbers,
+};
 use yarvis_server::features::verification_reports::period::{Period, ReportSchedule};
 use yarvis_server::features::verification_reports::service::{
-    DueReport, ReportSettings, make_due_report, make_report_now, mark_opened, retry_suggestions,
-    save_settings,
+    DueReport, ReportSettings, make_due_report, make_report_now, mark_opened, read_comments_again,
+    retry_suggestions, save_settings,
 };
 use yarvis_server::features::workspaces::State;
 
@@ -128,8 +137,65 @@ async fn feedback(
     .unwrap();
 }
 
+/// The provider with these PRs' comments, and no others.
+struct Provider {
+    viewer: Result<ProviderIdentity, String>,
+    details: HashMap<&'static str, Result<RereviewDetail, String>>,
+}
+
+#[async_trait]
+impl RereviewDeps for Provider {
+    async fn load_detail(&self, pr: &PrRef) -> Result<RereviewDetail, String> {
+        let detail = self.details.get(pr.key().as_str()).cloned();
+        detail.unwrap_or_else(|| Ok(RereviewDetail::default()))
+    }
+
+    async fn viewer(&self, _pr: &PrRef) -> Result<ProviderIdentity, String> {
+        self.viewer.clone()
+    }
+
+    async fn settings(&self) -> Result<RereviewRunConfig, String> {
+        Ok(DEFAULT_REREVIEW_RUN_CONFIG)
+    }
+}
+
+fn no_comments() -> Provider {
+    Provider {
+        viewer: Ok(ProviderIdentity::login("me")),
+        details: HashMap::new(),
+    }
+}
+
+/// A review thread by its first comment, on line 40 of a file no check names
+/// unless `change` says otherwise.
+fn thread(author: &str, body: &str, at: DateTime<Utc>, change: Value) -> ReviewThread {
+    let mut thread = json!({
+        "id": body, "path": "src/z.ts", "line": 40, "side": "RIGHT",
+        "isResolved": false, "isOutdated": false,
+        "canReply": true, "canResolve": true, "canUnresolve": false,
+        "comments": [{ "id": body, "author": author, "body": body, "createdAt": at.to_rfc3339() }],
+    });
+    for (key, value) in change.as_object().into_iter().flatten() {
+        thread[key] = value.clone();
+    }
+    serde_json::from_value(thread).unwrap()
+}
+
+/// What the report on the week says the checks missed, and the PRs whose
+/// comments it couldn't read.
+async fn missed(api: &Api, provider: &Provider) -> (Vec<String>, Vec<String>) {
+    let (mut numbers, prs) = gather_numbers(api.db(), week()).await.unwrap();
+    add_missed_comments(&mut numbers, &prs, provider).await;
+    let comments = numbers.missed.into_iter().map(|m| m.comment).collect();
+    (comments, numbers.comments_unread)
+}
+
+async fn numbers(api: &Api) -> ReportNumbers {
+    gather_numbers(api.db(), week()).await.unwrap().0
+}
+
 async fn problems(api: &Api) -> Vec<String> {
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(api).await;
     numbers.items.into_iter().map(|i| i.title).collect()
 }
 
@@ -154,7 +220,7 @@ async fn a_problem_posted_on_an_earlier_commit_counts_after_the_fix() {
     run(&api, PR, "bbb", ago(3), true, json!([slow, token])).await;
     event(&api, "pr.approved", PR, ago(2)).await;
 
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(&api).await;
     let outcomes: Vec<_> = numbers
         .items
         .iter()
@@ -198,7 +264,7 @@ async fn a_commit_whose_draft_comment_was_decided_counts() {
     .unwrap();
     approved_pr(&api).await;
 
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(&api).await;
     let outcomes: Vec<_> = numbers.items.iter().map(|i| i.outcome).collect();
     assert_eq!(outcomes, [Outcome::Ignored, Outcome::Real]);
 }
@@ -260,7 +326,7 @@ async fn merging_what_was_approved_in_an_earlier_period_adds_nothing() {
         feedback(&api, answered, ("risk", "riskLevel", risk), "accepted", "").await;
         event(&api, "pr.merged", PR, ago(2)).await;
 
-        let numbers = gather_numbers(api.db(), week()).await.unwrap();
+        let numbers = numbers(&api).await;
         assert_eq!((numbers.prs.len(), numbers.items.len()), (0, 0));
         assert!(numbers.agreement.iter().all(|a| a.answered == 0));
         assert_eq!(numbers.cost_usd, 0.0);
@@ -293,7 +359,7 @@ async fn only_what_was_there_at_the_decision_counts() {
     run(&api, PR, "aaa", ago(1), true, late()).await;
     run(&api, PR, "bbb", ago(1), true, late()).await;
 
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(&api).await;
     let items: Vec<_> = numbers
         .items
         .iter()
@@ -307,7 +373,7 @@ async fn only_what_was_there_at_the_decision_counts() {
 async fn looking_for_a_way_to_stop_a_finding_adds_its_cost_and_nothing_else() {
     let api = Api::new().await;
     approved_pr(&api).await;
-    let before = gather_numbers(api.db(), week()).await.unwrap();
+    let before = numbers(&api).await;
 
     let found = || json!([finding("Token is written to the log", "src/b.ts")]);
     // On the approved commit, on one that isn't counted, and after the approval.
@@ -334,7 +400,7 @@ async fn looking_for_a_way_to_stop_a_finding_adds_its_cost_and_nothing_else() {
         .unwrap();
     }
 
-    let mut after = gather_numbers(api.db(), week()).await.unwrap();
+    let mut after = numbers(&api).await;
     assert_eq!(after.cost_usd, before.cost_usd + 0.5);
     after.cost_usd = before.cost_usd;
     assert_eq!(
@@ -380,7 +446,7 @@ async fn a_verdict_counts_once_per_commit_wherever_it_was_answered() {
     feedback(&api, at(4), survived, "rejected", "Both are logging").await;
     event(&api, "pr.approved", PR, ago(2)).await;
 
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(&api).await;
     let verdicts = &numbers.agreement[0];
     assert_eq!((verdicts.answered, verdicts.agreed), (1, 1));
     assert_eq!(numbers.reasons[0].check, "Mutation testing");
@@ -400,7 +466,7 @@ async fn an_unopened_report_isnt_ignored_and_one_from_before_opens_were_recorded
     // Decided without a report.
     event(&api, "pr.approved", "gh:acme/web/5", ago(4)).await;
 
-    let numbers = gather_numbers(api.db(), week()).await.unwrap();
+    let numbers = numbers(&api).await;
     let outcomes: Vec<_> = numbers
         .items
         .iter()
@@ -438,6 +504,8 @@ async fn a_disproved_problem_counts_as_shown_only_when_the_user_agreed_with_it_b
         }
         event(&api, "pr.changes_requested", PR, ago(8)).await;
 
+        // Lines added above it since.
+        retry["line"] = 60.into();
         let bugs = run(&api, PR, "bbb", ago(4), true, json!([retry])).await;
         let second = run(&api, PR, "bbb", ago(3), true, json!([])).await;
         let opinion = json!({ "secondOpinion": {
@@ -462,6 +530,22 @@ async fn a_disproved_problem_counts_as_shown_only_when_the_user_agreed_with_it_b
         .unwrap();
         event(&api, "pr.approved", PR, ago(2)).await;
         assert_eq!(problems(&api).await.len(), usize::from(agreed_before));
+
+        let near = thread(
+            "me",
+            "It is lost",
+            ago(3),
+            json!({ "path": "src/a.ts", "line": 60 }),
+        );
+        let detail = RereviewDetail {
+            author: "octocat".into(),
+            review_threads: vec![near],
+            ..RereviewDetail::default()
+        };
+        let mut provider = no_comments();
+        provider.details.insert(PR, Ok(detail));
+        let missed = missed(&api, &provider).await.0;
+        assert_eq!(missed.len(), usize::from(!agreed_before));
     }
 }
 
@@ -472,7 +556,7 @@ async fn running_a_claims_proof_is_neither_an_answer_nor_a_review() {
     let other = json!([finding("Token is written to the log", "src/b.ts")]);
     let report = run(&api, PR, "aaa", ago(4), true, other).await;
     let counted = async || {
-        let numbers = gather_numbers(api.db(), week()).await.unwrap();
+        let numbers = numbers(&api).await;
         serde_json::to_value(numbers).unwrap()
     };
     let before = counted().await;
@@ -529,7 +613,7 @@ async fn a_due_report_is_made_once_and_its_bell_item_goes_when_it_is_opened() {
     let api = Api::new().await;
     approved_pr(&api).await;
     let due = async || {
-        make_due_report(&api.state, &now(), None, None, no_claude())
+        make_due_report(&api.state, &now(), None, None, &no_comments(), no_claude())
             .await
             .unwrap()
     };
@@ -571,7 +655,7 @@ async fn no_day_is_in_two_scheduled_reports() {
     approved_pr(&api).await;
     schedule(&api, ReportSchedule::Weekly).await;
     let due = async |now: DateTime<FixedOffset>| {
-        make_due_report(&api.state, &now, None, None, no_claude())
+        make_due_report(&api.state, &now, None, None, &no_comments(), no_claude())
             .await
             .unwrap()
     };
@@ -599,12 +683,27 @@ async fn a_scheduled_report_waits_for_the_reviews_given_on_github() {
         "pullRequest": { "number": 7, "repository": { "name": "web", "owner": { "login": "acme" } } },
     });
     let (down, _) = fake_github(502, json!({})).await;
-    let failed = make_due_report(&api.state, &now(), Some(&down), None, no_claude()).await;
+    let failed = make_due_report(
+        &api.state,
+        &now(),
+        Some(&down),
+        None,
+        &no_comments(),
+        no_claude(),
+    )
+    .await;
     assert!(failed.is_err());
     let (up, _) = fake_github(200, answer(vec![approval])).await;
-    let made = make_due_report(&api.state, &now(), Some(&up), None, no_claude())
-        .await
-        .unwrap();
+    let made = make_due_report(
+        &api.state,
+        &now(),
+        Some(&up),
+        None,
+        &no_comments(),
+        no_claude(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(made, DueReport::Made(_)));
 }
 
@@ -613,7 +712,7 @@ async fn an_empty_period_isnt_counted_again() {
     let api = Api::new().await;
     schedule(&api, ReportSchedule::Weekly).await;
     let due = async |empty| {
-        make_due_report(&api.state, &now(), None, empty, no_claude())
+        make_due_report(&api.state, &now(), None, empty, &no_comments(), no_claude())
             .await
             .unwrap()
     };
@@ -630,7 +729,7 @@ async fn a_scheduled_report_never_announced_is_and_a_dismissed_one_stays_gone() 
     approved_pr(&api).await;
     schedule(&api, ReportSchedule::Weekly).await;
     let due = async || {
-        make_due_report(&api.state, &now(), None, None, no_claude())
+        make_due_report(&api.state, &now(), None, None, &no_comments(), no_claude())
             .await
             .unwrap()
     };
@@ -901,7 +1000,7 @@ async fn ten_answers_start_a_run_whose_suggestions_are_saved_and_nine_start_none
     let body = format!("cat <<'EOF'\n{line}\nEOF\n");
     let deps = stub_claude(folder.path(), &body);
     let make = async |api: &Api| {
-        let made = make_report_now(&api.state, Utc::now(), deps.clone()).await;
+        let made = make_report_now(&api.state, Utc::now(), &no_comments(), deps.clone()).await;
         made.unwrap().unwrap()
     };
 
@@ -1069,4 +1168,277 @@ async fn ticked_suggestions_start_one_session_told_nothing_about_the_prs() {
     ] {
         assert!(!brief.contains(private), "{private}");
     }
+}
+
+#[tokio::test]
+async fn a_comment_counts_as_missed_only_where_the_report_showed_nothing() {
+    let api = Api::new().await;
+    event(&api, "pr.changes_requested", PR, ago(9)).await;
+    approved_pr(&api).await;
+    let at = ago(3);
+    let mine = |body: &str, change: Value| thread("Me", body, at, change);
+    let replied = json!([
+        { "id": "1", "author": "octocat", "body": "Why not?", "createdAt": at.to_rfc3339() },
+        { "id": "2", "author": "me", "body": "No reason", "createdAt": at.to_rfc3339() },
+    ]);
+    // The finding is on line 4 of src/a.ts.
+    let threads = vec![
+        mine("Nothing shown in this file", json!({})),
+        mine("Far from the finding", json!({ "path": "src/a.ts" })),
+        mine("By the finding", json!({ "path": "src/a.ts", "line": 9 })),
+        mine(
+            "Around the finding",
+            json!({ "path": "src/a.ts", "startLine": 1 }),
+        ),
+        mine(
+            "Outdated, in its file",
+            json!({ "path": "src/a.ts", "line": null }),
+        ),
+        mine(
+            "Moved away from the finding",
+            json!({ "path": "src/a.ts", "line": 80, "originalLine": 5 }),
+        ),
+        mine(
+            "Moved to the finding",
+            json!({ "path": "src/a.ts", "line": 4, "originalLine": 80 }),
+        ),
+        mine(
+            "Outdated, written far from the finding",
+            json!({ "path": "src/a.ts", "line": null, "originalLine": 80 }),
+        ),
+        mine(
+            "Outdated, written around the finding",
+            json!({
+                "path": "src/a.ts", "line": null, "originalLine": 20, "originalStartLine": 1,
+            }),
+        ),
+        mine(
+            "On old code in the finding's file",
+            json!({ "path": "src/a.ts", "side": "LEFT" }),
+        ),
+        mine("On old code elsewhere", json!({ "side": "LEFT" })),
+        mine("On the whole PR", json!({ "path": null, "line": null })),
+        mine("**Moved** (verification report: Bugs, high)", json!({})),
+        mine("A reply", json!({ "comments": replied })),
+        thread("octocat", "Someone else's", at, json!({})),
+        thread("me", "After the approval", ago(1), json!({})),
+        thread("me", "Before the last decision", ago(10), json!({})),
+    ];
+    let mut provider = no_comments();
+    let detail = RereviewDetail {
+        author: "octocat".into(),
+        review_threads: threads,
+        ..RereviewDetail::default()
+    };
+    provider.details.insert(PR, Ok(detail.clone()));
+    let (comments, unread) = missed(&api, &provider).await;
+    assert_eq!(
+        comments,
+        [
+            "Nothing shown in this file",
+            "Far from the finding",
+            "Moved to the finding",
+            "Outdated, written far from the finding",
+            "On old code elsewhere",
+        ]
+    );
+    assert!(unread.is_empty());
+
+    // Notes on their own PR are for its reviewers.
+    let own = RereviewDetail {
+        author: "me".into(),
+        ..detail
+    };
+    provider.details.insert(PR, Ok(own));
+    assert!(missed(&api, &provider).await.0.is_empty());
+}
+
+#[tokio::test]
+async fn an_azure_comment_is_the_users_by_identity_and_not_by_display_name() {
+    let api = Api::new().await;
+    let pr = "az:acme/shop/web/7";
+    run(&api, pr, "aaa", ago(3), true, json!([])).await;
+    event(&api, "pr.approved", pr, ago(2)).await;
+    let by = |id: &str, number: &str, body: &str| {
+        let comment = json!([{
+            "id": number, "author": "Sam Doe", "authorId": id, "body": body,
+            "createdAt": ago(3).to_rfc3339(),
+        }]);
+        thread("", body, ago(3), json!({ "comments": comment }))
+    };
+    let mut provider = no_comments();
+    provider.viewer = Ok(ProviderIdentity {
+        login: "Sam Doe".into(),
+        id: Some("id-1".into()),
+    });
+    let detail = RereviewDetail {
+        author: "Sam Doe".into(),
+        author_id: Some("id-2".into()),
+        review_threads: vec![
+            by("id-1", "1", "Mine"),
+            by("id-2", "1", "Their namesake's"),
+            by("id-1", "2", "A reply to a deleted comment"),
+        ],
+        ..RereviewDetail::default()
+    };
+    provider.details.insert(pr, Ok(detail));
+    assert_eq!(missed(&api, &provider).await.0, ["Mine"]);
+}
+
+#[tokio::test]
+async fn a_report_is_made_without_the_comments_it_couldnt_read_and_names_their_prs() {
+    let api = Api::new().await;
+    schedule(&api, ReportSchedule::Weekly).await;
+    approved_pr(&api).await;
+    let cut = "gh:acme/web/8";
+    run(&api, cut, "ccc", ago(4), true, json!([])).await;
+    event(&api, "pr.approved", cut, ago(3)).await;
+    let mut provider = no_comments();
+    provider.details.insert(PR, Err("no access".into()));
+    let detail = RereviewDetail {
+        author: "octocat".into(),
+        review_threads: vec![thread("me", "Round this up", ago(4), json!({}))],
+        review_threads_truncated: true,
+        ..RereviewDetail::default()
+    };
+    provider.details.insert(cut, Ok(detail));
+    let made = make_due_report(&api.state, &now(), None, None, &provider, no_claude()).await;
+    let Ok(DueReport::Made(id)) = made else {
+        panic!("{made:?}");
+    };
+    let report = api.get(&format!("/api/verification-reports/{id}")).await.1;
+    assert_eq!(
+        report["missed"],
+        json!([{ "pr": "acme/web#8", "path": "src/z.ts", "line": 40, "comment": "Round this up" }])
+    );
+    assert_eq!(
+        report["commentsUnread"],
+        json!(["acme/web#7", "acme/web#8"])
+    );
+}
+
+#[tokio::test]
+async fn a_report_from_before_comments_were_read_still_opens() {
+    let api = Api::new().await;
+    schedule(&api, ReportSchedule::Weekly).await;
+    approved_pr(&api).await;
+    make_due_report(&api.state, &now(), None, None, &no_comments(), no_claude())
+        .await
+        .unwrap();
+    let id: Uuid = sqlx::query_scalar(
+        "UPDATE verification_reports SET numbers = numbers - 'missed' - 'commentsUnread' \
+         RETURNING id",
+    )
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let (status, report) = api.get(&format!("/api/verification-reports/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["missed"], json!([]));
+}
+
+#[tokio::test]
+async fn a_problem_shown_on_a_commit_the_user_didnt_review_still_covers_a_comment() {
+    let api = Api::new().await;
+    let found = json!([finding("Token is written to the log", "src/z.ts")]);
+    run(&api, PR, "aaa", ago(5), false, found).await;
+    approved_pr(&api).await;
+    // Reported only after the approval.
+    let late = json!([finding("Loop reads past the end", "src/late.ts")]);
+    run(&api, PR, "ccc", ago(1), true, late).await;
+    let detail = RereviewDetail {
+        author: "octocat".into(),
+        review_threads: vec![
+            thread("me", "Don't log this", ago(3), json!({ "line": 4 })),
+            thread(
+                "me",
+                "Off by one",
+                ago(3),
+                json!({ "path": "src/late.ts", "line": 4 }),
+            ),
+        ],
+        ..RereviewDetail::default()
+    };
+    let mut provider = no_comments();
+    provider.details.insert(PR, Ok(detail));
+    assert_eq!(missed(&api, &provider).await.0, ["Off by one"]);
+    assert_eq!(problems(&api).await, ["Retry drops the last item"]);
+}
+
+#[tokio::test]
+async fn a_problem_folded_by_an_earlier_rejection_still_covers_a_comment() {
+    let api = Api::new().await;
+    let mut token = finding("Token is written to the log", "src/a.ts");
+    token["severity"] = "medium".into();
+    token["security"] = false.into();
+    let first = run(&api, PR, "aaa", ago(5), true, json!([token])).await;
+    let mut rejected = token.clone();
+    rejected["rating"] = "medium".into();
+    let answer = ("bugs", "finding", rejected);
+    feedback(&api, (first, "aaa", ago(5)), answer, "rejected", "").await;
+    // Lines added above it since.
+    token["line"] = 60.into();
+    run(&api, PR, "bbb", ago(3), true, json!([token])).await;
+    event(&api, "pr.approved", PR, ago(2)).await;
+    let on = |body: &str, line: i64| {
+        let change = json!({ "path": "src/a.ts", "line": line });
+        thread("me", body, ago(3), change)
+    };
+    let detail = RereviewDetail {
+        author: "octocat".into(),
+        review_threads: vec![on("By the folded one", 61), on("Elsewhere", 100)],
+        ..RereviewDetail::default()
+    };
+    let mut provider = no_comments();
+    provider.details.insert(PR, Ok(detail));
+    assert_eq!(missed(&api, &provider).await.0, ["Elsewhere"]);
+}
+
+#[tokio::test]
+async fn comments_that_couldnt_be_read_are_read_again_when_asked() {
+    let api = Api::new().await;
+    schedule(&api, ReportSchedule::Weekly).await;
+    approved_pr(&api).await;
+    let other = "gh:acme/web/8";
+    run(&api, other, "ccc", ago(4), true, json!([])).await;
+    event(&api, "pr.approved", other, ago(3)).await;
+    let saying = |body: &str, is_cut: bool| RereviewDetail {
+        author: "octocat".into(),
+        review_threads: vec![thread("me", body, ago(4), json!({}))],
+        review_threads_truncated: is_cut,
+        ..RereviewDetail::default()
+    };
+    let mut provider = no_comments();
+    provider.details.insert(PR, Ok(saying("First", false)));
+    provider.details.insert(other, Ok(saying("Second", true)));
+    provider.viewer = Err("rate limited".into());
+    let made = make_due_report(&api.state, &now(), None, None, &provider, no_claude()).await;
+    let Ok(DueReport::Made(id)) = made else {
+        panic!("{made:?}");
+    };
+    let read = async || {
+        let report = api.get(&format!("/api/verification-reports/{id}")).await.1;
+        let comments = report["missed"].as_array().unwrap().iter();
+        let comments: Vec<String> = comments
+            .map(|m| m["comment"].as_str().unwrap().to_string())
+            .collect();
+        let unread = json!([report["commentsUnread"], report["accountsUnread"]]);
+        (comments, unread)
+    };
+    let both = json!([["acme/web#7", "acme/web#8"], ["GitHub"]]);
+    assert_eq!(read().await, (vec![], both));
+
+    provider.viewer = Ok(ProviderIdentity::login("me"));
+    assert!(read_comments_again(api.db(), id, &provider).await.unwrap());
+    let texts = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let one = json!([["acme/web#8"], []]);
+    assert_eq!(read().await, (texts(&["First", "Second"]), one));
+
+    // Only the one read in part is read again, and it isn't listed twice.
+    provider.details.insert(PR, Err("no access".into()));
+    provider.details.insert(other, Ok(saying("Second", false)));
+    assert!(read_comments_again(api.db(), id, &provider).await.unwrap());
+    assert_eq!(read().await, (texts(&["First", "Second"]), json!([[], []])));
+    let nowhere = read_comments_again(api.db(), Uuid::new_v4(), &provider).await;
+    assert!(!nowhere.unwrap());
 }

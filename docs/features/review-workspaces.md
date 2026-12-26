@@ -671,10 +671,9 @@ what you did with the item (posted it to the PR, on its own or with **Request
 changes**, added it to the workspace, asked about it). Yarvis also keeps when
 you first had each check's results on screen, the flow diagram's on its own tab,
 so an item you left alone can be told from one you never saw. It doesn't keep
-that for mutation testing. The [review
-reflection](heads-down.md) reads all of it each week to see which checks are
-noise and which find what you would have flagged. Removing the PR or archiving
-the workspace keeps it, since it is about the checks rather than the PR.
+that for mutation testing. [Reflect](reflect.md)'s reports count it to show which
+checks are noise and which find what you would have flagged. Removing the PR or
+archiving the workspace keeps it, since it is about the checks rather than the PR.
 
 **A rejection holds when the checks run again.** A low or medium finding, piece
 of unfinished work or risk concern you rejected goes under **You rejected this
@@ -870,8 +869,8 @@ answer, or only part of one.
 A replay runs the repo's default checks at the commit the first report read,
 against the same base. It doesn't run the PR's code, so repo verification is
 left out. The [second opinion](#second-opinion) runs too when it is on. A replay
-never posts, and never shows in the PR's report, your feedback or the weekly
-reflection. The set, its runs and the comparison stay in your Yarvis database.
+never posts, and never shows in the PR's report, your feedback or a
+[Reflect](reflect.md) report. The set, its runs and the comparison stay in your Yarvis database.
 
 Models, the repo's default checks, its playbook and the second opinion are read
 from your settings on each run, so leave them alone between the two runs unless

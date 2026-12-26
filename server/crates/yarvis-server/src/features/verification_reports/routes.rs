@@ -11,12 +11,13 @@ use uuid::Uuid;
 
 use super::service::{
     ReportSettings, VerificationReport, get_report, get_settings, list_reports, make_report_now,
-    mark_opened, retry_suggestions, save_settings,
+    mark_opened, read_comments_again, retry_suggestions, save_settings,
 };
 use super::session::start_session;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::agent_runs::service::RunDeps;
+use crate::features::review_workspaces::rereview::run::DefaultRereviewDeps;
 use crate::features::{json_body, parse_uuid};
 
 pub fn router() -> Router<AppState> {
@@ -25,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/settings", get(get_settings_route).put(put_settings_route))
         .route("/{id}", get(get_route))
         .route("/{id}/opened", post(opened_route))
+        .route("/{id}/comments", post(read_comments_route))
         .route("/{id}/suggestions", post(retry_suggestions_route))
         .route("/{id}/session", post(start_session_route))
 }
@@ -53,7 +55,10 @@ async fn get_route(
 async fn make_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     // The database check comes first.
     state.db.pool()?;
-    let made = make_report_now(&state, Utc::now(), RunDeps::default())
+    let provider = DefaultRereviewDeps {
+        state: state.clone(),
+    };
+    let made = make_report_now(&state, Utc::now(), &provider, RunDeps::default())
         .await
         .map_err(ApiError::internal)?;
     match made {
@@ -69,6 +74,20 @@ async fn opened_route(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if !mark_opened(state.db.pool()?, report_id(&id)?).await? {
+        return Err(ApiError::not_found());
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Reads the comments the report couldn't.
+async fn read_comments_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let provider = DefaultRereviewDeps {
+        state: state.clone(),
+    };
+    if !read_comments_again(state.db.pool()?, report_id(&id)?, &provider).await? {
         return Err(ApiError::not_found());
     }
     Ok(Json(json!({ "ok": true })))

@@ -272,23 +272,6 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
   page shows them.
-- **review-reflection**, off by default, weekly in working hours: looks at the
-  PRs you reviewed this week and compares the comments you left with what the
-  verification report flagged on the same PR. A comment and a flag match when
-  they sit on the same file within five lines; the pass judges the rest by
-  meaning. Comments verification missed become suggested changes to the
-  verify-pr skill, the reviewer agents, the review-scout prompt or the
-  verification layer. Flags you never commented near, on several PRs, are
-  listed as likely noise. It also reads the feedback you gave on report items
-  in a review workspace: what you accepted, rejected or rerated, your reasons,
-  and what you posted or asked about. It weighs that above the comment
-  matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. Rejecting the suggested
-  verdict, the risk level, the impact score or a mutation testing result says
-  it was wrong, so it becomes a suggestion about what produced it, not noise. The review comments
-  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
-  verification report is skipped, and a week with fewer than three reports,
-  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
@@ -307,16 +290,16 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   attention stream on what the factory merged, what ended another way, and what
   is waiting on whom. A day with nothing to say leaves none.
 
-The two reflections and factory-retro end the same way. The pass stores a
+generation-reflection and factory-retro end the same way. The pass stores a
 report, which is a document you can open from the attention stream's
-**General** item ("Review reflection is ready", "Generation reflection is
-ready" or "Factory retro is ready"). It lists the suggested changes,
-each with the PRs that show it. They change nothing: no repo, skill or
-instruction file is edited. To apply them, ask Yarvis in a chat to open a
-workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. The
-two reflections read GitHub, so they need you signed in there. Turn one on the way
-review-prep is turned on, below.
+**General** item ("Generation reflection is ready" or "Factory retro is
+ready"). It lists the suggested changes, each with the PRs that show it. They
+change nothing: no repo, skill or instruction file is edited. To apply them, ask
+Yarvis in a chat to open a workspace on the repo and make the edits, then review
+the diff as usual. The comments they read are other people's words and reach the
+pass as data. generation-reflection reads GitHub, so it needs you signed in
+there. Turn one on the way review-prep is turned on, below. How the checks did
+on the PRs you reviewed is in [Reflect](reflect.md)'s own reports.
 
 Anything one of these does that reaches other people asks you first: posting,
 sending, inviting and messaging all wait for your answer or approval.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AttentionNavTarget } from "../lib/attention";
+import { requestOpenPlace } from "../lib/nav";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { invalidate, primeCache, useCachedResource } from "../lib/resourceCache";
 import {
@@ -141,6 +142,13 @@ export default function ReflectPanel({
             <Button variant="outline" size="xs" disabled={making} onClick={() => void makeOne()}>
               {making ? "Making…" : "Make one now"}
             </Button>
+            <button
+              type="button"
+              className="block underline hover:text-zinc-200"
+              onClick={() => requestOpenPlace({ kind: "tab", tab: "jobs" })}
+            >
+              Reflection routines in Automations
+            </button>
           </div>
         )}
         <ul className="space-y-0.5">

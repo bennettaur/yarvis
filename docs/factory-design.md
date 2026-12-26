@@ -938,7 +938,7 @@ answers. These features aim at that wait:
 - **Learn from corrections.** Gate answers, notes, reported problems and the
   checkers' findings are already stored with their runs. The retro suggests
   playbook, line and instruction changes from them, which you apply, like the
-  review-reflection routine does. It runs once a week over every run rather than
+  generation-reflection routine does. It runs once a week over every run rather than
   at the end of each: one run's corrections are rarely a pattern, and a model
   run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in

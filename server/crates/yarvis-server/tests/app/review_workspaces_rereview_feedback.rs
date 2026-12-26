@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_server::features::review_workspaces::feedback::{
-    FeedbackInput, MAX_FEEDBACK_READ, feedback_since, mark_viewed, save_feedback,
+    FeedbackInput, mark_viewed, save_feedback,
 };
 
 use super::call;
@@ -167,43 +167,6 @@ async fn refuses_feedback_that_gives_neither_a_verdict_nor_an_action_and_a_rerat
     );
     let rerated = concern(s.run, json!({ "verdict": "rerated" }));
     assert_eq!(put(&api, &path, rerated).await.0, StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn gives_a_reflection_what_was_said_since_a_date_leaving_out_cleared_rows() {
-    let api = Api::new().await;
-    let s = seed(&api, REF_KEY, &["risk"]).await;
-    let path = s.path();
-    let rejected = concern(
-        s.run,
-        json!({ "verdict": "rejected", "reason": "Wrong file." }),
-    );
-    put(&api, &path, rejected).await;
-    let other = json!({ "itemKey": "concern:other", "item": { "title": "Other", "detail": "" } });
-    let mut accepted = concern(s.run, other.clone());
-    accepted["verdict"] = "accepted".into();
-    put(&api, &path, accepted).await;
-    let mut cleared = concern(s.run, other);
-    cleared["verdict"] = Value::Null;
-    put(&api, &path, cleared).await;
-
-    let since = feedback_since(api.db(), minutes(-1), MAX_FEEDBACK_READ)
-        .await
-        .unwrap();
-    assert!(!since.truncated);
-    let [f] = since.feedback.as_slice() else {
-        panic!("one row: {:?}", since.feedback);
-    };
-    assert_eq!(f.ref_key, REF_KEY);
-    assert_eq!(f.section, "risk");
-    assert_eq!(f.kind, "concern");
-    assert_eq!(f.verdict.as_deref(), Some("rejected"));
-    assert_eq!(f.reason.as_deref(), Some("Wrong file."));
-    assert_eq!(f.item["title"], "Voice keeps sending");
-    let later = feedback_since(api.db(), minutes(1), MAX_FEEDBACK_READ)
-        .await
-        .unwrap();
-    assert!(later.feedback.is_empty());
 }
 
 #[tokio::test]
@@ -408,35 +371,6 @@ async fn clears_the_rating_and_reason_with_the_verdict_and_keeps_the_latest_item
         cleared["item"]["detail"],
         "The mic stays live after unmount."
     );
-}
-
-#[tokio::test]
-async fn gives_a_reflection_rows_with_only_an_action_and_says_when_it_cut_the_list() {
-    let api = Api::new().await;
-    let s = seed(&api, REF_KEY, &["risk"]).await;
-    let path = s.path();
-    put(&api, &path, concern(s.run, json!({ "action": "asked" }))).await;
-    let newer = json!({
-        "itemKey": "concern:newer",
-        "item": { "title": "Newer", "detail": "" },
-        "verdict": "accepted"
-    });
-    put(&api, &path, concern(s.run, newer)).await;
-    let since = minutes(-1);
-    let all = feedback_since(api.db(), since, MAX_FEEDBACK_READ)
-        .await
-        .unwrap();
-    let asked = all
-        .feedback
-        .iter()
-        .find(|f| f.item_key == "concern:Voice keeps sending:src/x.ts:12")
-        .expect("the action-only row");
-    assert_eq!(asked.verdict, None);
-    assert_eq!(asked.actions, ["asked"]);
-    let cut = feedback_since(api.db(), since, 1).await.unwrap();
-    assert!(cut.truncated);
-    let titles: Vec<&Value> = cut.feedback.iter().map(|f| &f.item["title"]).collect();
-    assert_eq!(titles, [&json!("Newer")]);
 }
 
 async fn run_meta(api: &Api, run: Uuid) -> Value {

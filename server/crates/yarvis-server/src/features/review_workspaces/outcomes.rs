@@ -141,6 +141,7 @@ mod tests {
             line,
             matched: false,
             folded: false,
+            rejected: false,
         }
     }
 

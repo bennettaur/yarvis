@@ -462,7 +462,7 @@ export function verdictTarget(
 ): ItemTarget {
   const { blockers, concerns, notRun } = assessment;
   const said: [string, readonly string[]][] = [
-    // Counts and names first: the reflection reads only the start, and claims run long.
+    // Counts and names first, since claims run long.
     ["Why", reasons.map((r) => r.text)],
     ["Not run on this commit", notRun],
     ["Needs changes for", blockers],
