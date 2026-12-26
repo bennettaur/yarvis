@@ -55,7 +55,7 @@ const INSTRUCTION: AttentionItem = {
       number: null,
       workspaceId: "w1",
       risk: "unknown",
-      why: "It is sending the workspace's session:\n\nAudit the comments. Don't merge PR #12",
+      why: "It is sending this to the workspace's session:\n\nAudit the comments. Don't merge PR #12",
     },
   },
 };
