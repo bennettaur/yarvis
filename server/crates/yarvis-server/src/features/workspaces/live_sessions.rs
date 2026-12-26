@@ -26,7 +26,8 @@ pub struct LiveSession {
     /// The terminal it runs in.
     pub session_key: String,
     pub claude_session_id: String,
-    /// Waiting on a permission prompt.
+    /// Waiting on a permission prompt. Unlike `AgentActivity::Blocked`, an
+    /// `ask_user` question doesn't count.
     pub blocked: bool,
     pub work: Option<WorkKind>,
     pub last_action: Option<String>,

@@ -3,8 +3,8 @@
 //!
 //! It reads the attention items a session's hooks raise, which only say when
 //! it is *waiting*: `completed` when a turn ends, `idle` when it sits at its
-//! prompt, `permission` when it is blocked on a tool approval.
-//! What a working agent does do is write its transcript. So a transcript
+//! prompt, `permission` when it is blocked on a tool approval. None of them
+//! says it is working, but a working agent writes its transcript. So one
 //! written after the last waiting signal is a turn under way, and a pending
 //! permission prompt is a dialog the typed text would answer instead of
 //! reaching the agent.
@@ -18,7 +18,7 @@
 //! about a session it knows is running.
 //!
 //! The indicator beside a workspace's name uses [`super::agent_activity`],
-//! which reports only what the session's hooks said.
+//! which doesn't guess.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -66,11 +66,12 @@ impl From<&AttentionItem> for HookSignal {
     }
 }
 
-/// The decision itself, apart from where its inputs come from, as the message
-/// the user is shown; `None` when the agent looks idle. `items` are
-/// the workspace's attention items in any status; only the agent tab's own
-/// hook items count. `transcript_mtime_ms` is when the session's transcript
-/// was last written, or `None` when it has none.
+/// Why the agent looks busy, as the message the user is shown, or `None` when
+/// it looks idle. Kept apart from where its inputs come from.
+///
+/// `items` are the workspace's attention items in any status; only the agent
+/// tab's own hook items count. `transcript_mtime_ms` is when the session's
+/// transcript was last written, or `None` when it has none.
 pub fn agent_busy_reason(
     session_key: &str,
     items: &[HookSignal],

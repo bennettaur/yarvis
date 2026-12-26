@@ -481,12 +481,36 @@ async fn ignores_another_session_working_in_the_same_folder() {
         serde_json::json!({ "hook_event_name": "Stop" }),
     );
     report(&api, &pane, "s-pane", prompt_submitted());
+    // One started from the agent's own terminal, such as `claude -p`.
+    report(&api, &key, "s-nested", prompt_submitted());
     home.write_session(
         &activity_root(ws),
         "s-pane",
         "{}\n",
         Some(SystemTime::now()),
     );
+    assert!(shown(&api, ws).await.is_null());
+}
+
+#[tokio::test]
+async fn ignores_a_permission_item_that_names_no_workspace() {
+    let api = Api::new().await;
+    let (ws, key) = running_agent(&api).await;
+    // Any terminal can raise one under another's key.
+    create_attention(
+        api.db(),
+        NewAttention {
+            session_key: Some(key),
+            ..NewAttention::new(
+                AttentionSource::ClaudeHook,
+                AttentionKind::Permission,
+                AttentionCategory::Build,
+                "Allow Bash?",
+            )
+        },
+    )
+    .await
+    .unwrap();
     assert!(shown(&api, ws).await.is_null());
 }
 
@@ -581,8 +605,10 @@ async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
         let ws = add_workspace(&api, name, status).await;
         let key = format!("ws-claude:{ws}{suffix}");
         register_session(&api, ws, &key, AGENT_SESSION, pid).await;
-        if in_turn {
-            report(&api, &key, AGENT_SESSION, prompt_submitted());
+        report(&api, &key, AGENT_SESSION, prompt_submitted());
+        if !in_turn {
+            let stop = serde_json::json!({ "hook_event_name": "Stop" });
+            report(&api, &key, AGENT_SESSION, stop);
         }
         ids.insert(name, ws);
     }

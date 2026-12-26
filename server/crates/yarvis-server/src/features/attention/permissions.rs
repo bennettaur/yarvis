@@ -288,7 +288,7 @@ impl PendingPermissions {
         held.into_iter().map(|p| p.info.clone()).collect()
     }
 
-    /// The sessions with a request still waiting.
+    /// The session keys with a request still waiting.
     pub fn waiting_sessions(&self) -> HashSet<String> {
         self.lock()
             .values()

@@ -261,7 +261,7 @@ pub async fn list_pending_questions(
     .await
 }
 
-/// The sessions with a call waiting on one of their questions. A question
+/// The session keys with a call waiting on one of their questions. A question
 /// asked without waiting doesn't count, since its session carries on.
 pub async fn sessions_waiting_on_answer(
     db: &PgPool,

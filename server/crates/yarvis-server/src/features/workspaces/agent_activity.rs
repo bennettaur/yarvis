@@ -1,8 +1,9 @@
 //! What each workspace's agent is doing, for the indicator beside its name.
 //!
-//! It is read from what the session's hooks report, never guessed: an agent
-//! that has reported nothing shows nothing. A caller about to type at the
-//! agent's prompt has to err the other way, and uses [`super::agent_busy`].
+//! Working is what the session's hooks report, never a guess: an agent that
+//! has reported nothing isn't shown as working. Waiting on the user comes from
+//! its unanswered permission prompts and questions. A caller about to type at
+//! the agent's prompt has to err the other way, and uses [`super::agent_busy`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,16 +26,21 @@ pub enum AgentActivity {
     Blocked,
 }
 
-/// The terminals whose session is waiting on a permission prompt. Seeing a
+/// The session keys of the terminals waiting on a permission prompt. Seeing a
 /// prompt's attention item marks it read without answering the prompt, so a
 /// prompt still held counts whatever its item says.
+///
+/// An item that names no workspace is left out: the ingest route checks that a
+/// session key belongs to the workspace named, so without one any terminal
+/// could have raised it under another's key.
 pub async fn sessions_waiting_on_permission(
     state: &AppState,
     db: &PgPool,
 ) -> sqlx::Result<HashSet<String>> {
     let mut keys: HashSet<String> = sqlx::query_scalar(
         "SELECT DISTINCT session_key FROM attention_items
-         WHERE source = $1 AND kind = $2 AND status = $3 AND session_key IS NOT NULL",
+         WHERE source = $1 AND kind = $2 AND status = $3
+           AND session_key IS NOT NULL AND workspace_id IS NOT NULL",
     )
     .bind(AttentionSource::ClaudeHook)
     .bind(AttentionKind::Permission)

@@ -494,8 +494,8 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
 }
 
 /// What a workspace's agent is doing, from `/api/workspaces/agent-activity`.
-/// An agent that is idle, not running, or has reported nothing since the
-/// server started has no entry there.
+/// An agent that is idle or not running has no entry there, and one that has
+/// reported nothing since the server started isn't listed as working.
 public enum WorkspaceAgentActivity: String, Sendable, Equatable {
     case working
     /// Waiting on the user, at a permission prompt or a question.

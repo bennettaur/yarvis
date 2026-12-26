@@ -247,8 +247,8 @@ export type AgentActivity = "working" | "blocked";
 
 /**
  * The workspaces whose running agent is working or blocked, keyed by id. An
- * agent that is idle, not running, or has reported nothing since the server
- * started has no entry.
+ * agent that is idle or not running has no entry, and one that has reported
+ * nothing since the server started isn't listed as working.
  */
 export async function getAgentActivity(): Promise<Record<string, AgentActivity>> {
   const res = await sidecarFetch("/api/workspaces/agent-activity");
