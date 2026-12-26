@@ -681,6 +681,8 @@ export interface VerificationChecklist {
   prevention?: PreventionSuggestion[];
   /** What looking for those cost at this head, over every run. */
   preventionCostUsd?: number | null;
+  /** Set when a session on those would run on an agent whose tools Yarvis can't limit. */
+  preventionUnlimitedTools?: true;
   /** Set while the second opinion waits for the checks, or runs. */
   secondOpinionPending?: true;
   /** The newest run of the shown claims' tests. Its results are on the claims. */
@@ -699,12 +701,31 @@ export interface PreventionSuggestion {
   /** Problems on the repo's other PRs that the reviewer agreed with. */
   pastCases: { pr: PrRef; title: string; path: string | null; line: number | null }[];
   falseAlarms: { path: string; line: number }[];
+  /** The reviewer sent it to a session. */
+  started: boolean;
+  /** The session's workspace, until it is deleted. */
+  workspaceId: string | null;
 }
 
 /** Dismisses a suggestion for the whole repo: one like it isn't made again. */
 export async function dismissPreventionSuggestion(id: string): Promise<void> {
   const res = await sidecarFetch(`/api/prevention-suggestions/${id}/dismiss`, { method: "POST" });
   await ensureOk(res, "dismiss the suggestion");
+}
+
+/** Opens a workspace on the PR's repo for the ticked suggestions. */
+export async function startPreventionSession(
+  workspaceId: string,
+  prId: string,
+  suggestionIds: string[],
+): Promise<void> {
+  const url = `/api/review-workspaces/${workspaceId}/prs/${prId}/prevention/start`;
+  const res = await sidecarFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suggestionIds }),
+  });
+  await ensureOk(res, "start a session");
 }
 
 export interface ClaimProofRun {

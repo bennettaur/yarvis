@@ -800,12 +800,33 @@ hook, Makefile, mise or similar config file runs, and has to be the same
 before the PR. The false alarms are the ones the agent
 found, so there can be more.
 
+To act on some, tick them and press **Start a session** at the end of the
+report. It opens one [workspace](workspaces.md) for all of them on the PR's own
+repo, cut from its default branch, and the line then links to it. The repo has
+to be in Settings. For each check, the session is told to:
+
+- show that it catches the past cases and the finding here, or say a case is
+  unproven when that would mean running an unmerged PR's code
+- list what it flags in the whole repo
+- time the command it joins before and after
+- drop it, and say why, if it misses a case, is noisy or is slow
+
+The session gets what the report showed you about each suggestion, without the
+reasons you typed. It is told not to quote a finding or name its PR in code or
+pull requests. A Claude Code session has a shell but no web or MCP tools. Yarvis
+can't limit another agent's tools, and says so beside the button when that is
+your default. If the workspace can't be made, your ticks come back. Once a
+session has started on a suggestion, one like it isn't shown or suggested again
+in the repo. If Yarvis stopped partway through a start, the line says **Session
+started** with no link, and you can dismiss it after 10 minutes.
+
 Findings that may be a security problem are left out unless Yarvis can tell that
 the repo is private, since a check for a hole points at the hole. That is every
 security and malicious-intent finding, and any other that its check didn't say
 is no security problem. Past cases follow the same rule, so one from a report
 made before the checks answered that is left out too, as is one whose report
-can't be read any more.
+can't be read any more. Starting a session on one checks again that the repo is
+private.
 
 ### Comparing a change to the checks
 

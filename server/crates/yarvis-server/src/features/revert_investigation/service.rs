@@ -71,7 +71,7 @@ fn investigator_denied_tools(repo: &Repo) -> Result<Vec<String>, String> {
 
 /// Whether the session would honor the denied tools. Only Claude Code reads
 /// them; any other harness has just the brief.
-fn default_harness_takes_denied_tools(state: &AppState) -> bool {
+pub(crate) fn default_harness_takes_denied_tools(state: &AppState) -> bool {
     list_agent_harnesses(state)
         .iter()
         .any(|h| h.is_default && h.kind == HarnessKind::ClaudeCode)

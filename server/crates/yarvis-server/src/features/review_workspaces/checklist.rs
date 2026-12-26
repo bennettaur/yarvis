@@ -38,6 +38,7 @@ use super::verification::{
 use crate::AppState;
 use crate::features::agent_runs::service::INTERRUPTED_ERROR;
 use crate::features::pr::models::VerificationRunConfig;
+use crate::features::revert_investigation::service::default_harness_takes_denied_tools;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -234,6 +235,9 @@ pub struct VerificationChecklist {
     pub prevention: Vec<PreventionSuggestion>,
     /// What looking for those cost at this head. `None` when nothing was spent.
     pub prevention_cost_usd: Option<f64>,
+    /// Set when a session on those would run on an agent whose tools Yarvis can't limit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prevention_unlimited_tools: bool,
     /// Set while the second opinion waits to start by itself, or runs, on this server.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub second_opinion_pending: bool,
@@ -637,6 +641,8 @@ pub async fn verification_checklist(
         size,
         named_tickets: last_named_tickets(&rows),
         default_sections,
+        prevention_unlimited_tools: !prevention.is_empty()
+            && !default_harness_takes_denied_tools(state),
         prevention,
         prevention_cost_usd,
         second_opinion_pending,

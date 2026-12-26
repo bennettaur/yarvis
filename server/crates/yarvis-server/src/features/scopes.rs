@@ -548,6 +548,10 @@ mod tests {
             (Method::POST, "/api/workspaces/w1/review-comments"),
             (Method::POST, "/api/workspaces/w1/archive"),
             (Method::POST, "/api/review-workspaces/w1/claude-session"),
+            (
+                Method::POST,
+                "/api/review-workspaces/w1/prs/p1/prevention/start",
+            ),
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),

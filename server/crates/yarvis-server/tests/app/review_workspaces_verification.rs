@@ -1008,6 +1008,340 @@ async fn a_repo_known_to_be_private_gets_suggestions_for_holes_too() {
     v.finish().await;
 }
 
+impl Verify {
+    /// Fakes git and the agent session of any workspace opened from here on,
+    /// and returns the workspaces whose session started.
+    fn fake_sessions(&mut self) -> Arc<Mutex<Vec<String>>> {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let seen = started.clone();
+        let workspaces = &mut self.env.api.state.workspaces;
+        *workspaces = workspaces
+            .with_git(Arc::new(super::verification_reports::git()))
+            .with_starter(move |req| {
+                seen.lock().unwrap().push(req.workspace_id);
+                Box::pin(async { Ok(()) })
+            });
+        started
+    }
+
+    async fn start_on(&self, ws: &str, pr: &str, ids: &[&Value]) -> (StatusCode, Value) {
+        let body = json!({ "suggestionIds": ids });
+        let path = format!("/{ws}/prs/{pr}/prevention/start");
+        self.env.call("POST", &path, Some(body)).await
+    }
+
+    /// Registers the PR's repo.
+    async fn registered(&self) {
+        let repo = json!({ "cloneUrl": "https://github.com/o/r.git" });
+        let (status, body) = self.env.api.call("POST", "/api/repos", Some(repo)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    /// Waits until `count` of the database's queries wait on a lock.
+    async fn waiting_on_a_lock(&self, count: i64) {
+        self.env
+            .until("the queries to wait on the lock", || async {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(self.env.api.db())
+                .await
+                .unwrap();
+                waiting == count
+            })
+            .await;
+    }
+
+    async fn workspaces(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(self.env.api.db())
+            .await
+            .unwrap()
+    }
+
+    /// Copies the one suggestion made to another PR, as `change`.
+    async fn copied_to(&self, ref_key: &str, change: &str) -> Value {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO prevention_suggestions \
+               (repo_key, ref_key, head_sha, kind, change, findings, joined_check, past_cases, \
+                false_alarms, security_evidence) \
+             SELECT repo_key, $1, head_sha, kind, $2, findings, joined_check, past_cases, \
+                    false_alarms, security_evidence \
+             FROM prevention_suggestions LIMIT 1 RETURNING id",
+        )
+        .bind(ref_key)
+        .bind(change)
+        .fetch_one(self.env.api.db())
+        .await
+        .unwrap();
+        json!(id)
+    }
+}
+
+#[tokio::test]
+async fn ticked_suggestions_start_one_session_on_the_reviewed_repo() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    sqlx::query("UPDATE verification_feedback SET reason = 'typed by the user'")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let first = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    let second = v.copied_to("gh:o/r/1", "Sort members by name").await;
+    let left = v.copied_to("gh:o/r/1", "Require tests for parsers").await;
+    let elsewhere = v.copied_to("gh:o/r/9", "Cap line length").await;
+    let started = v.fake_sessions();
+    let waiting = async || {
+        let list = v.checklist(&ws, &pr).await["prevention"].clone();
+        let list = list.as_array().unwrap().clone();
+        list.iter().filter(|s| s["started"] == false).count()
+    };
+    assert_eq!(waiting().await, 3);
+
+    let (status, body) = v.start_on(&ws, &pr, &[&first, &second]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the repo isn't registered");
+    assert!(body["error"].as_str().unwrap().contains("Settings"));
+    assert_eq!(waiting().await, 3);
+    v.registered().await;
+
+    let ticked_nothing = v.start_on(&ws, &pr, &[]).await.0;
+    assert_eq!(ticked_nothing, StatusCode::BAD_REQUEST);
+    for not_shown in [&elsewhere, &json!(Uuid::new_v4())] {
+        let status = v.start_on(&ws, &pr, &[&second, not_shown]).await.0;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(v.workspaces().await, 0);
+
+    // The workspace can't be made, once the ticks are claimed.
+    let no_workspaces = "ALTER TABLE workspaces ADD CONSTRAINT none CHECK (false)";
+    sqlx::query(no_workspaces)
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    let status = v.start_on(&ws, &pr, &[&first, &second]).await.0;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(waiting().await, 3, "the ticks are given back");
+    sqlx::query("ALTER TABLE workspaces DROP CONSTRAINT none")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+
+    let ids = [&first, &second];
+    let clicks = tokio::join!(v.start_on(&ws, &pr, &ids), v.start_on(&ws, &pr, &ids));
+    let mut statuses = [clicks.0.0, clicks.1.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(v.workspaces().await, 1);
+    let alike = v
+        .copied_to("gh:o/r/1", "Ban exports that nothing imports")
+        .await;
+    let list = v.checklist(&ws, &pr).await["prevention"].clone();
+    let shown = |id: &Value| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|s| s["id"] == *id).cloned()
+    };
+    let workspace = shown(&first).unwrap()["workspaceId"].clone();
+    assert_eq!(shown(&second).unwrap()["workspaceId"], workspace);
+    assert_eq!(shown(&left).unwrap()["started"], false);
+    assert!(shown(&alike).is_none(), "one like it was started");
+    assert_eq!(
+        v.dismiss(first.as_str().unwrap()).await,
+        StatusCode::CONFLICT
+    );
+    let workspace = workspace.as_str().unwrap().to_string();
+    v.env
+        .until("the session to start", || async {
+            *started.lock().unwrap() == [workspace.clone()]
+        })
+        .await;
+
+    let (folder, denied, name): (String, Vec<String>, String) =
+        sqlx::query_as("SELECT root_path, denied_tools, name FROM workspaces")
+            .fetch_one(v.env.api.db())
+            .await
+            .unwrap();
+    assert_eq!(denied, ["WebFetch", "WebSearch", "mcp__*"]);
+    assert_eq!(name, "Recurring findings: r", "it doesn't name the PR");
+    let (repo, base, branch, existing): (String, String, String, bool) = sqlx::query_as(
+        "SELECT r.clone_url, wr.base_branch, wr.branch, wr.existing_branch \
+             FROM workspaces w JOIN workspace_repos wr ON wr.workspace_id = w.id \
+             JOIN repos r ON r.id = wr.repo_id",
+    )
+    .fetch_one(v.env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(repo, "https://github.com/o/r.git");
+    assert_eq!((base.as_str(), existing), ("main", false));
+    assert_eq!(branch, "yarvis/recurring-findings-r");
+
+    let brief = std::fs::read_to_string(format!("{folder}/.yarvis/brief.md")).unwrap();
+    let (told, fenced) = brief.split_once("<suggestions-").expect("a fence");
+    for shown in [
+        "Ban exports nothing imports",
+        "Sort members by name",
+        "bun run lint (package.json:3)",
+        "b is never read (src/a.ts:2)",
+        "#2: c is never read",
+        "#3: d is dead code",
+        "- src/a.ts:2",
+    ] {
+        assert!(fenced.contains(shown), "{shown}: {brief}");
+        assert!(!told.contains(shown), "{shown} is outside the fence");
+    }
+    for never in [
+        "Require tests for parsers",
+        "typed by the user",
+        "src/old.ts",
+    ] {
+        assert!(!brief.contains(never), "{never}: {brief}");
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn overlapping_ticks_are_taken_all_or_none() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let first = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    let both = v.copied_to("gh:o/r/1", "Sort members by name").await;
+    let last = v.copied_to("gh:o/r/1", "Require tests for parsers").await;
+    v.fake_sessions();
+    v.registered().await;
+
+    // Held, so both starts have read all three as waiting before either takes one.
+    let mut hold = v.env.api.db().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM prevention_suggestions WHERE id = $1::uuid FOR UPDATE")
+        .bind(both.as_str().unwrap())
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let (one, other) = ([&first, &both], [&both, &last]);
+    let (one, other, ()) = tokio::join!(
+        v.start_on(&ws, &pr, &one),
+        v.start_on(&ws, &pr, &other),
+        async {
+            v.waiting_on_a_lock(2).await;
+            hold.rollback().await.unwrap();
+        }
+    );
+    let mut statuses = [one.0, other.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(v.workspaces().await, 1);
+    let list = v.checklist(&ws, &pr).await["prevention"].clone();
+    let started = |id: &Value| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|s| s["id"] == *id).unwrap()["started"] == true
+    };
+    assert!(started(&both));
+    let first_won = one.0 == StatusCode::OK;
+    assert_eq!((started(&first), started(&last)), (first_won, !first_won));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_tick_that_turns_out_to_be_about_a_hole_is_refused() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    v.fake_sessions();
+    v.registered().await;
+
+    let mut flagged = v.env.api.db().begin().await.unwrap();
+    sqlx::query("UPDATE prevention_suggestions SET security_evidence = true")
+        .execute(&mut *flagged)
+        .await
+        .unwrap();
+    let ids = [&id];
+    let ((status, _), ()) = tokio::join!(v.start_on(&ws, &pr, &ids), async {
+        v.waiting_on_a_lock(1).await;
+        flagged.commit().await.unwrap();
+    });
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(v.workspaces().await, 0);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_start_that_was_cut_short_can_be_dismissed_later() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    let id = id.as_str().unwrap();
+    for (minutes, status) in [(1, StatusCode::CONFLICT), (11, StatusCode::OK)] {
+        sqlx::query(
+            "UPDATE prevention_suggestions \
+             SET status = 'started', decided_at = now() - make_interval(mins => $1)",
+        )
+        .bind(minutes)
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+        assert_eq!(v.dismiss(id).await, status, "{minutes} minutes");
+    }
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn says_when_a_session_would_run_on_an_agent_whose_tools_it_cant_limit() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+    v.answers_settled().await;
+    let warns = async || v.checklist(&ws, &pr).await["preventionUnlimitedTools"].clone();
+    assert_eq!(warns().await, Value::Null);
+    let settings = json!({
+        "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }],
+        "defaultAgentHarness": "pi",
+    });
+    std::fs::write(v.env.api.state.settings.path(), settings.to_string()).unwrap();
+    assert_eq!(warns().await, true);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_session_on_a_hole_starts_only_while_the_repo_is_known_to_be_private() {
+    let (mut v, fake_github) =
+        Verify::preventing_holes_on_github("Require a login on every export").await;
+    fake_github.always(json!({ "private": true }));
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["security"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    v.fake_sessions();
+
+    // Public since, then a GitHub that doesn't say.
+    for answer in [json!({ "private": false }), json!({})] {
+        fake_github.always(answer);
+        let (status, body) = v.start_on(&ws, &pr, &[&id]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("private"));
+        assert_eq!(v.workspaces().await, 0);
+        let list = v.checklist(&ws, &pr).await;
+        assert_eq!(list["prevention"][0]["started"], false);
+    }
+
+    fake_github.always(json!({ "private": true }));
+    let (status, body) = v.start_on(&ws, &pr, &[&id]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    v.finish().await;
+}
+
 /// GitHub says the repo is private, but only once the sender does.
 fn private_once_told(github: &FakeGithub) -> watch::Sender<bool> {
     let (answer, held) = watch::channel(false);

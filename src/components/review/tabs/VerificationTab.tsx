@@ -34,6 +34,7 @@ import {
   findingCommentBody,
   MAX_NAMED_TICKETS,
   type ReportSection,
+  startPreventionSession,
   startVerification,
   type VerificationReport,
   wrongProof,
@@ -1007,6 +1008,15 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               onDismissPrevention={async (id) => {
                 await dismissPreventionSuggestion(id);
                 await refresh();
+              }}
+              preventionUnlimitedTools={checklist.data?.preventionUnlimitedTools}
+              onStartPrevention={async (ids) => {
+                try {
+                  await startPreventionSession(workspaceId, pr.id, ids);
+                } finally {
+                  // A refusal can mean another window started or dismissed one.
+                  await refresh();
+                }
               }}
               tools={
                 checklist.data && (

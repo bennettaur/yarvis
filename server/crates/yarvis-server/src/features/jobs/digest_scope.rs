@@ -43,7 +43,8 @@ impl WorkspaceFolders {
     pub async fn load(db: &PgPool, root: &Path) -> sqlx::Result<Self> {
         // `denied_tools` is set only on workspaces whose sessions Yarvis starts
         // in order to read text anyone could have written (factory planners,
-        // revert investigations). Older investigations have none.
+        // revert investigations, sessions on recurring findings). Older
+        // investigations have none.
         let rows: Vec<FolderRow> = sqlx::query_as(
             "SELECT w.slug, w.root_path,
                     (w.factory_app_builder
