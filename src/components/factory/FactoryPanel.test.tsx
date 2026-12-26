@@ -1562,6 +1562,28 @@ describe("FactoryPanel", () => {
             needsHumanReason: null,
             diffTruncated: true,
             appFlag: "The change touches CI config: .github/workflows/ci.yml",
+            uncovered: [
+              { behaviour: "Refuses big uploads", path: "src/b.rs", line: 9 },
+              { behaviour: "Rewords a log line", path: "src/a.rs", line: 4, minor: true },
+            ],
+            covered: [
+              {
+                behaviour: "Lists devices",
+                path: "src/a.rs",
+                line: 3,
+                criteria: [1, 2],
+                quote: null,
+              },
+              {
+                behaviour: "Logs each upload",
+                path: "src/b.rs",
+                criteria: [],
+                quote: "Don't log uploads.",
+              },
+            ],
+            ledgerNotes: ["The blind reader didn't finish reading src/c.rs."],
+            commentsNote: "Comments couldn't be removed for the blind reader from run.zig.",
+            costUsd: 0.4242,
             error: null,
             createdAt: "2026-12-13T10:00:00Z",
             finishedAt: "2026-12-13T10:01:00Z",
@@ -1573,8 +1595,22 @@ describe("FactoryPanel", () => {
     await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
     expect(host.textContent).toContain("Shipping (Staging test)");
     expect(host.textContent).toContain("Reviewed at abc1234");
-    expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
+    expect(host.textContent).toContain(
+      "PR review of #41, round 1: the reviewer asked for fixes · $0.42",
+    );
     expect(host.textContent).toContain("(Diff cut short)");
+    expect(host.textContent).toContain("The blind reader didn't finish reading src/c.rs.");
+    const details = [...host.querySelectorAll("details")].map((d) => d.textContent);
+    expect(details).toContain("1 minor change nobody asked forRewords a log line (src/a.rs:4)");
+    expect(details).toContain(
+      "2 changes matched to what asked for themLists devices (src/a.rs:3): criterion 1, 2" +
+        "Logs each upload (src/b.rs): “Don't log uploads.”",
+    );
+    expect(host.textContent).toContain(
+      "Comments couldn't be removed for the blind reader from run.zig.",
+    );
+    // It is shown as a finding, not here as well.
+    expect(host.textContent).not.toContain("Refuses big uploads");
     expect(host.textContent).toContain("The change touches CI config: .github/workflows/ci.yml");
     expect(host.textContent).not.toContain("The reviewer's words: The change touches");
     expect(host.textContent).toContain("Criterion 1: not met — No list in src/a.rs.");

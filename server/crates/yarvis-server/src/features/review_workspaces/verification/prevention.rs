@@ -712,7 +712,7 @@ impl PreventionRun {
             },
             parts: vec![RunPart {
                 description: "suggestions".into(),
-                agent: AGENT.into(),
+                agent: Some(AGENT.into()),
                 prompt: format!("REVIEW_CONTEXT={context_dir}"),
                 fallback: None,
                 own: None,

@@ -60,7 +60,7 @@ use crate::features::review_workspaces::tripwires::{
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
 use super::answer::MAX_REPO_COMMANDS;
-use super::blind_side::{BlindSide, READER};
+use super::blind_side::BlindSide;
 use super::citations::Citations;
 use super::ledger::{LEDGER_FILE, Ledger};
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
@@ -704,7 +704,7 @@ async fn write_instructions(
 /// Asks a check's process that skipped some of its patches for another pass
 /// over just those. Agents are told to open every patch and often don't, and a
 /// check that passes on files it never opened reads as a clean one.
-fn unread_follow_up(
+pub(super) fn unread_follow_up(
     agent: &'static str,
     task: &str,
     groups: Vec<ReadingGroup>,
@@ -737,7 +737,7 @@ fn unread_follow_up(
         }
         Some(RunPart {
             description: format!("group {}, {left} of {total} patches unread", part + 1),
-            agent: agent.into(),
+            agent: Some(agent.into()),
             prompt: format!(
                 "{task}\nGROUP={name}\nAn earlier pass of this check answered for the rest of \
                  group {n}. It never opened these patches, or stopped partway through them. Open \
@@ -754,15 +754,7 @@ fn unread_follow_up(
 /// The same for the ledger's blind readers. They come after its lister, which
 /// has no patches to read.
 fn unread_by_blind_reader(blind: &BlindSide) -> FollowUp {
-    let next = unread_follow_up(
-        READER,
-        &blind.task,
-        blind.groups.clone(),
-        blind.index.clone(),
-        blind.checkout(),
-        blind.context(),
-        Some(blind.reader_place()),
-    );
+    let next = blind.follow_up();
     Arc::new(move |part, pass, reads| next(part.checked_sub(1)?, pass, reads))
 }
 
@@ -1007,7 +999,7 @@ async fn start_section_run(
                 if let (Some(ledger), Some(Value::Array(notes))) =
                     (&ledger, claims.get_mut("blindNotes"))
                 {
-                    let unread = ledger.blind.blind_notes(&activity.answered_reads);
+                    let unread = ledger.blind.blind_notes(activity);
                     notes.extend(unread.into_iter().map(Value::String));
                 }
             }
@@ -1124,7 +1116,7 @@ async fn start_section_run(
                 .map_err(|e| format!("could not write the claim ledger: {e}"))?;
             Ok(RunPart {
                 description: "matching the two".into(),
-                agent: section.agent().into(),
+                agent: Some(section.agent().into()),
                 prompt: task,
                 fallback: None,
                 own: None,

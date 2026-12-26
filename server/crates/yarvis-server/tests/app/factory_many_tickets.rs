@@ -23,7 +23,7 @@ use crate::common::until;
 use crate::factory::{
     add_repo_named, line_json, no_background_ticks, run, set_lines, tick_to_build, until_run,
 };
-use crate::factory_pr_review::{Forge, HEAD};
+use crate::factory_pr_review::{Forge, HEAD, fake_blind_reader};
 use crate::factory_shaping::shaping_on;
 use crate::factory_steps::call_factory_tool;
 use crate::factory_tickets::until_waiting;
@@ -81,7 +81,9 @@ impl Plan {
             claude.path(),
             "claude",
             &format!(
-                r#"cat > /dev/null; cat "{}/answer.jsonl""#,
+                r#"{}
+cat > /dev/null; cat "{}/answer.jsonl""#,
+                fake_blind_reader(claude.path()),
                 claude.path().display()
             ),
         );

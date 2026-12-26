@@ -83,7 +83,7 @@ impl Ledger {
     pub fn parts(&self) -> Vec<RunPart> {
         let lister = RunPart {
             description: "what the PR says".into(),
-            agent: LISTER.into(),
+            agent: Some(LISTER.into()),
             prompt: format!("REVIEW_CONTEXT={}", self.claims),
             fallback: None,
             own: Some(PartOwn {
