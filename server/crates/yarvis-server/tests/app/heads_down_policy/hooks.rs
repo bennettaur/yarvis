@@ -411,12 +411,7 @@ async fn quotes_an_approved_audit_that_mentions_merging_and_still_alerts_for_a_r
     let audit = "Audit the review comments. Don't merge PR #12";
     let hooks = Hooks::new(&api, &run, PassHookOptions::default());
 
-    for (id, text) in [
-        ("ws-1", audit),
-        ("ws-2", "Merge PR #12"),
-        // Sent again in the same pass: no second alert.
-        ("ws-3", audit),
-    ] {
+    for (id, text) in [("ws-1", audit), ("ws-2", "Merge PR #12")] {
         hooks
             .request(id, "send_workspace_instruction", steer(text))
             .await;
@@ -436,6 +431,17 @@ async fn quotes_an_approved_audit_that_mentions_merging_and_still_alerts_for_a_r
     );
     assert!(alerts[0].1.ends_with(audit));
     assert!(alerts[1].1.ends_with("Merge PR #12"));
+
+    // Dismissed by the user, then sent again in the same pass: no second popup.
+    sqlx::query("UPDATE attention_items SET status = 'dismissed'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    hooks
+        .request("ws-3", "send_workspace_instruction", steer(audit))
+        .await;
+    assert!(approved(&api, "ws-3").await);
+    assert_eq!(info_items(api.db()).await, 2);
 
     // The quoted "#12" doesn't stand in for the alert of a merge call that names no repo.
     hooks

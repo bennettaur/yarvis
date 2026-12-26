@@ -29,7 +29,7 @@ class HeadsDownMergesTest {
         assertEquals("Risk not assessed", mergeRiskLabel("unknown"))
 
         val unnamed = mergeAnnouncementOf(alert("""{"repo":"","number":null,"workspaceId":"w1","risk":"unknown","why":""}"""))!!
-        assertEquals("A PR in a workspace", unnamed.label)
+        assertEquals("A workspace's session", unnamed.label)
         assertEquals("Heads down is sending an instruction that mentions merging", unnamed.heading)
         assertNull(unnamed.url)
     }

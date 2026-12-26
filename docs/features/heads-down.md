@@ -906,10 +906,10 @@ waits again whenever what it shows changes. The alert is also in the attention
 bell. If it merges through an MCP tool without announcing the merge first, you
 still get the alert, marked **Risk not assessed**.
 
-You also get one when it sends a workspace's session an instruction that
-mentions merging a PR without announcing a merge first. The instruction may
-only be about review comments, so the alert doesn't call it a merge. It says an
-instruction is being sent and shows its text.
+You also get one if it hasn't announced a merge and sends a workspace's session
+an instruction that mentions merging a PR. The instruction may only be about
+review comments, so the alert doesn't call it a merge. It says an instruction
+is being sent, shows its text, and is marked **Risk not assessed** too.
 
 ## When it needs you
 

@@ -219,10 +219,10 @@ pub async fn has_pending_merge_alert(db: &PgPool, repo: &str, number: i64) -> sq
     Ok(pending_merge_alert(db, repo, number).await?.is_some())
 }
 
-/// Tells the user a pass is merging a PR. The item carries the merge in its
-/// payload, which is what makes the app pop it up over whatever page is
-/// open. Announcing a PR again updates its alert, but never lowers the risk
-/// shown.
+/// Tells the user a pass is merging a PR, or sending an instruction that
+/// mentions merging. The item carries the merge in its payload, which is what
+/// makes the app pop it up over whatever page is open. Announcing a PR again
+/// updates its alert, but never lowers the risk shown.
 pub async fn announce_merge(db: &PgPool, merge: &MergeAnnouncement) -> sqlx::Result<()> {
     let mut shown = merge.clone();
     if let Some(number) = merge.number
@@ -282,6 +282,20 @@ mod tests {
         assert!(was_announced(&announced, "", 12));
         assert!(!was_announced(&announced, "", 1));
         assert!(!was_announced(&announced, "acme/web", 12));
+    }
+
+    #[test]
+    fn gives_each_workspace_its_own_alert_for_the_same_instruction() {
+        let to = |workspace: &str| MergeAnnouncement {
+            repo: String::new(),
+            number: None,
+            workspace_id: Some(workspace.into()),
+            title: None,
+            risk: MergeRisk::Unknown,
+            why: "Merge the PR".into(),
+        };
+        assert_eq!(key_of(&to("w1")), key_of(&to("w1")));
+        assert_ne!(key_of(&to("w1")), key_of(&to("w2")));
     }
 
     #[test]

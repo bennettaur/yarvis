@@ -219,12 +219,13 @@ describe("MergeAlert", () => {
     const host = await mount();
 
     const dialog = host.querySelector('[role="alertdialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe("Heads down is merging acme/infra#7");
     expect(dialog?.textContent).toContain("Heads down is merging a PR");
     expect(dialog?.textContent).toContain("acme/infra#7");
     expect(dialog?.textContent).toContain("Heads down rates it high risk");
     expect(dialog?.textContent).toContain("PR title: Bump the load balancer timeout");
     expect(dialog?.textContent).toContain("You approved it when I asked.");
-    expect(dialog?.textContent).not.toContain("more merge");
+    expect(dialog?.textContent).not.toContain("more alert");
   });
 
   it("shows an instruction that mentions merging as one, with its text", async () => {
@@ -322,7 +323,7 @@ describe("MergeAlert", () => {
   it("shows the next merge once the first is dismissed", async () => {
     pending = [MERGE, UNANNOUNCED];
     const host = await mount();
-    expect(host.textContent).toContain("1 more merge to look at.");
+    expect(host.textContent).toContain("1 more alert to look at.");
 
     [...host.querySelectorAll("button")].find((b) => b.textContent === "Got it")?.click();
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -331,7 +332,7 @@ describe("MergeAlert", () => {
     expect(dialog?.textContent).toContain("#9");
     expect(dialog?.textContent).toContain("Risk not assessed");
     expect(dialog?.textContent).toContain("Open Heads down");
-    expect(dialog?.textContent).not.toContain("more merge");
+    expect(dialog?.textContent).not.toContain("more alert");
   });
 
   it("ignores a merge payload that didn't come from heads-down mode", async () => {

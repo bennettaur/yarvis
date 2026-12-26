@@ -23,7 +23,7 @@ data class MergeAnnouncement(
 ) {
     val label: String
         get() = when {
-            number == null -> "A PR in a workspace"
+            number == null -> "A workspace's session"
             repo.isEmpty() -> "#$number"
             else -> "$repo#$number"
         }

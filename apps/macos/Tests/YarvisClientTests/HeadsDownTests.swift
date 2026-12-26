@@ -485,7 +485,7 @@ private var utc: Calendar {
         #expect(merge.heading == "Heads down is merging a PR")
         let unknownPr = try #require(mergeAnnouncement(of: item(sessionKey: "heads-down-merge:1", payload:
             #"{"headsDownMerge":{"repo":"","number":null,"risk":"unknown","why":""}}"#)))
-        #expect(unknownPr.label == "A PR in a workspace")
+        #expect(unknownPr.label == "A workspace's session")
         #expect(unknownPr.heading == "Heads down is sending an instruction that mentions merging")
         #expect(mergeAnnouncement(of: try item(sessionKey: "heads-down-merge:1", payload:
             #"{"headsDownMerge":{"repo":"o/r","number":7,"risk":"spicy","why":""}}"#)) == nil)

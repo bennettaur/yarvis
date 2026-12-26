@@ -1209,6 +1209,7 @@ mod a_heads_down_pass {
         pass(&api, &run, &next).await;
         let prompt = next.prompt(0);
         assert!(prompt.contains("Answer: deny (Fix the null check first)"));
+        assert!(prompt.contains("so it is held"));
         assert!(prompt.contains(instruction));
     }
 

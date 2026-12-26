@@ -164,7 +164,7 @@ private struct HeadsDownMergeAlertSheet: View {
                     }
                     Text(merge.why).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     if remaining > 0 {
-                        Text("\(remaining) more merge\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
+                        Text("\(remaining) more alert\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(20)

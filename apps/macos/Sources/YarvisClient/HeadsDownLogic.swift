@@ -724,9 +724,9 @@ public enum HeldCall: Equatable, Sendable {
 }
 
 extension MergeAnnouncement {
-    /// How the alert names the PR.
+    /// What the alert is about: the PR, or the session an instruction goes to.
     public var label: String {
-        guard let number else { return "A PR in a workspace" }
+        guard let number else { return "A workspace's session" }
         return repo.isEmpty ? "#\(number)" : "\(repo)#\(number)"
     }
 

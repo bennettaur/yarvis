@@ -1424,7 +1424,7 @@ async fn alert_unannounced_merge(
             title: None,
             risk: MergeRisk::Unknown,
             why: format!(
-                "It didn't announce a merge first, so if this leads to one, it didn't say how risky it is. It is sending the workspace's session:\n\n{}",
+                "It is sending the workspace's session:\n\n{}",
                 displayed_session_text(tool, args).unwrap_or_default()
             ),
         };
