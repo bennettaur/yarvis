@@ -767,18 +767,22 @@ ships that commit without asking you:
 - After the merge, telling the PR's workspace's session what to do runs
   without asking: deploying and the rest. That is the workspace the PR was
   opened from, while it has no other PR of its own, and only for instructions
-  that name no other PR and don't ask the session to commit or push, since that
-  would ship a commit you didn't mark. Until the merge, the usual rules apply
-  to everything but the merge itself and, at the merge stage, starting that
-  session.
+  that name no other PR and don't ask the session to merge, commit or push,
+  since that could ship a commit you didn't mark. "Ship PR #12" reads as a
+  merge, so it asks you, while "deploy PR #12" doesn't. Until the merge, the
+  usual rules apply to everything but the merge itself and, at the merge stage,
+  starting that session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
 Closing the stream, by marking it **Done** or dropping it, ends the mark too,
 so reopening it doesn't bring the mark back. Pausing keeps it.
-**Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it. A device needs the `approve`
-[scope](devices.md#scopes) to mark or unmark one.
+**Unmark** takes it back at any time. Unmarking, pausing or closing the stream
+while Yarvis is still reading the PR's latest commit counts too: the mark no
+longer covers that call, so it follows the usual rules.
+Only you can mark a PR: the assistant and heads-down passes have no tool for
+it. A device needs the `approve` [scope](devices.md#scopes) to mark or unmark
+one.
 
 The mark doesn't cover turning on auto-merge or adding the PR to a merge
 queue. Those merge later, when the PR may have changed, so they follow the
@@ -842,7 +846,8 @@ an MCP merge tool or by telling a workspace's session to merge, doesn't go
 ahead while the PR has feedback, even with a tool you allowed for heads-down
 mode or with auto mode on. It recognises merges by the tool's name and the
 instruction's wording, so it can miss one phrased some other way. Any
-instruction that mentions merging a PR counts, even "don't merge PR #12 until
+instruction that mentions merging a PR counts, and so does one to land it, ship
+it or get it merged. That holds even for "don't merge PR #12 until
 CI is green", since a session can read that as a go-ahead once CI passes. So
 an instruction that is really an audit can be held too. When one is held,
 the modal says it is an instruction, shows the text it would send, and its
@@ -850,8 +855,10 @@ buttons read **Approve sending it** and **Review, don't send**.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,
-  once per PR each heads-down run. That is a workspace you put on a work
-  stream, or one it started this run, the same ones it may steer without
+  once per PR each heads-down run. If the call would wait for you anyway, such
+  as one that also deploys or acts on a factory PR, it asks you straight away
+  instead. The workspace is one you put on a work stream, or one it started
+  this run, the same ones it may steer without
   asking. The session fixes what it agrees with and resolves the threads its
   change addresses, once it has checked the current code does address them.
   A thread marked outdated doesn't count as addressed on that alone. On a
