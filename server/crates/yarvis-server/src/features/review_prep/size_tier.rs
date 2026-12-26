@@ -1,8 +1,7 @@
 //! Which checks review prep runs, from the PR's size. A small PR is quicker to
 //! read than to wait for a dozen checks on, so it gets only the summary, risk,
 //! malicious-intent and security checks, plus the repo's own. A big one also
-//! gets the flow diagram and the Story walkthrough, so they are ready when the
-//! user opens it. Everything else runs the repo's default checks.
+//! gets the flow diagram. Everything else runs the repo's default checks.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -15,9 +14,6 @@ use uuid::Uuid;
 use super::deps::ReviewPrepDeps;
 use super::summary::plural;
 use crate::AppState;
-use crate::features::pr::guide_run::GuideKickoff;
-use crate::features::pr::guides::get_guide;
-use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::patch_files::PATCH_LIMITS;
 use crate::features::review_workspaces::service::{
     BulkClass, ReviewResult, get_review_pr, resume_if_stalled, review_diff_facts,
@@ -276,49 +272,8 @@ pub async fn choose_prep_tier(
     })
 }
 
-/// Starts writing a big PR's Story walkthrough beside its checks, without a
-/// bell item of its own: the prep's item says how it went. A PR that already
-/// has one keeps it, with the reader's place in it.
-pub async fn start_story(pr: &PrRef, deps: &ReviewPrepDeps) -> GuideKickoff {
-    match deps.hooks.kick_off_story(pr).await {
-        Ok(GuideKickoff::Error { error }) => {
-            tracing::error!("[review-prep] could not start the Story walkthrough: {error}");
-            GuideKickoff::Error { error }
-        }
-        Ok(started) => started,
-        Err(error) => {
-            tracing::error!("[review-prep] could not start the Story walkthrough: {error}");
-            GuideKickoff::Error { error }
-        }
-    }
-}
-
-/// What the prep's item says about the Story walkthrough, once the checks have ended.
-pub async fn story_note(state: &AppState, pr: &PrRef, story: &GuideKickoff) -> String {
-    match story {
-        GuideKickoff::Error { .. } => {
-            return "The Story walkthrough couldn't start; see Settings → Diagnostics.".into();
-        }
-        // A guide written for an earlier commit is kept, with the reader's place in it.
-        GuideKickoff::Exists { stale: true, .. } => {
-            return "Its Story walkthrough is from an earlier commit; regenerate it from the PR."
-                .into();
-        }
-        _ => {}
-    }
-    let saved = match state.db.pool() {
-        Ok(db) => get_guide(db, pr).await.ok().flatten().is_some(),
-        Err(_) => false,
-    };
-    if saved {
-        "The Story walkthrough is ready.".into()
-    } else {
-        "The Story walkthrough is still being written.".into()
-    }
-}
-
 /// The attention item's line saying which tier ran, and what that changed.
-pub fn tier_line(choice: &TierChoice, story: Option<&str>) -> String {
+pub fn tier_line(choice: &TierChoice) -> String {
     let size = match choice.size {
         Some(size) => format!(
             "{} in {}, generated files left out",
@@ -331,10 +286,7 @@ pub fn tier_line(choice: &TierChoice, story: Option<&str>) -> String {
         PrepTier::Small => format!(
             "Small PR ({size}): only the summary, risk, malicious-intent, security and the repo's own checks ran, since reading it is quicker."
         ),
-        PrepTier::Big => format!(
-            "Big PR ({size}): the flow diagram ran too.{}",
-            story.map(|s| format!(" {s}")).unwrap_or_default()
-        ),
+        PrepTier::Big => format!("Big PR ({size}): the flow diagram ran too."),
         PrepTier::Normal => format!("Normal PR ({size}): the repo's default checks ran."),
     }
 }
@@ -465,7 +417,7 @@ mod tests {
             }),
         };
         assert_eq!(
-            tier_line(&sized(PrepTier::Small), None),
+            tier_line(&sized(PrepTier::Small)),
             "Small PR (1 changed line in 1 file, generated files left out): only the summary, risk, malicious-intent, security and the repo's own checks ran, since reading it is quicker."
         );
         let no_size = TierChoice {
@@ -474,15 +426,12 @@ mod tests {
             size: None,
         };
         assert_eq!(
-            tier_line(&no_size, None),
+            tier_line(&no_size),
             "Normal PR (size unknown): the repo's default checks ran."
         );
-        assert!(
-            tier_line(
-                &sized(PrepTier::Big),
-                Some("The Story walkthrough is ready.")
-            )
-            .ends_with("the flow diagram ran too. The Story walkthrough is ready.")
+        assert_eq!(
+            tier_line(&sized(PrepTier::Big)),
+            "Big PR (1 changed line in 1 file, generated files left out): the flow diagram ran too."
         );
     }
 

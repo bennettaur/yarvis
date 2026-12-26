@@ -34,9 +34,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::deps::ReviewPrepDeps;
-use super::size_tier::{
-    PrepTier, TierChoice, choose_prep_tier, start_story, story_note, tier_line,
-};
+use super::size_tier::{TierChoice, choose_prep_tier, tier_line};
 use super::summary::{SectionResult, prep_body, summarize_prep};
 use crate::AppState;
 use crate::db_notify::DbNotice;
@@ -49,7 +47,6 @@ use crate::features::attention::raise::{
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::lib::keyed_lock::KeyedLockGuard;
 use crate::features::parse_uuid;
-use crate::features::pr::guide_run::GuideKickoff;
 use crate::features::pr::types::{PrRef, ReviewerState};
 use crate::features::review_workspaces::checklist::verification_checklist;
 use crate::features::review_workspaces::kickoff::{find_review_workspace_pr, short_pr_name};
@@ -928,11 +925,6 @@ async fn verify_prep(
         return Ok(());
     };
     let tier = choose_prep_tier(state, workspace_id, pr_id, deps).await?;
-    let story = if tier.tier == PrepTier::Big {
-        Some(start_story(&row.pr_ref, deps).await)
-    } else {
-        None
-    };
     let outcome = verify_and_wait(
         state,
         &row.pr_ref,
@@ -947,7 +939,7 @@ async fn verify_prep(
         &|runs| deps.hooks.checks_joined(&row.pr_ref, runs),
     )
     .await?;
-    finish_prep(state, row, outcome, deps, &tier, story.as_ref()).await
+    finish_prep(state, row, outcome, deps, &tier).await
 }
 
 async fn finish_prep(
@@ -956,7 +948,6 @@ async fn finish_prep(
     outcome: VerifyOutcome,
     deps: &ReviewPrepDeps,
     tier: &TierChoice,
-    story: Option<&GuideKickoff>,
 ) -> ReviewResult<()> {
     let db = state.db.pool()?;
     let name = short_pr_name(&row.pr_ref);
@@ -1031,12 +1022,8 @@ async fn finish_prep(
     );
     let title = pr.title.trim();
     let mut body = prep_body(&name, (!title.is_empty()).then_some(title), &summary);
-    let story = match story {
-        Some(story) => Some(story_note(state, &row.pr_ref, story).await),
-        None => None,
-    };
     body.push('\n');
-    body.push_str(&tier_line(tier, story.as_deref()));
+    body.push_str(&tier_line(tier));
     if setup_waiting(&pr, deps).await {
         body.push_str(
             "\nIts setup script hasn't run: it runs the PR's code, so it waits for your go-ahead in the workspace.",
