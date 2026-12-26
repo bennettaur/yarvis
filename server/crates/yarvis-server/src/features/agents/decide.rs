@@ -356,19 +356,28 @@ async fn ask_specialist(
     match answer {
         Ok(answer) => Some(Ok(answer)),
         Err(e) => {
-            let e = redact_secrets(&e.to_string());
-            tracing::warn!("[decision] {name}: failed, falling back: {e}");
-            Some(Err(e))
+            let message = redact_secrets(&e.to_string());
+            match e {
+                // What the model answered can quote a web page or a message.
+                AskError::NoPick(_) => {
+                    tracing::warn!("[decision] {name}: picked no option, falling back");
+                }
+                AskError::Failed(_) => {
+                    tracing::warn!("[decision] {name}: failed, falling back: {message}");
+                }
+            }
+            Some(Err(message))
         }
     }
 }
 
-/// How long a judgement may hold up a notification or a `remember` call.
+/// How long a judgement may hold up a notification, a `remember` call or a
+/// page the assistant is reading.
 /// Shorter than the decision model's own timeout, since the user is waiting.
 /// Trial mode is held to it too, so it shows what `on` would have done.
 const JUDGE_DEADLINE: Duration = Duration::from_secs(8);
 
-/// An answer to record, with how long it took.
+/// An answer, with how long it took.
 pub struct Judged {
     pub answer: Result<DecisionAnswer, String>,
     pub elapsed_ms: i32,
@@ -380,8 +389,8 @@ impl Judged {
     }
 }
 
-/// [`ask_specialist`] within [`JUDGE_DEADLINE`], for the uses whose answers
-/// are recorded.
+/// [`ask_specialist`] within [`JUDGE_DEADLINE`], for the uses that keep or
+/// show the answer, a failed one included.
 pub async fn judge(
     state: &AppState,
     settings: &DecisionModelConfig,
@@ -411,8 +420,8 @@ pub async fn judge(
         answer,
         elapsed_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
     };
-    // The reason can quote a private message or memory, so it goes only in the
-    // record, which is deleted with what it is about.
+    // The reason can quote a private message, a memory or a web page, so it is
+    // left for the caller to keep or drop.
     if let Some(choice) = judged.choice() {
         tracing::info!("[decision] {name}: {choice}");
     }

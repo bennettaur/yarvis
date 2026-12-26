@@ -164,15 +164,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func patchesOneDecisionField() async throws {
-        let (c, id) = client(200, #"{"model":null,"autoApproveTools":"trial","autoApproveHeadsDown":"off","routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
+        let (c, id) = client(200, #"{"model":null,"autoApproveTools":"trial","autoApproveHeadsDown":"off","routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off","checkWebPages":true}"#)
         let saved = try await c.saveDecisionModelConfig(.autoApproveTools(.trial))
-        #expect(saved.autoApproveTools == .trial && saved.triageAttention == .trial)
+        #expect(saved.autoApproveTools == .trial && saved.triageAttention == .trial && saved.checkWebPages)
         let r = try sent(id)
         #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .string("trial")]))
         _ = try await c.saveDecisionModelConfig(.model(nil))
         #expect(try sent(id, 1).body == .object(["model": .null]))
         _ = try await c.saveDecisionModelConfig(.decideMemory(.on))
         #expect(try sent(id, 2).body == .object(["decideMemory": .string("on")]))
+        _ = try await c.saveDecisionModelConfig(.checkWebPages(false))
+        #expect(try sent(id, 3).body == .object(["checkWebPages": .bool(false)]))
     }
 
     @Test func readsWhatADecisionWasAndWhatHappened() async throws {

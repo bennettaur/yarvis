@@ -1,6 +1,7 @@
 import { ChevronRightIcon } from "lucide-react";
 import { useId, useState } from "react";
 import type { ToolActivity } from "../lib/chat";
+import { pageFlag } from "../lib/pageCheck";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/reasoning";
 import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "./ai-elements/tool";
 
@@ -89,7 +90,9 @@ function summarize(activity: ToolActivity[], hasThinking: boolean): string {
   if (activity.length === 0) return "Thought about it";
   const count = `${activity.length} tool call${activity.length === 1 ? "" : "s"}`;
   const failed = activity.filter((a) => a.status === "error" || a.status === "denied").length;
-  return `${hasThinking ? "Thought, " : "Used "}${count}${failed > 0 ? ` · ${failed} failed` : ""}`;
+  const flagged = activity.filter((a) => pageFlag(a)).length;
+  const flags = flagged > 0 ? ` · ${flagged} page${flagged === 1 ? "" : "s"} flagged` : "";
+  return `${hasThinking ? "Thought, " : "Used "}${count}${failed > 0 ? ` · ${failed} failed` : ""}${flags}`;
 }
 
 function ToolRow({ entry }: { entry: ToolActivity }) {
@@ -101,6 +104,7 @@ function ToolRow({ entry }: { entry: ToolActivity }) {
         status={entry.status}
         server={entry.server}
         durationMs={entry.durationMs}
+        flag={pageFlag(entry)}
         expandable={hasDetail}
       />
       {hasDetail && (

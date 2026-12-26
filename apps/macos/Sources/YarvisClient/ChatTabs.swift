@@ -243,7 +243,20 @@ public func toolActivitySummary(_ tools: [ToolActivity], thought: Bool) -> Strin
     if tools.isEmpty { return "Thought about it" }
     let count = "\(tools.count) tool call\(tools.count == 1 ? "" : "s")"
     let failed = tools.filter { $0.status == "error" || $0.status == "denied" }.count
+    let flagged = tools.filter { pageFlag($0) != nil }.count
     return (thought ? "Thought, " : "Used ") + count + (failed > 0 ? " · \(failed) failed" : "")
+        + (flagged > 0 ? " · \(flagged) page\(flagged == 1 ? "" : "s") flagged" : "")
+}
+
+/// What the decision model flagged on a page this call read, or nil. The
+/// server writes the verdict first, so it survives the cut a stored result
+/// gets. An MCP server's tool may share the name, so only the built-in one counts.
+public func pageFlag(_ tool: ToolActivity) -> String? {
+    guard tool.name == "read_web_page", (tool.server ?? "").isEmpty, tool.status == "ok",
+          let result = tool.result else { return nil }
+    if result.hasPrefix(#"{"check":"injection""#) { return "Possible prompt injection" }
+    if result.hasPrefix(#"{"check":"malicious""#) { return "Possibly malicious page" }
+    return nil
 }
 
 /// A tool call's duration: whole milliseconds under a second, else tenths of a second.

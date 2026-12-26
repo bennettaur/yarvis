@@ -208,10 +208,12 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var pickSpecialists: Bool
     public var triageAttention: DecisionMode
     public var decideMemory: DecisionMode
+    public var checkWebPages: Bool
 
     public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
-                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
+                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off,
+                checkWebPages: Bool = false) {
         self.model = model
         self.autoApproveTools = autoApproveTools
         self.autoApproveHeadsDown = autoApproveHeadsDown
@@ -219,6 +221,7 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
         self.pickSpecialists = pickSpecialists
         self.triageAttention = triageAttention
         self.decideMemory = decideMemory
+        self.checkWebPages = checkWebPages
     }
 }
 
@@ -231,6 +234,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case pickSpecialists(Bool)
     case triageAttention(DecisionMode)
     case decideMemory(DecisionMode)
+    case checkWebPages(Bool)
 
     var json: JSONValue {
         switch self {
@@ -242,6 +246,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
         case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
+        case .checkWebPages(let on): return .object(["checkWebPages": .bool(on)])
         }
     }
 
@@ -256,6 +261,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): c.pickSpecialists = on
         case .triageAttention(let mode): c.triageAttention = mode
         case .decideMemory(let mode): c.decideMemory = mode
+        case .checkWebPages(let on): c.checkWebPages = on
         }
         return c
     }

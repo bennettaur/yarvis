@@ -1451,7 +1451,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
     A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
-    every answer in `decision_records`, acted on or not. Attention triage
+    every answer in `decision_records`, acted on or not. The web page check
+    (`web/page_check.rs`) calls it too, to tell a failed answer from a check
+    that is off, but has no trial mode and records nothing. Attention triage
     (`attention/triage.rs`) can only set an item's `quiet` flag, and
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
@@ -1662,7 +1664,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops
   what a browser wouldn't show and strips invisible Unicode, `detect_injection`
-  flags instruction-like text, and the result is nonce-fenced. Extraction runs
+  flags instruction-like text, and the result is nonce-fenced. With
+  `checkWebPages` on, the decision model judges the page too
+  (`web/page_check.rs`). Its verdict only ever adds a warning, and it is the
+  result's first key (`check`), because the clients read it off the start of
+  the stored result, which is cut short. Extraction runs
   synchronously on up to 5MB, so its patterns must stay linear and nesting is
   tracked with counters rather than stack scans. A page is also a way in and a
   URL a way out, so two approvals hang off it, both decided at call time by

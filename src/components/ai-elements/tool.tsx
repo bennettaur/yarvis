@@ -9,6 +9,7 @@ import {
   ChevronDownIcon,
   ClockIcon,
   type LucideIcon,
+  TriangleAlertIcon,
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
@@ -43,6 +44,8 @@ export type ToolHeaderProps = {
   /** The MCP server the tool came from, if it isn't a built-in. */
   server?: string;
   durationMs?: number;
+  /** A warning about what the call returned, shown beside its outcome. */
+  flag?: string | null;
   /** False when there is nothing to expand, so the header isn't a dead toggle. */
   expandable?: boolean;
   className?: string;
@@ -54,6 +57,7 @@ export const ToolHeader = ({
   status,
   server,
   durationMs,
+  flag,
   expandable = true,
 }: ToolHeaderProps) => {
   const { label, Icon, iconClass } = STATUS_DISPLAY[status];
@@ -72,6 +76,12 @@ export const ToolHeader = ({
         <Icon className={iconClass} />
         {label}
       </Badge>
+      {flag && (
+        <Badge className="gap-1">
+          <TriangleAlertIcon className="text-warning" />
+          {flag}
+        </Badge>
+      )}
       <span className="ml-auto flex items-center gap-2 text-muted-foreground">
         {durationMs !== undefined && <span>{formatDuration(durationMs)}</span>}
         {expandable && (
