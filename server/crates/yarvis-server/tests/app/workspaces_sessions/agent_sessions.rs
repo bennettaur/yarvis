@@ -631,14 +631,15 @@ async fn resumes_the_lead_rather_than_a_teammate_that_registered_later_in_its_ta
     assert_eq!(resumed, vec![S1]);
 }
 
-async fn register(c: &Ctx, session: &str, in_foreground: Option<bool>) {
+/// Registers a session whose process is still running.
+async fn register(c: &Ctx, session_key: String, session: &str, in_foreground: Option<bool>) {
     record_agent_session_start(
         c.db(),
         &AgentSessionStart {
             workspace_id: ws(),
-            session_key: agent_tab(),
+            session_key,
             claude_session_id: session.into(),
-            pid: 999_999,
+            pid: me(),
             in_foreground,
             harness: None,
             source: Some("startup".into()),
@@ -648,49 +649,82 @@ async fn register(c: &Ctx, session: &str, in_foreground: Option<bool>) {
     .unwrap();
 }
 
+/// The sessions that would resume once every process has gone.
+async fn resumable_after_reboot(c: &Ctx) -> Vec<String> {
+    find_resumable_with(c.db(), |_| false)
+        .await
+        .unwrap()
+        .iter()
+        .map(|g| g.claude_session_id().to_string())
+        .collect()
+}
+
 #[tokio::test]
 async fn never_resumes_a_teammate_in_place_of_a_lead_the_user_exited() {
     let c = Ctx::new().await;
-    register(&c, S1, Some(true)).await;
-    register(&c, S2, Some(false)).await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
     c.hook(end(S1, "prompt_input_exit"), Hook::default()).await;
-    assert!(c.resumable().await.is_empty());
+    assert!(resumable_after_reboot(&c).await.is_empty());
 }
 
 #[tokio::test]
 async fn resumes_a_lead_cut_off_after_its_teammate_started() {
     let c = Ctx::new().await;
-    register(&c, S1, Some(true)).await;
-    register(&c, S2, Some(false)).await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
     c.hook(end(S1, "other"), Hook::default()).await;
-    assert_eq!(
-        c.resumable().await,
-        vec![grant(WORKSPACE, S1, "claude", 999_999)]
-    );
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
 }
 
 #[tokio::test]
 async fn leaves_a_session_that_was_over_before_a_later_one_started_outside_the_foreground() {
     let c = Ctx::new().await;
-    register(&c, S1, Some(true)).await;
+    register(&c, agent_tab(), S1, Some(true)).await;
     c.hook(end(S1, "other"), Hook::default()).await;
     // The user carried on in a Claude they started inside tmux.
-    register(&c, S2, Some(false)).await;
-    assert!(c.resumable().await.is_empty());
+    register(&c, agent_tab(), S2, Some(false)).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
 }
 
 #[tokio::test]
-async fn resumes_a_session_only_once_it_is_known_to_run_in_the_tab() {
+async fn leaves_a_session_that_died_unreported_before_a_later_one_started_outside_the_foreground() {
     let c = Ctx::new().await;
-    register(&c, S1, Some(true)).await;
-    register(&c, S2, None).await;
+    c.hook(start(S1), pid("999999")).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn resumes_a_cut_off_session_whatever_started_later_in_another_terminal() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    register(&c, pane(), S2, Some(false)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
+}
+
+#[tokio::test]
+async fn resumes_a_session_only_while_it_is_known_to_run_in_the_tab() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, None).await;
     // S2 could be S1's teammate or the session that followed it.
-    assert!(c.resumable().await.is_empty());
-    register(&c, S2, Some(true)).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+    register(&c, agent_tab(), S2, Some(true)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S2]);
+    register(&c, agent_tab(), S2, None).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn leaves_a_session_registered_from_a_terminal_the_server_doesnt_have() {
+    let c = Ctx::new().await;
     assert_eq!(
-        c.resumable().await,
-        vec![grant(WORKSPACE, S2, "claude", 999_999)]
+        c.post(&start(S1), Hook::default()).await,
+        StatusCode::NO_CONTENT
     );
+    assert!(resumable_after_reboot(&c).await.is_empty());
 }
 
 #[tokio::test]

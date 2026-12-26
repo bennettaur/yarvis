@@ -131,6 +131,11 @@ pub async fn record_agent_session_start(
     db: &PgPool,
     start: &AgentSessionStart,
 ) -> sqlx::Result<()> {
+    // A session that died without a SessionEnd looks like the lead of one that
+    // starts outside the foreground, so close it first.
+    if start.in_foreground == Some(false) {
+        reap_and_list_agent_sessions(db, &[start.workspace_id], pid_is_alive).await?;
+    }
     // `harness` is left as first registered. A re-registration may come
     // without one (the empty value needs no signature), and taking that would
     // let a process in the terminal choose the built-in agent for the
@@ -281,7 +286,9 @@ pub async fn find_resumable(state: &AppState) -> Result<Vec<ResumeGrant>, sqlx::
 /// The session must be known to have run in the tab's foreground. One outside
 /// it, such as an agent team's teammate in a tmux pane, is passed over for the
 /// lead. The lead was still running when its teammates started, so a session
-/// that had already ended by then isn't their lead and stays ended.
+/// that had already ended by then isn't their lead and stays ended. When it
+/// isn't known where the newest one ran, nothing is resumed: it could be a
+/// teammate, or have replaced the one before it.
 ///
 /// Must run before anything calls [`reap_and_list_agent_sessions`], which
 /// closes these same rows as `process-gone`.

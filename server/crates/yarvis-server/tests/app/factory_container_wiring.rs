@@ -224,7 +224,7 @@ async fn a_container_workspace_is_never_resumed_found_for_a_pr_or_synced() {
     .execute(api.db())
     .await
     .unwrap();
-    let grants = find_resumable_with(api.db(), |_| true).await.unwrap();
+    let grants = find_resumable_with(api.db(), |_| false).await.unwrap();
     assert!(
         grants
             .iter()
