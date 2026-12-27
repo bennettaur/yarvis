@@ -4555,39 +4555,28 @@ async fn never_skips_a_check_whose_rules_saw_only_part_of_a_patch() {
 }
 
 #[tokio::test]
-async fn skips_the_malicious_intent_check_only_for_a_quiet_change_from_the_repo_itself() {
-    // (from a fork, whether an agent runs)
-    for (from_fork, runs) in [(Some(false), false), (Some(true), true), (None, true)] {
-        let v = Verify::new().await;
-        *v.deps.from_fork.lock().unwrap() = from_fork;
-        let (ws, pr, _) = v.ready().await;
-        // The test PR's binary file is a tripwire, so the PR drops it.
-        let work = &v.env.remote.work;
-        let bare = v.env.remote.bare.to_string_lossy().into_owned();
-        sh(work, &["checkout", "-q", "feature"]);
-        sh(work, &["rm", "-q", "image.bin"]);
-        sh(work, &["commit", "-q", "-m", "no binary"]);
-        sh(
-            work,
-            &["push", "-q", &bare, "feature:refs/pull/1/head", "--force"],
-        );
-        sh(work, &["checkout", "-q", "main"]);
-        v.refresh(&ws, &pr).await;
+async fn starts_the_malicious_intent_agent_for_a_change_that_sets_off_no_rule() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    // The test PR's binary file is a tripwire, so the PR drops it.
+    let work = &v.env.remote.work;
+    let bare = v.env.remote.bare.to_string_lossy().into_owned();
+    sh(work, &["checkout", "-q", "feature"]);
+    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["commit", "-q", "-m", "no binary"]);
+    sh(
+        work,
+        &["push", "-q", &bare, "feature:refs/pull/1/head", "--force"],
+    );
+    sh(work, &["checkout", "-q", "main"]);
+    v.refresh(&ws, &pr).await;
 
-        let (status, _) = v.verify_sections(&ws, &pr, &["malice"]).await;
-        assert_eq!(status, StatusCode::ACCEPTED);
-        if runs {
-            v.args().await;
-            v.release();
-        }
-        v.wait_for_result(&ws, &pr, "malice").await;
-        assert_eq!(
-            v.not_needed(&ws, &pr, "malice").await.is_some(),
-            !runs,
-            "from a fork: {from_fork:?}"
-        );
-        v.finish().await;
-    }
+    v.verify_sections(&ws, &pr, &["malice"]).await;
+    v.args().await;
+    v.release();
+    v.wait_for_result(&ws, &pr, "malice").await;
+    assert_eq!(v.not_needed(&ws, &pr, "malice").await, None);
+    v.finish().await;
 }
 
 #[tokio::test]

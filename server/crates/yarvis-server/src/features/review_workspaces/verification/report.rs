@@ -238,8 +238,8 @@ impl FindingList {
 /// what it repeats shows beside the original, but before improvements, which
 /// never hold the PR. It keeps nobody else's copy (see [`dedupe_findings`]).
 /// Risk concerns come last: the verdict
-/// counts findings and unfinished work by severity but not concerns, so a
-/// finding folded into a concern would stop holding the PR.
+/// counts only high ones, so a medium finding folded into a concern would stop
+/// holding the PR.
 const KEEP_ORDER: [FindingList; 16] = [
     FindingList::Check(ReportSection::Malice),
     FindingList::Check(ReportSection::Security),

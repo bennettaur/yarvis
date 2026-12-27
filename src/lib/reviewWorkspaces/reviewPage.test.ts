@@ -190,6 +190,7 @@ describe("the verdict", () => {
   const causes: [string, Partial<VerificationReport>, Partial<ReviewPageInput>][] = [
     ["a high finding", { bugs: check(finding("x", { severity: "high" })) }, {}],
     ["a medium finding", { quality: check(finding("x")) }, {}],
+    ["a high risk concern", { risk: risk({ concerns: [finding("x", { severity: "high" })] }) }, {}],
     ["unfinished work", { claims: { items: [], gaps: [finding("x")] } }, {}],
     ["a missing claim", { claims: { items: [claim()], gaps: [] } }, {}],
     [

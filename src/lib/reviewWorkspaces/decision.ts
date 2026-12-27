@@ -99,7 +99,7 @@ function ciReasons(
  * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
  * look is due for an outlier, a partial claim, a claim its test doesn't show, a medium
- * finding, a simpler approach, a security bot's comment, CI that hasn't
+ * finding, a high risk concern, a simpler approach, a security bot's comment, CI that hasn't
  * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
  * when none of that is there. A high-risk change with none of it has no issues,
  * and is one to read before approving.
@@ -174,6 +174,11 @@ export function assessReview(
     }
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
+
+    const risky = (report.risk?.concerns ?? []).filter((c) => c.severity === "high" && !c.folded);
+    if (risky.length > 0) {
+      concerns.push(plural(risky.length, "high risk concern", "high risk concerns"));
+    }
 
     const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
     if (unrun > 0) {
