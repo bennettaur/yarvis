@@ -314,9 +314,11 @@ export default function StoryTab({ ctx }: { ctx: TabContext }) {
           {readCount} of {chapters.length} chapters read
           {changeMapItem?.result &&
             !changeMapItem.result.current &&
-            (changeMapItem.result.headSha
-              ? ` · written for an older commit (${changeMapItem.result.headSha.slice(0, 7)})`
-              : " · written for an older commit")}
+            (changeMapItem.result.storyOutdated
+              ? " · written for an older description"
+              : changeMapItem.result.headSha
+                ? ` · written for an older commit (${changeMapItem.result.headSha.slice(0, 7)})`
+                : " · written for an older commit")}
           {writing && " · rewriting"}
         </p>
         <ol className="space-y-0.5">

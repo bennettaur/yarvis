@@ -688,6 +688,9 @@ one is stacked on, else the workspace's base branch. It must be on the remote.
   unfinished checks hold the push. Risk concerns, improvements and low findings
   don't, nor does a claim another finding covers. A finding the second opinion
   disproved isn't returned.
+- The repo's own checks (**Repo verification**) don't run here, since their
+  commands run only in a PR's checkout. If the repo has that check picked,
+  `notRunBeforePr` names it, and you can run it on the PR.
 - `disagree` lets a medium finding go, and holds for later commits on the
   branch. A high one also needs your word: the session asks you with
   `ask_user` and passes that question's id. Yarvis checks that the question

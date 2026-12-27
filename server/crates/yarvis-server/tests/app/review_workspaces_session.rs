@@ -699,6 +699,86 @@ async fn a_second_opinion_with_nothing_to_judge_doesnt_hold_the_push() {
 }
 
 #[tokio::test]
+async fn an_earlier_second_opinion_doesnt_stand_in_for_one_that_failed() {
+    let s = Session::new().await;
+    s.v.deps.second_opinion.lock().unwrap().enabled = true;
+    let mut answers = report_with_second_opinion();
+    answers["claims"]["items"] = json!([]);
+    answers["secondOpinion"]["findings"] = json!([]);
+    super::write_agent_answers(s.v.fake.path(), &answers).unwrap();
+    assert_eq!(s.review(json!({})).await["holdsPush"], false);
+    s.settled().await;
+
+    let broken = s.v.fake_file("answers/second-opinion.jsonl");
+    let answer = std::fs::read(&broken).unwrap();
+    std::fs::remove_file(&broken).unwrap();
+    let reworded = json!({ "body": "Another description." });
+    let failed = s.review(reworded.clone()).await;
+    assert_eq!(
+        only(&failed, "unfinishedChecks", "secondOpinion")["state"],
+        "failed"
+    );
+    assert_eq!(failed["holdsPush"], true, "{failed}");
+    s.settled().await;
+
+    std::fs::write(&broken, answer).unwrap();
+    let mut retry = reworded;
+    retry["retryFailed"] = json!(true);
+    let retried = s.review(retry).await;
+    assert_eq!(retried["holdsPush"], false, "{retried}");
+    s.settled().await;
+}
+
+#[tokio::test]
+async fn a_pr_linked_while_the_checks_run_gets_the_second_opinion_too() {
+    let s = Session::held().await;
+    s.v.deps.second_opinion.lock().unwrap().enabled = true;
+    super::write_agent_answers(s.v.fake.path(), &report_with_second_opinion()).unwrap();
+    let request = ReviewRequest {
+        repo: "r".into(),
+        title: TITLE.into(),
+        body: BODY.into(),
+        ..ReviewRequest::default()
+    };
+    let state = &s.mcp.api.state;
+    let review = begin(state, s.ws, request).await.unwrap();
+    s.v.env
+        .until("both checks to start", || async {
+            s.sections_run().await.len() == 2
+        })
+        .await;
+    s.open_pr(BODY);
+    s.link().await;
+    s.v.release();
+    let poll = state.review_workspaces.kickoff_timing.poll;
+    review.finished(state, poll).await.unwrap();
+    s.settled().await;
+    let runs = s.v.runs().await;
+    let of_pr = runs
+        .iter()
+        .filter(|(.., meta)| meta["refKey"] == "gh:o/r/1");
+    let mut sections: Vec<&str> = of_pr
+        .map(|(.., meta)| meta["sections"][0].as_str().unwrap())
+        .collect();
+    sections.sort_unstable();
+    assert_eq!(sections, ["claims", "secondOpinion", "tests"]);
+}
+
+#[tokio::test]
+async fn repo_verification_is_left_for_the_pr_and_said_so() {
+    let s = Session::new().await;
+    {
+        let mut repo = s.v.deps.repo.lock().unwrap();
+        repo.repo_verify = true;
+        repo.default_sections = vec![ReportSection::Tests, ReportSection::RepoVerify];
+    }
+    let review = s.review(json!({})).await;
+    assert_eq!(review["notRunBeforePr"].as_array().unwrap().len(), 1);
+    assert_eq!(s.sections_run().await, ["tests"]);
+    s.settled().await;
+}
+
+#[tokio::test]
 async fn a_check_with_nothing_to_look_at_counts_as_finished() {
     let s = Session::new().await;
     s.v.deps.repo.lock().unwrap().default_sections =

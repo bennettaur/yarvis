@@ -156,7 +156,10 @@ struct ReviewStoryTab: View {
         let current = chapters.firstIndex { $0.id == model.chosen }
             ?? chapters.firstIndex { !chapterRead($0, viewed: viewed) } ?? 0
         var status = "\(readCount) of \(chapters.count) chapters read"
-        if let result = item?.result, !result.current { status += " · written for an older commit (\(reportSha(result.headSha)))" }
+        if let result = item?.result, !result.current {
+            status += result.storyOutdated == true
+                ? " · written for an older description" : " · written for an older commit (\(reportSha(result.headSha)))"
+        }
         if running { status += " · rewriting" }
         return HSplitView {
             List {

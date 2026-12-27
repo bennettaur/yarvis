@@ -13,6 +13,7 @@ use crate::AppState;
 use crate::features::pr::models::get_verification_run_config;
 use crate::features::pr::types::{PrDetail, PrRef};
 use crate::features::review_prep::config::get_review_prep_config;
+use crate::features::review_workspaces::agent_context::VERIFICATION_RUN_TIMEOUT;
 use crate::features::review_workspaces::checklist::{
     RunRow, STORY_OUTDATED_KEY, draft_run_rows, verification_run_rows,
 };
@@ -21,7 +22,7 @@ use crate::features::review_workspaces::kickoff::{
 };
 use crate::features::review_workspaces::service::{ReviewResult, ReviewWorkspaceError};
 use crate::features::review_workspaces::verification::{
-    REPORT_SECTIONS, ReportSection, VERIFICATION_RUN_KIND, reads_story,
+    REPORT_SECTIONS, ReportSection, VERIFICATION_RUN_KIND, reads_story, run_sections,
 };
 use crate::features::workspaces::service::{find_ready_repo, get_workspace, workspace_pr_ref};
 
@@ -126,6 +127,44 @@ async fn attach(
         }))
 }
 
+/// Gives runs started for a commit whose review a PR already has to that PR,
+/// as [`attach`] gave it the others. `rows` are the review's, all about one description.
+pub(super) async fn follow_link(
+    db: &PgPool,
+    rows: &[RunRow],
+    started: &[Uuid],
+) -> sqlx::Result<()> {
+    let key = |row: &RunRow| {
+        row.meta
+            .get("refKey")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let is_linked = |row: &&RunRow| key(row).is_some_and(|k| !k.starts_with("draft:"));
+    let tells_story = |row: &RunRow| run_sections(&row.meta).into_iter().any(reads_story);
+    for row in rows.iter().filter(|r| started.contains(&r.id)) {
+        // Whether the PR has this description is known from another run that read it.
+        let like = rows
+            .iter()
+            .filter(is_linked)
+            .find(|linked| tells_story(linked) || !tells_story(row));
+        let Some(like) = like.filter(|_| !is_linked(&row)) else {
+            continue;
+        };
+        let outdated = tells_story(row) && like.meta.get(STORY_OUTDATED_KEY) == Some(&json!(true));
+        sqlx::query(
+            "UPDATE agent_runs run SET meta = run.meta || $1::jsonb, target_key = linked.target_key \
+             FROM agent_runs linked WHERE run.id = $2 AND linked.id = $3",
+        )
+        .bind(json!({ "refKey": key(like), STORY_OUTDATED_KEY: outdated }))
+        .bind(row.id)
+        .bind(like.id)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
 /// The run that answers best for `section`, and whether the description it
 /// read is out of date.
 fn run_to_attach<'a>(
@@ -185,12 +224,15 @@ async fn start_report(state: &AppState, pr_ref: &PrRef) -> ReviewResult<()> {
     }
 }
 
-/// The PRs, and commits without one, whose reports are being written.
+/// The PRs, and commits without one, whose reports are being written. A run past
+/// its time limit belongs to a server that stopped.
 async fn verifying(db: &PgPool) -> sqlx::Result<HashSet<String>> {
     let keys: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT DISTINCT meta->>'refKey' FROM agent_runs WHERE kind = $1 AND status = 'running'",
+        "SELECT DISTINCT meta->>'refKey' FROM agent_runs WHERE kind = $1 AND status = 'running' \
+         AND started_at > now() - make_interval(secs => $2)",
     )
     .bind(VERIFICATION_RUN_KIND)
+    .bind(VERIFICATION_RUN_TIMEOUT.as_secs_f64())
     .fetch_all(db)
     .await?;
     Ok(keys.into_iter().flatten().collect())

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -27,13 +27,12 @@ use super::checklist::{
     RunRow, SectionAnswer, assemble_report, checklist_entry, draft_run_rows, first_pass_from,
     incomplete, newest_answers,
 };
-use super::kickoff::{KickoffDeps, follow_to_end};
+use super::kickoff::{KickoffDeps, run_end};
 use super::service::{
     ReviewWorkspaceError, ReviewWorkspacePr, check_out_draft, remove_draft, safe_message,
 };
 use super::verification::run::{
-    FailedCheck, StartVerificationOptions, StartedCheck, StartedVerification, VerificationDeps,
-    start_checks,
+    FailedCheck, StartVerificationOptions, StartedVerification, VerificationDeps, start_checks,
 };
 use super::verification::second_opinion::{FirstPass, is_judged};
 use super::verification::{
@@ -201,8 +200,7 @@ pub async fn begin(
     };
     let (state, for_task) = (state.clone(), target.clone());
     tokio::spawn(async move {
-        let _guard = guard;
-        run_review(&state, &for_task, retry_failed, &deps, &tx).await;
+        run_review(&state, &for_task, retry_failed, &deps, &tx, guard).await;
     });
     Ok(SessionReview { target, start })
 }
@@ -215,6 +213,7 @@ async fn run_review(
     retry_failed: bool,
     deps: &KickoffDeps,
     tx: &watch::Sender<Start>,
+    going: Going,
 ) {
     let reviews = &state.review_workspaces.session_reviews;
     let lock = reviews.lock.lock(&target.draft_key()).await;
@@ -254,11 +253,12 @@ async fn run_review(
     match started {
         Ok(started) => {
             let mut failed = started.failed;
+            let runs: Vec<Uuid> = started.runs.iter().map(|r| r.run_id).collect();
             if last.is_empty() {
                 tx.send_replace(Start::Started(failed));
-                follow_all(state, &started.runs).await;
+                follow_all(state, &runs).await;
             } else {
-                follow_all(state, &started.runs).await;
+                follow_all(state, &runs).await;
                 let second = start_second_opinion(state, target, &pr, deps).await;
                 let runs = second.unwrap_or_else(|error| {
                     failed.push(FailedCheck {
@@ -275,24 +275,32 @@ async fn run_review(
             tx.send_replace(Start::Failed(e));
         }
     }
+    // Removing the checkout can take a while, and a retry that joined this
+    // review would start nothing.
+    drop(going);
     remove_draft(state, deps.review.as_ref(), &pr).await;
 }
 
-async fn follow_all(state: &AppState, runs: &[StartedCheck]) {
-    let runs = runs.iter().map(|r| follow_to_end(state, r.run_id));
-    futures_util::future::join_all(runs).await;
+/// Waits until the runs have ended, whichever server has them.
+async fn follow_all(state: &AppState, runs: &[Uuid]) {
+    let poll = state.review_workspaces.kickoff_timing.poll;
+    let ends = runs.iter().map(|run| run_end(state, *run, poll));
+    for end in futures_util::future::join_all(ends).await {
+        if let Err(e) = end {
+            tracing::warn!("[session-review] could not follow a run to its end: {e}");
+        }
+    }
 }
 
 /// Has the second opinion judge what the checks found, once they have ended.
-/// No run when none of them left an answer to judge.
+/// Returns the runs to follow: none when no check left an answer to judge, or
+/// when these answers have been judged.
 async fn start_second_opinion(
     state: &AppState,
     target: &Target,
     pr: &ReviewWorkspacePr,
     deps: &KickoffDeps,
-) -> Result<Vec<StartedCheck>, String> {
-    let reviews = &state.review_workspaces.session_reviews;
-    let _lock = reviews.lock.lock(&target.draft_key()).await;
+) -> Result<Vec<Uuid>, String> {
     let logged = |e: SessionReviewError| {
         tracing::error!("[session-review] could not start the second opinion: {e}");
         match e {
@@ -300,23 +308,32 @@ async fn start_second_opinion(
             SessionReviewError::Failed(_) => "it could not start".to_string(),
         }
     };
-    let Some(first_pass) = to_judge(state, target).await.map_err(logged)? else {
-        return Ok(Vec::new());
-    };
-    let sections = vec![ReportSection::SecondOpinion];
-    let started = start_runs(state, target, pr, sections, Some(first_pass), deps).await;
-    Ok(started.map_err(logged)?.runs)
-}
+    let work = async {
+        let db = state.db.pool().map_err(ReviewWorkspaceError::from)?;
+        // A review of the same commit under another description may have started
+        // checks this one shares.
+        let shared = runs_for(db, target).await?;
+        follow_all(state, &shared.judged_running()).await;
 
-/// What a second opinion on the commit would judge. A check that doesn't read
-/// the description may have run under an earlier one.
-async fn to_judge(
-    state: &AppState,
-    target: &Target,
-) -> Result<Option<FirstPass>, SessionReviewError> {
-    let db = state.db.pool().map_err(ReviewWorkspaceError::from)?;
-    let rows = runs_for(db, target).await?;
-    Ok(first_pass_from(db, &rows, &target.head_sha).await?)
+        let reviews = &state.review_workspaces.session_reviews;
+        let _lock = reviews.lock.lock(&target.draft_key()).await;
+        let runs = runs_for(db, target).await?;
+        let second = ReportSection::SecondOpinion;
+        match check_states(db, &[second], &runs, &[]).await?.first() {
+            None => return Ok(Vec::new()),
+            Some(check) if check.state == CheckState::Running => {
+                let row = runs.rows.iter().find(|r| r.writes(second));
+                return Ok(row.map(|r| r.id).into_iter().collect());
+            }
+            Some(_) => {}
+        }
+        let Some(first_pass) = runs.first_pass else {
+            return Ok(Vec::new());
+        };
+        let started = start_runs(state, target, pr, vec![second], Some(first_pass), deps).await?;
+        Ok(started.runs.iter().map(|r| r.run_id).collect())
+    };
+    work.await.map_err(logged)
 }
 
 async fn start_runs(
@@ -337,15 +354,36 @@ async fn start_runs(
         inner: deps.verification.clone(),
         detail: target.as_pr_detail(),
     };
+    let mut meta = target.run_meta();
+    if let Some(first_pass) = &first_pass {
+        meta.insert(JUDGES_KEY.into(), json!(first_pass.run_ids()));
+    }
     let options = StartVerificationOptions {
         sections: Some(sections),
-        meta: target.run_meta(),
+        meta,
         first_pass,
         ..StartVerificationOptions::default()
     };
     let checkouts = state.review_workspaces.checkouts.count(&pr.worktree_path);
     let review = deps.review.as_ref();
-    Ok(start_checks(state, pr.clone(), checkouts, review, &draft, options).await?)
+    let started = start_checks(state, pr.clone(), checkouts, review, &draft, options).await?;
+    let db = state.db.pool().map_err(ReviewWorkspaceError::from)?;
+    let ids: Vec<Uuid> = started.runs.iter().map(|r| r.run_id).collect();
+    attach::follow_link(db, &runs_for(db, target).await?.rows, &ids).await?;
+    Ok(started)
+}
+
+/// The checks a session's review leaves out because they need the PR's own
+/// checkout: a repo's commands run only there.
+fn needs_the_pr(section: ReportSection) -> bool {
+    section == ReportSection::RepoVerify
+}
+
+fn repo_sections(repo: &RepoVerificationSettings) -> impl Iterator<Item = ReportSection> {
+    repo.default_sections
+        .iter()
+        .copied()
+        .filter(|s| repo_section_refusal(*s, repo).is_none())
 }
 
 /// The sections a session's review has: the repo's defaults, and the second
@@ -356,11 +394,8 @@ async fn review_sections(
     deps: &dyn VerificationDeps,
 ) -> sqlx::Result<Vec<ReportSection>> {
     let repo: RepoVerificationSettings = deps.repo_settings(db, pr_ref).await?;
-    let mut sections: Vec<ReportSection> = repo
-        .default_sections
-        .iter()
-        .copied()
-        .filter(|s| *s != ReportSection::SecondOpinion && repo_section_refusal(*s, &repo).is_none())
+    let mut sections: Vec<ReportSection> = repo_sections(&repo)
+        .filter(|s| *s != ReportSection::SecondOpinion && !needs_the_pr(*s))
         .collect();
     let is_on = deps
         .settings()
@@ -377,19 +412,51 @@ fn fits_story(row: &RunRow, section: ReportSection, story: &str) -> bool {
     !reads_story(section) || row.meta.get("storyHash").and_then(Value::as_str) == Some(story)
 }
 
-/// The runs that stand for this commit and description, newest first. Each run
-/// of a review writes one section.
-async fn runs_for(db: &PgPool, target: &Target) -> sqlx::Result<Vec<RunRow>> {
+/// On a second opinion's run, the ids of the runs it judges.
+const JUDGES_KEY: &str = "judges";
+
+/// The runs that stand for a commit and description, newest first. Each run of
+/// a review writes one section.
+struct TargetRuns {
+    /// Of the second opinion's, only those that judge `first_pass`.
+    rows: Vec<RunRow>,
+    /// What a second opinion judges. A check that doesn't read the description
+    /// may have run under an earlier one.
+    first_pass: Option<FirstPass>,
+}
+
+impl TargetRuns {
+    fn judged_running(&self) -> Vec<Uuid> {
+        let running = self.rows.iter().filter(|r| r.status == "running");
+        running
+            .filter(|r| {
+                super::verification::run_sections(&r.meta)
+                    .into_iter()
+                    .any(is_judged)
+            })
+            .map(|r| r.id)
+            .collect()
+    }
+}
+
+async fn runs_for(db: &PgPool, target: &Target) -> sqlx::Result<TargetRuns> {
     let story = target.story_hash();
     let rows = draft_run_rows(db, &target.draft_key(), &target.head_sha, &target.base).await?;
-    Ok(rows
+    let mut rows: Vec<RunRow> = rows
         .into_iter()
         .filter(|row| {
             super::verification::run_sections(&row.meta)
                 .into_iter()
                 .all(|s| fits_story(row, s, &story))
         })
-        .collect())
+        .collect();
+    let first_pass = first_pass_from(db, &rows, &target.head_sha).await?;
+    let judges = first_pass.as_ref().map(|f| json!(f.run_ids()));
+    rows.retain(|row| {
+        !row.writes(ReportSection::SecondOpinion)
+            || (judges.is_some() && row.meta.get(JUDGES_KEY) == judges.as_ref())
+    });
+    Ok(TargetRuns { rows, first_pass })
 }
 
 async fn sections_to_run(
@@ -400,23 +467,23 @@ async fn sections_to_run(
 ) -> Result<Vec<ReportSection>, SessionReviewError> {
     let db = state.db.pool().map_err(ReviewWorkspaceError::from)?;
     let sections = review_sections(db, &target.pr_ref, deps.verification.as_ref()).await?;
-    let rows = runs_for(db, target).await?;
-    let checks = check_states(db, &sections, &rows, &[]).await?;
+    let runs = runs_for(db, target).await?;
+    let checks = check_states(db, &sections, &runs, &[]).await?;
     let is_due = |section: ReportSection| {
-        let runs = rows.iter().any(|r| r.writes(section));
+        let has_run = runs.rows.iter().any(|r| r.writes(section));
         let unfinished = checks
             .iter()
             .any(|c| c.section == section && c.state != CheckState::Running);
-        !runs || (retry_failed && unfinished)
+        !has_run || (retry_failed && unfinished)
     };
     let (second, mut due): (Vec<_>, Vec<_>) = sections
         .into_iter()
         .partition(|s| *s == ReportSection::SecondOpinion);
     due.retain(|s| is_due(*s));
     if let [second] = second[..] {
-        // What it judged is out of date once a check it judges runs again.
-        let judges_anew = due.iter().any(|s| is_judged(*s));
-        if judges_anew || (is_due(second) && to_judge(state, target).await?.is_some()) {
+        // What it judged is out of date once a check it judges has another answer.
+        let judges_anew = due.iter().any(|s| is_judged(*s)) || !runs.judged_running().is_empty();
+        if judges_anew || (is_due(second) && runs.first_pass.is_some()) {
             due.push(second);
         }
     }
@@ -447,9 +514,10 @@ pub struct UnfinishedCheck {
 async fn check_states(
     db: &PgPool,
     sections: &[ReportSection],
-    rows: &[RunRow],
+    runs: &TargetRuns,
     not_started: &[FailedCheck],
 ) -> sqlx::Result<Vec<UnfinishedCheck>> {
+    let rows = &runs.rows;
     let answers = newest_answers(db, rows).await?;
     let mut checks = Vec::new();
     for section in sections.iter().copied() {
@@ -458,8 +526,16 @@ async fn check_states(
         let refused = not_started.iter().find(|f| f.section == section);
         let (state, why) = match (latest, answer) {
             _ if refused.is_some() => (CheckState::Failed, refused.map(|f| f.error.clone())),
-            // It runs only when there is something to judge.
-            (None, _) if section == ReportSection::SecondOpinion => continue,
+            (None, _) if section == ReportSection::SecondOpinion => {
+                if !runs.judged_running().is_empty() {
+                    (CheckState::Running, None)
+                } else if runs.first_pass.is_some() {
+                    let why = "it hasn't judged what the checks found";
+                    (CheckState::Failed, Some(why.into()))
+                } else {
+                    continue;
+                }
+            }
             (Some(row), _) if row.status == "running" => (CheckState::Running, None),
             (_, Some((_, report))) => match incomplete(report, section) {
                 Some(why) => (CheckState::Incomplete, Some(why)),
@@ -483,6 +559,8 @@ pub struct ReviewedChanges {
     pub target: Target,
     pub findings: Vec<SessionFinding>,
     pub checks: Vec<UnfinishedCheck>,
+    /// The repo's picked checks that run only on a PR, by name.
+    pub left_out: Vec<&'static str>,
 }
 
 impl ReviewedChanges {
@@ -520,7 +598,13 @@ impl SessionReview {
         let db = state.db.pool().map_err(ReviewWorkspaceError::from)?;
         let deps = KickoffDeps::for_state(state);
         let target = self.target.clone();
-        let sections = review_sections(db, &target.pr_ref, deps.verification.as_ref()).await?;
+        let verification = deps.verification.as_ref();
+        let sections = review_sections(db, &target.pr_ref, verification).await?;
+        let repo = verification.repo_settings(db, &target.pr_ref).await?;
+        let left_out = repo_sections(&repo)
+            .filter(|s| needs_the_pr(*s))
+            .map(|s| checklist_entry(s).label)
+            .collect();
         let start = self.start.borrow().clone();
         let (starting, not_started) = match start {
             Start::Failed(e) => return Err(e),
@@ -530,8 +614,9 @@ impl SessionReview {
             Start::Starting => (true, Vec::new()),
             Start::Started(failed) => (false, failed),
         };
-        let rows = runs_for(db, &target).await?;
-        let mut checks = check_states(db, &sections, &rows, &not_started).await?;
+        let runs = runs_for(db, &target).await?;
+        let mut checks = check_states(db, &sections, &runs, &not_started).await?;
+        let rows = runs.rows;
         if starting {
             for check in &mut checks {
                 if !rows.iter().any(|r| r.writes(check.section)) {
@@ -574,6 +659,7 @@ impl SessionReview {
             target,
             findings,
             checks,
+            left_out,
         })
     }
 }

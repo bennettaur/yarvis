@@ -1398,6 +1398,7 @@ fn reviewed_json(reviewed: &ReviewedChanges) -> Value {
         "findings": list(findings),
         "unmetClaims": list(claims),
         "unfinishedChecks": checks,
+        "notRunBeforePr": reviewed.left_out,
         "next": next,
         "warning": untrusted_warning(&nonce, FINDING_TAG),
     })
