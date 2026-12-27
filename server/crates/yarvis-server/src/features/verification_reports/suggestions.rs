@@ -5,7 +5,7 @@
 //! told which PR, repo or file a problem was in, and one that names any of the
 //! period's is dropped before it is saved.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
-use super::numbers::{MIN_ANSWERS, Outcome, ReportNumbers};
+use super::numbers::{Outcome, ReportNumbers};
 use super::redact::redact;
 use crate::AppState;
 use crate::features::agent_runs::service::{
@@ -29,6 +29,7 @@ use crate::features::improvements::service::{
 };
 use crate::features::issues::service::sanitize_issue_text;
 use crate::features::issues::tools::YARVIS_REPO;
+use crate::features::reflections::gather::{COMMENT_CHARS, MAX_COMMENTS_PER_PR, clip};
 use crate::features::web::extract::{single_line, strip_invisible};
 
 pub const SUGGESTION_RUN_KIND: &str = "report-suggestions";
@@ -123,9 +124,16 @@ fn material(numbers: &ReportNumbers) -> Value {
             })
         })
         .collect();
+    let mut on_pr: HashMap<&str, usize> = HashMap::new();
     let reviewers: Vec<Value> = (numbers.reviewers_found.iter().enumerate())
-        .map(|(i, f)| (i, f, redact(&f.comment).text))
+        .map(|(i, f)| (i, f, redact(&strip_invisible(&f.comment).text).text))
         .filter(|(_, _, text)| !text.is_empty())
+        .filter(|(_, f, _)| {
+            let sent = on_pr.entry(&f.pr).or_default();
+            *sent += 1;
+            *sent <= MAX_COMMENTS_PER_PR
+        })
+        .map(|(i, f, text)| (i, f, clip(&text, COMMENT_CHARS)))
         .map(|(i, f, text)| {
             json!({
                 "id": format!("o{i}"),
@@ -326,7 +334,9 @@ fn names_in_path(path: &str) -> Vec<String> {
     let telling = folders.split('/').chain([stem]);
     [path, file]
         .into_iter()
-        .chain(telling.filter(|n| parts(n).len() > 1))
+        .chain(telling)
+        // "and/or" reads as a path, and its last word is in most sentences.
+        .filter(|name| parts(name).len() > 1)
         .map(str::to_string)
         .collect()
 }
@@ -638,7 +648,7 @@ pub async fn settle_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<()
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SuggestionState {
-    /// Under [`MIN_ANSWERS`], so nothing was asked.
+    /// Too little to go on, so nothing was asked.
     TooFewAnswers,
     Running,
     /// Not started, or it ended without an answer; the user can try again.
@@ -678,7 +688,7 @@ pub async fn get_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<Repor
     };
     let state = if run.suggested_at.is_some() {
         SuggestionState::Done
-    } else if run.numbers.answers() < MIN_ANSWERS {
+    } else if !run.numbers.is_enough_for_suggestions() {
         SuggestionState::TooFewAnswers
     } else if run.suggestion_error.is_none() && is_running {
         SuggestionState::Running
@@ -1021,5 +1031,33 @@ mod tests {
             over_limit: 1,
         };
         assert_eq!(left_out, expected);
+    }
+
+    #[test]
+    fn a_review_bots_markup_holds_back_no_ordinary_words() {
+        let mut numbers = numbers();
+        numbers.reviewers_found[0].comment = "<details><summary>Fix and/or test</summary>\n\
+            See <a href=\"https://bot.example/x\">a guide</a>. N/A</details><!-- secret -->"
+            .into();
+        assert!(!prompt(&numbers).contains("secret"));
+        assert!(is_kept(
+            &numbers,
+            "Give a summary and details, or show a false alarm once."
+        ));
+    }
+
+    #[test]
+    fn a_pr_with_many_long_comments_sends_only_some_of_them_cut_short() {
+        let mut numbers = numbers();
+        numbers.reviewers_found[0].comment = "word ".repeat(1000);
+        let one = numbers.reviewers_found[0].clone();
+        numbers.reviewers_found = vec![one; MAX_COMMENTS_PER_PR + 5];
+        let material = material(&numbers);
+        let sent = material["reviewersCommentsWithNoProblemShown"]
+            .as_array()
+            .unwrap();
+        assert_eq!(sent.len(), MAX_COMMENTS_PER_PR);
+        let text = sent[0]["comment"].as_str().unwrap();
+        assert!(text.chars().count() <= COMMENT_CHARS + 1);
     }
 }

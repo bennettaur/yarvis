@@ -49,7 +49,7 @@ export interface VerificationReportDetail {
   reasons: { check: string; pr: string; title: string; reason: string }[];
   /** The user's PR comments where the report showed nothing. */
   missed: { pr: string; path: string; line: number | null; comment: string }[];
-  /** The user's own PRs with a report that were open in the period. */
+  /** The user's own PRs the checks ran on in the period, or with a comment below. */
   ownPrs?: { label: string; target: AttentionNavTarget }[];
   /** What other people and bots wrote on them where the report showed nothing. */
   reviewersFound?: {

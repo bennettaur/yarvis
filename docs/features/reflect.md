@@ -62,17 +62,18 @@ you rejected it counts as shown, and one the second opinion disproved doesn't.
 Look there for what the checks missed. A question or a matter of taste lands there
 too, and so does a comment whose problem the report gave another line. It leaves out replies, comments with
 no file, comments posted from the report, your own PRs, and anything you wrote
-after your decision or before the previous one. 
-**What reviewers found on your PRs where the report showed nothing** is the same
-list for your own PRs: what other people and review bots wrote there, with who
-wrote it. It covers the PRs linked to your workspaces that were open in the period
-and whose checks had finished, and only the comments written after they first
-did. You don't have to have decided or merged the PR in Yarvis. The fewer there
-are, the more of a reviewer's work the checks are doing. The line at the top of the
-report says how many comments there were, and on how many PRs.
+after your decision or before the previous one.
 
-Both lists are read when the report is
-made. If a PR's comments couldn't all be read, the report is made without them
+**What reviewers found on your PRs where the report showed nothing** is the same
+list for your own PRs: what other people and review bots wrote there, and who
+wrote it. You don't have to decide or merge the PR in Yarvis. It covers the PRs
+linked to your active workspaces, and the comments written once the first check
+had finished. The fewer there are, the more of a reviewer's work the checks are
+doing. The line at the top of the report says how many there were, on how many
+of your PRs that the checks ran on or that got one.
+
+Both lists are read when the report is made. If a PR's comments couldn't all be
+read, the report is made without them
 and names the PR. **Try again** adds them later, but doesn't ask for suggestions
 again.
 
@@ -83,11 +84,13 @@ report.
 
 ## Suggestions
 
-A report with at least 10 answers also gets up to 10 suggested changes to the
+A report with at least 10 answers and comments from reviewers on your PRs, counted
+together, also gets up to 10 suggested changes to the
 checks, whether it was made on a schedule or with **Make one now**. Making it
 starts a Claude Code run on Sonnet with no tools, which reads the problems, what
 you did about them, your reasons and the comments in both lists. Links, mentions, file names
-and fenced code are taken out of the comments first. It is told which problems
+and fenced code are taken out of the comments first. From reviewers it gets the
+first 30 comments on each PR, each cut at 600 characters. It is told which problems
 share a PR, but not the PR, repo or file. The line under each suggestion is counted by Yarvis,
 not written by the model. The page shows what the run cost, for information. If
 it fails, the report stays and **Try again** runs it once more.

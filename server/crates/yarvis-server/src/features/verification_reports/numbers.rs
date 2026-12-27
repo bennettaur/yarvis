@@ -142,7 +142,8 @@ pub struct ReportNumbers {
     /// The user's comments where the report showed nothing.
     #[serde(default)]
     pub missed: Vec<MissedComment>,
-    /// The user's own PRs with a report that were open in the period.
+    /// The user's own PRs that the checks ran on in the period, or that have a
+    /// comment in `reviewers_found`.
     #[serde(default)]
     pub own_prs: Vec<ReportPr>,
     /// What others wrote on them where the report showed nothing.
@@ -181,10 +182,15 @@ impl ReportNumbers {
         to_problems + to_judgements
     }
 
-    /// Whether there is anything to tell the user. Their own PRs count only
-    /// when reviewers found something, or it couldn't be read.
+    /// Whether there is nothing to tell the user. Their own PRs count only when
+    /// reviewers found something.
     pub fn is_empty(&self) -> bool {
-        self.prs.is_empty() && self.reviewers_found.is_empty() && self.comments_unread.is_empty()
+        self.prs.is_empty() && self.reviewers_found.is_empty()
+    }
+
+    /// Whether a model has enough to see a pattern in.
+    pub fn is_enough_for_suggestions(&self) -> bool {
+        self.answers() + self.reviewers_found.len() >= MIN_ANSWERS
     }
 
     /// The report in one line.

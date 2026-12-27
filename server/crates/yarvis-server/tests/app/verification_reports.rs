@@ -20,10 +20,11 @@ use yarvis_server::features::improvements::service::{
 use yarvis_server::features::pr::models::{DEFAULT_REREVIEW_RUN_CONFIG, RereviewRunConfig};
 use yarvis_server::features::review_workspaces::rereview::run::RereviewDeps;
 use yarvis_server::features::review_workspaces::rereview::{ProviderIdentity, RereviewDetail};
-use yarvis_server::features::verification_reports::missed::add_missed_comments;
+use yarvis_server::features::verification_reports::missed::add_comments;
 use yarvis_server::features::verification_reports::numbers::{
     Outcome, ReportNumbers, gather_numbers,
 };
+use yarvis_server::features::verification_reports::own_prs::linked_prs;
 use yarvis_server::features::verification_reports::period::{Period, ReportSchedule};
 use yarvis_server::features::verification_reports::service::{
     DueReport, ReportSettings, make_due_report, make_report_now, mark_opened, read_comments_again,
@@ -198,7 +199,7 @@ fn thread(author: &str, body: &str, at: DateTime<Utc>, change: Value) -> ReviewT
 /// comments it couldn't read.
 async fn missed(api: &Api, provider: &Provider) -> (Vec<String>, Vec<String>) {
     let (mut numbers, prs) = gather_numbers(api.db(), week()).await.unwrap();
-    add_missed_comments(&mut numbers, &prs, provider).await;
+    add_comments(&mut numbers, &prs, &[], provider).await;
     let comments = numbers.missed.into_iter().map(|m| m.comment).collect();
     (comments, numbers.comments_unread)
 }
@@ -1529,37 +1530,97 @@ async fn an_own_pr_nobody_found_anything_on_makes_no_report_by_itself() {
     run(&api, PR, "aaa", ago(5), false, json!([])).await;
     link(&api, 7, ago(1)).await;
     let mut provider = no_comments();
-    let own = RereviewDetail {
-        author: "me".into(),
-        ..RereviewDetail::default()
-    };
-    provider.details.insert(PR, Ok(own));
+    provider.details.insert(PR, Ok(own_pr(Vec::new())));
     let due = make_due_report(&api.state, &now(), None, None, &provider, no_claude()).await;
     assert!(matches!(due, Ok(DueReport::Empty(_))));
+}
+
+fn own_pr(threads: Vec<ReviewThread>) -> RereviewDetail {
+    RereviewDetail {
+        author: "me".into(),
+        review_threads: threads,
+        ..RereviewDetail::default()
+    }
 }
 
 #[tokio::test]
 async fn an_own_pr_that_couldnt_be_read_is_read_again() {
     let api = Api::new().await;
     schedule(&api, ReportSchedule::Weekly).await;
-    run(&api, PR, "aaa", ago(5), false, json!([])).await;
-    link(&api, 7, ago(1)).await;
+    approved_pr(&api).await;
+    let own = "gh:acme/web/8";
+    run(&api, own, "bbb", ago(5), false, json!([])).await;
+    link(&api, 8, ago(1)).await;
     let mut provider = no_comments();
-    provider.details.insert(PR, Err("rate limited".into()));
+    provider.details.insert(own, Err("rate limited".into()));
     let made = make_due_report(&api.state, &now(), None, None, &provider, no_claude()).await;
     let Ok(DueReport::Made(id)) = made else {
         panic!("{made:?}");
     };
-    let own = RereviewDetail {
-        author: "me".into(),
-        review_threads: vec![thread("octocat", "Drops a page", ago(3), json!({}))],
-        ..RereviewDetail::default()
-    };
-    provider.details.insert(PR, Ok(own));
+    let read = async || api.get(&format!("/api/verification-reports/{id}")).await.1;
+    assert_eq!(read().await["commentsUnread"], json!(["acme/web#8"]));
+
+    let found = thread("octocat", "Drops a page", ago(3), json!({}));
+    provider.details.insert(own, Ok(own_pr(vec![found])));
     assert!(read_comments_again(api.db(), id, &provider).await.unwrap());
-    let report = api.get(&format!("/api/verification-reports/{id}")).await.1;
+    let report = read().await;
     assert_eq!(report["commentsUnread"], json!([]));
     assert_eq!(report["reviewersFound"][0]["comment"], "Drops a page");
+}
+
+#[tokio::test]
+async fn an_unreadable_pr_alone_holds_the_report_for_a_day_and_never_makes_one() {
+    let api = Api::new().await;
+    schedule(&api, ReportSchedule::Weekly).await;
+    run(&api, PR, "aaa", ago(5), false, json!([])).await;
+    link(&api, 7, ago(1)).await;
+    let mut provider = no_comments();
+    provider.details.insert(PR, Err("no access".into()));
+    let due = async |at: DateTime<Utc>| {
+        make_due_report(&api.state, &at, None, None, &provider, no_claude())
+            .await
+            .unwrap()
+    };
+    // The Monday after the week.
+    assert_eq!(due(now() - Duration::days(1)).await, DueReport::Unread);
+    assert!(matches!(due(now()).await, DueReport::Empty(_)));
+}
+
+#[tokio::test]
+async fn a_reviewers_comment_is_in_one_period_and_a_merged_own_pr_is_listed_once() {
+    let api = Api::new().await;
+    run(&api, PR, "aaa", ago(5), true, json!([])).await;
+    link(&api, 7, ago(-3)).await;
+    // Registered with other capitals than the checks ran with.
+    sqlx::query("UPDATE repos SET owner = 'Acme', clone_url = 'https://github.com/Acme/Web.git'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    event(&api, "pr.merged", PR, ago(1)).await;
+    let minutes = Duration::minutes(2);
+    let mut provider = no_comments();
+    let own = own_pr(vec![
+        thread("scanner[bot]", "Soon after", ago(5) + minutes, json!({})),
+        thread("octocat", "At the end", ago(0) + minutes, json!({})),
+        thread("octocat", "The week after", ago(-3), json!({})),
+    ]);
+    provider.details.insert("gh:Acme/Web/7", Ok(own.clone()));
+    provider.details.insert(PR, Ok(own));
+    let found = async |period: Period| {
+        let (mut numbers, prs) = gather_numbers(api.db(), period).await.unwrap();
+        let linked = linked_prs(api.db(), period).await.unwrap();
+        add_comments(&mut numbers, &prs, &linked, &provider).await;
+        assert!(numbers.missed.is_empty());
+        assert_eq!(numbers.own_prs.len(), 1);
+        let found = numbers.reviewers_found.into_iter().map(|f| f.comment);
+        found.collect::<Vec<_>>()
+    };
+    let next = Period {
+        start: week().end,
+        end: week().end + Duration::days(7),
+    };
+    assert_eq!(found(week()).await, ["Soon after", "At the end"]);
+    assert_eq!(found(next).await, ["The week after"]);
 }
 
 #[tokio::test]

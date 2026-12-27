@@ -2,8 +2,8 @@
 //! decided, and everyone else's on the user's own PRs. They are read from GitHub
 //! or Azure DevOps when a report is made.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,14 @@ pub struct CheckedPr {
     pub spots: Vec<(Option<String>, Option<i64>)>,
 }
 
+/// A PR linked to a workspace, which can be someone else's.
+#[derive(Debug, Clone)]
+pub struct LinkedPr {
+    pub checked: CheckedPr,
+    /// Whether a check finished on it in the period.
+    pub ran: bool,
+}
+
 impl CheckedPr {
     fn covers(&self, written: Timestamp) -> bool {
         self.since.is_none_or(|t| written.0 > t.0 + MARK_SLACK)
@@ -64,15 +72,23 @@ impl CheckedPr {
     }
 }
 
-/// Adds the user's comments on `prs`, the ones they decided, to the numbers.
-pub async fn add_missed_comments(
+/// Adds the comments to the numbers: the user's on the `decided` PRs, and
+/// everyone else's on those of the `linked` ones that are the user's own.
+pub async fn add_comments(
     numbers: &mut ReportNumbers,
-    prs: &[CheckedPr],
+    decided: &[CheckedPr],
+    linked: &[LinkedPr],
     provider: &dyn RereviewDeps,
 ) {
-    let read = read_prs(numbers, prs, provider).await;
-    for (checked, read) in prs.iter().zip(read) {
-        let Some(read) = read else { continue };
+    let linked_prs = linked.iter().map(|l| &l.checked);
+    let all: BTreeMap<String, &CheckedPr> = (decided.iter().chain(linked_prs))
+        .map(|checked| (key_of(&checked.pr), checked))
+        .collect();
+    let read = read_prs(numbers, all, provider).await;
+    for checked in decided {
+        let Some(read) = read.get(&key_of(&checked.pr)) else {
+            continue;
+        };
         // A PR read in part before is read whole again.
         numbers.missed.retain(|m| m.pr != checked.label);
         // Notes on the user's own PR are for its reviewers.
@@ -87,37 +103,31 @@ pub async fn add_missed_comments(
             comment: c.comment.body.clone(),
         }));
     }
-}
-
-/// Adds what other people and bots wrote on those of `prs` that are the user's
-/// own to the numbers.
-pub async fn add_reviewer_comments(
-    numbers: &mut ReportNumbers,
-    prs: &[CheckedPr],
-    provider: &dyn RereviewDeps,
-) {
-    let read = read_prs(numbers, prs, provider).await;
-    for (checked, read) in prs.iter().zip(read) {
-        let Some(read) = read.filter(ReadPr::is_by_user) else {
+    for LinkedPr { checked, ran } in linked {
+        let read = read.get(&key_of(&checked.pr));
+        let Some(read) = read.filter(|read| read.is_by_user()) else {
             continue;
         };
-        numbers.reviewers_found.retain(|f| f.pr != checked.label);
-        if !numbers.own_prs.iter().any(|p| p.label == checked.label) {
-            numbers.own_prs.push(ReportPr {
-                label: checked.label.clone(),
-                target: pr_nav_target(&checked.pr),
-            });
-        }
-        let uncovered = read.uncovered(checked).filter(|c| !read.is_user(c.comment));
-        numbers
-            .reviewers_found
-            .extend(uncovered.map(|c| ReviewerComment {
+        let found: Vec<ReviewerComment> = read
+            .uncovered(checked)
+            .filter(|c| !read.is_user(c.comment))
+            .map(|c| ReviewerComment {
                 pr: checked.label.clone(),
                 author: c.comment.author.clone(),
                 path: c.path.into(),
                 line: c.line,
                 comment: c.comment.body.clone(),
-            }));
+            })
+            .collect();
+        numbers.own_prs.retain(|p| p.label != checked.label);
+        numbers.reviewers_found.retain(|f| f.pr != checked.label);
+        if *ran || !found.is_empty() {
+            numbers.own_prs.push(ReportPr {
+                label: checked.label.clone(),
+                target: pr_nav_target(&checked.pr),
+            });
+        }
+        numbers.reviewers_found.extend(found);
     }
 }
 
@@ -154,11 +164,11 @@ impl ReadPr {
 /// would hold up every later try.
 async fn read_prs(
     numbers: &mut ReportNumbers,
-    prs: &[CheckedPr],
+    prs: BTreeMap<String, &CheckedPr>,
     provider: &dyn RereviewDeps,
-) -> Vec<Option<ReadPr>> {
+) -> HashMap<String, ReadPr> {
     let mut viewers: HashMap<Option<&str>, Result<ProviderIdentity, String>> = HashMap::new();
-    for checked in prs {
+    for checked in prs.values() {
         if let Entry::Vacant(entry) = viewers.entry(account_of(&checked.pr)) {
             entry.insert(provider.viewer(&checked.pr).await);
         }
@@ -170,7 +180,7 @@ async fn read_prs(
         }
     }
     numbers.accounts_unread.sort();
-    let reads: Vec<_> = (prs.iter())
+    let reads: Vec<_> = (prs.values())
         .map(|checked| {
             let viewer = viewers[&account_of(&checked.pr)].clone();
             async move {
@@ -180,22 +190,34 @@ async fn read_prs(
             }
         })
         .collect();
-    let read: Vec<_> = stream::iter(reads)
+    let results: Vec<_> = stream::iter(reads)
         .buffered(PRS_READ_AT_ONCE)
         .collect()
         .await;
-    let mut whole_or_part = Vec::new();
-    for (checked, read) in prs.iter().zip(read) {
-        let read = read
-            .inspect_err(|e| tracing::warn!("[reflect] couldn't read a PR's comments: {e}"))
-            .ok();
-        let is_whole = (read.as_ref()).is_some_and(|r| !r.detail.review_threads_truncated);
-        if !is_whole && !numbers.comments_unread.contains(&checked.label) {
+    let mut read = HashMap::new();
+    for ((key, checked), result) in prs.iter().zip(results) {
+        let is_whole = match result {
+            Ok(pr) => {
+                let is_whole = !pr.detail.review_threads_truncated;
+                read.insert(key.clone(), pr);
+                is_whole
+            }
+            Err(e) => {
+                tracing::warn!("[reflect] couldn't read a PR's comments: {e}");
+                false
+            }
+        };
+        if !is_whole {
             numbers.comments_unread.push(checked.label.clone());
         }
-        whole_or_part.push(read);
     }
-    whole_or_part
+    read
+}
+
+/// The PR's key in lower case, since a repo can be registered with other
+/// capitals than its checks ran with.
+pub(super) fn key_of(pr: &PrRef) -> String {
+    pr.key().to_lowercase()
 }
 
 /// What the user's identity belongs to: GitHub, or one Azure organization.
