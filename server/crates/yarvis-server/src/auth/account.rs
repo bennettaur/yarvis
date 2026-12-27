@@ -762,6 +762,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// Made with argon2 0.5. A dependency update that can't read it would lock
+    /// every existing account out.
+    #[test]
+    fn a_hash_stored_by_an_older_version_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$p3+xJypiF9xG0/l+Hk8B5Q$JPGrLARJirf5S/lFVbr1vN/5SqQvT5arAejrROHtfnE";
+        assert!(verify_passphrase("correct horse battery", stored));
+        assert!(!verify_passphrase("correct horse batterY", stored));
+    }
+
     #[test]
     fn a_passphrase_hash_verifies_only_its_passphrase() {
         let hash = hash_passphrase("correct horse battery").unwrap();
