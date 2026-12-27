@@ -319,6 +319,29 @@ public func linkWorkspaceMentions(_ text: String, names: [String: String]) -> St
     }.joined(separator: "`")
 }
 
+/// Names each workspace link after its workspace, whatever label the text gave
+/// it, and unlinks one whose name isn't known, so a made-up label never opens
+/// anything. Works on parsed markdown, so it covers a reference-style link as
+/// well as an inline one.
+public func nameWorkspaceLinks(_ text: AttributedString, names: [String: String]) -> AttributedString {
+    let lowered = Dictionary(names.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a })
+    var out = AttributedString()
+    for (link, range) in text.runs[\.link] {
+        guard let link, case .workspace(let id)? = YarvisPlace(link) else {
+            out += AttributedString(text[range])
+            continue
+        }
+        if let name = lowered[id], let attributes = text[range].runs.first?.attributes {
+            out += AttributedString(name, attributes: attributes)
+        } else {
+            var label = AttributedString(text[range])
+            label.link = nil
+            out += label
+        }
+    }
+    return out
+}
+
 /// A known workspace id found standing alone in text.
 public struct WorkspaceMention: Equatable, Sendable {
     public var range: NSRange

@@ -12,10 +12,15 @@
 //! shown once.
 
 pub mod answer;
+pub mod blind_side;
+mod citations;
+pub mod ledger;
 pub mod material;
+pub mod prevention;
 pub mod report;
 #[cfg(test)]
 mod report_tests;
+pub mod reuse;
 pub mod run;
 pub mod second_opinion;
 
@@ -27,12 +32,15 @@ use yarvis_agent_cli::pricing::rates_for;
 
 use crate::features::agent_runs::service::RunPart;
 use crate::features::pr::models::{
-    ClaudeEffort, RunChoice, VerificationModel, VerificationRunConfig,
+    ClaudeEffort, RunChoice, VerificationModel, VerificationRunConfig, budget_or_zero, over_budget,
 };
 use crate::features::pr::types::CheckItem;
 use crate::features::review_workspaces::patch_files::{PATCH_LIMITS, SKIM_LINES};
 
 pub const VERIFICATION_RUN_KIND: &str = "verification-report";
+/// A section run again on a past PR to compare two versions of the checks (`replay.rs`).
+/// A kind of its own, so nothing that reads a PR's report ever finds one.
+pub const REPLAY_RUN_KIND: &str = "verification-replay";
 
 /// One part of a verification report, each run on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -362,13 +370,14 @@ pub fn repo_section_refusal(
 /// what to find. Without reading groups (no patch to read whole) a grouped
 /// section runs once with no GROUP line.
 pub fn section_parts(section: ReportSection, task: &str, groups: usize) -> Vec<RunPart> {
-    let agent = section.agent().to_string();
+    let agent = Some(section.agent().to_string());
     if !report::is_grouped(section) || groups == 0 {
         return vec![RunPart {
             description: "the whole PR".into(),
             agent,
             prompt: task.to_string(),
             fallback: None,
+            own: None,
         }];
     }
     let fallback = if section == ReportSection::Risk {
@@ -382,6 +391,7 @@ pub fn section_parts(section: ReportSection, task: &str, groups: usize) -> Vec<R
             agent: agent.clone(),
             prompt: format!("{task}\nGROUP={i}"),
             fallback: Some(fallback.clone()),
+            own: None,
         })
         .collect()
 }
@@ -570,18 +580,25 @@ pub struct VerificationSize {
     pub truncated: Vec<String>,
     /// Lockfiles and generated, vendored or minified files, which the agents only skim.
     pub skimmed: Vec<String>,
-    /// [`checks_cost_usd`] for the default sections.
+    /// [`Self::cost_of`] the default sections.
     pub estimated_cost_usd: f64,
     /// About what one section's run costs on each model: agents reading every
     /// file plus a fixed overhead. Effort isn't counted.
     pub check_cost_usd: BTreeMap<VerificationModel, f64>,
     /// What the summary's run adds to `check_cost_usd`: the first page of each bulk file.
     pub summary_extra_usd: BTreeMap<VerificationModel, f64>,
+    /// What the claim ledger's run adds to `check_cost_usd`: the agent that lists
+    /// the claims and the ones that read the code without them.
+    pub ledger_extra_usd: BTreeMap<VerificationModel, f64>,
     /// The model each section runs on with the user's settings.
     pub section_models: BTreeMap<ReportSection, VerificationModel>,
-    /// The configured budget. It only warns: past it the assistant asks first, and nothing stops the run.
-    pub budget_usd: f64,
+    /// The user's budget, if any. It only warns: past it the assistant asks first, and nothing stops the run.
+    #[serde(serialize_with = "budget_or_zero")]
+    pub budget_usd: Option<f64>,
     pub over_budget: bool,
+    /// Whether the second opinion runs by itself after the checks it judges.
+    #[serde(skip)]
+    pub second_opinion_follows: bool,
 }
 
 /// What the checklist says the agents won't read whole, and the size and cost
@@ -610,6 +627,8 @@ pub fn verification_size(
     let check_cost_usd = by_model(&|m| estimate_run_cost_usd(m, read.per_reader));
     let summary_extra_usd =
         by_model(&|m| estimate_run_cost_usd(m, read.per_reader + read.bulk) - check_cost_usd[&m]);
+    let ledger_extra_usd =
+        by_model(&|m| estimate_run_cost_usd(m, 0) + estimate_run_cost_usd(m, read.per_reader));
     let section_models: BTreeMap<ReportSection, VerificationModel> = REPORT_SECTIONS
         .into_iter()
         .map(|s| {
@@ -619,14 +638,7 @@ pub fn verification_size(
             )
         })
         .collect();
-    let estimated_cost_usd = checks_cost_usd(
-        &check_cost_usd,
-        &summary_extra_usd,
-        &section_models,
-        &default_sections(),
-        None,
-    );
-    VerificationSize {
+    let mut size = VerificationSize {
         files: files.len(),
         changed_lines,
         large: changed_lines > LARGE_PR_CHANGED_LINES || files.len() > LARGE_PR_FILES,
@@ -641,26 +653,53 @@ pub fn verification_size(
             .filter(|f| !f.binary && skimmed.contains(&f.path))
             .map(|f| f.path.clone())
             .collect(),
-        estimated_cost_usd,
+        estimated_cost_usd: 0.0,
         check_cost_usd,
         summary_extra_usd,
+        ledger_extra_usd,
         section_models,
         budget_usd: settings.max_budget_usd,
-        over_budget: estimated_cost_usd > settings.max_budget_usd,
-    }
+        over_budget: false,
+        second_opinion_follows: settings.second_opinion.enabled,
+    };
+    size.estimated_cost_usd = size.cost_of(&default_sections(), None);
+    size.over_budget = over_budget(size.estimated_cost_usd, size.budget_usd);
+    size
 }
 
 impl VerificationSize {
     /// About what running `sections` costs, each as its own run: each on its
     /// own model, or all but the second opinion on `model` when the run picked one.
+    /// Counts the second opinion that follows them.
     pub fn cost_of(&self, sections: &[ReportSection], model: Option<VerificationModel>) -> f64 {
+        let mut sections = sections.to_vec();
+        if self.second_opinion_follows
+            && sections.iter().any(|s| second_opinion::is_judged(*s))
+            && !sections.contains(&ReportSection::SecondOpinion)
+        {
+            sections.push(ReportSection::SecondOpinion);
+        }
         checks_cost_usd(
             &self.check_cost_usd,
             &self.summary_extra_usd,
+            &self.ledger_extra_usd,
             &self.section_models,
-            sections,
+            &sections,
             model,
         )
+    }
+
+    /// How much of [`Self::cost_of`] is the claim ledger's extra agents, or `None` when it isn't run.
+    pub fn ledger_extra(
+        &self,
+        sections: &[ReportSection],
+        model: Option<VerificationModel>,
+    ) -> Option<f64> {
+        if !sections.contains(&ReportSection::Claims) {
+            return None;
+        }
+        let model = model.or_else(|| self.section_models.get(&ReportSection::Claims).copied())?;
+        self.ledger_extra_usd.get(&model).copied()
     }
 }
 
@@ -668,6 +707,7 @@ impl VerificationSize {
 pub fn checks_cost_usd(
     check_cost_usd: &BTreeMap<VerificationModel, f64>,
     summary_extra_usd: &BTreeMap<VerificationModel, f64>,
+    ledger_extra_usd: &BTreeMap<VerificationModel, f64>,
     section_models: &BTreeMap<ReportSection, VerificationModel>,
     sections: &[ReportSection],
     model: Option<VerificationModel>,
@@ -681,6 +721,9 @@ pub fn checks_cost_usd(
         usd += check_cost_usd.get(&runs_on).copied().unwrap_or_default();
         if *section == ReportSection::Summary {
             usd += summary_extra_usd.get(&runs_on).copied().unwrap_or_default();
+        }
+        if *section == ReportSection::Claims {
+            usd += ledger_extra_usd.get(&runs_on).copied().unwrap_or_default();
         }
     }
     round_to_cents(usd)
@@ -829,20 +872,27 @@ mod tests {
     fn caps_scale_the_must_read_list_with_the_file_count_within_bounds() {
         assert_eq!(must_read_cap(1), 1);
         assert_eq!(must_read_cap(9), 3);
-        assert_eq!(must_read_cap(500), answer::MAX_MUST_READ);
+        assert_eq!(must_read_cap(500), 4);
     }
 
-    fn config(max_budget_usd: f64, sections: BTreeMap<String, RunChoice>) -> VerificationRunConfig {
+    fn config(
+        max_budget_usd: Option<f64>,
+        sections: BTreeMap<String, RunChoice>,
+    ) -> VerificationRunConfig {
         VerificationRunConfig {
             max_budget_usd,
             sections,
             harness: None,
             harness_models: BTreeMap::new(),
-            second_opinion: SecondOpinionConfig::default(),
+            // Off, so an estimate is of the sections it names alone.
+            second_opinion: SecondOpinionConfig {
+                enabled: false,
+                harness: None,
+            },
         }
     }
 
-    fn all_on(model: VerificationModel, max_budget_usd: f64) -> VerificationRunConfig {
+    fn all_on(model: VerificationModel, max_budget_usd: Option<f64>) -> VerificationRunConfig {
         config(
             max_budget_usd,
             REPORT_SECTIONS
@@ -900,7 +950,7 @@ mod tests {
     #[test]
     fn size_names_the_binary_cut_off_and_skimmed_files_and_weighs_the_estimate_against_the_budget()
     {
-        let sonnet = all_on(VerificationModel::Sonnet, 2.0);
+        let sonnet = all_on(VerificationModel::Sonnet, Some(2.0));
         let files = [
             f("img.png", 0, true),
             f("src/schema.ts", 40_000, false),
@@ -914,16 +964,18 @@ mod tests {
         assert_eq!(cut.binary, ["img.png"]);
         assert_eq!(cut.truncated, ["src/schema.ts"]);
         assert_eq!(cut.skimmed, ["package-lock.json"]);
-        assert_eq!(cut.budget_usd, 2.0);
+        assert_eq!(cut.budget_usd, Some(2.0));
         // Whole and read by every check, the same source file is far dearer than its shown part.
         let whole = size(&files, &[], &["package-lock.json"], &sonnet);
         assert!(whole.estimated_cost_usd > cut.estimated_cost_usd * 3.0);
         assert!(whole.over_budget);
+        let no_budget = all_on(VerificationModel::Sonnet, None);
+        assert!(!size(&files, &[], &["package-lock.json"], &no_budget).over_budget);
     }
 
     #[test]
     fn size_prices_each_section_as_a_run_of_its_own_the_summarys_with_the_bulks_first_pages() {
-        let sonnet = all_on(VerificationModel::Sonnet, 2.0);
+        let sonnet = all_on(VerificationModel::Sonnet, Some(2.0));
         let files = [
             f("src/a.ts", 2_000, false),
             f("package-lock.json", 40_000, false),
@@ -947,9 +999,38 @@ mod tests {
     }
 
     #[test]
+    fn size_counts_the_second_opinion_that_follows_a_check_it_judges() {
+        let mut settings = config(None, BTreeMap::new());
+        let files = [f("src/a.ts", 2_000, false)];
+        let off = size(&files, &[], &[], &settings);
+        settings.second_opinion.enabled = true;
+        let on = size(&files, &[], &[], &settings);
+        let opus = on.check_cost_usd[&VerificationModel::Opus];
+        let added = |sections: &[S]| on.cost_of(sections, None) - off.cost_of(sections, None);
+        assert!(close(added(&[S::Tests]), opus));
+        assert!(close(on.estimated_cost_usd - off.estimated_cost_usd, opus));
+        assert!(close(added(&[S::Flow]), 0.0));
+        assert!(close(added(&[S::Tests, S::SecondOpinion]), 0.0));
+    }
+
+    #[test]
+    fn size_prices_the_claim_ledgers_extra_agents_and_says_how_much_they_are() {
+        let files = [f("src/a.ts", 2_000, false)];
+        let sized = size(&files, &[], &[], &config(None, BTreeMap::new()));
+        let sonnet = VerificationModel::Sonnet;
+        let extra = sized.ledger_extra(&[S::Claims, S::Tests], None).unwrap();
+        assert!(extra > sized.check_cost_usd[&sonnet]);
+        assert!(close(
+            sized.cost_of(&[S::Claims], None),
+            sized.check_cost_usd[&sonnet] + extra
+        ));
+        assert_eq!(sized.ledger_extra(&[S::Tests], None), None);
+    }
+
+    #[test]
     fn size_prices_each_section_on_its_own_model_or_every_section_on_the_one_a_run_picked() {
         let files = [f("src/a.ts", 2_000, false)];
-        let sized = size(&files, &[], &[], &config(2.0, BTreeMap::new()));
+        let sized = size(&files, &[], &[], &config(Some(2.0), BTreeMap::new()));
         let per_reader = read(&files, &[]).per_reader;
         assert_eq!(sized.section_models[&S::Malice], VerificationModel::Opus);
         assert_eq!(sized.section_models[&S::Comments], VerificationModel::Haiku);
@@ -1002,7 +1083,7 @@ mod tests {
         // The two Haiku runs the constants were fitted to. Each section runs on
         // its own with overhead that wasn't measured, so the estimate charges
         // the whole base to each and lands above what one run cost.
-        let haiku = all_on(VerificationModel::Haiku, 1.0);
+        let haiku = all_on(VerificationModel::Haiku, Some(1.0));
         let sections = default_sections().len() as f64;
         let code = size(
             &[
@@ -1034,7 +1115,7 @@ mod tests {
 
     fn choice_settings() -> VerificationRunConfig {
         config(
-            2.0,
+            Some(2.0),
             BTreeMap::from([
                 (
                     "risk".to_string(),
@@ -1121,7 +1202,7 @@ mod tests {
             section_run_default(S::SecondOpinion)
         );
         let files = [f("src/a.ts", 2_000, false)];
-        let sized = size(&files, &[], &[], &config(2.0, BTreeMap::new()));
+        let sized = size(&files, &[], &[], &config(Some(2.0), BTreeMap::new()));
         assert_eq!(
             sized.cost_of(&[S::SecondOpinion], haiku),
             sized.check_cost_usd[&VerificationModel::Opus]
@@ -1139,6 +1220,7 @@ mod tests {
         assert_eq!(normalize_sections(Some(&[]), &defaults), defaults);
         assert!(!normalize_sections(None, &defaults).contains(&S::Flow));
         assert!(!defaults.contains(&S::SecondOpinion));
+        assert!(!defaults.contains(&S::Approach));
     }
 
     #[test]
@@ -1157,14 +1239,14 @@ mod tests {
         assert!(
             tests
                 .iter()
-                .all(|p| p.agent == "yarvis-review:test-reviewer")
+                .all(|p| p.agent.as_deref() == Some("yarvis-review:test-reviewer"))
         );
         assert_eq!(section_parts(S::Risk, task, 3).len(), 3);
         let flow = section_parts(S::Flow, task, 3);
         assert_eq!(flow.len(), 1);
         assert_eq!(
-            (flow[0].agent.as_str(), flow[0].prompt.as_str()),
-            ("yarvis-review:flow-diagram", task)
+            (flow[0].agent.as_deref(), flow[0].prompt.as_str()),
+            (Some("yarvis-review:flow-diagram"), task)
         );
         let ungrouped = section_parts(S::Quality, task, 0);
         assert_eq!(ungrouped.len(), 1);
@@ -1173,8 +1255,8 @@ mod tests {
         let repo = section_parts(S::RepoVerify, task, 3);
         assert_eq!(repo.len(), 1);
         assert_eq!(
-            (repo[0].agent.as_str(), repo[0].prompt.as_str()),
-            ("yarvis-review:repo-verifier", task)
+            (repo[0].agent.as_deref(), repo[0].prompt.as_str()),
+            (Some("yarvis-review:repo-verifier"), task)
         );
     }
 

@@ -13,6 +13,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -20,11 +21,11 @@ use super::checklist::verification_checklist;
 use super::claude_session::{StartOptions, start_review_claude_session};
 use super::definitions::is_valid_symbol;
 use super::drafts::{
-    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, answer_review_draft, draft_poster,
-    list_review_drafts, post_accepted_drafts, sync_verification_drafts,
+    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, ShownDraft, answer_review_draft,
+    draft_poster, list_review_drafts, post_accepted_drafts, sync_verification_drafts,
 };
 use super::git::assert_safe_repo_path;
-use super::kickoff::KickoffDeps;
+use super::kickoff::{KickoffDeps, judged_runs, second_opinion_in_background};
 use super::review_marks::{mark_review_pr_here, review_last_review};
 use super::service::{
     ReviewWorkspaceError, SetupAnswer, SymbolRequest, SymbolSearchKind, add_review_pr,
@@ -89,8 +90,10 @@ pub fn router() -> Router<AppState> {
         .merge(super::since_reads::router())
         .merge(super::feedback::router())
         .merge(super::rereview::run::router())
+        .merge(super::claim_proof::router())
         .merge(super::mutation_routes::router())
         .merge(super::evidence_routes::router())
+        .merge(super::verification::prevention::session::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +554,9 @@ struct StartVerificationBody {
     choice: Option<RunChoice>,
     /// The harness every section this starts runs with, over the settings.
     harness: Option<String>,
+    /// Run even where nothing a section read has changed since its last result. When absent,
+    /// true for one section, since that is its own Run again button.
+    fresh: Option<bool>,
 }
 
 fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
@@ -586,16 +592,19 @@ fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
     {
         return Err(ApiError::bad_request("invalid harness id"));
     }
+    let one_section = body.sections.as_ref().is_some_and(|s| s.len() == 1);
     Ok(StartVerificationOptions {
+        fresh: body.fresh.unwrap_or(one_section),
         sections: body.sections,
         named_tickets,
         choice: body.choice.unwrap_or_default(),
         harness: body.harness,
+        user_asked: true,
     })
 }
 
 /// 202 when some section started a run, 200 when every one joined a run
-/// already going.
+/// already going or its last result still holds.
 async fn start_verification_route(
     AxumState(state): AxumState<AppState>,
     Path((id, pr_id)): Path<(String, String)>,
@@ -614,6 +623,16 @@ async fn start_verification_route(
     )
     .await
     .map_err(fail)?;
+    let judged = judged_runs(&started);
+    if !judged.is_empty() {
+        let pr = get_review_pr(state.db.pool()?, id, pr_id)
+            .await
+            .map_err(fail)?;
+        let fresh = started.runs.iter().filter(|r| !r.existing);
+        let fresh = fresh.map(|r| r.run_id).collect();
+        let checks = state.review_workspaces.kickoffs.awaited(pr, judged, fresh);
+        second_opinion_in_background(&state, deps, checks);
+    }
     let status = if started.runs.iter().any(|r| !r.existing) {
         StatusCode::ACCEPTED
     } else {
@@ -702,7 +721,14 @@ fn parse_draft_action(body: &Value) -> Result<DraftAction, ApiError> {
                 }
                 Some(_) => return Err(invalid()),
             };
-            Ok(DraftAction::Accept { body: text })
+            let shown = match body.get("shown") {
+                None | Some(Value::Null) => None,
+                Some(shown) => Some(
+                    ShownDraft::deserialize(shown)
+                        .map_err(|_| ApiError::bad_request("shown must be the draft as shown"))?,
+                ),
+            };
+            Ok(DraftAction::Accept { body: text, shown })
         }
         Some("drop") => Ok(DraftAction::Drop),
         Some("reopen") => Ok(DraftAction::Reopen),
@@ -746,8 +772,18 @@ async fn post_drafts_route(
                 Some(Value::String(s)) if s.chars().count() <= MAX_DRAFT_BODY_CHARS => s.clone(),
                 Some(_) => return Err(ApiError::bad_request("the summary is too long")),
             };
+            let shown = match value.get("shown") {
+                None | Some(Value::Null) => None,
+                Some(shown) => Some(Vec::<ShownDraft>::deserialize(shown).map_err(|_| {
+                    ApiError::bad_request("shown must list the accepted drafts as shown")
+                })?),
+            };
             let seen = json_body(&Bytes::from(value.to_string()))?;
-            PostDraftsRequest { summary, seen }
+            PostDraftsRequest {
+                summary,
+                seen,
+                shown,
+            }
         }
     };
     request.seen.validate()?;
@@ -807,6 +843,25 @@ mod tests {
                 &json!({"provider": "azure", "org": "O", "project": "a/b", "repo": "R", "prId": 3})
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn reads_the_draft_an_accept_was_shown_and_does_without_it() {
+        let shown = json!({
+            "id": Uuid::nil(), "path": "a.ts", "line": 3, "headSha": "h", "text": "t",
+        });
+        let parsed = parse_draft_action(&json!({ "action": "accept", "shown": shown })).unwrap();
+        assert!(matches!(
+            parsed,
+            DraftAction::Accept { body: None, shown: Some(s) } if s.line == 3 && s.text == "t"
+        ));
+        assert!(matches!(
+            parse_draft_action(&json!({ "action": "accept" })).unwrap(),
+            DraftAction::Accept { shown: None, .. }
+        ));
+        assert!(
+            parse_draft_action(&json!({ "action": "accept", "shown": { "id": "x" } })).is_err()
         );
     }
 }

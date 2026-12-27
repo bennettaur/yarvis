@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch, streamSSE } from "./api";
 import type { ToolActivity } from "./chat";
+import type { DecisionReview } from "./decisionModel";
 
 /**
  * Client for heads-down mode (`/api/heads-down`) and the work streams it
@@ -16,6 +17,48 @@ export interface HeadsDownRun {
   pausedAt: string | null;
   /** When it stops on its own, if the user set a time. */
   stopAt: string | null;
+}
+
+/** What model calls used. Shown for information only: nothing acts on it. */
+export interface TokenUsage {
+  /** Includes `cacheReadTokens`. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  /** An estimate from list prices. Null when a model has no price in Yarvis. */
+  costUsd: number | null;
+  models: string[];
+  steps: number;
+  /** The slowest turn's. Null when no turn got an answer. */
+  firstTokenMs: number | null;
+  /** The most on any one step. */
+  toolsOffered: number;
+}
+
+const compactNumber = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+export const formatTokens = (tokens: number) => `${compactNumber.format(tokens)} tokens`;
+
+/** Such as "1.2M tokens · ~$0.84". */
+export function describeUsage(usage: TokenUsage): string {
+  const tokens = formatTokens(usage.inputTokens + usage.outputTokens);
+  if (usage.costUsd === null) return tokens;
+  return `${tokens} · ${usage.costUsd < 0.01 ? "under $0.01" : `~$${usage.costUsd.toFixed(2)}`}`;
+}
+
+export function usageDetail(usage: TokenUsage): string {
+  const n = compactNumber.format;
+  const firstToken =
+    usage.firstTokenMs === null
+      ? ""
+      : `, first token within ${(usage.firstTokenMs / 1000).toFixed(1)}s`;
+  return [
+    `${n(usage.inputTokens)} in (${n(usage.cacheReadTokens)} from cache), ${n(usage.outputTokens)} out`,
+    `${usage.models.join(", ")}: ${usage.steps} step${usage.steps === 1 ? "" : "s"}, up to ${usage.toolsOffered} tools offered${firstToken}`,
+  ].join("\n");
 }
 
 export interface HeadsDownPass {
@@ -35,6 +78,8 @@ export interface HeadsDownPass {
    * result never came back (`noResult`). Only on the pass list.
    */
   failedCalls?: { name: string; server: string | null; error: string | null; noResult?: boolean }[];
+  /** Null when nothing was recorded. Only on the pass list. */
+  usage?: TokenUsage | null;
 }
 
 export interface HeadsDownState {
@@ -44,6 +89,8 @@ export interface HeadsDownState {
   openQuestionCount: number;
   /** Passes started since local midnight, in any run. */
   passesToday: number;
+  /** What those passes used. Null when nothing was recorded. */
+  usageToday: TokenUsage | null;
   /** The daily pass limit; null for none. */
   maxPassesPerDay: number | null;
   /** The model passes run on: the one saved in settings, or the default chat model. Null when none is usable. */
@@ -59,6 +106,10 @@ export interface HeadsDownQuestion {
   options: string[];
   action: string | null;
   toolArgs: unknown;
+  /** The definition of the MCP tool the approval is for. Null when there was none to record. */
+  toolHash: string | null;
+  /** The decision model's verdict on an approval's call, when it was asked. */
+  decisionReview?: DecisionReview | null;
   status: "open" | "answered" | "dismissed";
   choice: string | null;
   answer: string | null;
@@ -190,6 +241,7 @@ export interface MergeReview {
    * merges, so the modal shows it.
    */
   instruction?: string;
+  decisionReview?: DecisionReview;
 }
 
 /** The held merge an attention item asks about, if it is one. */
@@ -308,6 +360,7 @@ export interface WorkStream {
   expiresAt: string | null;
   /** Set when the stream ships one PR. */
   ship: WorkStreamShip | null;
+  createdAt: string;
   updatedAt: string;
   links: WorkStreamLink[];
 }
@@ -413,6 +466,7 @@ export const HEADS_DOWN_CACHE_KEYS = {
   allowedTools: `${HEADS_DOWN_CACHE_PREFIX}allowed-tools`,
   autoApprovals: `${HEADS_DOWN_CACHE_PREFIX}auto-approvals`,
   routines: `${HEADS_DOWN_CACHE_PREFIX}routines`,
+  scorecard: `${HEADS_DOWN_CACHE_PREFIX}scorecard`,
 };
 
 export const getHeadsDownState = () => request<HeadsDownState>("/api/heads-down");
@@ -560,6 +614,40 @@ export const setToolAllowed = (id: string, allowed: boolean) =>
 export const listAutoApprovals = () =>
   request<HeadsDownQuestion[]>("/api/heads-down/auto-approvals");
 
+/** One week of heads-down mode; mirrors the server's `heads_down/scorecard.rs`. */
+export interface WeekScore {
+  /** The week's Monday where the server is, as YYYY-MM-DD. */
+  start: string;
+  passes: number;
+  failedPasses: number;
+  /** Passes that ran to their end and changed nothing. */
+  idlePasses: number;
+  calls: number;
+  invalidCalls: number;
+  questions: number;
+  repeatQuestions: number;
+  answers: number;
+  medianAnswerSeconds: number | null;
+  /** The decision model's verdicts on calls that asked the user: approve, or leave it to them. */
+  modelApproved: number;
+  modelAsked: number;
+  /** Of the calls it approved, those the user has answered, and those they denied. */
+  modelApprovedAnswered: number;
+  modelApprovedDenied: number;
+  streamsClosed: number;
+  /** Null when it isn't known for every pass of the week. */
+  tokens: number | null;
+}
+
+export interface Scorecard {
+  /** Oldest first; the last is the week so far. */
+  weeks: WeekScore[];
+  /** The user's answers to each tool's approvals, one per week. Most denied first. */
+  tools: { tool: string; weeks: { answered: number; denied: number }[] }[];
+}
+
+export const getScorecard = () => request<Scorecard>("/api/heads-down/scorecard");
+
 export const listPasses = () => request<HeadsDownPass[]>("/api/heads-down/passes");
 
 export const getPass = (id: string) =>
@@ -631,9 +719,23 @@ export interface WorkStreamPatch {
 export const updateWorkStream = (id: string, patch: WorkStreamPatch) =>
   request<WorkStream>(`/api/work-streams/${id}`, "PATCH", patch);
 
-/** Marks a ship stream's PR safe to ship at the head commit GitHub shows now. */
-export const markSafeToShip = (id: string) =>
-  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST");
+/** A ship stream's PR's head commit now, to show before marking it. */
+export const getSafeToShipHead = (id: string) =>
+  request<{ headSha: string }>(`/api/work-streams/${id}/safe-to-ship`);
+
+/** Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit. */
+export const markSafeToShip = (id: string, headSha: string) =>
+  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST", { headSha });
+
+/** A PR commit's page, or null when `sha` isn't a commit's hash. */
+export const prCommitUrl = (prUrl: string, sha: string): string | null => {
+  if (!/^[0-9a-f]+$/i.test(sha)) return null;
+  // Azure DevOps shows a commit under its repo, not under the PR.
+  const azurePr = /\/pullrequest\/\d+$/;
+  return azurePr.test(prUrl)
+    ? `${prUrl.replace(azurePr, "/commit")}/${sha}`
+    : `${prUrl}/commits/${sha}`;
+};
 
 export const unmarkSafeToShip = (id: string) =>
   request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "DELETE");

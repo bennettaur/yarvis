@@ -126,6 +126,15 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(prGlanceTooltip(pr) == "api #7 checks failing")
     }
 
+    @Test func listRowPrsAreCountedByStateMostPressingFirst() {
+        let pr = { (state: String, rollup: String) in
+            WorkspaceSummaryPr(repoName: "web", prNumber: 1, prState: state, isDraft: false,
+                               mergeable: nil, checkRollup: rollup, reviewDecision: nil)
+        }
+        #expect(prGlanceCounts([pr("merged", "success"), pr("open", "failure"), pr("merged", "success")])
+            == [PrGlanceCount(glance: .checksFailing, count: 1), PrGlanceCount(glance: .merged, count: 2)])
+    }
+
     @Test func prGlanceCountsCoverEveryStateMostPressingFirst() {
         let counts = prGlanceCounts([
             WorkspaceRepoPr(prNumber: 1, prState: "closed"), WorkspaceRepoPr(prNumber: 2, prState: "merged"),
@@ -450,6 +459,23 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(reqs.map { $0.url?.path } == ["/api/sidecar/api/workspaces", "/api/sidecar/api/workspaces"])
         #expect(query(reqs[0]) == ["badges": "1"])
         #expect(query(reqs[1]).isEmpty)
+    }
+
+    @Test func fillingAnEnvFileAnswersWhereItIsOrWhyNot() async throws {
+        let (c, id) = client(200, #"{"path":".env","writtenAt":"2026-01-01T00:00:00Z","expiresAt":null}"#)
+        let file = try await c.fillWorkspaceEnv(id: "w", repo: "r")
+        #expect(file == WorkspaceEnvFile(path: ".env", writtenAt: "2026-01-01T00:00:00Z"))
+        let req = try #require(StubProtocol.recorded(id).first?.0)
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/sidecar/api/workspaces/w/repos/r/env")
+
+        let (refused, _) = client(400, #"{"error":"1Password: not signed in"}"#)
+        do {
+            _ = try await refused.fillWorkspaceEnv(id: "w", repo: "r")
+            Issue.record("the fill should have failed")
+        } catch {
+            #expect("\(error) \(error.localizedDescription)".contains("not signed in"))
+        }
     }
 
     @Test func agentActivityDropsValuesItDoesNotKnow() async throws {
@@ -1066,6 +1092,18 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         #expect(runScript(blank) == nil)
         #expect(runScript(repoDetail("wr2")) == nil)
         #expect(runSessionId("wr1") == "ws-run:wr1")
+    }
+
+    @Test func onlyAReadyRepoWithATemplateOffersToFillItsEnv() {
+        var repo = repoDetail("wr1")
+        repo.status = "ready"
+        #expect(envFillLabel(repo) == nil)
+        repo.repo.envTemplate = "A=op://v/i/f"
+        #expect(envFillLabel(repo) == "Fill .env")
+        repo.envFile = WorkspaceEnvFile(path: ".env", writtenAt: "2026-01-01T00:00:00Z")
+        #expect(envFillLabel(repo) == "Refill")
+        repo.status = "removed"
+        #expect(envFillLabel(repo) == nil)
     }
 
     @Test func theScriptIsTypedOnlyIntoAShellKnownToBeNew() {

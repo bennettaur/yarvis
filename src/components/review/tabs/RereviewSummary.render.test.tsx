@@ -400,6 +400,91 @@ describe("RereviewSummary", () => {
     expect(started).toEqual([sha("a")]);
   });
 
+  const sized = (budgetUsd: number, overBudget: boolean): LatestRereview => ({
+    ...nothingYet,
+    size: {
+      files: 3,
+      changedLines: 900,
+      binary: [],
+      noInterdiff: [],
+      skimmed: [],
+      readBytes: 40 * 1024,
+      overAgentBudget: false,
+      estimatedCostUsd: 1.4,
+      budgetUsd,
+      overBudget,
+    },
+  });
+
+  it("starts without asking when no budget is set, showing the estimate alone", async () => {
+    const latest = sized(0, false);
+    primeReads(latest);
+    const started: unknown[] = [];
+    stubReviewApi({
+      getRereviewRunConfig: async () => ({ model: "sonnet", maxBudgetUsd: 0, autoStart: false }),
+      startRereview: async () => {
+        started.push(1);
+        return { runId: "run1", existing: false, fromHeadSha: sha("a"), toHeadSha: sha("b") };
+      },
+      latestRereview: async () => latest,
+      streamAgentRun: async function* () {},
+    });
+    const mounted = await mountForInteraction(createElement(RereviewSummary, { ctx, since }));
+    unmount = mounted.unmount;
+    expect(textOf(mounted.host.innerHTML)).toContain("Estimated cost: about $1.40.");
+    [...mounted.host.querySelectorAll("button")]
+      .find((b) => b.textContent === "What's changed")
+      ?.click();
+    await waitFor(() => started.length > 0, "the start");
+  });
+
+  it("leaves the estimate out once the summary is up to date", async () => {
+    const run = {
+      id: "run0",
+      status: "succeeded" as const,
+      result: review,
+      error: null,
+      costUsd: 0.04 as number | null,
+      startedAt: "2026-10-01T00:00:00Z",
+      finishedAt: "2026-10-01T00:01:00Z",
+      fromHeadSha: sha("a"),
+      toHeadSha: sha("b"),
+    };
+    primeReads({
+      ...sized(0, false),
+      run: { ...run, live: false },
+      lastSucceeded: { run, fromHeadSha: sha("a"), toHeadSha: sha("b"), current: true },
+    });
+    stubReviewApi({
+      getRereviewRunConfig: async () => ({ model: "sonnet", maxBudgetUsd: 0, autoStart: false }),
+    });
+    const text = textOf(await renderToHtml(createElement(RereviewSummary, { ctx, since })));
+    expect(text).toContain("$0.04");
+    expect(text).not.toContain("Estimated cost");
+  });
+
+  it("asks first when the estimate is over a budget the user set", async () => {
+    primeReads(sized(1, true));
+    const started: unknown[] = [];
+    stubReviewApi({
+      getRereviewRunConfig: async () => ({ model: "sonnet", maxBudgetUsd: 1, autoStart: true }),
+      startRereview: async () => {
+        started.push(1);
+        return { runId: "run1", existing: false, fromHeadSha: sha("a"), toHeadSha: sha("b") };
+      },
+      latestRereview: async () => sized(1, true),
+      streamAgentRun: async function* () {},
+    });
+    const mounted = await mountForInteraction(createElement(RereviewSummary, { ctx, since }));
+    unmount = mounted.unmount;
+    [...mounted.host.querySelectorAll("button")]
+      .find((b) => b.textContent === "What's changed")
+      ?.click();
+    await waitFor(() => !!mounted.host.textContent?.includes("Run anyway"), "the question");
+    expect(mounted.host.textContent).toContain("against a budget of $1.00");
+    expect(started).toEqual([]);
+  });
+
   it("shows the last good summary, saying when it covers another range", async () => {
     const run = {
       id: "run0",

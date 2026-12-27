@@ -9,17 +9,15 @@ describe("classify", () => {
   });
 
   it("treats a change to the verifier or CI as high risk, so it can't approve itself", () => {
-    expect(classify([file("scripts/verify/gate.ts")]).tier).toBe("high");
-    expect(classify([file(".github/workflows/verify.yml")]).tier).toBe("high");
+    expect(classify([file("scripts/verify/report.ts")]).tier).toBe("high");
+    expect(classify([file(".github/workflows/signed-approval.yml")]).tier).toBe("high");
   });
 
-  it("treats secrets, permissions, the verifier's workflows and agent instructions as high risk", () => {
+  it("treats secrets, permissions, the signed approval check and agent instructions as high risk", () => {
     for (const path of [
       "src-tauri/src/keychain.rs",
       "src-tauri/capabilities/default.json",
       "server/crates/yarvis-server/src/features/agent_tools/store.rs",
-      ".github/workflows/verify.yml",
-      ".github/workflows/verify-revert.yml",
       ".github/workflows/signed-approval.yml",
       ".github/approval-keys.json",
       "scripts/approvals/approval.ts",
@@ -37,7 +35,7 @@ describe("classify", () => {
   });
 
   it("presumes nothing about an area: frontend, server and app code all start low", () => {
-    // What the change does decides the rest, in the report's signed assessment.
+    // What the change does decides the rest, in the report's assessment.
     for (const path of [
       "src/App.tsx",
       "server/crates/yarvis-server/src/features/memory/ranking.rs",
@@ -284,10 +282,9 @@ describe("classify", () => {
     expect(classify([file("src/App.tsx", 10), file("src/App.test.tsx", 2000)]).tier).toBe("low");
   });
 
-  it("treats the merge reviewer's half of the verifier as high risk", () => {
+  it("treats what an unattended agent may do as high risk", () => {
     for (const path of [
-      "server/crates/yarvis-server/src/features/verify/tools.rs",
-      "server/crates/yarvis-server/src/features/agents/definitions/merge-reviewer.md",
+      "server/crates/yarvis-server/src/features/verify/impact.rs",
       "server/crates/yarvis-server/src/features/agents/run.rs",
       "server/crates/yarvis-server/src/features/chat/destructive_tools.rs",
       "server/crates/yarvis-server/src/features/fencing.rs",
@@ -303,7 +300,7 @@ describe("classify", () => {
   });
 
   it("keeps the verifier's own tests high risk", () => {
-    expect(classify([file("scripts/verify/gate.test.ts")]).tier).toBe("high");
+    expect(classify([file("scripts/verify/report.test.ts")]).tier).toBe("high");
   });
 
   it("counts test preloads and helpers as code toward size, not as tests", () => {

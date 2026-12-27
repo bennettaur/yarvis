@@ -68,7 +68,7 @@ tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "process", "io-util", "io-std"] }
 toml = "0.9"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1.26"
@@ -89,3 +89,5 @@ keyring = { version = "3", features = ["apple-native"] }
 [dev-dependencies]
 yarvis-server = { path = ".", features = ["testing"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+# Reads back what the server compressed.
+tower-http = { version = "0.6", features = ["decompression-br", "decompression-gzip"] }

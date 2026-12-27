@@ -20,7 +20,7 @@ data class TerminalSessionsState(
 )
 
 /**
- * The Terminal tab's list: the web Terminal page's own panes, oldest first.
+ * The Terminal page's list: the web Terminal page's own panes, oldest first.
  * Agent sessions and workspace shells belong to their workspace's page, as on
  * the web. The screen refreshes it on resume, so nothing loads until it's shown.
  */

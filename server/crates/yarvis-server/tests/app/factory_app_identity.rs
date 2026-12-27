@@ -37,7 +37,7 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
-use yarvis_server::features::factory::requests::ENDS_ONE_REPO;
+use yarvis_server::features::factory::requests::ENDS_ONE_TICKET;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{
     FactoryRun, NewRun, NewTicket, TicketSummary, enqueue, fail_run, get_run, set_paused,
@@ -1227,7 +1227,10 @@ async fn an_approval_is_only_for_the_ticket_it_was_asked_about() {
     // Failing it there ends one repo's part, which the bell says.
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 2, "{bells:?}");
-    assert!(bells.iter().all(|b| b.contains(ENDS_ONE_REPO)), "{bells:?}");
+    assert!(
+        bells.iter().all(|b| b.contains(ENDS_ONE_TICKET)),
+        "{bells:?}"
+    );
     let (status, body) = build.answer(*request, "Approve").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(build.calls("POST", "/repos/acme/gadget/pulls/5/reviews"), 1);
@@ -3542,7 +3545,8 @@ fn reviewer_answer(verdict: &str) -> Value {
 impl AppBuild {
     /// Gets the build ready for its reviewer: the workspace held active once
     /// offline provisioning gives up, its worktree registered, and a fake
-    /// `claude` that answers each reviewer run with the next of `verdicts`.
+    /// `claude` that saves each reviewer run's prompt and answers with the
+    /// next of `verdicts`.
     async fn ready_for_review(&self, fakes: &Path, verdicts: &[&str]) {
         crate::common::until("provisioning to finish", || async {
             let status: String =
@@ -3600,7 +3604,7 @@ impl AppBuild {
             "claude",
             &format!(
                 r#"n=$(cat "{dd}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{dd}/count"
-cat > /dev/null
+cat > "{dd}/prompt-$n.txt"
 cat "{dd}/answer-$n.jsonl""#
             ),
         );
@@ -3921,7 +3925,9 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     let (request, purpose) = build.open_request().await.expect("a request");
     assert_eq!(purpose, "app_checks_failed");
 
-    let (status, body) = build.answer(request, "Fix again").await;
+    let path = format!("/api/factory/requests/{request}/answer");
+    let asked = json!({ "choice": "Fix again", "answer": "Also refuse uploads over 10 MB." });
+    let (status, body) = build.api.call("POST", &path, Some(asked)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(build.gh().log, ["commit", "open_pr", "ready", "dismiss"]);
     builder_commits(&clone, "a.txt", "two\n", "Second");
@@ -3936,6 +3942,12 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     build
         .tick_until("the second review to pass", |r| r.status == "pr_open")
         .await;
+    // What the user wrote with Fix again counts as asked for.
+    let prompt = std::fs::read_to_string(fakes.path().join("prompt-2.txt")).unwrap();
+    assert!(
+        prompt.contains("Also refuse uploads over 10 MB."),
+        "{prompt}"
+    );
     let (request, purpose) = build.request_until().await;
     assert_eq!(purpose, "approve_pr");
     let (status, body) = build.answer(request, "Approve").await;

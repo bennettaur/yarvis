@@ -191,7 +191,7 @@ async fn try_decision(State(state): State<AppState>, body: Bytes) -> Reply {
         ),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": redact_secrets(&e), "elapsedMs": elapsed_ms })),
+            Json(json!({ "error": redact_secrets(&e.to_string()), "elapsedMs": elapsed_ms })),
         ),
     }
 }

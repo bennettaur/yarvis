@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { budgetText } from "../lib/pr/models";
 import {
   DEFAULT_MUTATION_TESTING_CONFIG,
   getMutationTestingConfig,
@@ -21,6 +22,8 @@ const MODEL_ALIASES = ["haiku", "sonnet", "opus"];
 type ModelKey = "planningModel" | "explanationModel";
 type NumberKey = keyof typeof MUTATION_LIMITS;
 
+const isBudget = (key: NumberKey) => key === "planningBudgetUsd" || key === "explanationBudgetUsd";
+
 const NUMBER_FIELDS: { key: NumberKey; label: string; step: number; integer: boolean }[] = [
   { key: "planningBudgetUsd", label: "Planning budget (USD)", step: 0.5, integer: false },
   { key: "explanationBudgetUsd", label: "Explanation budget (USD)", step: 0.25, integer: false },
@@ -29,8 +32,8 @@ const NUMBER_FIELDS: { key: NumberKey; label: string; step: number; integer: boo
 ];
 
 const asDrafts = (config: MutationTestingConfig): Record<NumberKey, string> => ({
-  planningBudgetUsd: String(config.planningBudgetUsd),
-  explanationBudgetUsd: String(config.explanationBudgetUsd),
+  planningBudgetUsd: budgetText(config.planningBudgetUsd),
+  explanationBudgetUsd: budgetText(config.explanationBudgetUsd),
   maxMutants: String(config.maxMutants),
   testTimeoutCapSeconds: String(config.testTimeoutCapSeconds),
 });
@@ -70,10 +73,15 @@ export default function MutationTestingSection() {
     [config, show],
   );
 
-  const commitNumber = (key: NumberKey, integer: boolean) => {
+  // Text that isn't a number, like "1e", reads as "", which would clear a budget.
+  const commitNumber = (key: NumberKey, integer: boolean, badInput: boolean) => {
     const raw = drafts[key];
-    const value = Number(raw);
+    const value = badInput ? Number.NaN : Number(raw);
     if (value === config[key]) return;
+    if (isBudget(key) && value === 0) {
+      void save({ [key]: 0 });
+      return;
+    }
     const { min, max } = MUTATION_LIMITS[key];
     if (
       !raw.trim() ||
@@ -125,7 +133,8 @@ export default function MutationTestingSection() {
       <p className="mb-3 text-sm text-zinc-500">
         Claude Code plans small logic changes to a pull request's code; Yarvis applies each one,
         runs the tests in a sandbox and reports the ones they miss, which Claude Code then explains.
-        The budgets are shown before a pass starts; a pass that goes over them still finishes.
+        Leave a budget empty for none; one you set is shown before a pass starts, and a pass that
+        goes over it still finishes.
       </p>
 
       <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3">
@@ -138,12 +147,13 @@ export default function MutationTestingSection() {
               className={FIELD}
               type="number"
               inputMode={integer ? "numeric" : "decimal"}
-              min={MUTATION_LIMITS[key].min}
+              min={isBudget(key) ? 0 : MUTATION_LIMITS[key].min}
               max={MUTATION_LIMITS[key].max}
               step={step}
+              placeholder={isBudget(key) ? "No budget" : undefined}
               value={drafts[key]}
               onChange={(e) => setDrafts((prev) => ({ ...prev, [key]: e.target.value }))}
-              onBlur={() => commitNumber(key, integer)}
+              onBlur={(e) => commitNumber(key, integer, e.currentTarget.validity.badInput)}
             />
           </label>
         ))}

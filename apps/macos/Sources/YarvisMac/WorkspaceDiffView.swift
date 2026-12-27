@@ -5,8 +5,8 @@ import YarvisClient
 /// One file's diff in the review's code view, rebuilt from the file on disk
 /// and its patch. When the code view can't show the file, the patch is drawn
 /// as plain rows instead. A click on a new-file line (its + in the code view,
-/// its number in the rows) starts a comment; shift-click stretches it to a
-/// range.
+/// its number in the rows) starts a comment; shift-click, or dragging from the
+/// +, stretches it to a range.
 struct WorkspaceDiffView: View {
     @Environment(\.sideInUse) private var sideInUse
     @Bindable var model: WorkspaceDiffModel
@@ -91,7 +91,10 @@ struct WorkspaceDiffView: View {
             onLineAction: onLineAction,
             canAsk: false,
             find: find.codeFind,
-            onFindCount: { findCount.wrappedValue = $0 })
+            onFindCount: { findCount.wrappedValue = $0 },
+            composing: model.selection.map {
+                CommentTarget(side: .right, line: $0.upperBound, startLine: $0.lowerBound)
+            })
     }
 
     /// The patch as SwiftUI rows, for a file the code view can't show.

@@ -10,17 +10,20 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
+use yarvis_agent_cli::AgentRunFinalStatus;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_agent_cli::claude_cli::ClaudeEffort as CliEffort;
 use yarvis_agent_cli::plugins::PluginName;
 
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, OutputSpec, RunActivity, RunDeps,
-    RunPart, record_finished_run, start_claude_fan_out_run,
+    AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, LastPart, OutputSpec, PartOwn, Recheck,
+    RunActivity, RunDeps, RunPart, record_finished_run, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
+use crate::features::fencing::{keeping_nonces, nonces_made};
 use crate::features::lib::keyed_lock::KeyedLock;
 use crate::features::pr::models::{
     RunChoice, VerificationModel, VerificationRunConfig, get_verification_run_config,
@@ -31,7 +34,9 @@ use crate::features::pr::types::{PrDetail, PrRef};
 use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
 };
-use crate::features::review_workspaces::checklist::first_pass_at_head;
+use crate::features::review_workspaces::checklist::{
+    ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
+};
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
@@ -52,29 +57,36 @@ use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
     assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
 };
-use crate::features::review_workspaces::test_commands::test_runner_prefixes;
+use crate::features::review_workspaces::test_commands::AllowedCommands;
 use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
+use crate::pty::hmac_sha256_hex;
 
 use super::answer::MAX_REPO_COMMANDS;
+use super::blind_side::BlindSide;
+use super::citations::Citations;
+use super::ledger::{LEDGER_FILE, Ledger};
 use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
+use super::prevention::PreventionRun;
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
-    is_grouped, parse_report, report_schema, section_answer_schema, with_command_results,
+    findings_key, is_grouped, parse_report, report_schema, section_answer_schema,
+    with_command_results,
 };
+use super::reuse::{Earlier, LookedAt, Places, REUSE_VERSION, given};
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
 use super::{
-    REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection, VERIFICATION_RUN_KIND,
-    normalize_sections, repo_section_refusal, repo_verification_settings, run_sections,
-    section_parts, section_run_choice, without_story,
+    REPLAY_RUN_KIND, REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection,
+    VERIFICATION_RUN_KIND, normalize_sections, repo_section_refusal, repo_verification_settings,
+    run_sections, section_parts, section_run_choice, without_story,
 };
 
 /// Read-only tools: the agents read the checkout and the context, and nothing
 /// else. Each process is one agent's whole job, so it delegates nothing.
-const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
-const DISALLOWED_TOOLS: [&str; 9] = [
+pub(super) const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
+pub(super) const DISALLOWED_TOOLS: [&str; 9] = [
     "Bash",
     "Write",
     "Edit",
@@ -88,16 +100,20 @@ const DISALLOWED_TOOLS: [&str; 9] = [
 /// A runaway guard on one agent's turns, not a throttle: an agent reads its
 /// group in pages of 800 lines, a few patches a turn, and a run that runs out
 /// of turns has nothing to show for them. The run's timeout bounds it too.
-const MAX_TURNS: u32 = 150;
+pub(super) const MAX_TURNS: u32 = 150;
 
 /// The file the user's `verify` playbook is written to, in a playbook check's context.
 const PLAYBOOK_FILE: &str = "playbook.md";
 
+/// The instance a replay's runs are recorded under. Never an app's name, so an
+/// app starting up doesn't fail the runs of a replay still going.
+pub const REPLAY_INSTANCE: &str = "review-replay";
+
 /// One check-and-start at a time per PR, so two clicks can't start a check twice.
-static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
+pub(super) static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
 
 /// The PR at one commit: what a report was made against.
-fn target_key_for(ref_key: &str, head_sha: &str) -> String {
+pub fn target_key_for(ref_key: &str, head_sha: &str) -> String {
     format!("{ref_key}@{head_sha}")
 }
 
@@ -171,8 +187,15 @@ impl VerificationDeps for DefaultVerificationDeps {
 pub struct StartedCheck {
     pub section: ReportSection,
     pub run_id: Uuid,
-    /// True when a run writing this section was already going and nothing new started.
+    /// True when nothing new started: a run writing this section was already going, or its
+    /// last result is shown again.
     pub existing: bool,
+    /// Its last result still holds, since nothing it read has changed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
+    /// The rules answered, so there is nothing for a second opinion to judge.
+    #[serde(skip)]
+    pub not_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -183,7 +206,8 @@ pub struct FailedCheck {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StartedVerification {
-    /// One per section that started or joined a run, in report order.
+    /// One per section that started or joined a run, or whose last result still holds, in
+    /// report order.
     pub runs: Vec<StartedCheck>,
     /// Sections whose run couldn't start. The others still run, so a failure
     /// part way through doesn't leave runs going that nobody follows.
@@ -201,6 +225,10 @@ pub struct StartVerificationOptions {
     /// The harness every section this call starts runs with, over the user's setting.
     /// The second opinion keeps its own.
     pub harness: Option<String>,
+    /// The user asked for this run, rather than review prep starting it.
+    pub user_asked: bool,
+    /// Run even where nothing the section read has changed since its last result.
+    pub fresh: bool,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -224,7 +252,10 @@ pub fn require_checkout(root: &Path, pr: &ReviewWorkspacePr) -> ReviewResult<Str
 }
 
 /// The PR's running verification runs, by the sections they write.
-async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(ReportSection, Uuid)>> {
+pub(super) async fn running_sections(
+    db: &PgPool,
+    ref_key: &str,
+) -> sqlx::Result<Vec<(ReportSection, Uuid)>> {
     let rows: Vec<(Uuid, Value)> = sqlx::query_as(
         "SELECT id, meta FROM agent_runs WHERE kind = $1 AND status = 'running' \
          AND meta->>'refKey' = $2 ORDER BY started_at DESC",
@@ -246,10 +277,21 @@ async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(Repor
 
 /// A harness a section runs with.
 #[derive(Clone)]
-struct RunHarness {
-    id: String,
-    kind: HarnessKind,
-    deps: RunDeps,
+pub(super) struct RunHarness {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub deps: RunDeps,
+}
+
+/// What tells a harness from an earlier setup of it. Its environment can hold secrets, so only a
+/// hash under this server's own key goes in: with one set, checks run again after a restart.
+fn harness_about(state: &AppState, harness: &RunHarness) -> Value {
+    let RunDeps { program, env, .. } = &harness.deps;
+    let env = (!env.is_empty()).then(|| {
+        let key = &state.session_tokens.signing_key;
+        hmac_sha256_hex(key, &format!("review-harness:{}", json!(env)))
+    });
+    json!({ "id": harness.id, "kind": harness.kind, "program": program, "env": env })
 }
 
 /// The run dependencies for `harness`: the configured Claude Code build for
@@ -285,7 +327,7 @@ async fn harness_run(
     })
 }
 
-fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
+pub(super) fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
     match kind {
         HarnessKind::ClaudeCode => Ok(FanOutBackend::ClaudeCode),
         HarnessKind::Opencode => Ok(FanOutBackend::OpenCode),
@@ -299,7 +341,7 @@ fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
 /// The model a section's run is started with: the Claude Code alias itself,
 /// or the OpenCode or Pi model the harness's settings give that alias. Fails
 /// when such a harness has none for it, naming what to set.
-fn harness_model(
+pub(super) fn harness_model(
     harness: &RunHarness,
     settings: &VerificationRunConfig,
     model: VerificationModel,
@@ -367,7 +409,7 @@ async fn second_opinion_inputs(
 /// thrown: the description is still worth checking without them. Without the
 /// PR's details, whether it comes from a fork is unknown, so it is treated as
 /// one and no keys are taken from its title.
-async fn tickets_for(
+pub async fn tickets_for(
     deps: &dyn VerificationDeps,
     pr: &ReviewWorkspacePr,
     detail: Option<&PrDetail>,
@@ -445,8 +487,25 @@ struct RunInputs<'a> {
     tickets: Option<LinkedTickets>,
     /// The tickets the reviewer named, kept on the run so the tab can offer them again.
     named_tickets: Vec<String>,
+    user_asked: bool,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
+    /// Set when this is a replay, which is stored apart from the PR's report.
+    replay: Option<ReplayTag>,
+    /// The PR's last results. `None` for a replay, whose results are never shown again.
+    earlier: Option<Earlier>,
+    /// Whether to run checks again whose last result still holds.
+    fresh: bool,
+}
+
+/// What a replay's runs are found by, and what it ran with.
+#[derive(Debug, Clone)]
+pub struct ReplayTag {
+    /// The PR's row in the replay set.
+    pub entry: Uuid,
+    pub label: String,
+    /// What the user can change between two replays besides the checks, for a comparison to name.
+    pub setup: Value,
 }
 
 /// Starts a run for each picked section of a review PR's report, each on its
@@ -472,8 +531,12 @@ pub async fn start_verification(
     let first = get_review_pr(db, workspace_id, pr_id).await?;
     let repo = deps.repo_settings(db, &first.pr_ref).await?;
     let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
+    let with_checks = sections.iter().any(|s| second_opinion::is_judged(*s));
     let _guard = PR_LOCK.lock(&first.ref_key).await;
 
+    // Before the row, so a checkout that starts right after it is read counts.
+    let checkouts = &state.review_workspaces.checkouts;
+    let checkouts = checkouts.count(&first.worktree_path);
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let head_sha = require_checkout(state.workspaces.root(), &pr)?;
     let running = running_sections(db, &pr.ref_key).await?;
@@ -487,6 +550,8 @@ pub async fn start_verification(
                 section,
                 run_id: *run_id,
                 existing: true,
+                reused: false,
+                not_needed: false,
             });
         } else if let Some(refusal) = repo_section_refusal(section, &repo) {
             first_error.get_or_insert_with(|| ReviewWorkspaceError::conflict(refusal));
@@ -508,6 +573,10 @@ pub async fn start_verification(
                 .map_err(ReviewWorkspaceError::internal)?,
         )
     };
+    if with_checks && settings.as_ref().is_some_and(|s| s.second_opinion.enabled) {
+        // It starts by itself once they have finished.
+        to_start.retain(|s| *s != ReportSection::SecondOpinion);
+    }
     let mut second_opinion = None;
     if let Some(settings) = &settings
         && to_start.contains(&ReportSection::SecondOpinion)
@@ -564,9 +633,17 @@ pub async fn start_verification(
         } else {
             None
         };
+        let results = if options.fresh {
+            HashMap::new()
+        } else {
+            earlier_runs(db, &pr.ref_key).await?
+        };
+        let ready = ready_from(state, pr.clone(), review_deps).await?;
+        let earlier = Some(Earlier::new(ready, checkouts, results).await);
         let inputs = RunInputs {
             state,
             review_deps,
+            earlier,
             choice: options.choice,
             harness,
             second_opinion,
@@ -577,16 +654,32 @@ pub async fn start_verification(
             detail,
             tickets,
             named_tickets: options.named_tickets,
+            user_asked: options.user_asked,
             settings,
             repo,
+            replay: None,
+            fresh: options.fresh,
         };
-        for section in to_start {
-            match start_section_run(&inputs, section).await {
-                Ok(run_id) => runs.push(StartedCheck {
-                    section,
-                    run_id,
-                    existing: false,
-                }),
+        // The claim ledger first copies the whole checkout, which the others needn't wait for.
+        let (ledger, others): (Vec<_>, Vec<_>) = to_start
+            .into_iter()
+            .partition(|s| *s == ReportSection::Claims);
+        for section in others.into_iter().chain(ledger) {
+            match keeping_nonces(start_section_run(&inputs, section)).await {
+                Ok(start) => {
+                    let (run_id, reused, not_needed) = match start {
+                        SectionStart::Started(run_id, _) => (run_id, false, false),
+                        SectionStart::Reused(run_id) => (run_id, true, false),
+                        SectionStart::NotNeeded { run_id, reused } => (run_id, reused, true),
+                    };
+                    runs.push(StartedCheck {
+                        section,
+                        run_id,
+                        existing: reused,
+                        reused,
+                        not_needed,
+                    });
+                }
                 Err(e) => {
                     let error = safe_message(&e);
                     tracing::error!(
@@ -652,7 +745,10 @@ async fn write_instructions(
         ),
         format!("REPO_INSTRUCTION_FILES={}", instructions.files.len()),
         format!("REPO_INSTRUCTIONS_OMITTED={}", instructions.omitted),
-        format!("RUNNABLE_COMMANDS={}", test_runner_prefixes().join(", ")),
+        format!(
+            "RUNNABLE_COMMANDS={}",
+            AllowedCommands::RepoChecks.prefixes().join(", ")
+        ),
         format!("MAX_COMMANDS={MAX_REPO_COMMANDS}"),
     ];
     let recorded = serde_json::to_value(&instructions).map_err(ReviewWorkspaceError::internal)?;
@@ -662,13 +758,14 @@ async fn write_instructions(
 /// Asks a check's process that skipped some of its patches for another pass
 /// over just those. Agents are told to open every patch and often don't, and a
 /// check that passes on files it never opened reads as a clean one.
-fn unread_follow_up(
+pub(super) fn unread_follow_up(
     agent: &'static str,
     task: &str,
     groups: Vec<ReadingGroup>,
     index: Vec<PatchIndexEntry>,
     cwd: String,
     context_dir: String,
+    own: Option<PartOwn>,
 ) -> FollowUp {
     let task = task.to_string();
     Arc::new(move |part, pass, reads| {
@@ -694,7 +791,7 @@ fn unread_follow_up(
         }
         Some(RunPart {
             description: format!("group {}, {left} of {total} patches unread", part + 1),
-            agent: agent.into(),
+            agent: Some(agent.into()),
             prompt: format!(
                 "{task}\nGROUP={name}\nAn earlier pass of this check answered for the rest of \
                  group {n}. It never opened these patches, or stopped partway through them. Open \
@@ -703,8 +800,16 @@ fn unread_follow_up(
                 n = part + 1
             ),
             fallback: None,
+            own: own.clone(),
         })
     })
+}
+
+/// The same for the ledger's blind readers. They come after its lister, which
+/// has no patches to read.
+fn unread_by_blind_reader(blind: &BlindSide) -> FollowUp {
+    let next = blind.follow_up();
+    Arc::new(move |part, pass, reads| next(part.checked_sub(1)?, pass, reads))
 }
 
 /// Shared between the run's callbacks and the task that tidies up once it ends.
@@ -712,28 +817,35 @@ fn unread_follow_up(
 struct RunRecord {
     audit: ReportAudit,
     volumes: Vec<ReadVolume>,
+    looked_at: Option<LookedAt>,
 }
 
-/// Whether the rules already answered for this check at this commit, so
-/// running it again means the reviewer wants the agent.
-async fn was_not_needed(
+/// The run that last answered for a check.
+#[derive(sqlx::FromRow)]
+struct LastAnswer {
+    id: Uuid,
+    head_sha: Option<String>,
+    /// Whether the rules answered, not the agent.
+    not_needed: bool,
+}
+
+async fn last_answer(
     db: &PgPool,
-    pr: &ReviewWorkspacePr,
-    head_sha: &str,
+    ref_key: &str,
     section: ReportSection,
-) -> ReviewResult<bool> {
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_runs
-         WHERE kind = $1 AND meta->>'refKey' = $2 AND meta->>'headSha' = $3
-           AND meta->>'notNeeded' = $4)",
+) -> sqlx::Result<Option<LastAnswer>> {
+    sqlx::query_as(
+        "SELECT id, meta->>'headSha' AS head_sha, meta->>'notNeeded' IS NOT NULL AS not_needed
+         FROM agent_runs
+         WHERE kind = $1 AND meta->>'refKey' = $2 AND status = 'succeeded'
+           AND meta->'sections' @> to_jsonb($3::text)
+         ORDER BY started_at DESC LIMIT 1",
     )
     .bind(VERIFICATION_RUN_KIND)
-    .bind(&pr.ref_key)
-    .bind(head_sha)
+    .bind(ref_key)
     .bind(section.as_str())
-    .fetch_one(db)
-    .await?;
-    Ok(found)
+    .fetch_optional(db)
+    .await
 }
 
 /// Records a check that has nothing to look at as a finished run, with the reason.
@@ -749,6 +861,7 @@ async fn record_not_needed(
         "prId": pr.id,
         "refKey": pr.ref_key,
         "headSha": head_sha,
+        "mergeBaseSha": pr.merge_base_sha,
         "sections": [section],
         "notNeeded": section,
         "format": RUN_FORMAT,
@@ -767,8 +880,21 @@ async fn record_not_needed(
     .map_err(ReviewWorkspaceError::internal)
 }
 
-/// Starts one section's run, with a context folder of its own that goes when the run ends.
-async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> ReviewResult<Uuid> {
+enum SectionStart {
+    /// The task ends once the run's row is complete.
+    Started(Uuid, JoinHandle<()>),
+    /// Nothing the section read has changed since this run.
+    Reused(Uuid),
+    /// The rules answered, so no agent runs.
+    NotNeeded { run_id: Uuid, reused: bool },
+}
+
+/// Starts one section's run, with a context folder of its own that goes when
+/// the run ends, unless its last result still holds.
+async fn start_section_run(
+    inputs: &RunInputs<'_>,
+    section: ReportSection,
+) -> ReviewResult<SectionStart> {
     let RunInputs {
         state,
         pr,
@@ -847,8 +973,9 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             .await
             .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
-    // The rules saw only part of a cut-off patch, so they can't rule anything out.
-    let not_needed = if index.iter().any(|e| e.truncated) {
+    // The rules saw only part of a cut-off patch, so they can't rule anything
+    // out. A replay compares the agents, so it always starts one.
+    let not_needed = if inputs.replay.is_some() || index.iter().any(|e| e.truncated) {
         None
     } else if let Some(tripped) = &tripped {
         malice_not_needed(tripped, inputs.detail.as_ref().is_none_or(|d| d.from_fork))
@@ -857,10 +984,28 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     } else {
         None
     };
-    if let Some(reason) = not_needed
-        && !was_not_needed(state.db.pool()?, pr, head_sha, section).await?
-    {
-        return record_not_needed(state, pr, head_sha, section, reason).await;
+    if let Some(reason) = not_needed {
+        let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;
+        match last {
+            // A pass from the rules would hide what the agent found.
+            Some(last) if !last.not_needed => {}
+            Some(last) if last.head_sha.as_ref() == Some(head_sha) => {
+                // Asked for again at the same commit, so the reviewer wants the agent.
+                if !inputs.fresh {
+                    return Ok(SectionStart::NotNeeded {
+                        run_id: last.id,
+                        reused: true,
+                    });
+                }
+            }
+            _ => {
+                let run_id = record_not_needed(state, pr, head_sha, section, reason).await?;
+                return Ok(SectionStart::NotNeeded {
+                    run_id,
+                    reused: false,
+                });
+            }
+        }
     }
     let write_file = |name: &str, text: &str| {
         std::fs::write(context_dir.join(name), text).map_err(ReviewWorkspaceError::internal)
@@ -876,7 +1021,10 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     let material = build_verification_material(
         VerificationInput {
             head_sha,
-            detail: inputs.detail.as_ref().map(PrStory::from),
+            detail: inputs.detail.as_ref().map(|d| PrStory {
+                resolution_known: inputs.replay.is_none(),
+                ..PrStory::from(d)
+            }),
             tickets,
             fallback_title: &pr.title,
             index: &index,
@@ -905,11 +1053,63 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         None => material.task.clone(),
     };
 
+    // Repo verification also runs commands, whose results depend on more than what it read.
+    let earlier = inputs.earlier.as_ref();
+    let earlier = earlier.filter(|_| section != ReportSection::RepoVerify);
+    let mut keeping = None;
+    if let Some((earlier, files)) = earlier.and_then(|e| Some((e, e.files()?))) {
+        let about = json!({
+            "version": REUSE_VERSION,
+            "format": RUN_FORMAT,
+            "files": files,
+            "harness": harness_about(state, harness),
+            "model": model,
+            "effort": run.effort,
+            "prompts": PluginName::YarvisReview.files(),
+            "schema": section_answer_schema(section, &material.limits),
+            "judges": second_opinion.map(|s| s.first_pass.run_ids()),
+        });
+        let given = given(
+            &context_dir,
+            &task,
+            head_sha,
+            section,
+            &nonces_made(),
+            &about,
+        )
+        .map_err(ReviewWorkspaceError::internal)?;
+        let holds = earlier.holding(state.db.pool()?, section, &given).await?;
+        if let Some(run_id) = holds {
+            return Ok(SectionStart::Reused(run_id));
+        }
+        keeping = Some(earlier.keeping(given));
+    }
+
     let limits = ReportLimits {
         checkout_dir: Some(pr.worktree_path.clone()),
         ..material.limits.clone()
     };
     let record = Arc::new(Mutex::new(RunRecord::default()));
+    let citations = Arc::new(Citations::new(
+        Path::new(&pr.worktree_path),
+        &context_dir,
+        &index,
+    ));
+    let ledger = if section == ReportSection::Claims {
+        let root = state.review_workspaces.context_root();
+        let prepared = Ledger::prepare(
+            &root,
+            Path::new(&pr.worktree_path),
+            inputs.sources.clone(),
+            head_sha,
+            &material.context_file,
+            citations.clone(),
+        );
+        let prepared = prepared.await.map_err(ReviewWorkspaceError::internal)?;
+        Some(Arc::new(prepared))
+    } else {
+        None
+    };
     let part_schema = OutputSpec::new(section_answer_schema(section, &limits), move |answer| {
         check_section_answer(section, &answer).map(|()| answer)
     });
@@ -949,6 +1149,8 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             .unwrap_or_default();
         let notes = tickets.map(|t| t.notes.clone()).unwrap_or_default();
         let tripped = tripped.clone();
+        let ledger = ledger.clone();
+        let citations = citations.clone();
         let instructions = followed.as_ref().and_then(|(_, i)| i.clone());
         let judged = second_opinion.map(|s| {
             let ran_on = RanOn {
@@ -978,7 +1180,20 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                     Some(&lanes),
                 )
             });
-            record.lock().expect("run record lock").volumes = counted.volumes;
+            let blind = ledger.as_ref().map(|l| (l.blind.checkout(), l.given()));
+            let mut places = Places {
+                checkouts: vec![&cwd],
+                given: vec![&context_str],
+            };
+            if let Some((copy, given)) = &blind {
+                places.checkouts.push(copy);
+                places.given.extend(given.iter().map(String::as_str));
+            }
+            {
+                let mut record = record.lock().expect("run record lock");
+                record.volumes = counted.volumes;
+                record.looked_at = Some(LookedAt::of(activity, &places));
+            }
             if let Some(given) = &given {
                 let at = Where {
                     cwd: &cwd,
@@ -1001,6 +1216,12 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 }
                 claims.insert("tickets".into(), Value::Array(read));
                 claims.insert("ticketNotes".into(), json!(notes));
+                if let (Some(ledger), Some(Value::Array(notes))) =
+                    (&ledger, claims.get_mut("blindNotes"))
+                {
+                    let unread = ledger.blind.blind_notes(activity);
+                    notes.extend(unread.into_iter().map(Value::String));
+                }
             }
             if let (Some(Value::Object(malice)), Some(tripped)) =
                 (report.get_mut("malice"), &tripped)
@@ -1020,9 +1241,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             if let (Some(Value::Object(second)), Some((first_pass, ran_on))) =
                 (report.get_mut(section.as_str()), &judged)
             {
-                first_pass.resolve(second, ran_on, |path, line| {
-                    second_opinion::line_exists(Path::new(&cwd), path, line)
-                });
+                first_pass.resolve(second, ran_on, |cited| citations.proof(cited));
             }
             report.insert(
                 "coverage".into(),
@@ -1034,12 +1253,13 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
 
     // The run id isn't known until the run starts, so the command runner reads it from here.
     let run_id_cell: Arc<OnceCell<Uuid>> = Arc::new(OnceCell::new());
-    let after_answer: Option<AfterAnswer> = (section == ReportSection::RepoVerify).then(|| {
+    let run_commands: Option<AfterAnswer> = (section == ReportSection::RepoVerify).then(|| {
         let state = (*state).clone();
         let pr = pr.clone();
         let head_sha = head_sha.clone();
         let run_id_cell = run_id_cell.clone();
         let requested = requested.clone();
+        let user_asked = inputs.user_asked;
         Box::new(move |mut report: Value, cancel| {
             Box::pin(async move {
                 let asked = std::mem::take(&mut *requested.lock().expect("requested lock"));
@@ -1055,12 +1275,35 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                     workspace_id: pr.workspace_id.to_string(),
                     pr_id: pr.id.to_string(),
                     head_sha,
+                    user_asked,
                 };
                 let results = run_repo_commands(&state, &run, &asked, cancel).await;
                 with_command_results(check, &results);
                 Ok(report)
             }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
         }) as AfterAnswer
+    });
+    let db = state.db.pool()?.clone();
+    // Before the run ends, so a start right after it finds what it needs to keep the result.
+    let after_answer = run_commands.or_else(|| {
+        let keeping = keeping?;
+        let checkouts = state.review_workspaces.checkouts.clone();
+        let db = db.clone();
+        let run_id_cell = run_id_cell.clone();
+        let record = record.clone();
+        Some(Box::new(move |report: Value, _| {
+            Box::pin(async move {
+                let looked_at = record.lock().expect("run record lock").looked_at.take();
+                if let Some(looked_at) = looked_at
+                    && let Some(meta) = keeping.meta(&checkouts, &looked_at).await
+                    && let Some(run_id) = run_id_cell.get()
+                    && let Err(e) = merge_meta(&db, *run_id, meta).await
+                {
+                    tracing::error!("[verification] a result can't be kept: {e}");
+                }
+                Ok(report)
+            }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
+        }) as AfterAnswer)
     });
 
     let is_claude = harness.kind == HarnessKind::ClaudeCode;
@@ -1069,6 +1312,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         "prId": pr.id,
         "refKey": pr.ref_key,
         "headSha": head_sha,
+        "mergeBaseSha": pr.merge_base_sha,
         "summaryWords": material.limits.summary_words,
         "mustReadMax": material.limits.must_read_max,
         "binaryFiles": index.iter().filter(|e| e.binary).count(),
@@ -1093,8 +1337,42 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
     }
 
+    let mut kind = VERIFICATION_RUN_KIND;
+    if let (Some(replay), Some(meta)) = (&inputs.replay, meta.as_object_mut()) {
+        kind = REPLAY_RUN_KIND;
+        meta.insert("replayEntry".into(), json!(replay.entry));
+        meta.insert("replayLabel".into(), json!(replay.label));
+        meta.insert("replaySetup".into(), replay.setup.clone());
+        // A replay belongs to no workspace, and nothing that looks a PR's runs up should find it.
+        for key in ["workspaceId", "prId", "refKey"] {
+            meta.remove(key);
+        }
+    }
+
+    let combined = record.clone();
+    let last_part = ledger.clone().map(|ledger| {
+        let file = context_dir.join(LEDGER_FILE);
+        let task = task.clone();
+        Box::new(move |answers: &[Value], _: &[bool]| {
+            std::fs::write(&file, ledger.file(answers))
+                .map_err(|e| format!("could not write the claim ledger: {e}"))?;
+            Ok(RunPart {
+                description: "matching the two".into(),
+                agent: Some(section.agent().into()),
+                prompt: task,
+                fallback: None,
+                own: None,
+            })
+        }) as LastPart
+    });
+    let parts = match &ledger {
+        Some(ledger) => ledger.parts(),
+        None => section_parts(section, &task, material.groups.len()),
+    };
+    let blind_follow_up = ledger.as_deref().map(|l| unread_by_blind_reader(&l.blind));
+    let matched = ledger.clone();
     let options = FanOutRunOptions {
-        kind: VERIFICATION_RUN_KIND.into(),
+        kind: kind.into(),
         target_key: target_key_for(&pr.ref_key, head_sha),
         cwd: pr.worktree_path.clone(),
         policy: RunPolicy {
@@ -1106,19 +1384,43 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             max_turns: Some(MAX_TURNS),
             ..RunPolicy::default()
         },
-        parts: section_parts(section, &task, material.groups.len()),
+        parts,
         part_schema,
-        follow_up: is_grouped(section).then(|| {
-            unread_follow_up(
-                section.agent(),
-                &task,
-                material.groups.clone(),
-                index.clone(),
-                pr.worktree_path.clone(),
-                context_str.clone(),
-            )
+        recheck: findings_key(section).map(|_| Recheck {
+            ask: {
+                let citations = citations.clone();
+                Arc::new(move |answer: &Value| citations.ask_again(section, answer))
+            },
+            settle: {
+                let citations = citations.clone();
+                Arc::new(move |first: Value, second: Value| {
+                    citations.settle(section, first, &second)
+                })
+            },
         }),
-        combine: Box::new(move |answers, fell_back| {
+        follow_up: blind_follow_up.or_else(|| {
+            is_grouped(section).then(|| {
+                unread_follow_up(
+                    section.agent(),
+                    &task,
+                    material.groups.clone(),
+                    index.clone(),
+                    pr.worktree_path.clone(),
+                    context_str.clone(),
+                    None,
+                )
+            })
+        }),
+        last_part,
+        combine: Box::new(move |mut answers, mut fell_back| {
+            let mut record = combined.lock().expect("run record lock");
+            if let Some(ledger) = matched {
+                answers = vec![ledger.settle(&answers, &mut record.audit)];
+                fell_back = vec![false];
+            }
+            let marked = citations.mark_all(section, &mut answers, &fell_back);
+            record.audit.unplaced_findings.extend(marked);
+            drop(record);
             Ok(combine_section_answers(section, &answers, &fell_back))
         }),
         output,
@@ -1134,12 +1436,25 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         .map_err(ReviewWorkspaceError::internal)?;
     let _ = run_id_cell.set(handle.id);
 
-    let db = state.db.pool()?.clone();
     let run_id = handle.id;
-    tokio::spawn(async move {
+    let prevention = inputs.replay.is_none().then(|| PreventionRun {
+        state: (*state).clone(),
+        workspace_id: pr.workspace_id,
+        pr_id: pr.id,
+        ref_key: pr.ref_key.clone(),
+        head_sha: head_sha.clone(),
+        harness: inputs.harness.clone(),
+        settings: settings.clone(),
+        choice: inputs.choice,
+        run_id,
+    });
+    let recorded = tokio::spawn(async move {
         // The context folder goes when this task ends, whatever the outcome.
         let _context = context;
         let outcome = handle.done.await;
+        if let Some(ledger) = ledger {
+            ledger.blind.remove().await;
+        }
         if let Ok(outcome) = &outcome
             && let Some(coverage) = outcome.output.as_ref().and_then(|o| o.get("coverage"))
             && let Ok(StoredCoverage::Counted(c)) = serde_json::from_value(coverage.clone())
@@ -1152,7 +1467,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 c.skimmed.len()
             );
         }
-        let RunRecord { audit, volumes } =
+        let RunRecord { audit, volumes, .. } =
             std::mem::take(&mut *record.lock().expect("run record lock"));
         if let Err(e) = record_read_volumes(&db, run_id, &volumes).await {
             tracing::error!("[verification] could not record the read volumes: {e}");
@@ -1160,8 +1475,126 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         if let Err(e) = record_audit(&db, run_id, &audit).await {
             tracing::error!("[verification] could not record the audit: {e}");
         }
+        let cancelled = outcome.is_ok_and(|o| o.status == AgentRunFinalStatus::Cancelled);
+        if let Some(prevention) = prevention.filter(|_| !cancelled) {
+            tokio::spawn(prevention.after_section());
+        }
     });
-    Ok(run_id)
+    Ok(SectionStart::Started(run_id, recorded))
+}
+
+/// One past PR to run sections on again, from what was kept about it.
+pub struct ReplayInput {
+    pub tag: ReplayTag,
+    /// The PR at the replayed head, checked out. No row in the database.
+    pub pr: ReviewWorkspacePr,
+    pub head_sha: String,
+    pub detail: PrDetail,
+    pub tickets: LinkedTickets,
+    pub settings: VerificationRunConfig,
+    pub repo: RepoVerificationSettings,
+}
+
+/// Runs `sections` on a past PR and waits for them, the second opinion last
+/// since it judges the others. Returns the sections that couldn't start.
+pub async fn run_replay_sections(
+    state: &AppState,
+    review_deps: &dyn ReviewDeps,
+    deps: &dyn VerificationDeps,
+    input: ReplayInput,
+    sections: &[ReportSection],
+) -> ReviewResult<Vec<FailedCheck>> {
+    // It would run the PR's code, which nobody is there to agree to.
+    if sections.contains(&ReportSection::RepoVerify) {
+        return Err(ReviewWorkspaceError::bad_request(
+            "a replay never runs the repo's own verification",
+        ));
+    }
+    let max_patch_bytes =
+        crate::features::review_workspaces::patch_files::PATCH_LIMITS.max_patch_bytes;
+    let sources = review_patch_sources(state, input.pr.clone(), review_deps, max_patch_bytes)
+        .await?
+        .sources;
+    let harness = replay_harness(deps, input.settings.harness.as_deref()).await?;
+    let mut inputs = RunInputs {
+        state,
+        review_deps,
+        choice: RunChoice::default(),
+        harness,
+        second_opinion: None,
+        pr: input.pr,
+        head_sha: input.head_sha,
+        sources: sources.into_iter().map(read_once).collect(),
+        detail: Some(input.detail),
+        tickets: Some(input.tickets),
+        named_tickets: vec![],
+        user_asked: false,
+        settings: input.settings,
+        repo: input.repo,
+        replay: Some(input.tag.clone()),
+        earlier: None,
+        fresh: true,
+    };
+    let (last, first): (Vec<ReportSection>, Vec<ReportSection>) = sections
+        .iter()
+        .partition(|s| **s == ReportSection::SecondOpinion);
+    let mut failed = Vec::new();
+    run_to_the_end(&inputs, &first, &mut failed).await;
+    if last.is_empty() {
+        return Ok(failed);
+    }
+    let target_key = target_key_for(&inputs.pr.ref_key, &inputs.head_sha);
+    let first_pass = first_pass_in_replay(
+        state.db.pool()?,
+        &ReplayRuns {
+            entry: input.tag.entry,
+            label: &input.tag.label,
+            target_key: &target_key,
+            head_sha: &inputs.head_sha,
+        },
+    )
+    .await?;
+    let Some(first_pass) = first_pass else {
+        failed.push(FailedCheck {
+            section: ReportSection::SecondOpinion,
+            error: "no other check answered, so there was nothing to judge".into(),
+        });
+        return Ok(failed);
+    };
+    inputs.second_opinion = Some(SecondOpinionInputs {
+        harness: replay_harness(deps, second_opinion::harness_id(&inputs.settings)).await?,
+        first_pass,
+    });
+    run_to_the_end(&inputs, &last, &mut failed).await;
+    Ok(failed)
+}
+
+async fn replay_harness(
+    deps: &dyn VerificationDeps,
+    harness: Option<&str>,
+) -> ReviewResult<RunHarness> {
+    let mut run = harness_run(deps, harness).await?;
+    run.deps.instance = Some(REPLAY_INSTANCE.into());
+    Ok(run)
+}
+
+async fn run_to_the_end(
+    inputs: &RunInputs<'_>,
+    sections: &[ReportSection],
+    failed: &mut Vec<FailedCheck>,
+) {
+    let mut running = Vec::new();
+    for section in sections {
+        match start_section_run(inputs, *section).await {
+            Ok(SectionStart::Started(_, recorded)) => running.push(recorded),
+            Ok(SectionStart::Reused(_) | SectionStart::NotNeeded { .. }) => {}
+            Err(e) => failed.push(FailedCheck {
+                section: *section,
+                error: safe_message(&e),
+            }),
+        }
+    }
+    futures_util::future::join_all(running).await;
 }
 
 /// Adds how much patch each agent read to the run's meta, so a reader near the
@@ -1185,11 +1618,13 @@ async fn record_audit(db: &PgPool, run_id: Uuid, audit: &ReportAudit) -> sqlx::R
     tracing::info!(
         "[verification] run {run_id}: dropped {} duplicate findings, {} must-reads for unchanged \
          paths, {} must-read flags a finding or concern already reported, {} claim verdicts with \
-         no place in the code",
+         no place in the code, {} behaviours in no known file; {} findings with no line found",
         audit.dropped_duplicates.len(),
         audit.dropped_must_reads.len(),
         audit.dropped_flags.len(),
-        audit.unplaced_claims.len()
+        audit.unplaced_claims.len(),
+        audit.unplaced_behaviours.len(),
+        audit.unplaced_findings.len()
     );
     merge_meta(db, run_id, serde_json::to_value(audit).unwrap_or_default()).await
 }

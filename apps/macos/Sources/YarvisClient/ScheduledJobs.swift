@@ -275,6 +275,17 @@ public func jobDraftIsDirty(_ draft: ScheduledJobInput?, baseline: ScheduledJobI
     return draft != baseline
 }
 
+/// The saved job with the user's later edits on top: each field that differs
+/// from `before` keeps its edit, and the rest take what was saved.
+public func keepJobEdits(_ current: ScheduledJobInput, before: ScheduledJobInput,
+                         saved: ScheduledJobInput) -> ScheduledJobInput {
+    func kept<Value: Equatable>(_ field: KeyPath<ScheduledJobInput, Value>) -> Value {
+        current[keyPath: field] == before[keyPath: field] ? saved[keyPath: field] : current[keyPath: field]
+    }
+    return ScheduledJobInput(name: kept(\.name), description: kept(\.description), cron: kept(\.cron),
+                             prompt: kept(\.prompt), enabled: kept(\.enabled), target: kept(\.target))
+}
+
 /// Running on its schedule, or a Run now from this app still waiting. The
 /// list's `running` only changes when it is read again, after the run.
 public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {

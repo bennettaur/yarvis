@@ -150,7 +150,8 @@ private enum MarkdownCache {
         let attributed = (try? AttributedString(markdown: source,
                                                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
-        inlined[key] = attributed
-        return attributed
+        let named = nameWorkspaceLinks(attributed, names: names)
+        inlined[key] = named
+        return named
     }
 }

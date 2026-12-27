@@ -20,8 +20,8 @@
   },
   "decisionModel": {
     "model": null,
-    "autoApproveTools": false,
-    "autoApproveHeadsDown": false,
+    "autoApproveTools": "off",
+    "autoApproveHeadsDown": "off",
     "routeComplexity": false,
     "pickSpecialists": false,
     "triageAttention": "off",
@@ -36,7 +36,6 @@
     "ask": null
   },
   "prVerification": {
-    "maxBudgetUsd": 2,
     "sections": {
       "risk": { "model": "sonnet" },
       "comments": { "effort": "medium" }
@@ -55,7 +54,8 @@
   },
   "jobConfig": {
     "ccDigestEnabled": false,
-    "ccDigestProjectDirs": []
+    "ccDigestProjectDirs": [],
+    "ccDigestAllWorkspaces": false
   },
   "headsDown": {
     "minSleepMinutes": 5,

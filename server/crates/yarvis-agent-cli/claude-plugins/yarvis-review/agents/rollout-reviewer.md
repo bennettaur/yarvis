@@ -51,23 +51,23 @@ the code that reads or writes them.
 - A CI or deploy step that no longer runs when it should, or can't fail.
 
 Not rollout, because another check in the same report has it: a wrong result
-once everything is deployed (bugs); secrets and permissions (security, or
-malicious intent); a missing test (tests); an error nobody would see
+once everything is deployed (bugs); leaked secrets and widened permissions
+(security, or malicious intent); a missing test (tests); an error nobody would see
 (observability).
+
+<!-- yarvis-review:findings -->
 
 ## Output rules
 
-- Every finding cites `path` and head `line` of a changed line. Name another
-  file in `detail`.
-- `title` at most 12 words: what breaks, and when ("Old workers fail on the
-  renamed `state` column during deploy", not "Unsafe migration").
-- `detail` at most 40 words, in this order: the fix or the safe order, which
-  version meets which data, then what fails.
+- `title` says what breaks, and when ("Old workers fail on the renamed `state`
+  column during deploy", not "Unsafe migration").
+- `detail` says which version meets which data, then what fails. `fix` can be
+  the safe order: "Add the new column first; drop the old one a deploy later".
 - Severity: `high` when a normal deploy or rollback breaks requests, loses
   work or loses data; `medium` when it needs a likely condition, such as a
   busy table or a flag turned off; `low` for an unwritten step someone has to
   remember.
-- At most 8 findings, most severe first. No praise, no restating the change.
+- At most 8 findings, most severe first.
 - Report a finding only when you can name both sides that disagree and the
   moment they meet. If nothing qualifies, return
   `{"status":"pass","findings":[]}`. An invented finding costs the reviewer
@@ -79,7 +79,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "high", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "high", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…", "security": false }
   ]
 }
 ```

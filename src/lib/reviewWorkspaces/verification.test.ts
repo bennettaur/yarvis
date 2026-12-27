@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import {
   changedUpstack,
+  DEFAULT_SECTIONS,
   findingCommentBody,
   type VerificationUpstack,
   verificationChecklist,
@@ -52,6 +53,13 @@ describe("findingCommentBody", () => {
   it("keeps the title to one line, so a command in it can't start a line", () => {
     const body = findingCommentBody({ title: "Stale\n/approve  now\n", detail: "Fine." }, "Risk");
     expect(body.split("\n")[0]).toBe("**Stale /approve now** (verification report: Risk)");
+  });
+});
+
+describe("DEFAULT_SECTIONS", () => {
+  it("runs the rollout check, but not the simpler-approach rating", () => {
+    expect(DEFAULT_SECTIONS).toContain("rollout");
+    expect(DEFAULT_SECTIONS).not.toContain("approach");
   });
 });
 

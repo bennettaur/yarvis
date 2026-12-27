@@ -68,6 +68,7 @@ export interface RereviewSize {
   /** More than one agent can hold: the run won't start. */
   overAgentBudget: boolean;
   estimatedCostUsd: number;
+  /** 0 is no budget. */
   budgetUsd: number;
   overBudget: boolean;
 }

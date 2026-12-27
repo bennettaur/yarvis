@@ -165,6 +165,7 @@ export default function SplitDiffBody({
   highlight,
   insights,
   headSha = "",
+  outdatedServer,
 }: {
   prRef: PrRef;
   file: PrFile;
@@ -175,10 +176,12 @@ export default function SplitDiffBody({
   /** Omitted where there is no review to ask questions in (Omni widgets). */
   insights?: InsightsController;
   headSha?: string;
+  /** See `useLineComments`. */
+  outdatedServer?: boolean;
 }) {
   const rows = useMemo(() => pairAroundGaps(expansion.rows), [expansion.rows]);
   const newLineText = useNewLineText(expansion.rows);
-  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText);
+  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText, outdatedServer);
   const ask = useAskSelection(file.filename, expansion.rows, insights);
   const syntax = useSyntaxHighlight(prRef, file.filename, file.patch ?? "", headSha);
 

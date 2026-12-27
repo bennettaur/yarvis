@@ -17,12 +17,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -92,8 +96,8 @@ fun NewWorkspaceScreen(
                 if (ticked) {
                     BranchChoice(
                         branches = state.branches[repo.id],
-                        chosen = state.chosenBranch[repo.id],
-                        onChoose = { viewModel.chooseBranch(repo.id, it) },
+                        branch = state.chosenBranch[repo.id].orEmpty(),
+                        onBranchChange = { viewModel.chooseBranch(repo.id, it) },
                         onRetry = { viewModel.loadBranches(repo.id) },
                     )
                 }
@@ -164,26 +168,48 @@ private fun AgentChoice(state: NewWorkspaceState, onChoose: (String) -> Unit) {
     }
 }
 
-/** A repo's branch: a new one by default, or an existing remote branch picked from a searchable list. */
+/**
+ * A repo's branch field. It takes any name, even while the suggestions load or
+ * after they fail. Blank is a new branch.
+ */
 @Composable
-private fun BranchChoice(branches: Branches?, chosen: String?, onChoose: (String?) -> Unit, onRetry: () -> Unit) {
+private fun BranchChoice(branches: Branches?, branch: String, onBranchChange: (String) -> Unit, onRetry: () -> Unit) {
     var picking by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.padding(start = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.padding(start = 40.dp)) {
+        Text("Branch", style = MaterialTheme.typography.labelMedium)
+        OutlinedTextField(
+            value = branch,
+            onValueChange = onBranchChange,
+            placeholder = { Text("New branch") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            trailingIcon = if (branches is Branches.Loaded) {
+                {
+                    IconButton(onClick = { picking = true }) {
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = "Branch suggestions")
+                    }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         when (branches) {
-            is Branches.Loaded -> TextButton(onClick = { picking = true }) { Text(chosen ?: "New branch", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            is Branches.Failed -> {
+            is Branches.Loaded -> Unit
+            is Branches.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(branches.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = onRetry) { Text("Retry") }
+                TextButton(onClick = onRetry) { Text("retry") }
             }
-            Branches.Loading, null -> Text("Loading branches…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Branches.Loading, null -> Text("loading…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     if (picking && branches is Branches.Loaded) {
         BranchPickerDialog(
             branches.names,
+            typed = branch,
             onChoose = {
                 picking = false
-                onChoose(it)
+                onBranchChange(it)
             },
             onDismiss = { picking = false },
         )
@@ -191,9 +217,9 @@ private fun BranchChoice(branches: Branches?, chosen: String?, onChoose: (String
 }
 
 @Composable
-private fun BranchPickerDialog(branches: List<String>, onChoose: (String?) -> Unit, onDismiss: () -> Unit) {
-    var filter by rememberSaveable { mutableStateOf("") }
-    val shown = if (filter.isBlank()) branches else branches.filter { it.contains(filter.trim(), ignoreCase = true) }
+private fun BranchPickerDialog(branches: List<String>, typed: String, onChoose: (String) -> Unit, onDismiss: () -> Unit) {
+    var filter by rememberSaveable { mutableStateOf(typed) }
+    val shown = branchSuggestions(branches, filter)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Branch") },
@@ -207,8 +233,11 @@ private fun BranchPickerDialog(branches: List<String>, onChoose: (String?) -> Un
                     modifier = Modifier.fillMaxWidth(),
                 )
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    item { BranchOption("New branch") { onChoose(null) } }
+                    item { BranchOption("New branch") { onChoose("") } }
                     items(shown) { name -> BranchOption(name) { onChoose(name) } }
+                    if (shown.isEmpty()) {
+                        item { Text("No matching branches", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
                 }
             }
         },

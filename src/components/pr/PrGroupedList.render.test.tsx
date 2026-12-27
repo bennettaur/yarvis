@@ -1,15 +1,17 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { PrRef, PrSummary } from "../../lib/pr/types";
+import type { PrRef, PrStatus, PrSummary } from "../../lib/pr/types";
 import { resetPrCache, stubPrCache } from "../../test/prFiles";
 import { renderToHtml } from "../../test/render";
 
 // Each row reads CI state through usePrStatus (a sidecar-backed resource).
 // Stub it so the list renders without a transport.
+let statusData: PrStatus | null = null;
+let statusError: string | null = null;
 stubPrCache({
   usePrStatus: () => ({
-    data: null,
-    error: null,
+    data: statusData,
+    error: statusError,
     loading: false,
     refreshing: false,
     refresh: async () => {},
@@ -17,7 +19,12 @@ stubPrCache({
 });
 afterAll(resetPrCache);
 
-const { default: PrGroupedList, groupByRepo } = await import("./PrGroupedList");
+const {
+  default: PrGroupedList,
+  groupByRepo,
+  useCollapsedRepos,
+  visiblePrOrder,
+} = await import("./PrGroupedList");
 
 const COLLAPSED_STORAGE_KEY = "yarvis.prs.collapsedRepos";
 
@@ -39,13 +46,21 @@ const listProps = {
   isStarred: () => false,
   onToggleStar: () => {},
   onReview: () => {},
+  onMenu: () => {},
 };
 
-const render = (prs: PrSummary[]) =>
-  renderToHtml(createElement(PrGroupedList, { prs, ...listProps }));
+function Listed({ prs, selectedKey }: { prs: PrSummary[]; selectedKey: string | null }) {
+  const collapsedRepos = useCollapsedRepos();
+  return createElement(PrGroupedList, { prs, selectedKey, collapsedRepos, ...listProps });
+}
+
+const render = (prs: PrSummary[], selectedKey: string | null = null) =>
+  renderToHtml(createElement(Listed, { prs, selectedKey }));
 
 beforeEach(() => {
   localStorage.removeItem(COLLAPSED_STORAGE_KEY);
+  statusData = null;
+  statusError = null;
 });
 
 describe("groupByRepo", () => {
@@ -60,7 +75,51 @@ describe("groupByRepo", () => {
   });
 });
 
+describe("visiblePrOrder", () => {
+  it("walks the rows as drawn, skipping folded repos", () => {
+    const prs = [
+      { ...pr("acme", 2, "2026-07-02T00:00:00Z"), baseRef: "one", headRef: "two" },
+      { ...pr("acme", 1, "2026-07-01T00:00:00Z"), baseRef: "main", headRef: "one" },
+      pr("other", 3, "2026-07-05T00:00:00Z"),
+      pr("folded", 4, "2026-07-06T00:00:00Z"),
+    ];
+    expect(visiblePrOrder(prs, new Set(["folded/widgets"])).map((p) => p.title)).toEqual([
+      "PR other#3",
+      "PR acme#1",
+      "PR acme#2",
+    ]);
+  });
+});
+
 describe("PrGroupedList", () => {
+  it("says the CI state is unknown when it couldn't be read", async () => {
+    statusError = "rate limited";
+    const html = await render([pr("acme", 1, "2026-07-01T00:00:00Z")]);
+    expect(html).toContain("CI unknown");
+    expect(html).toContain("Couldn't read this PR's checks: rate limited");
+  });
+
+  it("keeps the last CI state it read when a later read fails", async () => {
+    statusError = "rate limited";
+    statusData = {
+      headSha: "abc",
+      mergeable: true,
+      mergeableState: "clean",
+      checks: { total: 1, success: 1, failure: 0, pending: 0 },
+    };
+    const html = await render([pr("acme", 1, "2026-07-01T00:00:00Z")]);
+    expect(html).toContain("CI passing");
+    expect(html).not.toContain("CI unknown");
+  });
+
+  it("marks the row the arrow keys are on", async () => {
+    const html = await render(
+      [pr("acme", 1, "2026-07-01T00:00:00Z"), pr("acme", 2, "2026-07-02T00:00:00Z")],
+      "gh:acme/widgets/1",
+    );
+    expect(html.match(/aria-current="true"/g)?.length).toBe(1);
+  });
+
   it("renders an empty state when there is nothing to show", async () => {
     expect(await render([])).toContain("None.");
   });

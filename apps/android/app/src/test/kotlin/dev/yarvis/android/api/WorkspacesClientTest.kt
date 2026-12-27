@@ -276,13 +276,15 @@ class WorkspacesClientTest {
             json(
                 200,
                 """[{"id":"r1","name":"yarvis","owner":"bennettaur","repo":"yarvis","cloneUrl":"git@github.com:bennettaur/yarvis.git",
-                     "defaultBranch":"main","provider":"github","createdAt":"2026-11-01T00:00:00.000Z"}]""",
+                     "defaultBranch":"main","provider":"github","requireSignedApproval":true,"createdAt":"2026-11-01T00:00:00.000Z"}]""",
             ),
         )
         server.enqueue(json(200, """["main","feature/x"]"""))
         server.enqueue(json(200, """[{"id":"t1","title":"Fix the login bug","status":"open"}]"""))
 
-        assertEquals("bennettaur/yarvis", client.repos().single().fullName)
+        val repo = client.repos().single()
+        assertEquals("bennettaur/yarvis", repo.fullName)
+        assertTrue(repo.requireSignedApproval)
         assertEquals(listOf("main", "feature/x"), client.repoBranches("r1"))
         assertEquals("t1", client.openTasks().single().id)
 

@@ -9,7 +9,11 @@ struct HeadsDownStreamList: View {
 
     var body: some View {
         if let streams = model.streams, !streams.isEmpty {
-            ForEach(streams) { HeadsDownStreamCard(model: model, stream: $0) }
+            ArmedWhileUnchanged(shown: model.streamCardsShown) { armed in
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(streams) { HeadsDownStreamCard(model: model, stream: $0, armed: armed) }
+                }
+            }
         } else if model.streams == nil {
             Text("Loading…").foregroundStyle(.secondary)
         } else {
@@ -22,9 +26,12 @@ struct HeadsDownStreamList: View {
 private struct HeadsDownStreamCard: View {
     let model: HeadsDownModel
     let stream: WorkStream
+    /// False while a click may have been aimed at something else; the buttons wait for it.
+    let armed: Bool
     @Environment(\.workspaceNames) private var names
     @State private var busy = false
     @State private var error: String?
+    @State private var confirmingMark: SafeToShipConfirmation?
 
     private var paused: Bool { stream.pausedAt != nil }
 
@@ -35,6 +42,7 @@ private struct HeadsDownStreamCard: View {
                     HStack(spacing: 6) {
                         badge(workStreamStatusLabel(stream.status), statusColor)
                         if paused { badge("Paused", .blue) }
+                        if isWatch(stream) { badge("Watch", .purple) }
                         Text(stream.priority.uppercased()).font(.caption2).foregroundStyle(.secondary)
                     }
                     Text(stream.title).font(.callout.weight(.medium))
@@ -50,9 +58,11 @@ private struct HeadsDownStreamCard: View {
                 }
                 .buttonStyle(.link)
                 .font(.caption)
-                .disabled(busy)
+                .disabled(busy || !armed)
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let ship = stream.ship { HeadsDownShipStages(ship: ship).padding(.top, 4) }
+            if let ship = stream.ship, let control = safeToShipControl(stream) { safeToShip(control, ship) }
             if let waiting = stream.waitingOn {
                 (Text("Waiting on: ") + Text(headsDownMentions(waiting, names: names))).font(.caption).foregroundStyle(.orange)
             }
@@ -69,10 +79,56 @@ private struct HeadsDownStreamCard: View {
                 .padding(.top, 4)
             }
             if let comments = stream.comments {
-                HeadsDownStreamComments(model: model, stream: stream, comments: comments).padding(.top, 4)
+                HeadsDownStreamComments(model: model, stream: stream, comments: comments, armed: armed).padding(.top, 4)
             }
         }
         .headsDownCard()
+        // The "Not before" line goes away as time passes, without the stream changing.
+        .onChange(of: isSnoozed(stream) ? "snoozed \(error ?? "")" : error, initial: true) { _, detail in
+            model.noteCardDetail(stream.id, detail)
+        }
+        .sheet(item: $confirmingMark) { ask in
+            ArmedWhileUnchanged(shown: ask, delay: popupArmingDelay) { armed in
+                ReviewConfirmSheet(title: ask.title, message: ask.message, action: "Mark safe to ship",
+                                   busyLabel: "Marking…", link: ask.commitUrl.map { (ask.commitLabel, $0) },
+                                   armed: armed) { await markSafeToShip(ask) }
+            }
+        }
+    }
+
+    /// Closes the sheet on a refusal too: the card says why, and the next press reads the head afresh.
+    private func markSafeToShip(_ ask: SafeToShipConfirmation) async {
+        let id = stream.id
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await model.changeShip(id) { try await $0.markSafeToShip(id: id, headSha: ask.headSha) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func safeToShip(_ control: SafeToShipControl, _ ship: WorkStreamShip) -> some View {
+        let id = stream.id
+        return HStack(spacing: 8) {
+            Text(ship.prName).foregroundStyle(.secondary)
+            switch control {
+            case .marked(let sha):
+                badge("Safe to ship at \(sha)", .green)
+                Button("Unmark") { run { try await model.changeShip(id) { try await $0.unmarkSafeToShip(id: id) } } }
+                    .accessibilityLabel("Unmark \(stream.title) safe to ship, \(ship.prName)")
+            case .mark:
+                Button("Mark safe to ship") {
+                    run { confirmingMark = SafeToShipConfirmation(ship: ship, headSha: try await model.safeToShipHead(id)) }
+                }
+                    .accessibilityLabel("Mark \(stream.title) safe to ship, \(ship.prName)")
+                    .help(markSafeToShipHelp(ship))
+            }
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+        .disabled(busy || !armed)
     }
 
     @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
@@ -109,16 +165,68 @@ private struct HeadsDownStreamCard: View {
     }
 
     private func patch(status: String? = nil, paused: Bool? = nil) {
+        let id = stream.id
+        run { try await model.perform { try await $0.updateWorkStream(id: id, status: status, paused: paused) } }
+    }
+
+    private func run(_ write: @escaping () async throws -> Void) {
         busy = true
         error = nil
-        let id = stream.id
         Task {
             defer { busy = false }
             do {
-                try await model.perform { try await $0.updateWorkStream(id: id, status: status, paused: paused) }
+                try await write()
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+/// A ship stream's stages, its review gate, and the last thing it logged.
+private struct HeadsDownShipStages: View {
+    let ship: WorkStreamShip
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            WrapLayout(spacing: 4) {
+                ForEach(shipStageChips(ship)) { chip($0) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Ship stages")
+            if let gate = reviewGateLine(ship) {
+                Text(gate).lineLimit(1).help(ship.reviewGate?.note ?? "")
+            }
+            if let end = productionWatchEnd(ship) {
+                Text("Watching production until \(headsDownDateTime(end))")
+            }
+            if let logged = lastShipLogLine(ship) {
+                Text(logged).lineLimit(1)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private func chip(_ chip: ShipStageChip) -> some View {
+        let color = color(chip.style)
+        return Text(chip.label).font(.caption2)
+            .strikethrough(chip.style == .skipped)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+            .foregroundStyle(color)
+            .help(chip.status)
+            .accessibilityLabel(shipStageLabel(chip.stage))
+            .accessibilityValue(chip.status)
+            .accessibilityAddTraits(chip.isCurrent ? .isSelected : [])
+    }
+
+    private func color(_ style: ShipStageChip.Style) -> Color {
+        switch style {
+        case .failed: return .red
+        case .current: return .blue
+        case .done: return .green
+        case .skipped, .pending: return .secondary
         }
     }
 }
@@ -128,6 +236,7 @@ private struct HeadsDownStreamComments: View {
     let model: HeadsDownModel
     let stream: WorkStream
     let comments: [HeadsDownMessage]
+    let armed: Bool
     @State private var writing = false
     @State private var draft = ""
     @State private var busy = false
@@ -143,7 +252,7 @@ private struct HeadsDownStreamComments: View {
                         if comment.seenAt == nil {
                             Button("Delete") { run { try await $0.deleteWorkStreamComment(id: comment.id) } }
                                 .buttonStyle(.link)
-                                .disabled(busy)
+                                .disabled(busy || !armed)
                                 .accessibilityLabel("Delete comment: \(comment.body)")
                         }
                     }
@@ -156,7 +265,7 @@ private struct HeadsDownStreamComments: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Comment on \(stream.title)")
                 HStack {
-                    Button("Send comment", action: send).disabled(busy || trimmed.isEmpty)
+                    Button("Send comment", action: send).disabled(busy || !armed || trimmed.isEmpty)
                     Button("Cancel", action: close).buttonStyle(.link).disabled(busy)
                 }
             } else {
@@ -167,6 +276,10 @@ private struct HeadsDownStreamComments: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .font(.caption)
+        // The open box resizes the card, and closes once a comment is sent.
+        .onChange(of: writing ? "writing \(error ?? "")" : error, initial: true) { _, detail in
+            model.noteCardDetail("comment:\(stream.id)", detail)
+        }
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::features::review_workspaces::verification::report::Report;
+use crate::features::review_workspaces::verification::report::{Report, is_folded};
 use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +92,7 @@ pub fn summarize_prep(
         .filter(|s| **s != ReportSection::Improvements)
         .flat_map(|s| list(field(s.as_str()).and_then(|v| v.get("findings"))))
         .chain(list(field("claims").and_then(|v| v.get("gaps"))))
+        .filter(|f| !is_folded(f))
         .collect();
     let severity = |level: &str| {
         findings
@@ -135,6 +136,17 @@ pub fn summarize_prep(
     ) {
         concerns.push("a simpler approach".to_string());
     }
+    let commands_not_run = list(field("repoVerify").and_then(|v| v.get("commands")))
+        .iter()
+        .filter(|c| matches!(str_at(c, "status"), Some("not-run" | "couldnt-run")))
+        .count();
+    if commands_not_run > 0 {
+        concerns.push(plural(
+            commands_not_run,
+            "repo verification command that didn't run",
+            "repo verification commands that didn't run",
+        ));
+    }
     let waited_on = |s: ReportSection| asked.contains(&s) && s != ReportSection::Improvements;
     let not_run = items
         .iter()
@@ -166,7 +178,8 @@ pub fn summarize_prep(
     } else {
         ReviewPrepVerdict::NoProblems
     };
-    blockers.extend(concerns);
+    let mut reasons = blockers;
+    reasons.extend(concerns);
     // Said whatever the verdict: how risky a change is isn't a problem with it.
     let risk = field("risk");
     let band = risk
@@ -175,11 +188,11 @@ pub fn summarize_prep(
     if risk.and_then(|r| str_at(r, "level")) == Some("high")
         || band.is_some_and(|b| b >= HIGH_IMPACT_BAND)
     {
-        blockers.push("high risk, worth reading yourself".to_string());
+        reasons.push("high risk, worth reading yourself".to_string());
     }
     PrepSummary {
         verdict,
-        reasons: blockers,
+        reasons,
         must_read: list(field("mustRead"))
             .iter()
             .filter_map(|m| str_at(m, "path").map(str::to_string))
@@ -316,6 +329,16 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_what_the_second_opinion_folded() {
+        let mut folded = finding("medium");
+        folded["folded"] = true.into();
+        let r = report(json!({ "tests": { "status": "issues", "findings": [folded] } }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
+        assert!(summary.reasons.is_empty());
+    }
+
+    #[test]
     fn wants_a_closer_look_at_an_outlier_a_simpler_approach_or_a_check_with_no_result() {
         let r = report(json!({
             "changeMap": { "themes": [{ "cohesion": "outlier" }, { "cohesion": "core" }] },
@@ -358,6 +381,21 @@ mod tests {
         assert_eq!(
             with(ReportSection::Bugs, partial).reasons,
             ["1 check covered only part of the change"]
+        );
+    }
+
+    #[test]
+    fn doesnt_say_no_problems_when_a_repo_command_didnt_run() {
+        let r = report(json!({
+            "repoVerify": { "status": "incomplete", "findings": [], "commands": [
+                { "status": "passed" }, { "status": "couldnt-run" }, { "status": "not-run" },
+            ] },
+        }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::ReviewDeeper);
+        assert_eq!(
+            summary.reasons,
+            ["2 repo verification commands that didn't run"]
         );
     }
 

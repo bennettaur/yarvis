@@ -29,7 +29,7 @@ use crate::features::chat::agent::{AgentEvent, AgentTurnParams, ModelRef, run_ag
 use crate::features::chat::config::get_chat_budget;
 use crate::features::chat::tool_family::ScheduledTaskOrigin;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ScheduledTaskMarker};
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::llm::provider_context;
 
 /// Tasks started per tick. The rest wait a minute for the next one.
@@ -169,7 +169,7 @@ async fn run_scheduled_task_turn(input: TurnInput) -> Result<ScheduledTaskTurnOu
 
 /// Settles after the timeout even if the turn doesn't. Cancelling only stops
 /// work that listens for it, and a tool stuck on a slow call would otherwise
-/// hold the whole scheduler tick.
+/// keep every later scheduled task waiting.
 async fn with_hard_timeout(
     run: &ScheduledTaskTurnRunner,
     state: &AppState,
@@ -309,9 +309,10 @@ pub fn scheduled_tasks_job(run_turn: ScheduledTaskTurnRunner) -> JobDefinition {
         description: "Runs the tasks the assistant scheduled for itself in a chat.".into(),
         // Due on every scheduler tick.
         schedule: crate::features::jobs::schedule::JobSchedule::Interval(Duration::ZERO),
-        // Chats run side by side, so a batch takes about as long as its
-        // slowest chat.
+        // How long a crashed batch blocks the next one. A live one renews it.
         lease: Some(SCHEDULED_TASK_TURN_TIMEOUT * MAX_PER_RUN as u32 + Duration::from_secs(60)),
+        // Not `Model`: a reminder shouldn't wait behind a long agent job.
+        lane: JobLane::Independent,
         run: Arc::new(move |ctx| {
             let run_turn = run_turn.clone();
             async move {

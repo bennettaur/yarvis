@@ -123,7 +123,7 @@ impl VerificationDeps for FakeVerification {
             effort: None,
         };
         Ok(VerificationRunConfig {
-            max_budget_usd: 100.0,
+            max_budget_usd: None,
             sections: REPORT_SECTIONS
                 .iter()
                 .map(|s| (section_name(*s), haiku))
@@ -367,6 +367,9 @@ async fn creates_a_review_workspace_waits_for_its_checkout_and_asks_before_a_lar
     // Counts only: the file lists name paths the PR's author chose.
     assert!(again["size"].get("binary").is_none());
     assert!(again["size"].get("skimmed").is_none());
+    // No budget is set, so there is none to quote.
+    assert!(again["size"].get("budgetUsd").is_none());
+    assert!(!body.contains("budget"), "{body}");
     k.finish().await;
 }
 
@@ -483,7 +486,7 @@ async fn starts_once_confirmed_joins_the_running_checks_and_rings_the_bell_when_
 }
 
 #[tokio::test]
-async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_judged_runs_again() {
+async fn a_second_opinion_is_refused_while_off_and_follows_a_check_it_judges_before_the_bell() {
     let k = KickoffEnv::new().await;
     k.release();
     k.kick(KickoffOptions::default()).await;
@@ -502,7 +505,8 @@ async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_j
         vec![ReportSection::SecondOpinion]
     );
     let settled = || k.runs_settled();
-    k.env.until("the tests run", settled).await;
+    let kickoffs = &k.env.api.state.review_workspaces.kickoffs;
+    kickoffs.settled().await;
 
     k.verification.second_opinion.store(true, Ordering::SeqCst);
     let first = k.kick(second()).await;
@@ -516,9 +520,23 @@ async fn a_second_opinion_is_refused_while_off_and_out_of_date_once_a_check_it_j
         ..confirmed(Some(vec![ReportSection::Tests]))
     })
     .await;
-    k.env.until("the tests to run again", settled).await;
-    let again = k.kick(second()).await;
-    assert!(matches!(again, KickoffResult::Started(_)), "{again:?}");
+    kickoffs.settled().await;
+    let runs = k.runs().await;
+    let sections: Vec<&Value> = runs.iter().map(|r| &r.2["sections"][0]).collect();
+    assert_eq!(
+        sections,
+        ["tests", "secondOpinion", "tests", "secondOpinion"]
+    );
+    let (bell_was_last,): (bool,) = sqlx::query_as(
+        "SELECT bool_and(coalesce(finished_at <= (SELECT max(created_at) FROM attention_items), \
+         false)) FROM agent_runs",
+    )
+    .fetch_one(k.env.api.db())
+    .await
+    .unwrap();
+    assert!(bell_was_last);
+    let kept = k.kick(second()).await;
+    assert!(matches!(kept, KickoffResult::Exists(_)), "{kept:?}");
     k.finish().await;
 }
 
@@ -652,6 +670,52 @@ async fn rings_one_error_bell_not_ready_when_one_check_of_several_fails() {
         .filter(|(_, status, _)| status == "failed")
         .count();
     assert_eq!(failed, 1);
+    k.finish().await;
+}
+
+#[tokio::test]
+async fn a_report_whose_checks_read_nothing_new_is_kept_and_rings_no_bell() {
+    let k = KickoffEnv::new().await;
+    k.release();
+    k.kick(KickoffOptions::default()).await;
+    k.wait_for_go_ahead().await;
+    use ReportSection::{ChangeMap, Summary};
+    let both = || confirmed(Some(vec![Summary, ChangeMap]));
+    k.kick(both()).await;
+    let kickoffs = &k.env.api.state.review_workspaces.kickoffs;
+    kickoffs.settled().await;
+    k.clear_attention().await;
+
+    let head = k.env.remote.merge_main_into_pr("guide.md", "# Guide\n");
+    let (ws, pr): (Uuid, Uuid) =
+        sqlx::query_as("SELECT workspace_id, id FROM review_workspace_prs")
+            .fetch_one(k.env.api.db())
+            .await
+            .unwrap();
+    k.env
+        .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+        .await;
+    let moved = || async {
+        let row = k.env.pr_row(&pr.to_string()).await;
+        row["headSha"] == json!(head) && row["worktreeStatus"] == "ready"
+    };
+    k.env.until("the refresh", moved).await;
+
+    let kept = k.kick(both()).await;
+    assert!(matches!(kept, KickoffResult::Exists(_)), "{kept:?}");
+    assert_eq!(ran(&kept).sections.current, vec![Summary, ChangeMap]);
+    kickoffs.settled().await;
+    assert_eq!(k.runs().await.len(), 2);
+    assert!(k.attention().await.is_empty());
+
+    let again = KickoffOptions {
+        rerun: true,
+        ..both()
+    };
+    assert_eq!(
+        ran(&k.kick(again).await).sections.started,
+        vec![Summary, ChangeMap]
+    );
     k.finish().await;
 }
 

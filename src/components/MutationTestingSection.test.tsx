@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { mountForInteraction, renderToHtml, textOf } from "../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import MutationTestingSection from "./MutationTestingSection";
 
@@ -107,6 +107,38 @@ describe("MutationTestingSection", () => {
     expect(calls.filter((c) => c.method === "PATCH").map((c) => JSON.parse(c.body ?? ""))).toEqual([
       { planningBudgetUsd: 100 },
     ]);
+  });
+
+  it("clears a budget when its field is emptied", async () => {
+    const mounted = await mountForInteraction(createElement(MutationTestingSection));
+    unmount = mounted.unmount;
+    const planning = mounted.host.querySelectorAll("input")[0] as HTMLInputElement;
+    setValue(planning, "");
+    planning.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    await settle();
+
+    expect(calls.filter((c) => c.method === "PATCH").map((c) => JSON.parse(c.body ?? ""))).toEqual([
+      { planningBudgetUsd: 0 },
+    ]);
+    expect(planning.value).toBe("");
+    expect(mounted.host.textContent).not.toContain("must be at least");
+  });
+
+  it("keeps a budget when its field holds text that isn't a number", async () => {
+    const mounted = await mountForInteraction(createElement(MutationTestingSection));
+    unmount = mounted.unmount;
+    const planning = mounted.host.querySelectorAll("input")[0] as HTMLInputElement;
+    // A browser reports "" for text like "1e", with `badInput` set.
+    setValue(planning, "");
+    Object.defineProperty(planning, "validity", { value: { badInput: true } });
+    planning.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    await waitFor(
+      () => !!mounted.host.textContent?.includes("Planning budget (USD) must be at least 0.1."),
+      "the refusal",
+    );
+
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+    expect(planning.value).toBe("1");
   });
 
   it("refuses a budget below the minimum without saving it", async () => {

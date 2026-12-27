@@ -32,11 +32,26 @@ export interface WipItem {
   title: string;
   subtitle: string | null;
   navTarget: AttentionNavTarget | null;
+  /** The same work's ticket, task or workspace, which have no row of their own. */
+  related?: WipItem[];
 }
 
-/** Fetches the prioritized WIP list. Returns [] when nothing is configured. */
-export async function getWip(): Promise<WipItem[]> {
-  const res = await sidecarFetch("/api/wip");
+export interface WipOverview {
+  items: WipItem[];
+  /** Sources that couldn't be read, so the list isn't complete. */
+  unavailable: string[];
+}
+
+/** The `lib/resourceCache` key the list is read under. */
+export const WIP_KEY = "wip";
+
+/**
+ * Fetches the prioritized WIP list. It is empty when nothing is configured. The
+ * server holds some providers' answers for a few minutes; `refresh` is
+ * the user asking for it again.
+ */
+export async function getWip({ refresh = false } = {}): Promise<WipOverview> {
+  const res = await sidecarFetch(`/api/wip/overview${refresh ? "?refresh=true" : ""}`);
   await ensureOk(res, "list work-in-progress");
   return res.json();
 }

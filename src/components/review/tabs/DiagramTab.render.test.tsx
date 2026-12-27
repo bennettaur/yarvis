@@ -8,6 +8,7 @@ import type {
   VerificationChecklist,
   VerificationFlow,
 } from "../../../lib/reviewWorkspaces/verification";
+import { fakeIntersectionObserver } from "../../../test/intersectionObserver";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
 import DiagramTab from "./DiagramTab";
@@ -102,6 +103,25 @@ describe("DiagramTab", () => {
     expect(text).not.toContain("older head");
     button(host, "Open checklist")?.click();
     expect(opened).toEqual([{ kind: "verification", prId: "pr1" }]);
+  });
+
+  it("records the diagram's run as seen once the tab is in view", async () => {
+    const observer = fakeIntersectionObserver();
+    const marked: string[][] = [];
+    stubReviewApi({
+      markResultsViewed: async (_ws, _pr, runIds) => {
+        marked.push(runIds);
+      },
+    });
+    try {
+      await mount(checklist({ latest: run(), result: run() }));
+      expect(marked).toEqual([]);
+      observer.show(true);
+      await waitFor(() => marked.length > 0, "the record");
+      expect(marked).toEqual([["r1"]]);
+    } finally {
+      observer.restore();
+    }
   });
 
   it("points at the checklist before the diagram has run", async () => {

@@ -2010,6 +2010,15 @@ async fn hands_the_frontend_the_endpoint_and_token_for_outside_clients() {
             "token": api.state.session_tokens.mcp,
         })
     );
+    let request = axum::http::Request::get("/api/sidecar/api/mcp-endpoint/connection")
+        .header("host", "localhost")
+        .header("authorization", format!("Bearer {}", api.token))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(yarvis_server::app(api.state.clone()), request)
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
     // It carries the MCP token, so even reading it is `admin`.
     let reader = api.token_with(&[yarvis_server::auth::Scope::Read]).await;
     let (status, _) = api

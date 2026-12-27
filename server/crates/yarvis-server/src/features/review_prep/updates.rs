@@ -35,7 +35,7 @@ use crate::features::attention::raise::{
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::github::github_client;
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::pr::review_marks::latest_review_mark;
 use crate::features::pr::source::pr_source_for;
 use crate::features::pr::types::PrRef;
@@ -928,6 +928,7 @@ pub fn pr_updates_job() -> JobDefinition {
         description: "Every 5 minutes, check the PRs you reviewed in a review workspace for new commits, fetch them, run What's changed over them and tell you they're ready for another look.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(5 * 60)),
         lease: None,
+        lane: JobLane::Independent,
         run: Arc::new(|ctx| {
             async move {
                 let deps = PrUpdateDeps::for_state(&ctx.state);

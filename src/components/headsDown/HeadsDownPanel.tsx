@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { dailyLimitReached } from "../../lib/automations";
 import {
   type AllowedTool,
   clearHeadsDown,
-  createRoutine,
-  deleteRoutine,
+  describeUsage,
   getHeadsDownConfig,
   getHeadsDownConversation,
   getHeadsDownState,
@@ -26,26 +26,23 @@ import {
   nextOccurrence,
   pauseHeadsDown,
   type RoutinesResponse,
-  reloadRoutines,
   resumeHeadsDown,
   setHeadsDownStopAt,
-  setRoutineEnabled,
-  setToolAllowed,
   startHeadsDown,
   stopHeadsDown,
+  usageDetail,
   wakeHeadsDown,
 } from "../../lib/headsDown";
-import {
-  combineResources,
-  invalidate,
-  primeCache,
-  useCachedResource,
-} from "../../lib/resourceCache";
+import { CARD_ARMING_MS, questionCardsKey, streamCardsKey } from "../../lib/headsDownArming";
+import { requestOpenPlace } from "../../lib/nav";
+import { combineResources, invalidate, useCachedResource } from "../../lib/resourceCache";
 import {
   getReviewStream,
   REVIEW_STREAM_CACHE_KEY,
   type ReviewStream as ReviewStreamData,
 } from "../../lib/reviewPrep";
+import { useArmed } from "../../lib/useArmed";
+import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import KeepAwakeSettings from "../KeepAwakeSettings";
 import RefreshingIndicator from "../RefreshingIndicator";
 import AgentMark, { type AgentState } from "./AgentMark";
@@ -54,11 +51,11 @@ import Conversation from "./Conversation";
 import HeadsDownSettings from "./HeadsDownSettings";
 import MessageBox from "./MessageBox";
 import PassList from "./PassList";
-import QuestionCard from "./QuestionCard";
+import QuestionCard, { type AllowError } from "./QuestionCard";
 import ReviewStream from "./ReviewStream";
-import RoutineList from "./RoutineList";
 import StreamList from "./StreamList";
 import { useLivePass } from "./useLivePass";
+import WeeklyScorecard from "./WeeklyScorecard";
 
 const NO_QUESTIONS: HeadsDownQuestion[] = [];
 const NO_STREAMS: ListedWorkStream[] = [];
@@ -167,13 +164,10 @@ function StopTime({
   );
 }
 
-function dailyLimitReached(state: HeadsDownState): boolean {
-  return state.maxPassesPerDay !== null && state.passesToday >= state.maxPassesPerDay;
-}
-
 function describePassesToday(state: HeadsDownState): string {
   const limit = state.maxPassesPerDay === null ? "" : ` of ${state.maxPassesPerDay}`;
-  return `Passes today: ${state.passesToday}${limit}`;
+  const usage = state.usageToday ? ` · ${describeUsage(state.usageToday)}` : "";
+  return `Passes today: ${state.passesToday}${limit}${usage}`;
 }
 
 /** The header's line about what happens next: paused, working, or when it looks again. */
@@ -210,18 +204,23 @@ function RunHeader({
   state,
   working,
   onChanged,
+  onError,
 }: {
   /** Null while the first load is in flight. */
   state: HeadsDownState | null;
   /** A pass is running now. */
   working: boolean;
   onChanged: () => void;
+  /** Told the error the header shows, or null for none, since showing one moves the cards below. */
+  onError: (id: string, error: string | null) => void;
 }) {
   const [focus, setFocus] = useState("");
   const [stopTime, setStopTime] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = state?.run ?? null;
+
+  useLayoutEffect(() => onError("run", error), [onError, error]);
 
   const runAction = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -272,7 +271,12 @@ function RunHeader({
               >
                 {describeNextPass(state, run, working)}
               </p>
-              <p className="mt-1 text-xs text-zinc-500">{describePassesToday(state)}</p>
+              <p
+                className="mt-1 text-xs text-zinc-500"
+                title={state.usageToday ? usageDetail(state.usageToday) : undefined}
+              >
+                {describePassesToday(state)}
+              </p>
               <ModelLine model={state.model} />
               <StopTime
                 stopAt={run.stopAt}
@@ -371,7 +375,6 @@ function RunHeader({
 const TABS = [
   { id: "overview", label: "Overview" },
   { id: "conversation", label: "Conversation" },
-  { id: "routines", label: "Routines" },
   { id: "history", label: "History" },
   { id: "settings", label: "Settings" },
 ] as const;
@@ -385,7 +388,7 @@ function TabBar({
 }: {
   active: TabId;
   onSelect: (tab: TabId) => void;
-  /** A number shown beside a tab's label, such as how many routines are on. */
+  /** A number shown beside a tab's label, such as how many passes it has made. */
   counts: Partial<Record<TabId, number>>;
 }) {
   return (
@@ -415,6 +418,36 @@ function TabBar({
   );
 }
 
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What passes do beside the work streams, which the Automations page lists. */
+function AlsoRuns({
+  routines,
+  error,
+  watches,
+}: {
+  routines: RoutinesResponse | null;
+  error: string | null;
+  watches: number;
+}) {
+  const on = routines?.routines.filter((r) => r.enabled) ?? [];
+  const next = on.filter((r) => r.nextPass).map((r) => r.name);
+  return (
+    <p className="text-xs text-zinc-500">
+      {routines
+        ? `Also on: ${count(on.length, "routine")} and ${count(watches, "watch", "watches")}.${next.length > 0 ? ` Next pass runs ${next.join(", ")}.` : ""}`
+        : error && `Couldn't load the routines: ${error}`}{" "}
+      <button
+        type="button"
+        onClick={() => requestOpenPlace({ kind: "tab", tab: "jobs" })}
+        className="text-zinc-400 underline hover:text-zinc-200"
+      >
+        See them in Automations
+      </button>
+    </p>
+  );
+}
+
 /** How many passes the Overview shows before pointing at History. */
 const RECENT_PASSES = 3;
 
@@ -423,7 +456,12 @@ const RECENT_PASSES = 3;
  * the user, what it has done, and a place to tell it things. The user can keep
  * chatting with the assistant elsewhere while this runs.
  */
-export default function HeadsDownPanel() {
+export default function HeadsDownPanel({
+  armingMs = CARD_ARMING_MS,
+}: {
+  /** How long the cards' buttons ignore clicks after what they show changes. */
+  armingMs?: number;
+}) {
   const state = useCachedResource<HeadsDownState>(HEADS_DOWN_CACHE_KEYS.state, getHeadsDownState);
   const questions = useCachedResource<HeadsDownQuestion[]>(
     HEADS_DOWN_CACHE_KEYS.questions,
@@ -474,6 +512,7 @@ export default function HeadsDownPanel() {
   const refreshRoutines = routines.refresh;
   const refreshConfig = config.refresh;
   const refreshReviewStream = reviewStream.refresh;
+  const refreshAllowedTools = allowedTools.refresh;
   const refreshAll = useCallback(() => {
     void refreshState();
     void refreshQuestions();
@@ -483,6 +522,7 @@ export default function HeadsDownPanel() {
     void refreshAutoApprovals();
     void refreshRoutines();
     void refreshReviewStream();
+    void refreshAllowedTools();
     // Dropped rather than refreshed, so opening its tab later doesn't show an old copy.
     invalidate(HEADS_DOWN_CACHE_KEYS.conversation);
   }, [
@@ -494,49 +534,80 @@ export default function HeadsDownPanel() {
     refreshAutoApprovals,
     refreshRoutines,
     refreshReviewStream,
+    refreshAllowedTools,
   ]);
   const live = useLivePass(refreshAll);
   const combined = combineResources([state, questions, streams, passes, messages]);
 
   const openQuestions = questions.data ?? NO_QUESTIONS;
 
-  const refreshAllowedTools = allowedTools.refresh;
-  const allowTool = useCallback(
-    async (toolId: string) => {
-      await setToolAllowed(toolId, true);
-      await refreshAllowedTools();
-    },
-    [refreshAllowedTools],
+  const [allowError, setAllowError] = useState<AllowError | null>(null);
+  // Allowed since, from a later approval or another client, so it no longer asks.
+  const allowedSince = allowedTools.data?.some((tool) => tool.id === allowError?.tool) ?? false;
+  useEffect(() => {
+    if (allowedSince) setAllowError(null);
+  }, [allowedSince]);
+  const [cardDetails, setCardDetails] = useState<Record<string, string | null>>({});
+  const noteCardDetail = useCallback((id: string, detail: string | null) => {
+    setCardDetails((prev) => ((prev[id] ?? null) === detail ? prev : { ...prev, [id]: detail }));
+  }, []);
+  const questionCards = questionCardsKey({
+    questions: openQuestions,
+    state: state.data,
+    loadError: combined.error,
+    allowError: allowError?.message ?? null,
+    cardDetails,
+    workspaceNames: useWorkspaceNames(),
+  });
+  const allStreams = streams.data ?? NO_STREAMS;
+  const work = allStreams.filter((stream) => stream.kind !== "watch");
+  const armed = useArmed(questionCards, armingMs);
+  const streamsArmed = useArmed(
+    streamCardsKey(questionCards, autoApprovals.data ?? NO_QUESTIONS, work),
+    armingMs,
   );
 
-  const primeRoutines = (data: RoutinesResponse) =>
-    primeCache(HEADS_DOWN_CACHE_KEYS.routines, data);
-  const routinesOn = routines.data?.routines.filter((r) => r.enabled).length;
   const finishedPasses = passes.data?.filter((p) => p.finishedAt !== null).length;
 
   return (
     <div className="mx-auto w-[90%] space-y-4">
-      <RunHeader state={state.data} working={live !== null} onChanged={refreshAll} />
-      {(combined.error || combined.refreshing) && (
-        <div className="flex items-center gap-3">
-          {combined.error && <p className="text-xs text-red-400">{combined.error}</p>}
+      <div className="relative">
+        <RunHeader
+          state={state.data}
+          working={live !== null}
+          onChanged={refreshAll}
+          onError={noteCardDetail}
+        />
+        {/* Out of the flow, so a refresh doesn't move the cards under the pointer. */}
+        <div className="pointer-events-none absolute bottom-1 right-4">
           <RefreshingIndicator active={combined.refreshing} />
         </div>
+      </div>
+      {combined.error && <p className="text-xs text-red-400">{combined.error}</p>}
+      {allowError && (
+        <p role="alert" className="text-xs text-red-400">
+          {allowError.message}
+        </p>
       )}
 
       {openQuestions.length > 0 && (
         <Section title={`Needs you (${openQuestions.length})`}>
           {openQuestions.map((q) => (
-            <QuestionCard key={q.id} question={q} onAnswered={refreshAll} onAllowTool={allowTool} />
+            <QuestionCard
+              key={q.id}
+              question={q}
+              armed={armed}
+              onAnswered={(allowError) => {
+                setAllowError(allowError);
+                refreshAll();
+              }}
+              onDetail={noteCardDetail}
+            />
           ))}
         </Section>
       )}
 
-      <TabBar
-        active={tab}
-        onSelect={setTab}
-        counts={{ routines: routinesOn, history: finishedPasses }}
-      />
+      <TabBar active={tab} onSelect={setTab} counts={{ history: finishedPasses }} />
 
       {tab === "overview" && (
         <div
@@ -554,9 +625,16 @@ export default function HeadsDownPanel() {
 
               <Section title="Work streams">
                 <StreamList
-                  streams={streams.data ?? NO_STREAMS}
+                  streams={work}
                   loading={streams.loading}
+                  armed={streamsArmed}
                   onChanged={refreshAll}
+                  onDetail={noteCardDetail}
+                />
+                <AlsoRuns
+                  routines={routines.data}
+                  error={routines.error}
+                  watches={allStreams.filter((s) => s.kind === "watch" && !s.pausedAt).length}
                 />
               </Section>
 
@@ -604,32 +682,10 @@ export default function HeadsDownPanel() {
         </div>
       )}
 
-      {tab === "routines" && (
-        <div
-          role="tabpanel"
-          id="heads-down-panel-routines"
-          aria-labelledby="heads-down-tab-routines"
-        >
-          <Section title="Routines">
-            <RoutineList
-              data={routines.data}
-              loadError={routines.error}
-              // Until the state loads, assume a run rather than flash the "it's off" warning.
-              running={state.data ? state.data.run !== null : true}
-              onReload={async () => primeRoutines(await reloadRoutines())}
-              onCreate={async (routine) => primeRoutines(await createRoutine(routine))}
-              onToggle={async (name, enabled) =>
-                primeRoutines(await setRoutineEnabled(name, enabled))
-              }
-              onDelete={async (name) => primeRoutines(await deleteRoutine(name))}
-            />
-          </Section>
-        </div>
-      )}
-
       {tab === "history" && (
         <div role="tabpanel" id="heads-down-panel-history" aria-labelledby="heads-down-tab-history">
           <Section title="What it has been doing">
+            <WeeklyScorecard />
             <PassList passes={passes.data ?? NO_PASSES} live={live} loading={passes.loading} />
           </Section>
         </div>
@@ -649,8 +705,8 @@ export default function HeadsDownPanel() {
                   allowedTools={allowedTools.data ?? NO_TOOLS}
                   onSaved={() => {
                     void refreshConfig();
-                    void refreshAllowedTools();
-                    // The header names the model, and the routine list depends on the per-pass limit.
+                    void allowedTools.refresh();
+                    // The header names the model, and what the next pass runs depends on the per-pass limit.
                     void refreshState();
                     void refreshRoutines();
                   }}

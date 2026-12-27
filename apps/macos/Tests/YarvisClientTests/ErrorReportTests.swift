@@ -23,17 +23,119 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         ("https://x.blob.core.windows.net/c?sv=1&sig=abcDEF123%2B", "abcDEF123"),
         ("Cookie: session=abc123def456", "abc123def456"),
         ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
+        (String(repeating: "a", count: 500) + "://me:s3cretpw@host", "s3cretpw"),
+        ("a://b:c@d://me:s3cretpw@host", "s3cretpw"),
+        ("x-amz-api-key: abc123def456", "abc123def456"),
+        ("my-app_token=abc123def456", "abc123def456"),
+        ("...-someone@example.com", "someone@example.com"),
+        ("first.last+tag@mail.example.com", "first.last"),
+        ("a@b.com-someone@example.org", "someone@example.org"),
+        ("x@someone@example.com", "someone@example.com"),
+        ("andré.git@example.com", "example.com"),
+        ("foo.git@example.com", "foo.git@"),
+        ("andre\u{301}.git@example.com", "example.com"),
+        ("MIIEpA\n-----END PRIVATE KEY-----\nIBAAKC\n-----END PRIVATE KEY-----", "IBAAKC"),
+        ("-----BEGIN PRIVATE KEY-----\nMIIEpA\nIBAAKC", "IBAAKC"),
+        ("password=-----BEGIN RSA PRIVATE KEY-----\nMIIEpA", "MIIEpA"),
     ])
     func removesSecrets(input: String, secret: String) {
         #expect(!ErrorReport.redactSecrets(input).contains(secret))
     }
 
+    @Test(arguments: ["d", "a-", "a_", "a.", "a+", "a@", "Ab9_-", "-eyJ", "eyJaaaaaaaa-"])
+    func removesSecretsAfterAHugeRunWithNoSpaces(part: String) {
+        let run = String(repeating: part, count: 100_000 / part.count)
+        let secrets = "\(githubToken) https://me:s3cretpw@example.com x-api_key=abc123def456 someone@example.com"
+        var out = ""
+        let took = ContinuousClock().measure { out = ErrorReport.redactSecrets("\(run) \(secrets)") }
+        #expect(took < .seconds(5))
+        for secret in [githubToken, "s3cretpw", "abc123def456", "someone@"] {
+            #expect(!out.contains(secret))
+        }
+    }
+
+    /// Long enough that the regex engine gives up on a pattern that backtracks.
+    @Test(arguments: ["-eyJ", "a.aaaaaaaa.\(String(repeating: "d", count: 400_000))", "eyJaaaaaaaa."])
+    func removesAJWTAfterAHugeRun(part: String) {
+        let run = String(repeating: part, count: max(1, 400_000 / part.count))
+        var out = ""
+        let took = ContinuousClock().measure { out = ErrorReport.redactSecrets("\(run) \(jwt)") }
+        #expect(took < .seconds(5))
+        #expect(!out.contains(jwt))
+    }
+
+    @Test(arguments: [
+        ("://me:s3cretpw@host", "s3cretpw"),
+        ("-api_key=abc123def456", "abc123def456"),
+        (".someone@example.com", "someone@"),
+    ])
+    func removesASecretJoinedToTheEndOfAHugeRun(tail: String, secret: String) {
+        let text = String(repeating: "a-b.", count: 25_000) + tail
+        #expect(!ErrorReport.redactSecrets(text).contains(secret))
+    }
+
     @Test func keepsTheTextAroundWhatItRemoves() {
         #expect(ErrorReport.redactSecrets("/Users/someone/dev/yarvis/src") == "/Users/[user]/dev/yarvis/src")
         #expect(ErrorReport.redactSecrets("password=hunter2hunter2 next") == "password=[redacted] next")
+        #expect(ErrorReport.redactSecrets("id-\(jwt) next") == "id-[redacted] next")
+    }
+
+    @Test func keepsTheTextAfterAPrivateKeyThatEnds() {
+        let key = "-----BEGIN PRIVATE KEY-----\nMIIEpA\n-----END PRIVATE KEY-----"
+        #expect(ErrorReport.redactSecrets("a \(key) b \(key) c")
+            == "a [redacted private key] b [redacted private key] c")
+    }
+
+    @Test func removesAHugePrivateKeyWithNoEndAndManyStarts() {
+        let start = "-----BEGIN PRIVATE KEY-----"
+        let huge = "a " + start + String(repeating: "MIIE\n", count: 200_000)
+        let many = String(repeating: start, count: 4_000)
+        let took = ContinuousClock().measure {
+            #expect(ErrorReport.redactSecrets(huge) == "a [redacted private key]")
+            #expect(ErrorReport.redactSecrets(many) == "[redacted private key]")
+        }
+        #expect(took < .seconds(5))
+    }
+
+    @Test func removesAPrivateKeySplitOverLogLines() {
+        let report = ErrorReport.build(view: "Chat", message: "x", detail: nil, appVersion: "0.1.0", os: "macOS",
+                                       logLines: ["before -----BEGIN RSA PRIVATE KEY-----", "MIIEpA", "IBAAKC",
+                                                  "-----END RSA PRIVATE KEY----- after", "next line"])
+        #expect(!report.body.contains("MIIEpA"))
+        #expect(!report.body.contains("IBAAKC"))
+        #expect(report.body.contains("before [redacted private key]"))
+        #expect(report.body.contains("[redacted private key] after\nnext line"))
+    }
+
+    @Test func removesAPrivateKeyWhoseStartIsOlderThanTheLogLines() {
+        let report = ErrorReport.build(view: "Chat", message: "kept message", detail: "kept detail",
+                                       appVersion: "0.1.0", os: "macOS",
+                                       logLines: ["MIIEpA", "-----END PRIVATE KEY----- after", "next line"])
+        #expect(!report.body.contains("MIIEpA"))
+        for part in ["[redacted private key] after\nnext line", "kept message", "kept detail"] {
+            #expect(report.body.contains(part))
+        }
+    }
+
+    @Test func removesAPrivateKeyWhoseStartIsMissingFromTheMessageOrDetail() {
+        let report = ErrorReport.build(view: "Chat", message: "MIIEpA\n-----END PRIVATE KEY----- kept message",
+                                       detail: "IBAAKC\n-----END PRIVATE KEY----- kept detail",
+                                       appVersion: "0.1.0", os: "macOS", logLines: [])
+        #expect(report.title == "Error report: [redacted private key] kept message")
+        for part in ["MIIEpA", "IBAAKC"] { #expect(!report.body.contains(part)) }
+        #expect(report.body.contains("[redacted private key] kept detail"))
+    }
+
+    @Test func removesAPrivateKeyCutOffInTheMessageOrRunningIntoTheLog() {
+        let report = ErrorReport.build(view: "Chat", message: "bad key -----BEGIN PRIVATE KEY-----MIIEpA",
+                                       detail: "IBAAKC", appVersion: "0.1.0", os: "macOS", logLines: ["AQEAxy"])
+        #expect(report.title == "Error report: bad key [redacted private key]")
+        for part in ["MIIEpA", "IBAAKC", "AQEAxy"] { #expect(!report.body.contains(part)) }
+        #expect(report.body.contains("Filed from Yarvis's Report this error."))
     }
 
     @Test func leavesOrdinaryTextAlone() {
+        #expect(ErrorReport.redactSecrets("-git@github.com:me/x") == "-git@github.com:me/x")
         let line = "2026-12-18T10:00:00Z INFO [chat] turn finished max_tokens=4096 in 812ms"
         #expect(ErrorReport.redactSecrets(line) == line)
         #expect(ErrorReport.redactSecrets("git@github.com:bennettaur/yarvis.git") == "git@github.com:bennettaur/yarvis.git")

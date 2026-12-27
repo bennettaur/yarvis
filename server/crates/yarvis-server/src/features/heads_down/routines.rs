@@ -183,7 +183,9 @@ macro_rules! builtin {
     };
 }
 
-const BUILTIN_FILES: [(&str, &str); 10] = [
+const BUILTIN_FILES: [(&str, &str); 11] = [
+    builtin!("factory-note"),
+    builtin!("factory-retro"),
     builtin!("generation-reflection"),
     builtin!("meeting-alarms"),
     builtin!("meeting-notes"),
@@ -193,7 +195,6 @@ const BUILTIN_FILES: [(&str, &str); 10] = [
     builtin!("offer-help"),
     builtin!("slack-watcher"),
     builtin!("review-prep"),
-    builtin!("review-reflection"),
 ];
 
 /// `~/.yarvis/routines`, or `YARVIS_ROUTINES_DIR` so a second instance can
@@ -1024,7 +1025,7 @@ pub struct RoutineSchedule {
     pub held_by: Option<RoutineHold>,
 }
 
-/// Where each routine stands, for the Heads down page: whether the next pass
+/// Where each routine stands, for the Automations page: whether the next pass
 /// would take it, and if not, why and when. Uses the same rules as [`due_routines`].
 pub fn routine_schedules(input: &DueInput) -> BTreeMap<String, RoutineSchedule> {
     let timing = Timing(input);

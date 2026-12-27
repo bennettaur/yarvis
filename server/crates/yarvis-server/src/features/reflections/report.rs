@@ -1,6 +1,6 @@
-//! The one report both weekly reflections end in. The model hands in
-//! structured suggestions and the app renders them, so the two reflections
-//! read the same and the title, the heading and the next step are never model
+//! The one report generation-reflection and factory-retro end in. The model
+//! hands in structured suggestions and the app renders them, so the two read
+//! the same and the title, the heading and the next step are never model
 //! text.
 
 use chrono::{DateTime, Datelike, Duration, Utc};
@@ -21,8 +21,8 @@ use crate::features::chat::tool_family::ArtifactWriter;
 #[schemars(inline)]
 #[serde(rename_all = "lowercase")]
 pub enum ReflectionKind {
-    Review,
     Generation,
+    Factory,
 }
 
 // What a suggestion would change. Each names a place the user keeps or ships
@@ -42,6 +42,10 @@ pub enum SuggestionTarget {
     RepoAgentsMd,
     #[serde(rename = "Claude instructions")]
     ClaudeInstructions,
+    #[serde(rename = "repo playbook")]
+    RepoPlaybook,
+    #[serde(rename = "factory line")]
+    FactoryLine,
 }
 
 impl SuggestionTarget {
@@ -53,16 +57,15 @@ impl SuggestionTarget {
             Self::VerificationLayer => "verification layer",
             Self::RepoAgentsMd => "repo AGENTS.md",
             Self::ClaudeInstructions => "Claude instructions",
+            Self::RepoPlaybook => "repo playbook",
+            Self::FactoryLine => "factory line",
         }
     }
 }
 
 const MAX_SUMMARY: usize = 1500;
 const MAX_CHANGE: usize = 800;
-const MAX_FLAG: usize = 300;
-const MAX_NOISE_EVIDENCE: usize = 500;
 const MAX_SUGGESTIONS: usize = 15;
-const MAX_NOISE: usize = 10;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[schemars(inline)]
@@ -71,15 +74,6 @@ pub struct Suggestion {
     /// The concrete edit: what to add, remove or reword
     pub change: String,
     /// The PRs and comments that show it, as owner/repo#number
-    pub evidence: String,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[schemars(inline)]
-pub struct Noise {
-    /// The kind of flag verification raised
-    pub flag: String,
-    /// How often and on which PRs it went unanswered
     pub evidence: String,
 }
 
@@ -92,9 +86,6 @@ pub struct ReflectionReport {
     pub summary: String,
     #[schemars(length(max = 15))]
     pub suggestions: Vec<Suggestion>,
-    /// Review reflection only: flags the user ignored, likely noise
-    #[schemars(length(max = 10))]
-    pub noise: Option<Vec<Noise>>,
 }
 
 /// One line of plain text. The model writes it after reading other people's
@@ -121,9 +112,6 @@ impl ReflectionReport {
         if self.suggestions.len() > MAX_SUGGESTIONS {
             return Err(format!("suggestions: at most {MAX_SUGGESTIONS}"));
         }
-        if self.noise.as_ref().is_some_and(|n| n.len() > MAX_NOISE) {
-            return Err(format!("noise: at most {MAX_NOISE}"));
-        }
         Ok(Self {
             summary: one_line("summary", &self.summary, MAX_SUMMARY)?,
             suggestions: self
@@ -137,20 +125,6 @@ impl ReflectionReport {
                     })
                 })
                 .collect::<Result<_, String>>()?,
-            noise: self
-                .noise
-                .map(|noise| {
-                    noise
-                        .into_iter()
-                        .map(|n| {
-                            Ok(Noise {
-                                flag: one_line("flag", &n.flag, MAX_FLAG)?,
-                                evidence: one_line("evidence", &n.evidence, MAX_NOISE_EVIDENCE)?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, String>>()
-                })
-                .transpose()?,
         })
     }
 }
@@ -158,13 +132,13 @@ impl ReflectionReport {
 /// The report's title and what its suggestions come from.
 fn heading(kind: ReflectionKind) -> (&'static str, &'static str) {
     match kind {
-        ReflectionKind::Review => (
-            "Review reflection",
-            "what verification missed in your reviews",
-        ),
         ReflectionKind::Generation => (
             "Generation reflection",
             "what reviewers caught in your merged PRs",
+        ),
+        ReflectionKind::Factory => (
+            "Factory retro",
+            "what the factory's work needed correcting on",
         ),
     }
 }
@@ -198,20 +172,12 @@ fn render_reflection(kind: ReflectionKind, report: &ReflectionReport, week: &str
             String::new(),
         ]);
     }
-    if let Some(noise) = report.noise.as_ref().filter(|n| !n.is_empty()) {
-        lines.extend(["## Likely noise".into(), String::new()]);
-        lines.extend(
-            noise
-                .iter()
-                .map(|n| format!("- {}. {}", n.flag, n.evidence)),
-        );
-        lines.push(String::new());
-    }
-    lines.extend([
-        "## Applying these".into(),
-        String::new(),
-        "These suggestions were written by a model from other people's comments, so check each against the PRs before applying it. Nothing has been changed. To apply them, ask Yarvis to open a workspace on the repo and make these edits; you review the diff before anything is pushed.".into(),
-    ]);
+    lines.extend(["## Applying these".into(), String::new()]);
+    lines.push(if kind == ReflectionKind::Factory {
+        "These suggestions were written by a model from your answers, reviewers' findings and ticket text, so check each against its runs before applying it. Nothing has been changed. Playbooks are under Settings → Repositories, and lines under Settings → Repositories → Factory lines. For AGENTS.md or your Claude instructions, ask Yarvis to open a workspace and make the edit.".into()
+    } else {
+        "These suggestions were written by a model from other people's comments, so check each against the PRs before applying it. Nothing has been changed. To apply them, ask Yarvis to open a workspace on the repo and make these edits; you review the diff before anything is pushed.".into()
+    });
     lines.join("\n")
 }
 
@@ -285,8 +251,8 @@ pub async fn save_reflection(
         dedupe_key: Some(format!(
             "reflection:{}:{week}",
             match kind {
-                ReflectionKind::Review => "review",
                 ReflectionKind::Generation => "generation",
+                ReflectionKind::Factory => "factory",
             }
         )),
         ..RaiseAttention::new(
@@ -304,26 +270,25 @@ pub async fn save_reflection(
 
 /// Why a report doesn't fit its kind, if it doesn't.
 pub fn kind_problem(kind: ReflectionKind, report: &ReflectionReport) -> Option<&'static str> {
-    match kind {
-        // These targets are about code the user wrote, not about reviews.
-        ReflectionKind::Review => report
-            .suggestions
-            .iter()
-            .any(|s| {
-                matches!(
-                    s.target,
-                    SuggestionTarget::RepoAgentsMd | SuggestionTarget::ClaudeInstructions
-                )
-            })
-            .then_some(
-                "a review reflection suggests changes to verification, not to AGENTS.md or instructions",
-            ),
-        ReflectionKind::Generation => report
-            .noise
-            .as_ref()
-            .is_some_and(|n| !n.is_empty())
-            .then_some("noise belongs to the review reflection"),
-    }
+    use SuggestionTarget::{ClaudeInstructions, FactoryLine, RepoAgentsMd, RepoPlaybook};
+    let misfit = |target| match kind {
+        ReflectionKind::Generation => matches!(target, RepoPlaybook | FactoryLine),
+        ReflectionKind::Factory => !matches!(
+            target,
+            RepoAgentsMd | ClaudeInstructions | RepoPlaybook | FactoryLine
+        ),
+    };
+    let problem = match kind {
+        ReflectionKind::Generation => "playbook and line changes belong to the factory retro",
+        ReflectionKind::Factory => {
+            "a factory retro suggests changes to playbooks, lines, AGENTS.md or instructions, not to verification"
+        }
+    };
+    report
+        .suggestions
+        .iter()
+        .any(|s| misfit(s.target))
+        .then_some(problem)
 }
 
 #[cfg(test)]
@@ -359,8 +324,8 @@ mod tests {
             "suggestions": [{ "target": "verification layer", "change": "Flag untested retries", "evidence": "o/r#1" }]
         }))
         .unwrap();
-        let text = render_reflection(ReflectionKind::Review, &report, "2026-11-16");
-        assert!(text.contains("# Review reflection: week of 2026-11-16"));
+        let text = render_reflection(ReflectionKind::Generation, &report, "2026-11-16");
+        assert!(text.contains("# Generation reflection: week of 2026-11-16"));
         assert!(text.contains("1. **verification layer**: Flag untested retries"));
         assert!(text.contains("Nothing has been changed"));
     }
@@ -386,20 +351,22 @@ mod tests {
 
     #[test]
     fn keeps_each_kind_to_its_own_suggestions() {
-        let with_target = |target: &str, noise: bool| {
-            let mut value = json!({
+        let with_target = |target: &str| {
+            parse(json!({
                 "summary": "s",
                 "suggestions": [{ "target": target, "change": "c", "evidence": "e" }]
-            });
-            if noise {
-                value["noise"] = json!([{ "flag": "f", "evidence": "e" }]);
-            }
-            parse(value).unwrap()
+            }))
+            .unwrap()
         };
-        use ReflectionKind::{Generation, Review};
-        assert!(kind_problem(Review, &with_target("repo AGENTS.md", false)).is_some());
-        assert!(kind_problem(Review, &with_target("verification layer", true)).is_none());
-        assert!(kind_problem(Generation, &with_target("repo AGENTS.md", false)).is_none());
-        assert!(kind_problem(Generation, &with_target("repo AGENTS.md", true)).is_some());
+        use ReflectionKind::{Factory, Generation};
+        for target in ["repo AGENTS.md", "verification layer"] {
+            assert!(kind_problem(Generation, &with_target(target)).is_none());
+        }
+        for target in ["repo playbook", "factory line"] {
+            assert!(kind_problem(Factory, &with_target(target)).is_none());
+            assert!(kind_problem(Generation, &with_target(target)).is_some());
+        }
+        assert!(kind_problem(Factory, &with_target("repo AGENTS.md")).is_none());
+        assert!(kind_problem(Factory, &with_target("verification layer")).is_some());
     }
 }

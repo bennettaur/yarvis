@@ -227,10 +227,9 @@ fn patterns(list: &[&str]) -> Vec<Regex> {
         .collect()
 }
 
-/// Test files, configuration, docs and generated code: never mutated.
-static NOT_MUTABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+/// Tests, and the fixtures and setup they load.
+static TEST_FILES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     patterns(&[
-        // Tests.
         r"(^|/)(tests?|__tests__|__mocks__|specs?|testdata|fixtures?)/",
         r"\.(test|spec)\.[^/]+$",
         r"_test\.(go|py|rb|exs?)$",
@@ -241,7 +240,12 @@ static NOT_MUTABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(^|/)(jest|vitest|karma|mocha)\.setup\.[^/]+$",
         r"(^|/)setup-?tests?\.[^/]+$",
         r"(^|/)test-?setup\.[^/]+$",
-        // Configuration.
+    ])
+});
+
+/// Configuration, docs and generated code: never mutated.
+static NOT_MUTABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    patterns(&[
         r"(^|/)package(-lock)?\.json$",
         r"(^|/)(yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|poetry\.lock|uv\.lock|mix\.(exs|lock))$",
         r"(^|/)(pyproject\.toml|setup\.(py|cfg)|tox\.ini|pytest\.ini|Makefile|Dockerfile)$",
@@ -267,7 +271,12 @@ static NOT_MUTABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Test files, configuration, docs and generated code are never mutated.
 pub fn is_test_or_config_path(path: &str) -> bool {
-    NOT_MUTABLE.iter().any(|re| re.is_match(path))
+    is_test_path(path) || NOT_MUTABLE.iter().any(|re| re.is_match(path))
+}
+
+/// Whether `path` is a test, or a fixture or setup file for tests.
+pub fn is_test_path(path: &str) -> bool {
+    TEST_FILES.iter().any(|re| re.is_match(path))
 }
 
 /// A file's first and last changed line, on the head side.

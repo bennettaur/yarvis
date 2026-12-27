@@ -385,6 +385,8 @@ final class AttentionModel {
             }
         case "heads-down":
             app.section = .headsDown
+        case "factory":
+            if let id = target?["runId"]?.stringValue { app.openFactory(runId: id) } else { app.section = .factory }
         case "pr", "azure-pr":
             guard let ref = prRef(navTarget: target), let prs = app.prs else {
                 app.showWebUI()

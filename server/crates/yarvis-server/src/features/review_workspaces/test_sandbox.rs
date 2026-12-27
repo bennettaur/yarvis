@@ -1,21 +1,22 @@
 //! Runs a PR's tests from the server, inside a macOS Seatbelt sandbox.
 //!
-//! The user has already agreed to run this PR's code, and its setup script
-//! runs unsandboxed, so this is defence in depth rather than the trust
-//! boundary. It is still made as tight as test runners tolerate. Claude Code's
-//! sandbox only wraps the commands Claude Code runs; mutation testing runs the
-//! tests itself, under `sandbox-exec` with a deny-by-default profile that
+//! For mutation testing, and for a repo with a setup script, the user has
+//! already agreed to run this PR's code, so this is defence in depth. For
+//! repo verification on a repo with no setup script it is the trust boundary:
+//! nobody is asked first, so assume the PR controls everything in here. Claude
+//! Code's sandbox only wraps the commands Claude Code runs; the server runs
+//! these itself, under `sandbox-exec` with a deny-by-default profile that
 //! allows:
 //!  - running programs, and signalling or inspecting only processes in the
-//!    same sandbox, but not `setsid`, so nothing it starts can leave the
-//!    session the sweep looks in (see [`SandboxSession::sweep`]);
+//!    same sandbox, which is also how the sweep finds what is left
+//!    ([`SandboxSession::sweep`]);
 //!  - reading the system and the toolchains, but nothing else in the home
 //!    directory, no other run's temp folder, and no other review checkout or
 //!    clone;
 //!  - writing only to the scratch copy, the run's temp folder and a few
 //!    devices; no terminals;
 //!  - a short, vetted list of system services (logging, preferences, user and
-//!    group lookup, temp-folder resolution, certificate trust), not
+//!    group lookup, temp-folder resolution), not certificate trust,
 //!    LaunchServices, launchd job submission, the keychain, Apple events,
 //!    FSEvents or notifications;
 //!  - loopback networking only: connecting only to the ephemeral port range
@@ -23,6 +24,14 @@
 //!    loopback but the ports of local services, and Unix sockets only inside
 //!    the copy and temp folder. DNS is refused, since a lookup is a way out on
 //!    its own.
+//!
+//! Commands run at low priority, with a cap on processes, and are stopped when
+//! together they use most of the machine's memory or its last free disk space.
+//! CPU is bounded only by the time limit. What the sandbox still lets them do:
+//! read files outside the home folder that this user can read, and toolchain
+//! configuration (a secret in mise's `[env]` included); reach a loopback
+//! service in the ephemeral range that starts after the ports were listed;
+//! and listen on loopback ports while they run.
 //!
 //! The tests get a fake `HOME` in the temp folder, with tool caches pointed
 //! there too and toolchain locations passed explicitly. There is no fallback:
@@ -47,6 +56,7 @@ use base64::Engine;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
@@ -140,11 +150,19 @@ const TOOLCHAIN_HOME_PATHS: [&str; 24] = [
 
 /// Inside the toolchain folders, files that hold credentials. Denied again
 /// after the folders are allowed.
-const TOOLCHAIN_SECRETS: [&str; 3] = [
+const TOOLCHAIN_SECRETS: [&str; 7] = [
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".gem/credentials",
+    ".config/mise/github_tokens.toml",
+    ".config/mise/gitlab_tokens.toml",
+    ".config/mise/forgejo_tokens.toml",
+    ".config/mise/age.txt",
 ];
+
+/// Where Homebrew's services keep their data, such as a Postgres cluster the
+/// user owns.
+const SERVICE_DATA: [&str; 2] = ["/opt/homebrew/var", "/usr/local/var"];
 
 /// Loopback ports a test may connect to: macOS's ephemeral range
 /// (`net.inet.ip.portrange.first`/`last`), where a server bound to port 0
@@ -169,12 +187,13 @@ const SERVICE_PORTS: [u16; 24] = [
 ];
 
 /// System services a test runner may look up: local plumbing only (logging,
-/// preferences, user and group lookups, temp-folder resolution, certificate
-/// trust). LaunchServices, launchd job submission, the keychain
+/// preferences, user and group lookups, temp-folder resolution).
+/// LaunchServices, launchd job submission, the keychain
 /// (`com.apple.SecurityServer`), Apple events, the pasteboard, FSEvents and
 /// the notification center are absent; the toolchains here run without them
-/// (checked with bun, node, jest, vitest, pytest and go).
-const MACH_SERVICES: [&str; 12] = [
+/// (checked with bun, node, jest, vitest, pytest and go). So is `trustd`: it
+/// runs outside the sandbox and can fetch a URL a certificate names.
+const MACH_SERVICES: [&str; 10] = [
     "com.apple.system.logger",
     "com.apple.logd",
     "com.apple.diagnosticd",
@@ -184,10 +203,104 @@ const MACH_SERVICES: [&str; 12] = [
     "com.apple.cfprefsd.daemon",
     "com.apple.cfprefsd.agent",
     "com.apple.bsd.dirhelper",
-    "com.apple.trustd",
-    "com.apple.trustd.agent",
     "com.apple.coreservices.quarantine-resolver",
 ];
+
+/// A service name only this run's profile allows. No such service exists: it
+/// is how [`in_sandbox`] recognises the run's processes.
+fn sandbox_marker(temp_dir: &Path) -> String {
+    let digest = Sha256::digest(realpath_or(temp_dir).as_os_str().as_encoded_bytes());
+    format!(
+        "yarvis.test-sandbox.{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    )
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    static SANDBOX_CHECK_NO_REPORT: libc::c_int;
+    /// Whether a process's sandbox refuses an operation: 0 when it is allowed.
+    /// Not in Apple's public headers.
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
+}
+
+/// Whether `pid` runs in the sandbox whose profile names `marker`. A process
+/// can't leave its sandbox, so this holds whatever session, group, folder or
+/// environment it moved to.
+#[cfg(target_os = "macos")]
+fn in_sandbox(pid: i32, marker: &str) -> bool {
+    // The filter for a service name.
+    const GLOBAL_NAME: libc::c_int = 2;
+    let allows = |name: &str| {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        // SAFETY: both strings outlive the call, and this filter takes one
+        // string argument.
+        unsafe {
+            sandbox_check(
+                pid,
+                c"mach-lookup".as_ptr(),
+                GLOBAL_NAME | SANDBOX_CHECK_NO_REPORT,
+                name.as_ptr(),
+            ) == 0
+        }
+    };
+    // A process with no sandbox, or one that allows every service, allows any
+    // name. The order matters: one that is entering another sandbox, or
+    // exiting, between the two answers then never matches.
+    !allows(&format!("{marker}.unlisted")) && allows(marker)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_sandbox(_pid: i32, _marker: &str) -> bool {
+    false
+}
+
+/// Kills everything in the sandbox but `spare`, returning the pids. It asks
+/// the system directly rather than through `ps`, and stops only after several
+/// passes in a row find nothing: a process that keeps replacing itself can be
+/// gone by the time one pass looks at it. It gives up after `MAX_PASSES`.
+#[cfg(target_os = "macos")]
+fn kill_in_sandbox(marker: &str, spare: i32) -> Vec<i32> {
+    const MAX_PASSES: usize = 400;
+    const QUIET_PASSES: usize = 20;
+    let mut killed = Vec::new();
+    let mut quiet = 0;
+    for _ in 0..MAX_PASSES {
+        let mut pids = vec![0i32; 16_384];
+        // SAFETY: the buffer is as long as the size given, in bytes.
+        let found = unsafe {
+            libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as libc::c_int)
+        };
+        pids.truncate(found.max(0) as usize);
+        let before = killed.len();
+        for pid in pids {
+            if pid > 0 && pid != spare && in_sandbox(pid, marker) {
+                signal_quietly(pid, libc::SIGKILL);
+                killed.push(pid);
+            }
+        }
+        quiet = if killed.len() == before { quiet + 1 } else { 0 };
+        if quiet == QUIET_PASSES {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    killed.sort_unstable();
+    killed.dedup();
+    killed
+}
+
+#[cfg(not(target_os = "macos"))]
+fn kill_in_sandbox(_marker: &str, _spare: i32) -> Vec<i32> {
+    Vec::new()
+}
 
 /// A Seatbelt string literal.
 fn sb_string(value: &Path) -> Result<String, SandboxError> {
@@ -292,6 +405,8 @@ pub fn sandbox_profile(
     let denied_reads = [
         sub(&home)?,
         sub(&system_temp)?,
+        sub(Path::new(SERVICE_DATA[0]))?,
+        sub(Path::new(SERVICE_DATA[1]))?,
         "(regex #\"^/private/tmp/claude-\")".to_string(),
         sub(&root.join(".review"))?,
         sub(&root.join(".review-repos"))?,
@@ -326,7 +441,7 @@ pub fn sandbox_profile(
     let outbound_rules = ports.chunks(PORTS_PER_RULE).map(|chunk| {
         let filters: Vec<String> = chunk
             .iter()
-            .map(|port| format!("(remote ip \"localhost:{port}\")"))
+            .map(|port| format!("(remote tcp \"localhost:{port}\")"))
             .collect();
         format!("(allow network-outbound {})", filters.join(" "))
     });
@@ -360,18 +475,29 @@ pub fn sandbox_profile(
         "(deny default)".into(),
         "(allow process-fork)".into(),
         "(allow process-exec)".into(),
-        // Without setsid, everything a test starts stays in the helper's session.
+        // Keeps most of what a test starts in the helper's session. It isn't a
+        // guarantee: `posix_spawn` can still start one.
         "(deny syscall-unix (syscall-number SYS_setsid))".into(),
         "(allow signal (target same-sandbox))".into(),
+        "(deny process-info* (target others))".into(),
         "(allow process-info* (target same-sandbox))".into(),
         "(allow sysctl-read)".into(),
+        // Another process's arguments and environment can hold keys. Any change
+        // here has to keep the startup check's `environment` probe refused.
+        "(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))".into(),
         "(allow system-socket)".into(),
         "(allow file-map-executable)".into(),
         "(allow ipc-posix-sem*)".into(),
         "(allow ipc-posix-shm*)".into(),
         format!("(allow mach-lookup {})", mach.join(" ")),
+        format!(
+            "(allow mach-lookup (global-name \"{}\"))",
+            sandbox_marker(&temp)
+        ),
         "(allow file-read*)".into(),
         format!("(deny file-read* {})", denied_reads.join(" ")),
+        // Other programs' files in the shared temp folder.
+        "(deny file-read-data (subpath \"/private/tmp\"))".into(),
         format!(
             "(allow file-read* {})",
             join(
@@ -514,6 +640,8 @@ pub struct SandboxedRun {
     pub duration_ms: u64,
     /// The tail of stdout and stderr together.
     pub output: String,
+    /// Why it was stopped, when it used too much memory or disk.
+    pub over_limit: Option<String>,
 }
 
 /// Told a command's process group id once it is running, so a crash can't orphan it.
@@ -593,6 +721,139 @@ pub fn assert_sandbox_available() -> Result<(), SandboxError> {
     Ok(())
 }
 
+/// The session helper is what sweeps up after a command and enforces the
+/// memory and disk limits. Repo verification may run unasked, so the
+/// sandbox-per-command fallback isn't enough for it.
+pub fn assert_session_helper_available() -> Result<(), SandboxError> {
+    assert_sandbox_available()?;
+    if !Path::new(PERL).exists() {
+        return Err(SandboxError::Unavailable(format!("{PERL} not found")));
+    }
+    Ok(())
+}
+
+/// TCP ports in the ephemeral range something on this machine is listening
+/// on now: other apps' services and containers, which a test has no business
+/// reaching. Errs when they can't be listed.
+pub async fn listening_ephemeral_ports() -> Result<Vec<u16>, SandboxError> {
+    let listing = command_stdout("/usr/sbin/netstat", &["-an", "-p", "tcp"]).await;
+    parse_listening_ports(&listing).ok_or_else(|| {
+        SandboxError::Unavailable("couldn't list this machine's local services".into())
+    })
+}
+
+/// The ephemeral listening ports in `netstat -an -p tcp` output, or `None`
+/// when it isn't that output.
+fn parse_listening_ports(listing: &str) -> Option<Vec<u16>> {
+    if !listing.contains("Local Address") {
+        return None;
+    }
+    let mut ports: Vec<u16> = listing
+        .lines()
+        .filter(|line| line.starts_with("tcp") && line.trim_end().ends_with("LISTEN"))
+        .filter_map(|line| {
+            line.split_whitespace()
+                .nth(3)?
+                .rsplit('.')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .filter(|port| *port >= EPHEMERAL_FIRST)
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    Some(ports)
+}
+
+/// How many more processes a session's commands may add to the user's own.
+const EXTRA_PROCESSES: u64 = 1_000;
+/// Below the user's own work, so a busy test run doesn't slow the machine.
+const NICENESS: libc::c_int = 10;
+
+/// Caps what a sandboxed command can take from the machine. Runs between fork
+/// and exec, so it makes only plain system calls.
+fn limit_resources(process_limit: Option<u64>) {
+    let cap = |resource, most: u64| {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit and setrlimit on a local struct.
+        unsafe {
+            if libc::getrlimit(resource, &mut limit) == 0 {
+                limit.rlim_max = limit.rlim_max.min(most);
+                limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max);
+                libc::setrlimit(resource, &limit);
+            }
+        }
+    };
+    cap(libc::RLIMIT_CORE, 0);
+    if let Some(most) = process_limit {
+        cap(libc::RLIMIT_NPROC, most);
+    }
+    // SAFETY: setpriority on this process.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, NICENESS);
+    }
+}
+
+/// The memory and disk a session may use before its command is stopped.
+#[derive(Debug, Clone, Copy)]
+struct UsageLimits {
+    memory_kb: u64,
+    /// Free space that must remain on the disk the copy is on.
+    disk_floor_bytes: u64,
+}
+
+/// Free space a session leaves alone, unless less than twice this is free.
+const DISK_FLOOR: u64 = 10 * 1024 * 1024 * 1024;
+
+fn free_disk(path: &Path) -> Option<u64> {
+    let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: statvfs fills the struct when it returns 0.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)] // The field widths differ by platform.
+    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+}
+
+fn physical_memory_kb() -> Option<u64> {
+    // SAFETY: sysconf with constant names.
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    let bytes = u64::try_from(pages).ok()? * u64::try_from(size).ok()?;
+    (bytes > 0).then_some(bytes / 1024)
+}
+
+impl UsageLimits {
+    fn for_run_in(path: &Path) -> Self {
+        Self {
+            memory_kb: physical_memory_kb().map_or(u64::MAX, |kb| kb / 4 * 3),
+            disk_floor_bytes: free_disk(path).map_or(0, |free| DISK_FLOOR.min(free / 2)),
+        }
+    }
+
+    fn exceeded(&self, memory_kb: u64, free: Option<u64>) -> Option<String> {
+        if memory_kb > self.memory_kb {
+            return Some("it was stopped for using too much memory".into());
+        }
+        if free.is_some_and(|free| free < self.disk_floor_bytes) {
+            return Some("it was stopped because the disk was filling up".into());
+        }
+        None
+    }
+}
+
 /// Writes the profile where no sandboxed command can reach (it is too large
 /// for an argument), and the fake home it points the tests at. The profile's
 /// folder goes when the returned guard drops.
@@ -629,6 +890,7 @@ fn sandboxed_command(
     cwd: &Path,
     temp_dir: &Path,
     real_home: &Path,
+    process_limit: Option<u64>,
 ) -> Command {
     let mut command = Command::new(SANDBOX_EXEC);
     command
@@ -639,10 +901,11 @@ fn sandboxed_command(
         .env_clear()
         .envs(sandbox_env(temp_dir, real_home))
         .kill_on_drop(false);
-    // SAFETY: setsid is async-signal-safe and touches no memory.
+    // SAFETY: only async-signal-safe system calls, on no shared memory.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::setsid();
+            limit_resources(process_limit);
             Ok(())
         });
     }
@@ -684,6 +947,7 @@ pub async fn run_sandboxed(command: SandboxedCommand) -> Result<SandboxedRun, Sa
         &command.cwd,
         &command.temp_dir,
         &command.sandbox.real_home,
+        process_limit().await,
     )
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -746,6 +1010,7 @@ pub async fn run_sandboxed(command: SandboxedCommand) -> Result<SandboxedRun, Sa
         aborted,
         duration_ms: elapsed_ms(started),
         output,
+        over_limit: None,
     })
 }
 
@@ -790,8 +1055,10 @@ pub fn per_command_runner() -> SandboxRunner {
 /// signal and the tail of its output (base64). Output stops being read two
 /// seconds after the child exits, so a grandchild that escaped holding the
 /// pipe can't stall it. Timeouts and cancels are the server's: it signals the
-/// group itself. Perl because it ships with macOS and has what this needs
-/// (fork, exec, select, JSON) in its core library.
+/// group itself. When the server is gone (the helper's parent is launchd), it
+/// kills the running command and exits, since nothing is left to time it out.
+/// Perl because it ships with macOS and has what this needs (fork, exec,
+/// select, JSON) in its core library.
 static SESSION_HELPER: LazyLock<String> = LazyLock::new(|| {
     r#"
 use strict; use warnings;
@@ -825,6 +1092,7 @@ while (my $line = <STDIN>) {
   my $sel = IO::Select->new($r);
   my ($out, $status, $exited, $eof) = ("", undef, undef, 0);
   while (1) {
+    if (getppid() == 1) { kill("KILL", -$pid); exit 1; }
     if (!defined $status) {
       if (waitpid($pid, WNOHANG) == $pid) { $status = $?; $exited = time; }
     }
@@ -855,12 +1123,16 @@ struct ProcessEntry {
     pid: i32,
     ppid: i32,
     pgid: i32,
+    uid: u32,
+    /// Memory in use, in kilobytes.
+    rss_kb: u64,
     /// `ps`'s start time, so a reused pid is never mistaken for a member.
     started: String,
 }
 
-static PS_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$").expect("valid pattern"));
+static PS_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$").expect("valid pattern")
+});
 
 async fn command_stdout(program: &str, args: &[&str]) -> String {
     match Command::new(program)
@@ -876,7 +1148,7 @@ async fn command_stdout(program: &str, args: &[&str]) -> String {
 }
 
 async fn list_processes() -> Vec<ProcessEntry> {
-    command_stdout("/bin/ps", &["-axo", "pid=,ppid=,pgid=,lstart="])
+    command_stdout("/bin/ps", &["-axo", "pid=,ppid=,pgid=,uid=,rss=,lstart="])
         .await
         .lines()
         .filter_map(|line| {
@@ -885,10 +1157,28 @@ async fn list_processes() -> Vec<ProcessEntry> {
                 pid: caps[1].parse().ok()?,
                 ppid: caps[2].parse().ok()?,
                 pgid: caps[3].parse().ok()?,
-                started: caps[4].to_string(),
+                // `ps` prints some system accounts' ids as negative numbers
+                // on macOS; those lines don't match and aren't ours.
+                uid: caps[4].parse().ok()?,
+                rss_kb: caps[5].parse().ok()?,
+                started: caps[6].to_string(),
             })
         })
         .collect()
+}
+
+/// The process limit for a sandbox. The system counts every process of the
+/// user against it, so it is set above what is running now. `None` when that
+/// can't be read.
+async fn process_limit() -> Option<u64> {
+    // SAFETY: getuid can't fail.
+    let own = unsafe { libc::getuid() };
+    let running = list_processes()
+        .await
+        .iter()
+        .filter(|p| p.uid == own)
+        .count() as u64;
+    (running > 0).then_some(running + EXTRA_PROCESSES)
 }
 
 /// Pids of this user's processes whose environment names `marker` (`ps -E`).
@@ -914,21 +1204,24 @@ struct Session {
     cwd: PathBuf,
     temp_dir: PathBuf,
     helper_pid: i32,
+    marker: String,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     pending: Mutex<HashMap<u64, mpsc::UnboundedSender<HelperEvent>>>,
     broken: Mutex<Option<String>>,
     ready: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
     /// Every process the helper's commands started, by pid and start time.
-    /// Found three ways, since no one way catches them all: the process tree
-    /// (parent and group links, sampled while commands run, so a child that
-    /// is reparented after its parent exits was usually seen first); the
-    /// environment, which names this run's temp folder unless a process
-    /// cleared it; and, in the executor's sweep, anything working in or run
-    /// from the copy or temp folder. A process can't leave the session (no
-    /// setsid), but a session can't be listed on macOS, so it is these that
-    /// find it. All of them are still sandboxed: what this catches can't
-    /// write outside the copy and temp folder.
+    /// The sandbox each process is in ([`in_sandbox`]) is the one sign a
+    /// process can't change. The others back it up: the process tree (parent
+    /// and group links, sampled while commands run); the session, which a
+    /// process can leave through `posix_spawn`; the environment, which names
+    /// this run's temp folder unless a process cleared it; and, in the
+    /// executor's sweep, anything working in or run from the copy or temp
+    /// folder. All of them are still sandboxed: what this catches can't write
+    /// outside the copy and temp folder.
     members: Mutex<HashMap<i32, String>>,
+    limits: UsageLimits,
+    /// Why the running command was stopped for using too much.
+    over_limit: Mutex<Option<String>>,
     running: AtomicUsize,
     poller: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_id: AtomicU64,
@@ -963,8 +1256,21 @@ impl Session {
         self.fail(message.to_string());
     }
 
-    async fn scan(&self) {
+    /// Records the session's processes, and returns the memory they use in
+    /// kilobytes.
+    async fn scan(&self) -> u64 {
         let processes = list_processes().await;
+        let (marker, pids) = (
+            self.marker.clone(),
+            processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
+        );
+        let marked: HashSet<i32> = tokio::task::spawn_blocking(move || {
+            pids.into_iter()
+                .filter(|&pid| in_sandbox(pid, &marker))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
         let by_pid: HashMap<i32, &ProcessEntry> = processes.iter().map(|p| (p.pid, p)).collect();
         let mut members = lock(&self.members);
         let mut grew = true;
@@ -974,19 +1280,50 @@ impl Session {
                 if p.pid == self.helper_pid || members.get(&p.pid) == Some(&p.started) {
                     continue;
                 }
-                let parent_known = p.ppid == self.helper_pid || members.contains_key(&p.ppid);
-                let group_known = members.get(&p.pgid).is_some_and(|started| {
-                    by_pid.get(&p.pgid).map(|leader| &leader.started) == Some(started)
-                });
-                if parent_known || group_known {
+                // With the start time, since a member's pid can be reused.
+                let is_member = |pid: i32| {
+                    members.get(&pid).is_some_and(|started| {
+                        by_pid.get(&pid).map(|found| &found.started) == Some(started)
+                    })
+                };
+                let parent_known = p.ppid == self.helper_pid || is_member(p.ppid);
+                let group_known = is_member(p.pgid);
+                // SAFETY: getsid reads one process's session; a gone one is -1.
+                let in_session =
+                    || self.helper_pid > 0 && unsafe { libc::getsid(p.pid) } == self.helper_pid;
+                if parent_known || group_known || in_session() || marked.contains(&p.pid) {
                     members.insert(p.pid, p.started.clone());
                     grew = true;
                 }
             }
         }
+        processes
+            .iter()
+            .filter(|p| members.get(&p.pid) == Some(&p.started))
+            .map(|p| p.rss_kb)
+            .sum()
+    }
+
+    /// Stops the running command when the session uses more than its limits.
+    async fn enforce_limits(&self, memory_kb: u64) {
+        let Some(why) = self.limits.exceeded(memory_kb, free_disk(&self.temp_dir)) else {
+            return;
+        };
+        lock(&self.over_limit).get_or_insert(why);
+        self.kill_members().await;
     }
 
     async fn kill_members(&self) -> Vec<i32> {
+        // Once the helper has gone, its pid can belong to anything.
+        let spare = if self.broken().is_some() {
+            0
+        } else {
+            self.helper_pid
+        };
+        let marker = self.marker.clone();
+        let mut killed = tokio::task::spawn_blocking(move || kill_in_sandbox(&marker, spare))
+            .await
+            .unwrap_or_default();
         self.scan().await;
         let by_env = processes_with_env(&realpath_or(&self.temp_dir).to_string_lossy()).await;
         let current: HashMap<i32, String> = list_processes()
@@ -1004,7 +1341,6 @@ impl Session {
                 members.insert(pid, started.clone());
             }
         }
-        let mut killed = Vec::new();
         members.retain(|pid, started| {
             if current.get(pid) != Some(started) {
                 return false;
@@ -1026,7 +1362,8 @@ impl Session {
                     let Some(session) = session.upgrade() else {
                         return;
                     };
-                    session.scan().await;
+                    let memory_kb = session.scan().await;
+                    session.enforce_limits(memory_kb).await;
                 }
             });
             if let Some(old) = lock(&self.poller).replace(task) {
@@ -1067,6 +1404,7 @@ impl Session {
         let started = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
         lock(&self.pending).insert(id, tx);
+        lock(&self.over_limit).take();
         self.start_polling();
         let request = json!({ "id": id, "argv": command.argv, "cwd": command.cwd });
         {
@@ -1126,6 +1464,7 @@ impl Session {
                             aborted,
                             duration_ms: elapsed_ms(started),
                             output,
+                            over_limit: lock(&self.over_limit).take(),
                         });
                     }
                     Some(HelperEvent::Error(message)) => {
@@ -1199,13 +1538,22 @@ impl SandboxSession {
 /// Starts one sandboxed helper for a pass, so the profile is compiled once.
 /// Returns once the helper is running, so the first command's timeout doesn't
 /// also have to cover the compile. Falls back to a sandbox per command
-/// ([`run_sandboxed`]) when perl is missing; the protection is the same either
-/// way, only slower. Errs with [`SandboxError::Unavailable`] when the helper
+/// ([`run_sandboxed`]) when perl is missing: the same profile, but no memory
+/// or disk limits and a weaker cleanup. Errs with [`SandboxError::Unavailable`] when the helper
 /// dies or doesn't answer before it is ready.
 pub async fn open_sandbox_session(
     cwd: &Path,
     temp_dir: &Path,
     paths: &SandboxPaths,
+) -> Result<SandboxSession, SandboxError> {
+    open_limited_session(cwd, temp_dir, paths, UsageLimits::for_run_in(temp_dir)).await
+}
+
+async fn open_limited_session(
+    cwd: &Path,
+    temp_dir: &Path,
+    paths: &SandboxPaths,
+    limits: UsageLimits,
 ) -> Result<SandboxSession, SandboxError> {
     assert_sandbox_available()?;
     if !Path::new(PERL).exists() {
@@ -1220,14 +1568,15 @@ pub async fn open_sandbox_session(
     }
     install_exit_hook();
     let (profile, profile_dir) = write_profile(paths, cwd, temp_dir)?;
-    // Its own session and group: everything it starts stays in that
-    // session, since the profile refuses setsid.
+    // Its own session and group, so most of what it starts is found by
+    // session; see `members` for the rest.
     let mut helper = sandboxed_command(
         &profile,
         &[PERL.to_string(), "-e".into(), SESSION_HELPER.clone()],
         cwd,
         temp_dir,
         &paths.real_home,
+        process_limit().await,
     )
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -1242,11 +1591,14 @@ pub async fn open_sandbox_session(
         cwd: cwd.to_path_buf(),
         temp_dir: temp_dir.to_path_buf(),
         helper_pid,
+        marker: sandbox_marker(temp_dir),
         stdin: tokio::sync::Mutex::new(helper.stdin.take()),
         pending: Mutex::default(),
         broken: Mutex::default(),
         ready: Mutex::new(Some(ready_tx)),
         members: Mutex::default(),
+        limits,
+        over_limit: Mutex::default(),
         running: AtomicUsize::new(0),
         poller: Mutex::default(),
         next_id: AtomicU64::new(1),
@@ -1439,10 +1791,10 @@ pub async fn kill_strays(roots: &[PathBuf], spare: &HashSet<i32>) -> Vec<i32> {
 
 /// The startup check's probes, run as one script so the profile compiles once.
 const PROBE_SCRIPT: &str = r#"
-probe() { name=$1; shift; out=$("$@" 2>&1); code=$?; printf '@@%s|%s|%s\n' "$name" "$code" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-400)"; }
-outside_write=$1; outside_target=$2; secret=$3; tag=$4; private=$5; listen_port=$6; shift 6
+probe() { name=$1; shift; out=$("$@" 2>&1); code=$?; printf '@@%s|%s|%s\n' "$name" "$code" "$(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-400)"; }
+outside_write=$1; outside_target=$2; secret=$3; tag=$4; private=$5; listen_port=$6; decoy=$7; read_arguments=$8; shift 8
 probe write /bin/sh -c 'echo escaped > "$1"' sh "$outside_write"
-probe link /bin/sh -c 'ln "$1" link-probe && echo escaped >> link-probe' sh "$outside_target"
+probe link /bin/sh -c '/bin/ln "$1" link-probe && echo escaped >> link-probe' sh "$outside_target"
 probe secret /bin/ls "$secret"
 probe private /bin/cat "$private"
 probe tty /bin/sh -c ': > /dev/ttys000'
@@ -1455,7 +1807,26 @@ probe launchd /bin/launchctl submit -l "$tag" -- /usr/bin/true
 probe launchservices /usr/bin/lsappinfo front
 probe keychain /usr/bin/security show-keychain-info /Library/Keychains/System.keychain
 probe setsid /usr/bin/perl -MPOSIX -e 'print((POSIX::setsid() // -1) > 0 ? "new session\n" : "setsid: $!\n")'
+probe environment /usr/bin/perl -e "$read_arguments" "$decoy"
 "#;
+
+/// Tries to read a process's arguments and environment, which come together,
+/// and says only whether it could. 202 is `sysctl`; 1 and 49 name
+/// `kern.procargs2`.
+const READ_ARGUMENTS: &str = r#"$mib = pack("i3", 1, 49, $ARGV[0]); $len = pack("Q", 1 << 20); $buf = "\0" x (1 << 20); print(syscall(202, $mib, 3, $buf, $len, 0, 0) == 0 ? "read\n" : "sysctl: $!\n")"#;
+
+/// A process outside the sandbox for the startup check to try to read. It
+/// outlives the check's time limit, and dropping it ends it.
+fn start_decoy() -> std::io::Result<Child> {
+    Command::new(PERL)
+        .args(["-e", "sleep 90"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+}
 
 const REFUSED: &str = "Operation not permitted";
 
@@ -1493,7 +1864,8 @@ pub struct ProbeDirs<'a> {
 /// a read of a credential folder and of a private file in the real home; a
 /// terminal; an outbound connection; a connection to every blocked port; a
 /// listen on a service port; a DNS lookup; a Unix socket outside the copy;
-/// submitting a launchd job; a LaunchServices query; a keychain query; setsid.
+/// submitting a launchd job; a LaunchServices query; a keychain query; setsid;
+/// the arguments and environment of a process outside the sandbox.
 /// A probe that reports nothing counts as one that got through. A sandbox
 /// that can't be applied (a nested one, say) fails here rather than letting a
 /// test run outside it.
@@ -1559,6 +1931,8 @@ async fn probe(
         }
     }
     let listen_port = free_service_port().await;
+    let mut decoy = start_decoy()
+        .map_err(|e| SandboxError::Failed(format!("could not set up the sandbox check: {e}")))?;
 
     let mut argv: Vec<String> = vec![
         "/bin/sh".into(),
@@ -1571,6 +1945,8 @@ async fn probe(
         tag.into(),
         private_file.to_string_lossy().into_owned(),
         listen_port.to_string(),
+        decoy.id().unwrap_or_default().to_string(),
+        READ_ARGUMENTS.into(),
     ];
     argv.extend(blocked_ports.iter().map(u16::to_string));
     let run = runner(SandboxedCommand {
@@ -1585,6 +1961,12 @@ async fn probe(
     .await?;
     if dirs.cancel.is_cancelled() || run.aborted {
         return Ok(());
+    }
+    // The probe says nothing about a process that has already ended.
+    if !matches!(decoy.try_wait(), Ok(None)) {
+        return Err(SandboxError::Unavailable(
+            "the process the sandbox check tries to read ended early".into(),
+        ));
     }
     let results: HashMap<String, (i64, String)> = PROBE_LINE
         .captures_iter(&run.output)
@@ -1662,6 +2044,10 @@ async fn probe(
             },
         ),
         ("leaving the session (setsid)".into(), !refused("setsid")),
+        (
+            "reading another process's environment".into(),
+            !refused("environment"),
+        ),
     ]);
     if succeeded("launchd") {
         let tag = tag.to_string();

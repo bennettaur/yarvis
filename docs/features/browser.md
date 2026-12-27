@@ -44,7 +44,8 @@ them when a question needs them.
   same ones the app shows, marked "Chrome". It uses your default model.
 - **Approving from the panel.** When Yarvis wants to use a tool that needs your
   OK, the panel shows what it wants to run and its arguments, with **Allow**
-  and **Deny**. Because every message carries text the page wrote, the panel
+  and **Deny**. With [auto mode](mcp.md#trying-auto-mode-first) on or on trial it
+  also shows what the decision model made of the call. Because every message carries text the page wrote, the panel
   asks before anything that can't be undone, the same as when you speak, and
   that includes clicking or loading a page.
 - **Listening to a meeting.** The panel can listen to the tab beside it and

@@ -8,6 +8,7 @@ import {
   mergePr,
   type ReviewAction,
 } from "../../lib/pr/api";
+import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import { invalidate, invalidatePrReview, prDetailKey, prStackKey } from "../../lib/pr/cache";
 import { MERGE_METHOD_LABEL, NO_REVIEWED_COMMIT } from "../../lib/pr/mergeMethods";
 import { refDisplayRepo, refKey, refNumber, refProviderName } from "../../lib/pr/ref";
@@ -121,7 +122,11 @@ function CommentPrompt({
   }, []);
   const disabled = pending || (required && !text.trim());
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
+    <div
+      role="dialog"
+      aria-label={label}
+      className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg"
+    >
       <textarea
         ref={textareaRef}
         value={text}
@@ -299,6 +304,17 @@ function MergeMenu({
   onToggle: () => void;
   onPick: (method: MergeMethod) => void;
 }) {
+  const toggleRef = useRef(onToggle);
+  toggleRef.current = onToggle;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
+
   return (
     <div className="relative">
       <button
@@ -311,7 +327,10 @@ function MergeMenu({
         {pending ? "…" : label}
       </button>
       {isOpen && (
-        <div className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+        <div
+          data-page-keys-off
+          className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-1 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg"
+        >
           {methods.map((m) => (
             <button
               key={m}
@@ -331,6 +350,9 @@ function MergeMenu({
 function reviewStateFor(action: Exclude<ReviewAction, "publish">): ReviewerState {
   return action === "approve" ? "approved" : "changes_requested";
 }
+
+const NO_DIFF_COMMIT =
+  "The commit of the diff on this page isn't known, so there's nothing to review yet. Wait for the diff, or reload it, then try again.";
 
 const TOO_MANY_FILES =
   "GitHub lists only the first 3,000 changed files, so not all of this PR is shown here. Merge it on GitHub.";
@@ -353,8 +375,11 @@ export function usePrActions(
   {
     mergeHeadSha = seen?.headSha,
     mergeRefusal,
+    reviewRefusal,
   }: {
     mergeHeadSha?: string | null;
+    /** Why there's no commit to review. Set, it stops approvals and requests for changes. */
+    reviewRefusal?: string;
     /** Why there's no commit to pin to, when it isn't that none is known yet. */
     mergeRefusal?: string;
   } = {},
@@ -389,6 +414,10 @@ export function usePrActions(
   const clearSubmittedReview = useCallback(() => setSubmittedReview(null), []);
 
   const run = async (action: ReviewAction, body?: string) => {
+    if (action !== "publish" && reviewRefusal) {
+      setError(reviewRefusal);
+      return;
+    }
     setPending(action);
     setError(null);
     try {
@@ -520,6 +549,7 @@ export function PrActionButtons({
   detail,
   actions: state,
   reloading,
+  onRefresh = () => invalidatePrReview(pr.ref),
   leading,
 }: {
   pr: PrSummary;
@@ -527,6 +557,8 @@ export function PrActionButtons({
   actions: PrActionsState;
   /** Whether the detail is loading or reloading, which spins the refresh button. */
   reloading: boolean;
+  /** Replaces the refresh button's full reload, for a host that has a comment to protect. */
+  onRefresh?: () => void;
   leading?: ReactNode;
 }) {
   const prRef = pr.ref;
@@ -732,7 +764,7 @@ export function PrActionButtons({
       )}
       <button
         type="button"
-        onClick={() => invalidatePrReview(prRef)}
+        onClick={onRefresh}
         disabled={reloading}
         className="rounded-md border border-zinc-700 px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
         title="Refresh this pull request"
@@ -779,8 +811,10 @@ export default function PrFloatingHeader({
   detail,
   diffHeadSha = null,
   diffIncomplete = false,
+  outdatedServer = false,
   loading = false,
   refreshing = false,
+  onRefresh,
   onBack,
   starred,
   onToggleStar,
@@ -788,12 +822,15 @@ export default function PrFloatingHeader({
   pr: PrSummary;
   detail: PrDetail | null;
   /**
-   * The commit the diff on screen was read at. Merge is pinned to it, and is
-   * refused while it's unknown (still loading, or a push landed mid-read).
+   * The commit the diff on screen was read at. Reviews and merges are pinned
+   * to it, and refused while it's unknown (still loading, or a push landed
+   * mid-read).
    */
   diffHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
+  /** Whether the diff's commit is unknown because the server is too old to send it. */
+  outdatedServer?: boolean;
   /**
    * Whether the detail behind this header is still on its way. Clicking a layer
    * of a stack swaps the pull request instantly and then waits on a provider
@@ -803,20 +840,25 @@ export default function PrFloatingHeader({
   loading?: boolean;
   /** Whether a reload is running behind a detail already on screen. */
   refreshing?: boolean;
+  /** See `PrActionButtons`. */
+  onRefresh?: () => void;
   onBack: () => void;
   starred: boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => Promise<void>;
 }) {
   const prRef: PrRef = pr.ref;
-  // Reviews record the diff's commit, or the detail's where the provider
-  // doesn't name one (Azure). Merge takes only the diff's, and only when the
-  // diff holds every file.
+  // Merge is GitHub-only, and needs a diff that holds every file.
   const actions = usePrActions(
     prRef,
-    { headSha: diffHeadSha ?? detail?.headSha },
-    diffIncomplete
-      ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
-      : { mergeHeadSha: diffHeadSha },
+    { headSha: diffHeadSha },
+    {
+      reviewRefusal: diffHeadSha ? undefined : outdatedServer ? OUTDATED_SERVER : NO_DIFF_COMMIT,
+      ...(prRef.provider !== "github"
+        ? { mergeHeadSha: null }
+        : diffIncomplete
+          ? { mergeHeadSha: null, mergeRefusal: TOO_MANY_FILES }
+          : { mergeHeadSha: diffHeadSha }),
+    },
   );
   const [starPending, setStarPending] = useState(false);
   // The summary's title can be empty when the entry came from the workspace
@@ -841,6 +883,7 @@ export default function PrFloatingHeader({
       <div className="flex items-center gap-3">
         <button
           onClick={onBack}
+          title="Back to the list (Esc)"
           className="rounded-md border border-zinc-700 px-2 py-1 text-sm hover:bg-zinc-800"
         >
           ← Back
@@ -878,6 +921,7 @@ export default function PrFloatingHeader({
           detail={detail}
           actions={actions}
           reloading={loading || refreshing}
+          onRefresh={onRefresh}
           leading={<OpenInReviewWorkspace pr={{ ...pr, title }} />}
         />
       </div>

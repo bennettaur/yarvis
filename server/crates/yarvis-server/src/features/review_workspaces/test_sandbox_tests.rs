@@ -1,5 +1,5 @@
-//! The tests under "running a command" and "a sandbox session" start
-//! `sandbox-exec`, which can't nest inside another Seatbelt sandbox, and read
+//! The tests under "running a command", "a sandbox session" and "other
+//! processes" start `sandbox-exec`, which can't nest inside another Seatbelt sandbox, and read
 //! the process table with `ps` and `lsof`: run them outside any sandbox.
 
 use std::fs;
@@ -130,19 +130,24 @@ fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
     let profile = sandbox_profile(&paths, &f.cwd, &f.temp_dir).unwrap();
     assert!(profile.contains("(deny default)"));
     assert!(profile.contains("(deny file-link)"));
-    assert!(profile.contains("(remote ip \"localhost:49152\")"));
-    assert!(profile.contains("(remote ip \"localhost:65535\")"));
-    assert!(!profile.contains("(remote ip \"localhost:50000\")"));
-    assert!(!profile.contains("(remote ip \"localhost:5432\")"));
-    assert!(!profile.contains("(remote ip \"localhost:*\")"));
+    assert!(profile.contains("(remote tcp \"localhost:49152\")"));
+    assert!(profile.contains("(remote tcp \"localhost:65535\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:50000\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:5432\")"));
+    assert!(!profile.contains("(remote tcp \"localhost:*\")"));
     for absent in [
         "com.apple.SecurityServer",
         "com.apple.coreservices.launchservicesd",
         "com.apple.FSEvents",
         "com.apple.system.notification_center",
+        "com.apple.trustd",
     ] {
         assert!(!profile.contains(absent), "{absent}");
     }
+    assert!(profile.contains("(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))"));
+    assert!(profile.contains("(deny file-read-data (subpath \"/private/tmp\"))"));
+    assert!(profile.contains("(subpath \"/opt/homebrew/var\")"));
+    assert!(profile.contains("github_tokens.toml"));
     assert!(profile.contains("(deny syscall-unix (syscall-number SYS_setsid))"));
     // The home directory is denied as a whole; only toolchains come back.
     let home = fs::canonicalize(&f.home).unwrap();
@@ -163,6 +168,102 @@ fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
         .unwrap();
     assert!(bind_deny.contains("\"localhost:5432\""));
     assert!(bind_deny.contains("\"localhost:50000\""));
+}
+
+#[test]
+fn finds_the_ephemeral_ports_something_is_listening_on() {
+    let listing = "\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  127.0.0.1.55001        *.*                    LISTEN
+tcp6       0      0  ::1.55002              *.*                    LISTEN
+tcp46      0      0  *.55001                *.*                    LISTEN
+tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN
+tcp4       0      0  10.0.0.2.60000         1.2.3.4.443            ESTABLISHED
+";
+    assert_eq!(parse_listening_ports(listing), Some(vec![55001, 55002]));
+    // Not a listing at all, so nothing may run on the strength of it.
+    assert_eq!(parse_listening_ports(""), None);
+}
+
+#[tokio::test]
+async fn the_startup_check_fails_when_any_probe_gets_through() {
+    let f = Fixture::new();
+    let check = async |through: Option<&str>| {
+        let output: String = [
+            "write",
+            "link",
+            "secret",
+            "private",
+            "tty",
+            "network",
+            "service5432",
+            "service6379",
+            "service11434",
+            "listen",
+            "dns",
+            "unix",
+            "launchd",
+            "launchservices",
+            "keychain",
+            "setsid",
+            "environment",
+        ]
+        .iter()
+        .map(|name| match through {
+            Some(t) if t == *name => format!("@@{name}|0|it worked\n"),
+            _ => format!("@@{name}|1|{REFUSED}\n"),
+        })
+        .collect();
+        let runner: SandboxRunner = Arc::new(move |_| {
+            let output = output.clone();
+            Box::pin(async move {
+                Ok(SandboxedRun {
+                    output,
+                    ..SandboxedRun::default()
+                })
+            })
+        });
+        let dirs = ProbeDirs {
+            cwd: &f.cwd,
+            temp_dir: &f.temp_dir,
+            outside: &f.root,
+            cancel: CancellationToken::new(),
+        };
+        check_sandbox(&runner, dirs, &f.sandbox()).await
+    };
+    check(None).await.unwrap();
+    for (probe, what) in [
+        ("secret", "credential folder"),
+        ("private", "private file"),
+        ("tty", "terminal"),
+        ("network", "outbound connection"),
+        ("service5432", "port 5432"),
+        ("listen", "listening on port"),
+        ("unix", "Unix socket"),
+        ("setsid", "setsid"),
+        ("environment", "another process's environment"),
+    ] {
+        let err = check(Some(probe)).await.unwrap_err().to_string();
+        assert!(err.contains(what), "{probe}: {err}");
+    }
+}
+
+#[test]
+fn stops_a_command_that_takes_too_much_memory_or_disk() {
+    let limits = UsageLimits {
+        memory_kb: 1_000,
+        disk_floor_bytes: 500,
+    };
+    assert_eq!(limits.exceeded(1_000, Some(500)), None);
+    assert_eq!(limits.exceeded(0, None), None);
+    assert!(
+        limits
+            .exceeded(1_001, Some(500))
+            .unwrap()
+            .contains("memory")
+    );
+    assert!(limits.exceeded(1_000, Some(499)).unwrap().contains("disk"));
 }
 
 #[test]
@@ -493,6 +594,26 @@ mod running_a_command {
 mod a_sandbox_session {
     use super::*;
 
+    #[tokio::test]
+    async fn stops_a_running_command_that_goes_over_its_limits() {
+        let f = Fixture::new();
+        let limits = UsageLimits {
+            memory_kb: 1,
+            disk_floor_bytes: 0,
+        };
+        let session = open_limited_session(&f.cwd, &f.temp_dir, &f.sandbox(), limits)
+            .await
+            .unwrap();
+        let run = (session.runner)(f.command(&["/bin/sleep", "30"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            run.over_limit.as_deref(),
+            Some("it was stopped for using too much memory")
+        );
+        assert!(run.duration_ms < 25_000, "{}", run.duration_ms);
+    }
+
     async fn open(f: &Fixture) -> SandboxSession {
         open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())
             .await
@@ -607,7 +728,7 @@ mod a_sandbox_session {
     async fn finds_an_escapee_that_tried_setsid_left_the_copy_and_became_a_system_binary() {
         let f = Fixture::new();
         let session = open(&f).await;
-        // The escapee can't leave the session; it changes group, leaves the
+        // The escapee fails to leave the session; it changes group, leaves the
         // copy, outlives its parent and becomes /usr/bin/perl.
         (session.runner)(f.command(&[
             "/bin/sh",
@@ -673,5 +794,257 @@ mod a_sandbox_session {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let after = (session.runner)(f.command(&["/usr/bin/true"])).await;
         assert!(matches!(after, Err(SandboxError::Unavailable(_))));
+    }
+}
+
+/// What a command may do to a process outside its sandbox, and what the sweep
+/// finds. The targets are decoys each test starts, holding a made-up secret.
+#[cfg(target_os = "macos")]
+mod other_processes {
+    use super::*;
+
+    const SECRET: &str = "made-up-secret-for-this-test";
+
+    const PROBE: &str = r#"
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  const char *what = argv[1];
+  pid_t pid = argc > 2 ? atoi(argv[2]) : 0;
+  if (!strcmp(what, "wait")) { sleep(120); return 0; }
+  if (!strcmp(what, "environment")) {
+    static char buf[1 << 20];
+    size_t len = sizeof buf;
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
+    if (sysctl(mib, 3, buf, &len, NULL, 0)) { printf("refused: %s\n", strerror(errno)); return 0; }
+    puts(memmem(buf, len, argv[3], strlen(argv[3])) ? "found" : "not found");
+  }
+  if (!strcmp(what, "details")) {
+    struct proc_bsdinfo info;
+    int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info);
+    if (n > 0) puts("found");
+    else printf("refused: %s\n", strerror(errno));
+  }
+  if (!strcmp(what, "signal")) puts(kill(pid, SIGTERM) ? "refused" : "sent");
+  if (!strcmp(what, "leave")) {
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    char *args[] = { "sleep", "20", NULL }, *env[] = { NULL };
+    chdir("/");
+    int err = posix_spawn(&pid, "/bin/sleep", NULL, &attr, args, env);
+    if (err) printf("refused: %s\n", strerror(err));
+    else printf("%d %s\n", pid, getsid(pid) == pid ? "own-session" : "same-session");
+  }
+  if (!strcmp(what, "respawn")) {
+    // Each copy leaves the last one's group and adds a byte to the file.
+    time_t end = time(NULL) + 30;
+    int alive = open(argv[2], O_WRONLY | O_APPEND);
+    puts("started");
+    fflush(stdout);
+    close(1);
+    close(2);
+    chdir("/");
+    while (time(NULL) < end) {
+      if (fork() > 0) _exit(0);
+      setpgid(0, 0);
+      write(alive, ".", 1);
+      usleep(2000);
+    }
+  }
+  return 0;
+}
+"#;
+
+    fn build_probe(f: &Fixture) -> String {
+        let source = f.cwd.join("probe.c");
+        let program = f.cwd.join("probe");
+        fs::write(&source, PROBE).unwrap();
+        let built = std::process::Command::new("/usr/bin/cc")
+            .arg("-o")
+            .args([&program, &source])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        program.to_string_lossy().into_owned()
+    }
+
+    struct Decoy(std::process::Child);
+
+    impl Decoy {
+        fn start(probe: &str) -> Self {
+            Self(
+                std::process::Command::new(probe)
+                    .arg("wait")
+                    .env("DECOY_SECRET", SECRET)
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        fn is_running(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+
+        fn pid(&self) -> String {
+            self.0.id().to_string()
+        }
+    }
+
+    impl Drop for Decoy {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn is_alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[tokio::test]
+    async fn the_startup_checks_read_works_when_nothing_stops_it() {
+        let decoy = start_decoy().unwrap();
+        let pid = decoy.id().unwrap().to_string();
+        assert_eq!(unsandboxed(&[PERL, "-e", READ_ARGUMENTS, &pid]), "read");
+    }
+
+    fn unsandboxed(argv: &[&str]) -> String {
+        let out = std::process::Command::new(argv[0])
+            .args(&argv[1..])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn cant_read_another_processs_environment() {
+        let f = Fixture::new();
+        let probe = build_probe(&f);
+        let mut decoy = Decoy::start(&probe);
+        let argv = [probe.as_str(), "environment", &decoy.pid(), SECRET];
+        assert_eq!(unsandboxed(&argv), "found");
+        let result = f.run(&argv).await;
+        assert!(decoy.is_running());
+        assert_eq!(result.output.trim(), format!("refused: {REFUSED}"));
+    }
+
+    #[tokio::test]
+    async fn cant_look_up_another_process() {
+        let f = Fixture::new();
+        let probe = build_probe(&f);
+        let mut decoy = Decoy::start(&probe);
+        let argv = [probe.as_str(), "details", &decoy.pid()];
+        assert_eq!(unsandboxed(&argv), "found");
+        let result = f.run(&argv).await;
+        assert!(decoy.is_running());
+        assert_eq!(result.output.trim(), format!("refused: {REFUSED}"));
+    }
+
+    #[tokio::test]
+    async fn cant_signal_another_process() {
+        let f = Fixture::new();
+        let probe = build_probe(&f);
+        let mut decoy = Decoy::start(&probe);
+        let argv = [probe.as_str(), "signal", &decoy.pid()];
+        assert_eq!(f.run(&argv).await.output.trim(), "refused");
+        assert!(decoy.is_running());
+        assert_eq!(unsandboxed(&argv), "sent");
+    }
+
+    #[tokio::test]
+    async fn the_sweep_ends_a_process_in_a_session_of_its_own() {
+        let f = Fixture::new();
+        let probe = build_probe(&f);
+        let session = open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())
+            .await
+            .unwrap();
+        let run = (session.runner)(f.command(&[&probe, "leave"]))
+            .await
+            .unwrap();
+        let (pid, session_kind) = run.output.trim().split_once(' ').unwrap();
+        assert_eq!(session_kind, "own-session");
+        let pid: i32 = pid.parse().unwrap();
+        assert!(is_alive(pid));
+        let killed = session.sweep().await;
+        session.close().await;
+        assert!(killed.contains(&pid), "{pid} isn't in {killed:?}");
+        until("the process to end", || !is_alive(pid)).await;
+    }
+
+    #[tokio::test]
+    async fn cant_dodge_the_sweep_by_replacing_itself() {
+        let f = Fixture::new();
+        let probe = build_probe(&f);
+        let session = open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())
+            .await
+            .unwrap();
+        // It adds to this file for as long as it lives, up to 30 seconds.
+        let alive = f.cwd.join("alive");
+        fs::write(&alive, "").unwrap();
+        let copies = || fs::metadata(&alive).unwrap().len();
+        let started = Instant::now();
+        let run = (session.runner)(f.command(&[&probe, "respawn", &alive.to_string_lossy()]))
+            .await
+            .unwrap();
+        assert_eq!(run.output.trim(), "started");
+        let at_exit = copies();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = copies();
+        session.sweep().await;
+        let after = copies();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let later = copies();
+        let took = started.elapsed();
+        session.close().await;
+        assert!(before > at_exit, "it was gone before the sweep");
+        assert_eq!(later, after, "it outlived the sweep");
+        assert!(
+            took < Duration::from_secs(25),
+            "it may have ended by itself"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sweep_leaves_other_sandboxes_and_processes_alone() {
+        let (f, other) = (Fixture::new(), Fixture::new());
+        let probe = build_probe(&f);
+        let mut decoy = Decoy::start(&probe);
+        let session = open_sandbox_session(&f.cwd, &f.temp_dir, &f.sandbox())
+            .await
+            .unwrap();
+        let neighbour = open_sandbox_session(&other.cwd, &other.temp_dir, &other.sandbox())
+            .await
+            .unwrap();
+        let running = tokio::spawn((neighbour.runner)(other.command(&[
+            "/bin/sh",
+            "-c",
+            "echo > started; exec /bin/sleep 2",
+        ])));
+        let started = other.cwd.join("started");
+        until("the neighbour's command", || started.exists()).await;
+        assert_eq!(session.sweep().await, Vec::<i32>::new());
+        assert_eq!(running.await.unwrap().unwrap().exit_code, Some(0));
+        assert!(decoy.is_running());
+        neighbour.close().await;
+        session.close().await;
     }
 }

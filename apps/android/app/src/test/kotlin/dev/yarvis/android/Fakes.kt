@@ -8,8 +8,6 @@ import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ChatRequest
 import dev.yarvis.android.api.ChatSession
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.ModelInfo
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
@@ -87,6 +85,7 @@ class FakeAttentionApi : AttentionApi {
     var pendingError: Exception? = null
     var permissionList = mutableListOf<PermissionRequest>()
     var questionList = mutableListOf<AgentQuestion>()
+    var detailError: Exception? = null
     var delivered = true
     var approvalError: Exception? = null
     val calls = mutableListOf<String>()
@@ -105,7 +104,10 @@ class FakeAttentionApi : AttentionApi {
     override suspend fun clearAttention(workspaceId: String?, sessionKey: String?, status: String) {
         calls += "clear:${workspaceId ?: sessionKey}:$status"
     }
-    override suspend fun permissions(sessionKey: String) = permissionList.filter { it.sessionKey == sessionKey }
+    override suspend fun permissions(sessionKey: String): List<PermissionRequest> {
+        detailError?.let { throw it }
+        return permissionList.filter { it.sessionKey == sessionKey }
+    }
     override suspend fun decidePermission(id: String, decision: PermissionDecision): Boolean {
         calls += "permission:$id:$decision"
         permissionList.removeAll { it.id == id }
@@ -119,18 +121,6 @@ class FakeAttentionApi : AttentionApi {
     }
     override suspend fun declineQuestion(id: String) {
         calls += "decline:$id"
-    }
-    var headsDown: HeadsDownQuestion? = null
-    var detailError: Exception? = null
-    override suspend fun headsDownQuestion(id: String): HeadsDownQuestion? {
-        detailError?.let { throw it }
-        return headsDown?.takeIf { it.id == id }
-    }
-    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) {
-        calls += "headsdown:$id:${answer.choice}"
-    }
-    override suspend fun dismissHeadsDown(id: String) {
-        calls += "headsdown-dismiss:$id"
     }
     override suspend fun approvals(): List<ServerApproval> {
         approvalLoads++

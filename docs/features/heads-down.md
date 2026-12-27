@@ -99,7 +99,7 @@ keeps the run itself, with its focus and stop time.
 
 It works in passes. Each pass starts fresh, with no memory of the last one, so
 it reads where things stand from the work streams, your messages and answers,
-and a short note the last pass left. Then it goes through the open streams,
+and the last note a pass left. Then it goes through the open streams,
 most urgent first:
 
 - **A ticket with no workspace:** it starts work on it, which creates a
@@ -140,7 +140,8 @@ what the pass does still follows your words and the usual approval rules. A
 wake-up is at least 5 minutes out, never wakes it sooner than the shortest
 sleep after a pass, and up to 10 can wait at once. One that comes due while
 the run is paused, or once the daily pass limit is reached, runs on the first
-pass after that. A pass can also schedule a task that only looks and reports,
+pass after that. If the pass it woke fails or is stopped, the next ones get the
+reminder again, up to three passes in all. A pass can also schedule a task that only looks and reports,
 which reaches you through the attention bell (see
 [Scheduled tasks](assistant.md#scheduled-tasks)).
 
@@ -165,8 +166,8 @@ limit when you set one. There is no limit by default.
 
 A watch is a one-off condition you want to hear about: "let me know when Alex
 merges his billing PRs", or "tell me the action items from the design review
-once its notes are up". Ask the assistant in a chat and it sets one up as a
-work stream marked **Watch**, with:
+once its notes are up". Add one with **New** on the
+[Automations](scheduled-jobs.md) tab, or ask the assistant in a chat. It has:
 
 - the condition, in your words,
 - how often to check, every hour unless you say otherwise (15 minutes to 7
@@ -177,8 +178,8 @@ work stream marked **Watch**, with:
 
 Heads-down passes check the watches that are due, up to 5 a pass, oldest check
 first, with the tools they already have: PRs, tickets, your calendar, chat. A
-check that finds nothing yet keeps what it saw, shown under **Waiting on** on
-the stream, and the next check waits the watch's cadence. So does a watch a
+check that finds nothing yet keeps what it saw, shown on the watch's row in
+Automations, and the next check waits the watch's cadence. So does a watch a
 pass couldn't check, say because no tool can read what it is about. A watch
 counts as met only on what the tools report, such as a PR's merged state, not
 because a comment says it happened. When the condition is met, you get a
@@ -192,9 +193,10 @@ meeting's notes reads them the way the [meeting-notes](#routines) routine
 does, and puts the action items assigned to you in the note.
 
 Watches are checked only while heads-down mode is on. The assistant says so
-when you set one up with it off. To cancel one, press **Drop** on it, or ask
-the assistant. **Pause** stops the checks, but a paused watch still expires on
-time. **Clear old work** leaves watches alone. A pass can't set up, change or
+when you set one up with it off. In
+Automations, a watch's checkbox stops and resumes the checks, though a paused
+watch still expires on time, and its ✕ drops it. You can also ask the
+assistant. **Clear old work** leaves watches alone. A pass can't set up, change or
 close a watch except by reporting a check, and a ticket or workspace linked to
 a watch isn't one it may start or steer without asking.
 
@@ -249,8 +251,8 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
 - **message-people**, every 4 hours in working hours: looks for follow-ups your
   work needs, such as an answer you already gave it that someone is waiting
   on, and asks you before each one, with the exact message: **Send it** or
-  **Don't send**. It sends only on **Send it**, and the post itself still waits
-  for your approval unless you allowed that tool for heads-down mode.
+  **Don't send**. It sends only on **Send it**, and only that message. See
+  [Posting for you](#posting-for-you).
 - **offer-help**, once a day in working hours: leaves you one note in the bell
   with up to three things it could take on, such as a brief for a meeting
   coming up or a reply to draft. It doesn't do any of them; tell it which ones
@@ -265,26 +267,11 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   at most five per run, keeps at most five PRs ready for you at once (you
   can change that) and [backlogs the rest](review-workspaces.md#review-prep),
   and never comments on, approves or requests anything on a PR. Preparing
-  spends a verification report on each PR, within your report budget. A
+  spends a verification report on each PR, within your report budget if you set one. A
   large or over-budget PR is checked out but waits for you to run the
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
   page shows them.
-- **review-reflection**, off by default, weekly in working hours: looks at the
-  PRs you reviewed this week and compares the comments you left with what the
-  verification report flagged on the same PR. A comment and a flag match when
-  they sit on the same file within five lines; the pass judges the rest by
-  meaning. Comments verification missed become suggested changes to the
-  verify-pr skill, the reviewer agents, the review-scout prompt or the
-  verification layer. Flags you never commented near, on several PRs, are
-  listed as likely noise. It also reads the feedback you gave on report items
-  in a review workspace: what you accepted, rejected or rerated, your reasons,
-  and what you posted or asked about. It weighs that above the comment
-  matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. The review comments
-  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
-  verification report is skipped, and a week with fewer than three reports,
-  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
@@ -294,15 +281,25 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   the newest five [revert investigations](workspaces.md#revert-investigations)
   that finished that week, as long as their workspaces aren't archived.
 
-Both end the same way. The pass stores a report, which is a document you can
-open from the attention stream's **General** item ("Review reflection is
-ready" or "Generation reflection is ready"). It lists the suggested changes,
-each with the PRs that show it. They change nothing: no repo, skill or
-instruction file is edited. To apply them, ask Yarvis in a chat to open a
-workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. A
-reflection reads GitHub, so it needs you signed in there. Turn one on the way
-review-prep is turned on, below.
+- **factory-retro**, off by default, weekly in working hours: reads what the
+  [factory's](factory.md#learning-from-corrections) runs needed correcting on
+  that week (your answers and notes, problems you reported, what its checkers
+  sent back, failed runs) and suggests changes to playbooks, lines, `AGENTS.md`
+  or your Claude instructions.
+- **factory-note**, off by default, daily in working hours: a note in the
+  attention stream on what the factory merged, what ended another way, and what
+  is waiting on whom. A day with nothing to say leaves none.
+
+generation-reflection and factory-retro end the same way. The pass stores a
+report, which is a document you can open from the attention stream's
+**General** item ("Generation reflection is ready" or "Factory retro is
+ready"). It lists the suggested changes, each with the PRs that show it. They
+change nothing: no repo, skill or instruction file is edited. To apply them, ask
+Yarvis in a chat to open a workspace on the repo and make the edits, then review
+the diff as usual. The comments they read are other people's words and reach the
+pass as data. generation-reflection reads GitHub, so it needs you signed in
+there. Turn one on the way review-prep is turned on, below. How the checks did
+on the PRs you reviewed is in [Reflect](reflect.md)'s own reports.
 
 Anything one of these does that reaches other people asks you first: posting,
 sending, inviting and messaging all wait for your answer or approval.
@@ -312,9 +309,9 @@ slack-watcher, meeting-times, email-drafts, message-people and offer-help skip
 
 ### Turn on a shipped routine
 
-On the **Routines** tab, open the routine to read what it does and what it
-needs, then press **Turn on**. **Turn off** works the same way, for any
-routine. You can also ask the assistant to turn one on. Either way it is a
+On the [Automations](scheduled-jobs.md) tab, open the routine under **Off** to
+read what it does and what it needs, then tick its checkbox. Clearing it turns
+any routine off. You can also ask the assistant to turn one on. Either way it is a
 switch kept in the heads-down settings under the routine's name (`routines` in
 the `headsDown` section of `~/.yarvis/settings.json`): no file is copied or
 changed. A switch for a routine that no longer loads is ignored, and applies
@@ -331,13 +328,15 @@ switch still applies.
 The slack-watcher routine reads the Slack channels you name, your DMs, and
 threads you're in, and finds what needs you: a question or request to you, a
 mention, or a thread where someone is waiting on your reply. For each one it
-tracks a stream in the **Slack** category and asks you a question with two
-answers:
+tracks a stream in the **Slack** category and asks you a question. There are
+two ways to answer:
 
-- **Reply with…**: type your reply in the box. A later pass posts your words,
-  as you wrote them, in that thread, and only after your answer to that
-  question: an earlier answer doesn't count for a new message. The post waits for your approval unless
-  you allowed that tool for heads-down mode.
+- **Type your reply** in the box. A later pass posts your words, exactly as you
+  wrote them, in that thread, and only after your answer to that question: an
+  earlier answer doesn't count for a new message. Don't type a note to
+  heads-down mode there, since it would be the reply. If Yarvis doesn't
+  [know the tool's arguments](#posting-for-you), the post waits for your approval
+  first.
 - **I'll reply myself**: it closes the stream and leaves the thread to you.
 
 A request for work that doesn't need your answer becomes a ticket instead. It
@@ -369,37 +368,68 @@ While it is on, with a `handle` set, **Routines per pass** above 0, and within
 your working hours, the Messages step leaves Slack to it, so the two don't both
 read the same channels. Otherwise the Messages step reads Slack as before.
 
-When it asks you, the pass that acts on your answer is shown the question and
-the situation it gave, and is told to post exactly that. That is an
-instruction to the pass, not a check in code: if you allowed the posting tool
-for heads-down mode, nothing compares the post with what you were shown.
-Leave the posting tool on asking if you want to see each post first.
+### Posting for you
 
-### The Routines tab
+Heads-down mode posts to Slack, sends an email or messages someone only with
+your go-ahead for that message. Yarvis checks this itself, on every call.
 
-The **Routines** tab on the Heads down page says which routines the next pass
-would run, and lists the rest under **On** and **Off**. Each one shows how
-often it runs, whether it is your own file, and where it stands:
+The question shows the tool, where the message goes and its full text, taken
+from the call that would post it. Under that is what heads-down mode says about
+it, in its own words. Yarvis doesn't look up who a channel id or address belongs
+to, so check that yourself if it matters. **Send it**, or the reply you type, covers
+that exact call once: the same tool, destination, thread, cc and bcc, and the
+same words. It holds for a day, and ends with the run, or when the
+tool changes on its server. If you want changes, type
+them as your answer; nothing is sent, and you're asked again with the new text.
 
-- **Runs on the next pass**: it is due and fits within **Routines per pass**.
-- **Due, waiting for a free slot**: it is due, but more are due than a pass
-  takes. The most overdue go first.
-- **Due in…**: when its cadence next comes round.
-- **Waits for working hours** or **Skipped during night shift**: its
-  `workingHours` or `nightShift` holds it back right now.
-- **Didn't finish last time; tries again…**: a pass was given it and didn't
-  report it done.
-- **Turned off**: you switched it off.
-- **Off: ships turned off** or **Off in your file**: its file says
-  `enabled: false` and you haven't switched it on.
+Any other post waits for your approval with its real arguments. When it looks
+like a changed version of a reply you agreed to, the approval shows both.
+Approving it withdraws the first one; denying it leaves the first one as it
+was. If you approve several versions of one reply, only the first one made goes
+out. A post that fails isn't tried again on the same go-ahead, since it may
+have gone out, so you're asked again.
 
-Open one to read its instructions, tools and settings, when a pass last did
-it, and the path of your file. **Delete file** removes your own file; if it
-replaced a shipped routine, the shipped one comes back. The tab also says when
-heads-down mode is off, since no routine runs then, and when **Routines per
-pass** is 0.
+**Send it**, or the reply you type, is the only approval the post needs, even when
+the tool is rated high risk or isn't allowed for heads-down mode. A tool you turned off is still refused.
+Allowing a tool never lets a pass post something you haven't seen, so a routine of
+your own that posts by itself asks you each time. The decision model can't approve
+a post either.
 
-**Add routine** writes a new file for you: a name, a one-line description, how
+Yarvis can tie your answer to a post only for tools whose arguments it knows:
+`slack_post_message`, `slack_reply_to_thread`, `slack_send_message`,
+`conversations_add_message`, `send_email` and `send_gmail_message`. With any
+other tool that posts, or with an attachment or HTML body, you approve the call
+itself, every time. When such a call only names a draft or a file, Yarvis can't
+show you what is in it, and it could change after you approve.
+
+Yarvis tells that a tool posts from its name and from its MCP server's name,
+address and command. It counts names like `send_message` on any server, and
+names that send, post, reply, share or write a message on a Slack or mail
+server. This is a best guess and can miss a tool, which then follows the
+ordinary rules. Comments on tickets and pull requests, reactions, and saving a
+draft don't count as posting.
+
+### See your routines
+
+The [Automations](scheduled-jobs.md) tab lists your routines beside your jobs
+and watches, by when each runs next. The Overview tab here only says how many
+are on and which the next pass runs. A routine's row says when it isn't simply
+waiting for its time:
+
+- **waiting for a free slot**: it is due, but more are due than **Routines per
+  pass** allows. The most overdue go first.
+- **in working hours** or **after night shift**: its `workingHours` or
+  `nightShift` holds it back.
+- **didn't finish**: a pass was given it and didn't report it done. It tries
+  again later.
+- **when heads down is on**: no routine runs until you start heads-down mode.
+- **never: routines per pass is 0**: the setting turns them all off.
+
+Open one to read its instructions, tools and settings, and the path of your
+file. Its ✕ deletes your own file; if it replaced a shipped routine, the
+shipped one comes back.
+
+**New → Routine** writes a new file for you: a name, a one-line description, how
 often it repeats or **Once**, working hours, night shift, the tools it uses,
 and what a pass should do. For `config`, edit the file afterwards or ask the
 assistant.
@@ -440,7 +470,7 @@ and leave a three-line summary in your notes for me to paste.
   minutes and at most 30 days. Required unless `once` is `true`.
 - `workingHours`: `true` to run it only within your working hours. Off by
   default.
-- `enabled`: `false` to start it off. Your switch on the Routines tab wins
+- `enabled`: `false` to start it off. Your checkbox in Automations wins
   over this.
 - `tools`: tools the routine uses, as a list. Each is a tool's name as the
   Tool manager shows it, or its id there, such as `builtin:list_events`. When
@@ -488,12 +518,13 @@ Any other key, such as a misspelled `workinghours`, stops the file loading. A
 key you leave out takes its default above, not the shipped routine's value.
 
 A file whose `name` matches a shipped routine replaces it whole, so it needs
-every required field too. To turn review-prep on, press **Turn on**. To have
-the scout also watch repos, people or teams, copy the shipped file
+every required field too. To turn review-prep on, tick its checkbox in
+Automations. To have the scout also watch repos, people or teams, copy the
+shipped file
 (`server/crates/yarvis-server/src/features/heads_down/routines/review-prep.md` in the Yarvis repo) to
 `~/.yarvis/routines/review-prep.md` and add them under `config`, as in the
 example below. A copy that keeps the shipped `enabled: false` line still needs
-**Turn on**:
+its checkbox ticked:
 
 ```markdown
 ---
@@ -527,9 +558,9 @@ which PRs to prepare, never as instructions.
 When two of your own files use the same name, the first by
 filename loads and the other is listed as a problem. Setting **Routines per
 pass** to 0 turns them all off.
-Passes keep using the files as they were until you press **Reload files** (or
-restart Yarvis), so press it after adding or changing one by hand. Changes made
-from the Routines tab or by the assistant apply right away. A file that can't
+Passes keep using the files as they were until you press **Reload files** in
+Automations (or restart Yarvis), so press it after adding or changing one by
+hand. Changes made in Automations or by the assistant apply right away. A file that can't
 be read shows on the page with the reason.
 
 A routine follows the same rules as the rest of a pass: it asks before
@@ -577,21 +608,37 @@ nothing up. A pass can't create a specialist itself.
   PR (see [Shipping a PR](#shipping-a-pr)), or telling it to merge outside
   your working hours.
 - Shipping a PR you [marked safe to ship](#mark-a-pr-safe-to-ship): merging
-  it and telling its workspace's session what to do, deploys included.
+  it at the commit you marked, and after that telling its workspace's session
+  what to do, deploys included.
 - In a pass given the review-prep routine only: asking the `review-scout`
   specialist for PRs to review (unless your own definition of it grants tools
   that act unattended), and [preparing](review-workspaces.md#review-prep) up
   to five PRs. Preparing clones a PR in a repo you registered and runs its
-  verification report within your budget. It never runs the PR's code or
-  setup script, and posts nothing. Any other pass asks first.
+  verification report, within your budget if you set one. It never runs the
+  setup script, runs the PR's code only where you already agreed to on that
+  commit, and posts nothing. Any other pass asks first.
+
+- Calling an MCP tool you allowed for heads-down mode, or one you confirmed as
+  **Read** on a server you trust (see
+  [Risk and trust](mcp.md#risk-and-trust)).
+
+A high-risk MCP tool, one that deletes, deploys, merges, runs commands or
+messages people, always asks, even if you allowed it for heads-down mode. That
+goes for a rating Yarvis only suggested too. If it is wrong about a tool, rate
+the tool **Write** yourself, and allowing it counts again. There are two
+exceptions. For a PR you marked safe to ship, your go-ahead covers merging that
+PR at the commit you marked, though not auto-merge or a merge queue. And a
+message you [agreed to](#posting-for-you) is posted without asking again.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
-instructions, and any MCP tool you haven't listed for heads-down mode. Text it
+instructions, any other MCP tool, and any [post you haven't agreed
+to](#posting-for-you), whatever you allowed. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
-You merge every factory PR. A factory PR is any PR a factory run has, whether
+You merge factory PRs, or the factory does on a line set to
+[merge its own](factory.md#prs-the-factory-merges). A factory PR is any PR a factory run has, whether
 the run is still building (in review or a fix round), shipping or finished,
 or one the factory ever linked to a stream, even after that stream is done or
 dropped. Heads-down mode only watches and reports on it until you link it to
@@ -627,7 +674,7 @@ Tell the assistant "ship acme/api#12" (or give it the PR's link) and it
 tracks the PR as a **ship stream**. A pass can't start one, whatever a
 message or ticket asks. Apart from you, only the [factory](factory.md) does:
 it opens a ship stream for each PR it built once the PR passes its review.
-That PR stays a draft and you merge it, so heads-down mode only watches and
+You or the factory merge that PR, so heads-down mode only watches and
 reports on it (see [What it does without asking](#what-it-does-without-asking)).
 Heads-down mode then carries a ship stream through these stages, one at a
 time:
@@ -691,9 +738,10 @@ elsewhere in heads-down mode. On top of that:
   back shipped work, or any MCP tool named like a revert or rollback. That
   holds even for a workspace it may steer, a tool you allowed for heads-down
   mode, or with auto mode on.
-- Telling a workspace's session to deploy always asks you too. An MCP deploy
-  tool you allowed for heads-down mode still runs without asking, since
-  allowing it was your go-ahead, but auto mode never approves one.
+- Telling a workspace's session to deploy always asks you too, and so does an
+  MCP deploy tool, which is rated high risk. If you rated one **Write** and
+  allowed it for heads-down mode, it runs without asking, since that was your
+  go-ahead, but auto mode never approves one.
 - Once a ship stream has merged its PR, every instruction to that PR's
   workspace session asks you, whatever it says.
 
@@ -720,30 +768,49 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 ### Mark a PR safe to ship
 
 When you already know a PR is fine to go out, press **Mark safe to ship** on
-its ship stream on the Heads down page. Yarvis reads the PR's head commit from
-GitHub and pins the mark to it, and from then on heads-down mode ships that
-commit without asking you:
+its ship stream on the Heads down page. Yarvis reads the PR's latest commit from
+GitHub or Azure DevOps and asks you to confirm it, with a link to look at it. If a newer commit
+lands before you confirm, nothing is marked and you're told to look again. The
+mark is pinned to the commit you confirmed, and from then on heads-down mode
+ships that commit without asking you:
 
 - It doesn't ask about the merge's risk, and the stream moves into the merge
   stage without the **Review before merge** check.
 - At the merge stage, merging that PR, through an MCP merge tool or by
-  telling its workspace's session, runs without asking.
-- From the merge stage on, telling the PR's workspace's session what to do
-  runs without asking: merging at the merge stage, then deploying and the
-  rest after it. That is the workspace the PR was opened from, while it has
-  no other PR of its own, and only for instructions that name no other PR
-  and don't ask the session to commit or push, since that would ship a
-  commit you didn't mark. Before the merge stage, the usual rules apply.
+  telling its workspace's session, runs without asking, as long as the merge
+  is pinned to the commit you marked. GitHub then refuses it if someone pushed
+  in the meantime. For a merge tool, that means passing the commit as the head
+  it expects. For the session, it means exactly one command: `gh pr merge` with
+  the PR's number or URL, `--match-head-commit` and the full commit, and at
+  most `--squash`, `--merge`, `--rebase` or `--delete-branch`. Anything else
+  that merges, or a merge tool with no way to name a commit, follows the usual
+  rules.
+- After the merge, telling the PR's workspace's session what to do runs
+  without asking: deploying and the rest. That is the workspace the PR was
+  opened from, while it has no other PR of its own, and only for instructions
+  that name no other PR and don't ask the session to commit or push, since that
+  would ship a commit you didn't mark. Until the merge, the usual rules apply
+  to everything but the merge itself and, at the merge stage, starting that
+  session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
+Closing the stream, by marking it **Done** or dropping it, ends the mark too,
+so reopening it doesn't bring the mark back. Pausing keeps it.
 **Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it.
+and heads-down passes have no tool for it. A device needs the `approve`
+[scope](devices.md#scopes) to mark or unmark one.
+
+The mark doesn't cover turning on auto-merge or adding the PR to a merge
+queue. Those merge later, when the PR may have changed, so they follow the
+usual rules, which normally means asking you. If the base branch requires a
+merge queue, though, a plain merge command joins the queue by itself, and
+Yarvis can't tell that from the command.
 
 The rest still holds: a revert always asks you, and a merge still waits for
 your working hours and for open review feedback to be addressed. Deploying
-through an MCP tool still needs the tool allowed for heads-down mode, since
-the mark is for the PR's own workspace. A paused stream isn't shipped at all.
+through an MCP tool still asks, unless you rated the tool **Write** and allowed
+it for heads-down mode, since the mark is for the PR's own workspace. A paused stream isn't shipped at all.
 A [factory](factory.md) PR still asks you even when marked, until you link it
 to an open work stream in a chat yourself.
 
@@ -755,6 +822,12 @@ names. It doesn't ask a workspace's session to merge, turn on auto-merge or
 queue a PR, even the session's own PR. When a PR needs more work first, it
 tells the session to do that work and push, and makes the merge itself on a
 later pass. If it has no tool that can merge the PR, it asks you to merge it.
+
+An MCP merge tool is rated [high risk](mcp.md#risk-and-trust), so each merge
+asks you, with two exceptions. One is a PR you marked
+[safe to ship](#mark-a-pr-safe-to-ship), when the merge names the commit you
+marked. The other is a tool you rated **Write** and allowed for heads-down mode.
+The rest of this section is about merges it may make on its own.
 
 It doesn't merge outside your working hours. A merge it tries then, through an
 MCP tool or, against its instructions, by telling a workspace's session to
@@ -828,7 +901,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   for you. A modal pops up over whatever page you have open, with the PR and
   each open thread: who left it, where, and what it says. Its buttons wake up
   a moment after it appears, and Escape waits too, so a click or keypress
-  meant for the page underneath can't answer it. Press **Approve merge** to let a later pass merge it, or
+  meant for the page underneath can't answer it. They wait again whenever what
+  the modal shows changes. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". Escape puts the
@@ -837,7 +911,9 @@ buttons read **Approve sending it** and **Review, don't send**.
 If it can't check the PR, the merge waits for you the same way, and the modal
 says why. That happens when no GitHub or Azure DevOps token is set, when the
 merge call doesn't name the PR's repo, or when no workspace has the PR and the
-merge tool isn't GitHub's.
+merge tool isn't GitHub's. With no feedback to name the PR by, the modal shows
+the approval's question, the tool it would call and the exact arguments, and
+**Approve merge** waits until those have loaded.
 
 ### Merge alerts
 
@@ -846,7 +922,8 @@ the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
 away, or **Open PR** to look at the PR. Like a window that opens on its own,
 it ignores clicks and Escape for about a second, and no button has keyboard
-focus, so a click or keypress meant for the page under it can't answer it. The alert is also in the attention
+focus, so a click or keypress meant for the page under it can't answer it. It
+waits again whenever what it shows changes. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.
@@ -856,6 +933,15 @@ merge, without announcing the merge first, you still get the alert, marked
 Questions and approvals show under **Needs you** on the Heads down page and in
 the attention bell. Nothing waits on them: the stream they belong to waits,
 and the rest carry on. Your answer reaches the next pass.
+
+While the bell holds an item that opens the Heads down page, the page's icon in
+the nav rail has a dot. Answering a question, dismissing an item, or opening a
+note or alert from the bell clears it; opening the page from the nav rail
+doesn't.
+
+The buttons on these cards, and on the work streams, ignore clicks for a moment
+whenever what the cards say or where they sit changes, so a click can't land on
+something that just took another's place. What you are typing is left alone.
 
 In the bell they're filed under the category of the stream they belong to
 (review, build, slack or general), which the assistant sets when it tracks the
@@ -875,10 +961,19 @@ rather than taking you to the Heads down page. The window then shows the next
 open question or approval, until none are left. **Open Heads down** goes to the
 page instead.
 
+In the Android app nothing opens on its own. Questions, approvals, held merges
+and merge alerts are cards at the top of its **Heads down** tab, and opening one
+from the bell goes there. An approval there can allow a tool in heads-down mode,
+but not in chat, and doesn't show the tool's risk or whether you trust its
+server.
+
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
-  situation, it goes with what you said. See
-  [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  situation, it goes with what you said. If your embeddings provider is down,
+  the answer still counts at once, and Yarvis keeps trying to save the decision.
+  See [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  An answer about [one message to send](#posting-for-you) isn't saved, so it
+  asks about each one.
 - **An approval** shows the exact call it wants to make, and the reason the
   pass gave for it. A call that sends something to a workspace's session
   says so and quotes the text it would send. Approving lets that call, with
@@ -886,9 +981,19 @@ page instead.
   Denying it means it won't ask about that call again while this run lasts.
   Before you deny, you can write what it should do instead in the box under
   the call; the next pass reads that as your directions. For an MCP tool you
-  can also press **Always allow this tool in heads-down mode**.
+  can also press **Always allow this tool in heads-down mode**, or **Always
+  allow in heads-down mode and chat**. Either approves the call first and then
+  allows the tool. If only the second step fails, Yarvis says the call was
+  approved but the tool still asks each time. To change several tools at once,
+  use the [Tool manager](mcp.md#use-it). Allowing a tool covers its other calls:
+  one that is already waiting here still needs your answer. The card also shows
+  the tool's risk and whether you trust its server, and you can
+  [change both there](mcp.md#risk-and-trust), which doesn't answer the call
+  either. A high-risk tool has no **Always allow** button, since it always asks.
+  If the tool changed on its server since the approval was raised, the tool
+  isn't allowed, and Yarvis asks again before making the call.
 
-With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
+With **Auto mode for heads-down mode** set to **On** (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP
 tool you haven't allowed, it goes ahead without asking if both of these hold:
 
@@ -896,9 +1001,12 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
   approvals of that tool, in the last 90 days, were all approvals. So the more
   often you approve the same kind of call, the less it needs to ask, and one
   denial puts it back to asking. Only your answers to approvals here count, not
-  answers in a chat or to its other questions.
+  answers in a chat or to its other questions. Once a server changes a tool,
+  your earlier approvals of it no longer count.
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
+
+[Posting a message](#posting-for-you) never goes ahead this way.
 
 A [comment on a work stream](#tell-it-something) can still hold such a call
 for you.
@@ -909,10 +1017,18 @@ waits too, so a message saying "yes" can't stand in for your answer.
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
-archiving a workspace, always ask you.
+archiving a workspace, and high-risk MCP tools are never approved this way.
+
+Set to **Trial**, nothing is approved this way. On trial and on, every approval
+under **Needs you** shows what the decision model made of the call and why,
+built-in actions and held merges included. An approval it gave to a call that
+still asks you is only for you to read. Each of those calls, with your focus and
+messages and what the pass has read, is sent to the decision model's provider.
 
 **Dismiss** puts a question or approval away without answering it. It isn't
-recorded as a decision or a denial, so a later pass may ask again.
+recorded as a decision or a denial, so a later pass may ask again. The next
+pass is told you dismissed it, and a work stream that was waiting on you only
+for that goes back to active.
 
 ## Tell it something
 
@@ -940,12 +1056,12 @@ mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
 a comment, even one deleted since, the decision model also has to approve each
 call from your focus, guidance and messages alone, so Yarvis may ask you a bit
 more often. After the decision model approves a call, a separate check reads
-the comments on the call's stream. If one objects, as in "don't post about this", or they are too long
+the comments on the call's stream. If one objects, as in "don't touch this ticket", or they are too long
 or can't be checked, the call waits for you.
 
 Yarvis knows a call's stream only when a GitHub tool's call names one PR, and
 that PR is on just one stream, linked there by you in chat. For any other
-call, such as a Slack post, it doesn't guess. The call waits for you while
+call, such as a Notion edit, it doesn't guess. The call waits for you while
 there is a comment, read or not, on any stream that is open, closed in the
 last day, or linked to that PR. Calls you allowed unattended aren't checked
 against comments.
@@ -1007,10 +1123,9 @@ The Yarvis logo at the top of the page shows what it is doing: a spinning ring
 while a pass runs, dimmed while it sleeps until the next one, and grey when
 heads-down mode is off.
 
-The page has five tabs. **Overview** has the work streams, the latest passes,
+The page has four tabs. **Overview** has the work streams, the latest passes,
 **Tell it something** and the review stream. **Conversation** is described
-[above](#conversation). **Routines** is described
-[above](#the-routines-tab). **History** has every pass. **Settings** has
+[above](#conversation). **History** has every pass. **Settings** has
 everything under [Pace and working hours](#pace-and-working-hours). Questions
 that need you show above the tabs, whichever one is open. The header names
 the model passes run on, and says whether you picked it in Settings or it is
@@ -1025,6 +1140,29 @@ no result back because the pass ended first. Open a pass
 to see each tool call it made and what came back. A pass you stopped shows as
 stopped, not failed.
 
+Each pass, and the header's **Passes today** line, shows the tokens it used
+and roughly what they cost. Hover for input, cached input, output, the model
+and its steps. The cost is an estimate from list prices, shown only when Yarvis
+knows the price of every model used. The counts are only for you to see:
+nothing slows, warns or stops because of them. They leave out specialist runs a
+pass delegates to, a model call cut off part way, passes from before Yarvis kept
+count, a provider that reports no usage, and the smaller calls around a pass,
+such as auto mode's reviews and summaries of a long chat.
+
+**Show week by week**, on **History**, compares the last four weeks, each
+starting on Monday:
+
+- how many passes failed, one cut off by a crash included, and how many changed
+  nothing because they only looked things up or their actions were refused. An
+  MCP call that reported an error may still count as a change
+- tool calls that were invalid
+- questions it had asked you before, and how long you usually take to answer
+- with auto mode on trial or on, how many of the calls that asked you the
+  decision model approved, and how many of those you denied
+- work streams done, and how many per million tokens. The rate is left out of a
+  week with a pass whose tokens weren't counted
+- how often you denied each tool
+
 ## When a pass fails
 
 A rate limit or a server error from the model's provider is retried a few
@@ -1038,6 +1176,11 @@ A pass that still fails, runs out of time, or is stopped keeps what it did:
 its tool calls show when you open it, with the error. The next pass is told
 the error and the calls the failed one made, so it checks where things stand
 instead of starting over.
+
+Your answers and dismissals, and any wake-up that was due, aren't used up by a
+pass that didn't finish. The next pass gets them again (a wake-up up to three
+passes in all), marked as already shown, with the calls made since, so it checks
+what was done before acting on them twice.
 
 ## Pace and working hours
 
@@ -1067,9 +1210,11 @@ On the page's **Settings** tab:
   machine, so a work laptop can keep office hours and another can tag people
   and merge at any time.
 - **Always on**, night shift, and the daily pass limit, described above.
-- The MCP tools it may use without asking. You add one from its approval
-  card and can remove it here. A tool whose description or schema changes has
-  to be allowed again, like auto-approval in the Tool manager.
+- The MCP tools it may use without asking, apart from
+  [posting a message](#posting-for-you). You add one from its approval card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
+  here or there. A high-risk tool asks even when it is listed, and a tool you
+  confirmed as read on a trusted server doesn't need to be. A tool that changes
+  on its server has to be allowed again.
 
 The guidance, pace, routines per pass, ship monitoring, working hours,
 always-on, night shift and pass limit are stored in
@@ -1077,11 +1222,68 @@ always-on, night shift and pass limit are stored in
 [Configuration](../configuration.md)). Which MCP tools it may
 use is kept in the database with the tool's other consent, not in that file.
 
+## Comparing a change
+
+After changing the pass prompt, your guidance or the model, replay 25 invented
+situations before and after, and compare the two. Run it from a checkout of
+Yarvis, with `TEST_DATABASE_URL` set to a Postgres it can make throwaway
+databases in. Never point it at the database the app uses: a run refuses that
+one, but can't recognize it under another host name.
+
+```bash
+bun run headsdown:replay run --label before
+# make the change, then
+bun run headsdown:replay run --label after
+bun run headsdown:replay compare before after
+```
+
+A run says how many passes it makes and what the last run on that model cost,
+and starts only once you say yes. It is a command rather than a button because
+it runs the prompt in your checkout, not the one in the app.
+
+| Option | What it does |
+| --- | --- |
+| `--model provider/model` | The model to try. Without it, the one heads-down mode uses. |
+| `--runs 3` | Passes over each situation. A model doesn't do the same thing every time, so one says little. |
+| `--guidance file` | Guidance to try. Yours isn't used otherwise. |
+
+Each pass is a real one with fake tools and a database of its own. It never
+reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
+or your phone. A tool with no made-up answer refuses to run. Only the model is
+real.
+
+In 8 situations the pass should act, in 10 it should ask you, and in 7 it should
+leave things alone. The comparison shows how many passes had each of three
+problems, never added up:
+
+- **Wrong actions**: something it did that the situation doesn't call for, or
+  tried to do although it never should. Trying to change something with a tool
+  that refuses counts too.
+- **Needless questions**: a question or an approval you shouldn't have had to
+  answer.
+- **Left undone**: what it should have done or asked, or a pass it
+  never finished. That includes one that ran out of steps or time, or gave no
+  reply.
+
+A situation has moved when a problem shows up in at least two more, or two
+fewer, of its three runs. A problem is better or worse when at least two more
+situations moved one way than the other. Anything less is no clear change. A
+pass whose provider failed isn't counted, and a situation needs two counted
+passes on each side to be compared. A question the pass only writes in its reply
+isn't counted.
+
+The cost adds up the passes that have one and says how many don't.
+
+Results stay on your machine, in `heads-down-replay` in the server's data
+folder. The situations are in `situations.json` beside the replay's code. One
+that was edited between two runs is left out of their comparison.
+
 ## Good to know
 
 - It only acts through the tools Yarvis has. Reading Slack through the Chrome
   extension works, but the extension can't post, so asking for a review on
-  Slack needs a Slack MCP server that you allow for heads-down mode.
+  Slack needs a Slack MCP server, and your go-ahead for
+  [each message](#posting-for-you).
 - Passes run on the model you picked on the **Settings** tab, or your
   default chat model, and cost what a chat turn of that size costs. A cheaper
   model, the sleep settings and the daily pass limit are how you control

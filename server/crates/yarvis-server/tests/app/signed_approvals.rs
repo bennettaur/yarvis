@@ -14,6 +14,7 @@ use crate::common::features::Api;
 use crate::common::security_key::{FakeKey, unb64};
 use crate::factory_app_identity::FakeSigner;
 use crate::github::{Fake, Seen, json_reply, setup_with};
+use crate::merge_queue::{add_factory_pr, return_to_first_build, run_blocking};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
@@ -435,6 +436,109 @@ async fn the_bots_own_pr_is_sent_to_its_factory_request() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.to_string().contains("factory request"), "{body}");
     assert!(a.gh().log.is_empty());
+}
+
+const PR: (&str, &str, i32) = ("acme", "widget", 5);
+
+#[tokio::test]
+async fn a_factory_pr_the_factory_holds_back_isnt_offered_for_signing() {
+    for (status, shipped, why) in [
+        ("build", HEAD, "still building or reviewing"),
+        ("pr_review", HEAD, "still building or reviewing"),
+        ("pr_open", OTHER, "changed after its review"),
+    ] {
+        let a = Approval::new().await;
+        add_factory_pr(&a.api, PR, status, shipped).await;
+        let (code, body) = a.start().await;
+        assert_eq!(code, StatusCode::CONFLICT, "{status}: {body}");
+        assert!(body.to_string().contains(why), "{status}: {body}");
+        assert!(a.gh().log.is_empty(), "{status}");
+    }
+}
+
+/// The builder has opened and linked the PR but not reported done yet.
+#[tokio::test]
+async fn a_factory_pr_in_its_first_build_isnt_offered_for_signing() {
+    let a = Approval::new().await;
+    add_factory_pr(&a.api, PR, "build", HEAD).await;
+    return_to_first_build(&a.api).await;
+    let (code, body) = a.start().await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("still building"), "{body}");
+}
+
+#[tokio::test]
+async fn a_factory_pr_held_back_after_signing_is_refused_before_anything_is_posted() {
+    for (change, why) in [
+        (
+            "UPDATE factory_tickets SET status = 'pr_review'",
+            "still building or reviewing",
+        ),
+        (
+            "UPDATE factory_tickets SET shipped_head_sha = 'another'",
+            "changed after its review",
+        ),
+    ] {
+        let mut a = Approval::new().await;
+        a.gh().draft = true;
+        add_factory_pr(&a.api, PR, "pr_open", HEAD).await;
+        let signature = a.signed().await;
+        sqlx::query(change).execute(a.api.db()).await.unwrap();
+        let (status, body) = a.send(signature).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.to_string().contains(why), "{body}");
+        assert!(a.gh().log.is_empty(), "{:?}", a.gh().log);
+    }
+}
+
+#[tokio::test]
+async fn a_factory_pr_is_approved_at_the_commit_its_review_read() {
+    let mut a = Approval::new().await;
+    add_factory_pr(&a.api, PR, "pr_open", HEAD).await;
+    let signature = a.signed().await;
+    let (status, body) = a.send(signature).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["merge"]["state"], "armed");
+    assert_eq!(a.gh().log, ["comment", "approve", "arm"]);
+}
+
+// Multi-threaded so the fake GitHub can wait for the database as it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_factory_run_that_moves_on_or_cant_be_read_during_the_approval_isnt_merged() {
+    // The bot's review comes before auto-merge is tried, and the refused
+    // auto-merge before the merge. Only the second case has that refusal, so
+    // the first can't be caught by the check before the merge instead.
+    let moves_on = "UPDATE factory_tickets SET status = 'pr_review'";
+    let breaks = "ALTER TABLE factory_tickets RENAME TO unreadable";
+    for (at, auto_merge_refusal, change, expected) in [
+        ("/reviews", None, moves_on, "still building"),
+        ("/reviews", None, breaks, "couldn't check"),
+        (
+            "enablePullRequestAutoMerge",
+            CLEAN,
+            moves_on,
+            "still building",
+        ),
+        (
+            "enablePullRequestAutoMerge",
+            CLEAN,
+            breaks,
+            "couldn't check",
+        ),
+    ] {
+        let mut a = Approval::new().await;
+        a.gh().auto_merge_refusal = auto_merge_refusal;
+        add_factory_pr(&a.api, PR, "pr_open", HEAD).await;
+        let (gh, db) = (a.gh.clone(), a.api.db().clone());
+        a.fake.answer(move |seen| {
+            if seen.path.ends_with(at) || seen.body.to_string().contains(at) {
+                run_blocking(&db, change);
+            }
+            answer(&mut gh.lock().unwrap(), seen)
+        });
+        let why = a.refused_merge().await;
+        assert!(why.contains(expected), "{at}: {why}");
+    }
 }
 
 #[tokio::test]

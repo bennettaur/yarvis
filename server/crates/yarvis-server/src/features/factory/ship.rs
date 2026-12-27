@@ -8,7 +8,8 @@
 //! shipping the PR. Its links are `factory`-sourced, so heads-down doesn't
 //! count the PR as work the user handed it, and asks before acting on it.
 //! The PR stays a draft: the stream waits at its reviewer stage until the
-//! user marks it ready, and the user merges it. Only a stream the factory
+//! user marks it ready, and the user merges it, unless the run's line merges its
+//! own PRs ([`auto_merge`](super::auto_merge)). Only a stream the factory
 //! opened is dropped when the run ends early; one it took over is left to
 //! the user.
 //!
@@ -32,16 +33,19 @@
 //! requests isn't asked anything else until it is answered.
 
 use chrono::Utc;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{ask_about_unpublished, request_approval};
+use super::auto_merge;
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
-use super::pr_review::snapshot::{checked_branch, forge_head};
-use super::queue::{QueueError, QueueTicket, queue_ticket, requeue_description, retry_ticket};
+use super::forge::{forge_head, pr_link, pr_ref, pr_url, ship_repo};
+use super::pr_review::snapshot::checked_branch;
+use super::queue::{
+    QueueError, QueueTicket, lock_for_retry, queue_ticket, requeue_description, retry_ticket_in,
+};
 use super::refine::stop_sessions_of;
 use super::report::ticket;
 use super::requests::{
@@ -54,41 +58,28 @@ use super::requests::{
 use super::steps::{StepKind, start_step};
 use super::store::{
     FactoryRun, SOURCE_DESCRIPTION, ShipEnd, Stage, clear_request_bells, end_shipping_in,
-    lock_and_get_ticket_run, lock_ticket, record_ticket_event, reopen_shipping, shipping_runs,
+    lock_and_get_ticket_run, record_ticket_event, reopen_shipping, shipping_runs,
 };
 use crate::AppState;
+use crate::error::ApiError;
 use crate::features::attention::nav_target::pr_nav_target;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
+};
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, UpdateOptions, UpdateStreamInput,
     create_stream_with_links, find_streams_linked_to, update_stream,
 };
 use crate::features::work_streams::ship::{ShipPr, initial_ship, ship_next_action};
 use crate::features::work_streams::types::{
-    PrProvider, ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
+    ShipStage, WorkStreamLinkRef, WorkStreamLinkSource, WorkStreamStatus,
 };
 
 /// How long a ship stream's stage may stay put, with the PR open, before the
 /// user is asked. A stage that hasn't moved in two days is stuck on CI, a
 /// reviewer or the user, and a factory run shouldn't sit on it unseen.
 pub const SHIP_STALL_LIMIT: chrono::Duration = chrono::Duration::hours(48);
-
-fn pr_url(run: &FactoryRun, number: i32) -> String {
-    run.ticket.pr_url.clone().unwrap_or_else(|| {
-        format!(
-            "https://github.com/{}/{}/pull/{number}",
-            run.ticket.repo_owner, run.ticket.repo_name
-        )
-    })
-}
-
-fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
-    WorkStreamLinkRef::Pr {
-        provider: PrProvider::Github,
-        url: pr_url(run, number),
-    }
-}
 
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
 /// already shipping it, records it on the ticket, and tells the user the PR is
@@ -128,6 +119,9 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         return Ok(());
     }
     let number = run.ticket.pr_number.ok_or("the run has no PR")?;
+    let merges_itself = auto_merge::applies(state, db, &run)
+        .await
+        .map_err(|e| e.to_string())?;
     let link = pr_link(&run, number);
     let existing = find_streams_linked_to(db, &link)
         .await
@@ -143,13 +137,18 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
             (stream.id, stage, owned)
         }
         None => {
-            let repo = format!("{}/{}", run.ticket.repo_owner, run.ticket.repo_name);
+            let repo = ship_repo(&pr_ref(&run, number));
             // The app's words only: the ticket's title was written by whoever
             // filed it, and a ship stream's text is read by unattended passes.
             let title = format!("Ship {repo}#{number}");
             let summary = format!(
-                "The factory built {} and its PR passed review. It stays a draft until you mark it ready, and you merge it.",
-                ticket(&run)
+                "The factory built {} and its PR passed review. {}",
+                ticket(&run),
+                if merges_itself {
+                    "Yarvis marks it ready and merges it once CI passes."
+                } else {
+                    "It stays a draft until you mark it ready, and you merge it."
+                }
             );
             let mut links = vec![LinkToStreamInput {
                 created_by: WorkStreamLinkSource::Factory,
@@ -200,7 +199,15 @@ pub async fn hand_off(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
-    if let Err(e) = tell_user_pr_is_ready(db, &run, number).await {
+    if merges_itself {
+        return Ok(());
+    }
+    let body = format!(
+        "The factory built {} ({}). The PR is a draft waiting for your review.",
+        ticket(&run),
+        run.build_title()
+    );
+    if let Err(e) = tell_user_pr_is_ready(db, &run, &body).await {
         tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
     }
     Ok(())
@@ -220,9 +227,18 @@ async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
     .await
 }
 
-/// Rings when the PR is handed to its ship stream. Keyed by build, so ringing
+fn pr_bell(run: &FactoryRun) -> String {
+    format!("factory-pr:{}", run.build_key())
+}
+
+/// Rings when the PR needs the user to take it on. Keyed by build, so ringing
 /// again for the same one (a hand-off retried after a crash) is harmless.
-async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
+pub(super) async fn tell_user_pr_is_ready(
+    db: &PgPool,
+    run: &FactoryRun,
+    body: &str,
+) -> sqlx::Result<()> {
+    let number = run.ticket.pr_number.unwrap_or_default();
     let title = format!(
         "Factory PR ready: {}/{}#{number}",
         run.ticket.repo_owner, run.ticket.repo_name
@@ -230,17 +246,9 @@ async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sq
     raise_attention(
         db,
         RaiseAttention {
-            body: Some(format!(
-                "The factory built {} ({}). The PR is a draft waiting for your review.",
-                ticket(run),
-                run.source_title
-            )),
-            nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.ticket.repo_owner.clone(),
-                repo: run.ticket.repo_name.clone(),
-                number: i64::from(number),
-            })),
-            dedupe_key: Some(format!("factory-pr:{}", run.build_key())),
+            body: Some(body.to_string()),
+            nav_target: Some(pr_nav_target(&pr_ref(run, number))),
+            dedupe_key: Some(pr_bell(run)),
             ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
         },
     )
@@ -381,7 +389,10 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         seen => seen,
     };
     let ask_about = match seen {
-        Seen::Nothing if !facts.waiting => return recheck(state, run, false).await,
+        Seen::Nothing if !facts.waiting => return recheck(state, run, None).await,
+        Seen::Nothing if facts.open_purpose.as_deref() == Some(STALLED) => {
+            return while_waiting(state, run, facts).await;
+        }
         Seen::Nothing => return Ok(()),
         Seen::NeedsStream => return hand_off(state, run.ticket.id).await,
         Seen::StageMoved(stage) => {
@@ -419,11 +430,20 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     ask(state, run, ask_about).await
 }
 
-/// While a request waits on the user, only a dropped-stream one keeps the
-/// GitHub read going: the poller may be gone, and a merge or close settles it.
+const STALLED: &str = "ship_stalled";
+
+/// While a request waits on the user, a dropped-stream one keeps the GitHub
+/// read going: the poller may be gone, and a merge or close settles it. So
+/// does a stalled one on a line that merges its own PRs, which a late review
+/// or check can still let through.
 async fn while_waiting(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
-    if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
-        return recheck(state, run, true).await;
+    let open = facts.open_purpose.as_deref();
+    let dropped = RequestPurpose::StreamDropped;
+    if open == Some(dropped.as_str()) {
+        return recheck(state, run, Some(dropped)).await;
+    }
+    if open == Some(STALLED) && auto_merge::wanted(state, run) {
+        return recheck(state, run, Some(RequestPurpose::ShipStalled)).await;
     }
     Ok(())
 }
@@ -454,7 +474,7 @@ async fn confirm_head_changed(state: &AppState, run: &FactoryRun) -> Result<(), 
 }
 
 /// How often a shipping run reads its PR from GitHub when nothing else
-/// prompted a read.
+/// prompted a read and its line doesn't merge it.
 const PR_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
 
 /// Whether GitHub's head or base branch differs from what the run's last
@@ -475,14 +495,23 @@ fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead
 /// once the build workspace is archived and never reports a retargeted
 /// base, so a merge, a close, a push or a new base can otherwise go unseen.
 /// A merge ends the run. A close or a change files its request; with a
-/// dropped-stream request open (`dropped_open`), that request is cancelled
-/// first, since the new one supersedes it.
-async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
+/// request `open`, that one is cancelled first, since the new one supersedes
+/// it.
+async fn recheck(
+    state: &AppState,
+    run: &FactoryRun,
+    open: Option<RequestPurpose>,
+) -> Result<(), String> {
+    let every = if auto_merge::wanted(state, run) {
+        auto_merge::RECHECK
+    } else {
+        PR_RECHECK
+    };
     let due = run
         .ticket
         .pr_checked_at
         .as_ref()
-        .is_none_or(|at| Utc::now() - at.0 > PR_RECHECK);
+        .is_none_or(|at| Utc::now() - at.0 > every);
     let Some(number) = run.ticket.pr_number else {
         return Ok(());
     };
@@ -514,10 +543,12 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
             head_sha: head.head_sha,
             base_ref: head.base_ref,
         }
-    } else {
+    } else if open == Some(RequestPurpose::StreamDropped) {
         return Ok(());
+    } else {
+        return auto_merge::advance(state, db, run, i64::from(number)).await;
     };
-    if dropped_open {
+    if let Some(open) = open {
         let mut tx = db.begin().await.map_err(|e| e.to_string())?;
         let Some(locked) = lock_and_get_ticket_run(&mut tx, run.ticket.id)
             .await
@@ -533,7 +564,7 @@ async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Resu
              WHERE ticket_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
         )
         .bind(run.ticket.id)
-        .bind(RequestPurpose::StreamDropped.as_str())
+        .bind(open.as_str())
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
@@ -596,6 +627,12 @@ pub struct FactoryMerge {
 /// request is open, or the head isn't the one the run ships), and, for a PR
 /// the app opened, unless that head is the published one and the user
 /// approved it from Yarvis. The user can still merge on GitHub.
+///
+/// A ticket has no PR number until its first build reports done, though the
+/// builder has opened the PR and linked it to the workspace by then. So a
+/// ticket without a number is matched by its workspace's linked PRs, which also
+/// covers a first build that was cancelled or failed. A PR the builder hasn't
+/// linked yet, or that was unlinked, isn't recognised.
 pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
@@ -603,17 +640,25 @@ pub async fn factory_merge(
     number: i64,
     head_sha: &str,
 ) -> sqlx::Result<FactoryMerge> {
+    // `github_identity` can be null, and `=` would then give a null that doesn't
+    // decode into a bool.
     let tickets: Vec<(String, bool, bool)> = sqlx::query_as(
         "SELECT t.status,
                 (t.shipped_head_sha IS NOT NULL AND t.shipped_head_sha <> $4)
                   OR EXISTS (SELECT 1 FROM factory_requests q
                              WHERE q.ticket_id = t.id AND q.status = 'open' AND q.purpose = $5),
-                t.github_identity = 'app'
+                t.github_identity IS NOT DISTINCT FROM 'app'
                   AND (t.published_head_sha IS DISTINCT FROM $4
                        OR t.approval_sha IS DISTINCT FROM $4)
          FROM factory_tickets t JOIN repos p ON p.id = t.repo_id
          WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-           AND t.pr_number = $3",
+           AND (t.pr_number = $3
+                OR (t.pr_number IS NULL
+                    AND EXISTS (SELECT 1 FROM workspace_repo_pr l
+                                JOIN workspace_repos wr ON wr.id = l.workspace_repo_id
+                                WHERE wr.workspace_id = t.workspace_id
+                                  AND wr.repo_id = t.repo_id
+                                  AND l.pr_number = $3 AND NOT l.dismissed)))",
     )
     .bind(owner)
     .bind(repo)
@@ -636,18 +681,25 @@ pub async fn factory_merge(
     })
 }
 
+/// Why a merge is refused when [`factory_merge`] itself failed.
+pub fn check_failed(e: &ApiError) -> String {
+    format!(
+        "couldn't check whether the factory is done with it: {}",
+        e.detail.as_deref().unwrap_or(&e.error)
+    )
+}
+
 /// Ends a shipping run as merged, under its lock. A merge settles whatever
 /// the run was waiting on, so its open requests close with their bells.
 pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    if lock_ticket(&mut tx, ticket_id)
+    let Some(run) = lock_and_get_ticket_run(&mut tx, ticket_id)
         .await
         .map_err(|e| e.to_string())?
-        .is_none()
-    {
+    else {
         return Ok(());
-    }
+    };
     let Some(cancelled) = end_shipping_in(&mut tx, ticket_id, ShipEnd::Merged, None)
         .await
         .map_err(|e| e.to_string())?
@@ -656,6 +708,9 @@ pub(super) async fn end_as_merged(state: &AppState, ticket_id: Uuid) -> Result<(
     };
     tx.commit().await.map_err(|e| e.to_string())?;
     clear_request_bells(db, &cancelled).await;
+    if let Err(e) = resolve_raised_attention(db, &pr_bell(&run), AttentionSource::System).await {
+        tracing::warn!("[factory] couldn't clear a merged PR's bell: {e}");
+    }
     Ok(())
 }
 
@@ -751,7 +806,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             format!(
                 "PR #{number} was closed without merging. {}",
                 if run.has_many_tickets() {
-                    "Accept the close to end this repo's part, or queue it again to build it from scratch in this run."
+                    "Accept the close to end this ticket, or queue it again to build it from scratch in this run."
                 } else {
                     "Accept the close to end the run, or queue the ticket again as a new run on its line."
                 }
@@ -899,18 +954,32 @@ async fn end_from_answer(
 ) -> Result<FactoryRun, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = lock_run_of(&mut tx, request).await?;
-    if !record_answer(&mut tx, request.id, text, Some(choice), via).await? {
-        return Err(AnswerError::Closed);
-    }
-    let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
-    let Some(cancelled) = end_shipping_in(&mut tx, run.ticket.id, how, error).await? else {
-        return Err(AnswerError::Closed);
-    };
+    let (run, cancelled) = end_from_answer_in(&mut tx, request, text, via, choice, how).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     clear_request_bells(db, &cancelled).await;
     Ok(run)
+}
+
+/// [`end_from_answer`] inside the caller's transaction. Also returns the
+/// requests it cancelled, for [`clear_request_bells`] after commit.
+async fn end_from_answer_in(
+    conn: &mut PgConnection,
+    request: &FactoryRequest,
+    text: Option<&str>,
+    via: AnswerVia,
+    choice: &str,
+    how: ShipEnd,
+) -> Result<(FactoryRun, Vec<Uuid>), AnswerError> {
+    let run = lock_run_of(&mut *conn, request).await?;
+    if !record_answer(&mut *conn, request.id, text, Some(choice), via).await? {
+        return Err(AnswerError::Closed);
+    }
+    let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
+    let cancelled = end_shipping_in(conn, run.ticket.id, how, error)
+        .await?
+        .ok_or(AnswerError::Closed)?;
+    Ok((run, cancelled))
 }
 
 /// After the user ended a shipping run: its sessions stop, as on a cancel,
@@ -1067,6 +1136,34 @@ async fn queue_again(
     via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
+    // One of several tickets is built again in the same run, beside the
+    // others. It ends and is replaced at once, or a tick in between would fail
+    // the tickets that wait for it.
+    if let Some(ticket) = request.ticket_id
+        && request.run_tickets > 1
+    {
+        let mut tx = db.begin().await?;
+        lock_for_retry(&mut tx, ticket).await?;
+        let (ended, cancelled) = end_from_answer_in(
+            &mut tx,
+            request,
+            text,
+            via,
+            QUEUE_AGAIN_OPTION,
+            ShipEnd::Closed,
+        )
+        .await?;
+        let retried = retry_ticket_in(&mut tx, ticket).await;
+        if let Err(QueueError::Internal(e)) = retried {
+            return Err(AnswerError::Db(sqlx::Error::Protocol(e)));
+        }
+        tx.commit().await?;
+        clear_request_bells(db, &[request.id]).await;
+        clear_request_bells(db, &cancelled).await;
+        after_ending(state, &ended, true).await;
+        tick_soon(state);
+        return requeued(db, &ended, retried.map(|_| ended.id)).await;
+    }
     let ended = end_from_answer(
         state,
         request,
@@ -1077,12 +1174,6 @@ async fn queue_again(
     )
     .await?;
     after_ending(state, &ended, true).await;
-    // One repo's part of a plan is built again in the same run, beside the
-    // others.
-    if ended.has_many_tickets() {
-        let retried = retry_ticket(state, ended.ticket.id).await;
-        return requeued(db, &ended, retried.map(|_| ended.id)).await;
-    }
     let Some(line) = ended.line() else {
         return Ok(Answered::RequeueRefused {
             reason: "the run has no line to queue the ticket on".into(),
