@@ -66,7 +66,7 @@ export function useFileAnnotations({
   const newLineText = useCallback((line: number) => headLines[line - 1], [headLines]);
   const comments = useLineComments(prRef, file, inline, seen, newLineText);
   const outdatedActions = useThreadActions(prRef, outdated);
-  const insights = useReviewInsights(prRef);
+  const insights = useReviewInsights(prRef, headSha);
   const [notice, setNotice] = useState<string | null>(null);
 
   const onLineAction = (action: LineAction) => {

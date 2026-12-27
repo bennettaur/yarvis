@@ -11,6 +11,7 @@ function voice(overrides: Partial<UseVoiceResult> = {}): UseVoiceResult {
     config: { ...DEFAULT_VOICE_CONFIG },
     updateConfig: async () => {},
     ready: { stt: true, tts: true },
+    opening: false,
     recording: false,
     starting: false,
     startingDetail: null,
@@ -59,6 +60,14 @@ describe("VoiceControls", () => {
   it("offers Stop while recording or speaking", async () => {
     expect((await render(voice({ recording: true }))).stop).toBeDefined();
     expect((await render(voice({ phase: "speaking" }))).stop).toBeDefined();
+  });
+
+  it("offers Stop while the browser asks for the microphone", async () => {
+    expect((await render(voice({ opening: true }))).stop).toBeDefined();
+  });
+
+  it("offers Stop while a turn is queued, so it can be taken back", async () => {
+    expect((await render(voice({ queued: 1 }))).stop).toBeDefined();
   });
 
   it("enables the mic only once speech-to-text is set up", async () => {

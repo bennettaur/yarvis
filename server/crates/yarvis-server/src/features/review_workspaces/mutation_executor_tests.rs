@@ -168,6 +168,7 @@ impl Fixture {
             ExecutionInput {
                 copy_root: self.copy.clone(),
                 plan,
+                allowed: AllowedCommands::TestRunners,
                 changed_paths: HashSet::from(["src/a.ts".to_string()]),
                 changed_ranges: None,
                 max_mutants,
@@ -181,6 +182,7 @@ impl Fixture {
             ExecutorDeps {
                 runner: Some(self.runner()),
                 check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
+                preflight: None,
                 kill_strays: Some(Arc::new(move |_, _| {
                     fake.lock().unwrap().stray_checks += 1;
                     Box::pin(async { Vec::new() })

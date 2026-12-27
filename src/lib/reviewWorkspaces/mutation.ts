@@ -175,3 +175,7 @@ export async function* followMutationProgress(
     yield JSON.parse(data) as MutationProgressEvent;
   }
 }
+
+/** The result the verdict may use: null until a pass succeeds on the PR's head. */
+export const currentMutationSummary = (run: MutationRun | null): MutationSummary | null =>
+  run?.isCurrentHead && run.status === "succeeded" ? run.summary : null;

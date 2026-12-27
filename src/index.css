@@ -408,6 +408,15 @@
   white-space: nowrap;
 }
 
+/*
+ * The report item the review shortcuts act on. Only its row of buttons takes
+ * the focus, so the mark goes on the element holding that row and the text.
+ */
+:is(li, section):has(> [data-review-item="finding"]:focus-within) {
+  outline: 2px solid var(--color-sky-400);
+  outline-offset: 2px;
+}
+
 /* The shell owns the full viewport and manages its own scroll regions. */
 html,
 body,

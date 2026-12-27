@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Timelike, Utc};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
-use super::cron::is_cron_due;
+use super::cron::{is_cron_due, next_cron_run};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobSchedule {
@@ -81,6 +81,37 @@ pub fn is_due<Tz: TimeZone>(
         (JobSchedule::Daily { hour }, Some(last)) => {
             now.hour() >= *hour
                 && last.with_timezone(&now.timezone()).date_naive() != now.date_naive()
+        }
+    }
+}
+
+/// When a job next comes due by [`is_due`]'s rules, in the past when it already
+/// is. `None` when a built-in job has never run, since it is due at once, or
+/// when a cron expression never fires again.
+pub fn next_due<Tz: TimeZone>(
+    schedule: &JobSchedule,
+    last_started_at: Option<DateTime<Utc>>,
+    now: &DateTime<Tz>,
+) -> Option<DateTime<Utc>> {
+    let zone = now.timezone();
+    match (schedule, last_started_at) {
+        (JobSchedule::Cron(expression), last) => {
+            let since = last.map_or_else(|| now.clone(), |last| last.with_timezone(&zone));
+            next_cron_run(expression, &since).map(|at| at.with_timezone(&Utc))
+        }
+        (_, None) => None,
+        (JobSchedule::Interval(every), Some(last)) => {
+            Some(last + chrono::Duration::from_std(*every).ok()?)
+        }
+        (JobSchedule::Daily { hour }, Some(last)) => {
+            let today = now.date_naive();
+            let ran_today = last.with_timezone(&zone).date_naive() == today;
+            let day = if ran_today { today.succ_opt()? } else { today };
+            // A clock change can skip the hour; the job then runs at the next one.
+            (*hour..24)
+                .filter_map(|hour| day.and_hms_opt(hour, 0, 0))
+                .find_map(|at| zone.from_local_datetime(&at).earliest())
+                .map(|at| at.with_timezone(&Utc))
         }
     }
 }
@@ -161,6 +192,32 @@ mod tests {
             ran("2026-08-24T04:00:00"),
             &at("2026-08-24T22:00:00")
         ));
+    }
+
+    #[test]
+    fn says_when_a_job_next_comes_due() {
+        let now = at("2026-08-24T09:00:00");
+        let next = |schedule: &JobSchedule, last| {
+            next_due(schedule, last, &now).map(|at| at.with_timezone(&now.timezone()))
+        };
+        let interval = every_hours(4);
+        assert_eq!(
+            next(&interval, ran("2026-08-24T06:00:00")),
+            Some(at("2026-08-24T10:00:00"))
+        );
+        assert_eq!(next(&interval, None), None);
+        let daily = daily_at(3);
+        assert_eq!(
+            next(&daily, ran("2026-08-24T03:00:00")),
+            Some(at("2026-08-25T03:00:00"))
+        );
+        // Missed this morning, so it has been due since then.
+        assert_eq!(
+            next(&daily, ran("2026-08-23T03:00:00")),
+            Some(at("2026-08-24T03:00:00"))
+        );
+        let cron = JobSchedule::Cron("0 12 * * *".into());
+        assert_eq!(next(&cron, None), Some(at("2026-08-24T12:00:00")));
     }
 
     #[test]

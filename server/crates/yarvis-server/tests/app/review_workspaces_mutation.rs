@@ -36,7 +36,7 @@ use yarvis_server::features::review_workspaces::mutation_testing::{
 };
 use yarvis_server::features::review_workspaces::service::{PrMeta, ReviewDeps, ReviewResult};
 use yarvis_server::features::review_workspaces::test_sandbox::{
-    SandboxRunner, SandboxedCommand, SandboxedRun,
+    SandboxError, SandboxRunner, SandboxedCommand, SandboxedRun,
 };
 use yarvis_server::features::workspaces::State as WorkspacesState;
 
@@ -255,9 +255,9 @@ struct ReadyPr {
 fn settings() -> MutationTestingConfig {
     MutationTestingConfig {
         planning_model: Some("haiku".into()),
-        planning_budget_usd: 0.5,
+        planning_budget_usd: Some(0.5),
         explanation_model: Some("sonnet".into()),
-        explanation_budget_usd: 0.25,
+        explanation_budget_usd: Some(0.25),
         max_mutants: 5,
         test_timeout_cap_seconds: 60,
     }
@@ -310,6 +310,7 @@ impl Env {
                     check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
                     kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
                     make_temp_dir: None,
+                    preflight: Some(Arc::new(|| Ok(Vec::new()))),
                 },
                 config: Some(settings()),
                 ..MutationTestingDeps::default()
@@ -854,6 +855,21 @@ mod a_pass {
     }
 
     #[tokio::test]
+    async fn wont_run_a_build_or_a_linter() {
+        let env = Env::new().await;
+        let mut building = plan();
+        building["testCommands"][0]["argv"] = json!(["cargo", "build"]);
+        env.write_answers(&building, &findings());
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        let problem = row["execution"]["baselines"][0]["problem"].to_string();
+        assert!(problem.contains("is not an allowed test runner"), "{row}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn skips_the_explanation_when_nothing_survives() {
         let env = Env::new().await;
         let mut only_m2 = plan();
@@ -1280,6 +1296,13 @@ mod mutation_testing_settings {
             (&body["planningBudgetUsd"], &body["explanationBudgetUsd"]),
             (&json!(100.0), &json!(50.0))
         );
+        // 0 goes back to no budget.
+        let (status, body) = patch(&api, json!({ "planningBudgetUsd": 0 })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&body["planningBudgetUsd"], &body["explanationBudgetUsd"]),
+            (&json!(0.0), &json!(50.0))
+        );
     }
 
     #[tokio::test]
@@ -1310,8 +1333,8 @@ mod mutation_testing_settings {
             json!({ "maxMutants": 0 }),
             json!({ "maxMutants": 31 }),
             json!({ "maxMutants": 2.5 }),
-            json!({ "planningBudgetUsd": 0 }),
-            json!({ "explanationBudgetUsd": 0 }),
+            json!({ "planningBudgetUsd": 0.05 }),
+            json!({ "explanationBudgetUsd": 0.01 }),
             json!({ "testTimeoutCapSeconds": 10 }),
             json!({ "testTimeoutCapSeconds": 7_200 }),
             json!({ "planningModel": "--dangerously-skip-permissions" }),
@@ -1352,6 +1375,7 @@ mod repo_commands {
             workspace_id: p.ws.clone(),
             pr_id: p.pr.clone(),
             head_sha: head_sha.into(),
+            user_asked: true,
         }
     }
 
@@ -1432,5 +1456,688 @@ mod repo_commands {
             "{results:?}"
         );
         assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    async fn run_commands(env: &Env, p: &ReadyPr, argvs: &[&[&str]]) -> Vec<Value> {
+        let requested: Vec<CommandRequest> = argvs
+            .iter()
+            .map(|argv| CommandRequest {
+                argv: argv.iter().map(|a| a.to_string()).collect(),
+                why: "AGENTS.md".into(),
+            })
+            .collect();
+        let results = run_repo_commands(
+            &env.api.state,
+            &commands_run(p, &p.head_sha),
+            &requested,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        results.iter().map(|r| json!(r)).collect()
+    }
+
+    /// A runner answering every command with this exit code and output.
+    fn answering(exit_code: i32, output: &'static str) -> SandboxRunner {
+        Arc::new(move |_| {
+            Box::pin(async move {
+                Ok(SandboxedRun {
+                    exit_code: Some(exit_code),
+                    output: output.into(),
+                    duration_ms: 10,
+                    ..SandboxedRun::default()
+                })
+            })
+        })
+    }
+
+    async fn without_setup_script() -> (Env, ReadyPr) {
+        let env = Env::new().await;
+        env.set_setup_script(None);
+        let p = env.ready_pr().await;
+        (env, p)
+    }
+
+    #[tokio::test]
+    async fn runs_tests_and_checks_unasked_in_the_copy_when_there_is_no_setup_script() {
+        let (env, p) = without_setup_script().await;
+        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "lint"]];
+        run_commands(&env, &p, argvs).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        let ran: Vec<&[String]> = calls.iter().map(|c| c.argv.as_slice()).collect();
+        assert_eq!(ran, argvs);
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.cwd.to_string_lossy().contains("-mutants-")),
+            "{calls:?}",
+            calls = calls.iter().map(|c| &c.cwd).collect::<Vec<_>>()
+        );
+        assert!(env.copies_in(&p.ws).is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_session_listener_out_of_reach() {
+        let (env, p) = without_setup_script().await;
+        env.api.state.session_port.set(50123);
+        run_commands(&env, &p, &[&["bun", "test"]]).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        assert!(calls[0].sandbox.extra_blocked_ports.contains(&50123));
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_when_the_sandbox_check_fails() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.check_sandbox = Some(Arc::new(|_, _, _| {
+            Box::pin(async { Err(SandboxError::Unavailable("a write got out".into())) })
+        }));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(
+            results[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("a write got out")
+        );
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_without_the_sandbox_and_blocks_the_ports_in_use() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| {
+            Err(SandboxError::Unavailable("sandbox-exec not found".into()))
+        }));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+
+        env.mutation_deps().exec.preflight = Some(Arc::new(|| Ok(vec![51234])));
+        run_commands(&env, &p, &[&["bun", "test"]]).await;
+        let calls = env.runner.lock().unwrap().calls.clone();
+        assert!(calls[0].sandbox.extra_blocked_ports.contains(&51234));
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_for_a_run_review_prep_started() {
+        let (env, p) = without_setup_script().await;
+        let run = CommandsRun {
+            user_asked: false,
+            ..commands_run(&p, &p.head_sha)
+        };
+        let results = run_repo_commands(
+            &env.api.state,
+            &run,
+            &[CommandRequest {
+                argv: vec!["bun".into(), "test".into()],
+                why: "AGENTS.md".into(),
+            }],
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        let result = json!(results[0]);
+        assert_eq!(result["status"], "not-run", "{result}");
+        assert!(result["reason"].as_str().unwrap().contains("review prep"));
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_once_the_user_declined_the_prs_code() {
+        let (env, p) = without_setup_script().await;
+        sqlx::query(
+            "UPDATE review_workspace_prs SET setup_consent = 'declined' WHERE id = $1::uuid",
+        )
+        .bind(&p.pr)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "not-run", "{results:?}");
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_isnt_installed_couldnt_run() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.runner = Some(answering(
+            127,
+            "$ eslint .\nsh: eslint: command not found\n",
+        ));
+        let argvs: &[&[&str]] = &[
+            &["bun", "run", "lint"],
+            &["npx", "prettier", "--check", "."],
+        ];
+        let results = run_commands(&env, &p, argvs).await;
+        assert_eq!(results[0]["status"], "couldnt-run");
+        assert_eq!(results[0]["reason"], "`eslint` isn't installed");
+        assert_eq!(results[1]["status"], "couldnt-run");
+        assert!(
+            results[1]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("prettier isn't installed")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_pr_that_prints_a_missing_module_message_never_passes() {
+        let (mut env, p) = without_setup_script().await;
+        let printed = "sh: bun: command not found\n";
+        env.mutation_deps().exec.runner = Some(answering(1, printed));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "couldnt-run");
+        assert!(
+            results[0]["output"]
+                .as_str()
+                .unwrap()
+                .contains(printed.trim())
+        );
+        // With tests that passed beside it, the message explains nothing.
+        env.mutation_deps().exec.runner = Some(answering(
+            1,
+            "sh: bun: command not found\n 2 pass\n 1 fail\nRan 3 tests across 1 file.",
+        ));
+        let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+        assert_eq!(results[0]["status"], "failed");
+    }
+
+    #[tokio::test]
+    async fn a_command_stopped_by_its_limits_fails_even_if_it_exits_zero() {
+        let (mut env, p) = without_setup_script().await;
+        for stopped in [
+            SandboxedRun {
+                timed_out: true,
+                ..SandboxedRun::default()
+            },
+            SandboxedRun {
+                over_limit: Some("it was stopped for using too much memory".into()),
+                ..SandboxedRun::default()
+            },
+        ] {
+            env.mutation_deps().exec.runner = Some(Arc::new(move |_| {
+                let run = SandboxedRun {
+                    exit_code: Some(0),
+                    duration_ms: 10,
+                    output: " 3 pass\nRan 3 tests across 1 file.".into(),
+                    ..stopped.clone()
+                };
+                Box::pin(async move { Ok(run) })
+            }));
+            let results = run_commands(&env, &p, &[&["bun", "test"]]).await;
+            assert_eq!(results[0]["status"], "failed", "{results:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_breaks_the_sandbox_session_doesnt_hide_an_earlier_failure() {
+        let (mut env, p) = without_setup_script().await;
+        env.mutation_deps().exec.runner = Some(Arc::new(|command: SandboxedCommand| {
+            Box::pin(async move {
+                if command.argv.contains(&"build".to_string()) {
+                    return Err(SandboxError::Unavailable("the helper stopped".into()));
+                }
+                Ok(SandboxedRun {
+                    exit_code: Some(1),
+                    duration_ms: 10,
+                    ..SandboxedRun::default()
+                })
+            })
+        }));
+        let argvs: &[&[&str]] = &[&["bun", "test"], &["bun", "run", "build"], &["go", "vet"]];
+        let results = run_commands(&env, &p, argvs).await;
+        assert_eq!(results[0]["status"], "failed", "{results:?}");
+        // The one that ended the session isn't excused as never started.
+        assert_eq!(results[1]["status"], "failed", "{results:?}");
+        assert_eq!(results[2]["status"], "not-run", "{results:?}");
+    }
+}
+
+mod claim_proof {
+    use super::*;
+    use yarvis_server::features::review_workspaces::claim_proof::fail_interrupted_proofs;
+    use yarvis_server::features::review_workspaces::mutant_copy::MutantCopyDeps;
+
+    const TEST: &str =
+        "import { test } from 'bun:test';\ntest('has b', () => {});\ntest('has c', () => {});\n";
+
+    /// Each command run, whether src/a.ts had the PR's change there, and
+    /// whether the PR's test was there.
+    type Seen = Arc<Mutex<Vec<(Vec<String>, bool, bool)>>>;
+
+    /// A bun where `passes` says how each run goes, from its command, whether the
+    /// PR's change is there and how many ran before it. `None` goes on until stopped.
+    fn bun(
+        passes: impl Fn(&str, bool, usize) -> Option<bool> + Send + Sync + 'static,
+    ) -> (SandboxRunner, Seen) {
+        let seen = Seen::default();
+        let ran = seen.clone();
+        let runner: SandboxRunner = Arc::new(move |command: SandboxedCommand| {
+            let source = std::fs::read_to_string(command.cwd.join("src/a.ts")).unwrap();
+            let changed = source.contains("b = 3");
+            let has_test = command.cwd.join("src/a.test.ts").exists();
+            let mut ran = ran.lock().unwrap();
+            let result = passes(&command.argv.join(" "), changed, ran.len());
+            ran.push((command.argv.clone(), changed, has_test));
+            Box::pin(async move {
+                let Some(passed) = result else {
+                    command.cancel.cancelled().await;
+                    return Ok(SandboxedRun {
+                        exit_code: Some(143),
+                        aborted: true,
+                        duration_ms: 1,
+                        ..SandboxedRun::default()
+                    });
+                };
+                let (exit_code, output) = if passed {
+                    (0, " 1 pass\n 0 fail\nRan 1 test across 1 file.")
+                } else {
+                    (1, " 0 pass\n 1 fail\nRan 1 test across 1 file.")
+                };
+                Ok(SandboxedRun {
+                    exit_code: Some(exit_code),
+                    output: output.into(),
+                    duration_ms: 10,
+                    ..SandboxedRun::default()
+                })
+            })
+        });
+        (runner, seen)
+    }
+
+    fn claim(claim: &str, test: &str, keeps_behaviour: bool) -> Value {
+        json!({
+            "claim": claim, "source": "title", "status": "verified", "support": "tested",
+            "evidence": "e", "path": "src/a.ts", "line": 2,
+            "test": { "path": "src/a.test.ts", "line": if test == "has b" { 2 } else { 3 } },
+            "proofTest": { "name": test, "reason": "Needs b", "keepsBehaviour": keeps_behaviour },
+        })
+    }
+
+    async fn claims_run(env: &Env, p: &ReadyPr, items: &[Value]) -> Uuid {
+        let (ref_key,): (String,) =
+            sqlx::query_as("SELECT ref_key FROM review_workspace_prs WHERE id = $1::uuid")
+                .bind(&p.pr)
+                .fetch_one(env.api.db())
+                .await
+                .unwrap();
+        let result = json!({ "claims": { "items": items, "gaps": [] } });
+        let meta = json!({
+            "refKey": ref_key, "headSha": p.head_sha, "sections": ["claims"], "format": 2,
+        });
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO agent_runs (kind, target_key, status, instance, result, meta) \
+             VALUES ('verification-report', $1, 'succeeded', 'test', $2, $3) RETURNING id",
+        )
+        .bind(&ref_key)
+        .bind(result)
+        .bind(meta)
+        .fetch_one(env.api.db())
+        .await
+        .unwrap();
+        id
+    }
+
+    /// A PR with a test for b and one for c, and a ledger of `items`.
+    async fn ready(items: &[Value]) -> (Env, ReadyPr, Uuid) {
+        let env = Env::new().await;
+        env.remote.push_to_pr("src/a.test.ts", TEST);
+        let p = env.ready_pr().await;
+        let run = claims_run(&env, &p, items).await;
+        (env, p, run)
+    }
+
+    fn two_tests() -> [Value; 2] {
+        [
+            claim("Adds b", "has b", false),
+            claim("Adds c", "has c", false),
+        ]
+    }
+
+    async fn prove(env: &Env, p: &ReadyPr, run: Uuid) -> (StatusCode, Value) {
+        let body = json!({ "headSha": p.head_sha, "claimsRunId": run });
+        env.call("POST", &format!("{}/claim-proofs", p.base), Some(body))
+            .await
+    }
+
+    async fn stop(env: &Env, p: &ReadyPr) -> StatusCode {
+        env.call("POST", &format!("{}/claim-proofs/cancel", p.base), None)
+            .await
+            .0
+    }
+
+    async fn checklist(env: &Env, p: &ReadyPr) -> Value {
+        env.call("GET", &format!("{}/verification", p.base), None)
+            .await
+            .1
+    }
+
+    /// The checklist once the run has ended and its copies are gone.
+    async fn finished(env: &Env, p: &ReadyPr) -> Value {
+        let mutation = &env.api.state.review_workspaces.mutation;
+        env.until("the proof run to end", || async {
+            checklist(env, p).await["claimProof"]["status"] != "running"
+                && mutation.copies_in_use().is_empty()
+        })
+        .await;
+        assert!(env.copies_in(&p.ws).is_empty());
+        checklist(env, p).await
+    }
+
+    /// The run's status, then each claim's outcome.
+    fn outcomes(list: &Value) -> Vec<&str> {
+        let items = list["report"]["claims"]["items"].as_array().unwrap();
+        std::iter::once(&list["claimProof"]["status"])
+            .chain(items.iter().map(|item| &item["proof"]["outcome"]))
+            .map(|v| v.as_str().unwrap_or("none"))
+            .collect()
+    }
+
+    async fn ran(env: &Env, seen: &Seen, count: usize) {
+        env.until("the tests to start", || async {
+            seen.lock().unwrap().len() == count
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn proves_a_claim_whose_test_fails_on_the_base_and_passes_on_the_head() {
+        let (mut env, p, run) = ready(&[
+            claim("Adds b", "has b", false),
+            claim("Changes nothing", "has b", true),
+        ])
+        .await;
+        let (runner, seen) = bun(|_, changed, _| Some(changed));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        let (status, body) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let list = finished(&env, &p).await;
+
+        // The second is said to be a refactor, but the same test fails without the change.
+        assert_eq!(
+            outcomes(&list),
+            ["succeeded", "proved", "not-proved"],
+            "{list}"
+        );
+        let items = &list["report"]["claims"]["items"];
+        assert_eq!(items[0]["proof"]["current"], true);
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 4, "the test both claims share, twice a side");
+        assert!(seen.iter().all(|(_, _, has_test)| *has_test), "{seen:?}");
+        assert_eq!(seen.iter().filter(|(_, changed, _)| *changed).count(), 2);
+        assert_eq!(
+            seen[0].0,
+            ["bun", "test", "./src/a.test.ts", "-t", "(^| )has b$"]
+        );
+        let checkout = PathBuf::from(env.pr_row(&p.pr).await.2);
+        let source = std::fs::read_to_string(checkout.join("src/a.ts")).unwrap();
+        assert!(source.contains("b = 3"), "the checkout is untouched");
+
+        // Stale once the PR moves.
+        sqlx::query("UPDATE review_workspace_prs SET head_sha = $2 WHERE id = $1::uuid")
+            .bind(&p.pr)
+            .bind("0".repeat(40))
+            .execute(env.api.db())
+            .await
+            .unwrap();
+        let list = checklist(&env, &p).await;
+        assert_eq!(list["claimProof"]["current"], false);
+        assert_eq!(
+            list["report"]["claims"]["items"][0]["proof"]["current"],
+            false
+        );
+
+        // Another ledger's claims were never run.
+        claims_run(&env, &p, &two_tests()).await;
+        let list = checklist(&env, &p).await;
+        assert_eq!(outcomes(&list), ["none", "none", "none"], "{list}");
+    }
+
+    #[tokio::test]
+    async fn stopping_keeps_what_was_settled_and_leaves_the_rest_not_run() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        // The fourth is the second test's second run.
+        let (runner, seen) = bun(|_, _, before| (before < 3).then_some(false));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        prove(&env, &p, run).await;
+        ran(&env, &seen, 4).await;
+        assert_eq!(stop(&env, &p).await, StatusCode::ACCEPTED);
+        let list = finished(&env, &p).await;
+        assert_eq!(
+            outcomes(&list),
+            ["cancelled", "failed", "not-run"],
+            "{list}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4, "nothing more ran");
+        assert_eq!(stop(&env, &p).await, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn stopping_during_the_base_runs_leaves_only_what_they_had_to_settle() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        let (runner, seen) = bun(|command, changed, _| changed.then(|| command.contains("has b")));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        prove(&env, &p, run).await;
+        ran(&env, &seen, 5).await;
+        assert_eq!(stop(&env, &p).await, StatusCode::ACCEPTED);
+        let list = finished(&env, &p).await;
+        assert_eq!(
+            outcomes(&list),
+            ["cancelled", "not-run", "failed"],
+            "{list}"
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_before_copying_starts_one_run_and_can_be_stopped_while_copying() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        let copying = MutantCopyDeps {
+            cp: Some(Arc::new(|_| Box::pin(std::future::pending()))),
+            ..MutantCopyDeps::default()
+        };
+        env.mutation_deps().copy = copying;
+        env.consent(&p).await;
+        let (status, first) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+        let (status, second) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["runId"], first["runId"]);
+        assert_eq!(second["existing"], true);
+
+        assert_eq!(stop(&env, &p).await, StatusCode::ACCEPTED);
+        let list = finished(&env, &p).await;
+        assert_eq!(
+            outcomes(&list),
+            ["cancelled", "not-run", "not-run"],
+            "{list}"
+        );
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+        // The PR is free again.
+        env.mutation_deps().copy = MutantCopyDeps::default();
+        let (status, body) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        finished(&env, &p).await;
+    }
+
+    #[tokio::test]
+    async fn running_again_clears_no_result_when_it_is_stopped_or_cant_run() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        let (runner, _) = bun(|_, changed, _| Some(changed));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        prove(&env, &p, run).await;
+        let list = finished(&env, &p).await;
+        assert_eq!(outcomes(&list), ["succeeded", "proved", "proved"], "{list}");
+
+        let (runner, seen) = bun(|_, _, _| None);
+        env.mutation_deps().exec.runner = Some(runner);
+        prove(&env, &p, run).await;
+        ran(&env, &seen, 1).await;
+        stop(&env, &p).await;
+        let list = finished(&env, &p).await;
+        assert_eq!(outcomes(&list), ["cancelled", "proved", "proved"], "{list}");
+
+        env.mutation_deps().exec.check_sandbox = Some(Arc::new(|_, _, _| {
+            Box::pin(async { Err(SandboxError::Unavailable("a write got out".into())) })
+        }));
+        prove(&env, &p, run).await;
+        let list = finished(&env, &p).await;
+        assert_eq!(outcomes(&list), ["failed", "proved", "proved"], "{list}");
+        let error = list["claimProof"]["error"].as_str().unwrap();
+        assert!(error.contains("a write got out"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_fails_on_the_base_keeps_what_the_head_settled() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        let (runner, _) = bun(|command, _, _| Some(command.contains("has b")));
+        let exec = &mut env.mutation_deps().exec;
+        exec.runner = Some(runner);
+        let checks = Arc::new(Mutex::new(0));
+        exec.check_sandbox = Some(Arc::new(move |_, _, _| {
+            let mut checks = checks.lock().unwrap();
+            *checks += 1;
+            let holds = *checks == 1;
+            Box::pin(async move {
+                if holds {
+                    Ok(())
+                } else {
+                    Err(SandboxError::Unavailable("a write got out".into()))
+                }
+            })
+        }));
+        env.consent(&p).await;
+        prove(&env, &p, run).await;
+        let list = finished(&env, &p).await;
+        assert_eq!(
+            outcomes(&list),
+            ["succeeded", "couldnt-run", "failed"],
+            "{list}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pr_of_only_tests_has_nothing_to_compare() {
+        let (mut env, p, run) = ready(&two_tests()).await;
+        let parent = fixture::sh(&env.remote.work, &["rev-parse", "feature~1"]);
+        sqlx::query("UPDATE review_workspace_prs SET merge_base_sha = $2 WHERE id = $1::uuid")
+            .bind(&p.pr)
+            .bind(parent.trim())
+            .execute(env.api.db())
+            .await
+            .unwrap();
+        let (runner, seen) = bun(|command, _, _| Some(command.contains("has b")));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        prove(&env, &p, run).await;
+        let list = finished(&env, &p).await;
+        assert_eq!(
+            outcomes(&list),
+            ["succeeded", "couldnt-run", "failed"],
+            "{list}"
+        );
+        let reason = &list["report"]["claims"]["items"][0]["proof"]["reason"];
+        assert!(
+            reason.as_str().unwrap().contains("changes only tests"),
+            "{reason}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4, "the head's runs alone");
+    }
+
+    #[tokio::test]
+    async fn runs_nothing_without_consent_or_on_claims_or_commits_the_user_didnt_see() {
+        let (env, p, run) = ready(&two_tests()).await;
+        let (status, body) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(
+            body["error"].as_str().unwrap().contains("consent"),
+            "{body}"
+        );
+
+        env.consent(&p).await;
+        let (status, _) = prove(&env, &p, Uuid::new_v4()).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let moved = ReadyPr {
+            head_sha: "0".repeat(40),
+            ws: p.ws.clone(),
+            pr: p.pr.clone(),
+            base: p.base.clone(),
+        };
+        let (status, _) = prove(&env, &moved, run).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(env.runner.lock().unwrap().calls.is_empty());
+        assert!(checklist(&env, &p).await.get("claimProof").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_repo_with_no_setup_script_needs_a_yes_to_run_its_tests() {
+        let mut env = Env::new().await;
+        env.set_setup_script(None);
+        env.remote.push_to_pr("src/a.test.ts", TEST);
+        let p = env.ready_pr().await;
+        let run = claims_run(&env, &p, &two_tests()).await;
+        let (runner, seen) = bun(|_, changed, _| Some(changed));
+        env.mutation_deps().exec.runner = Some(runner);
+        env.consent(&p).await;
+        let (status, body) = prove(&env, &p, run).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(seen.lock().unwrap().is_empty());
+
+        let body = json!({ "headSha": p.head_sha, "claimsRunId": run, "confirmRunTests": true });
+        let (status, body) = env
+            .call("POST", &format!("{}/claim-proofs", p.base), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let list = finished(&env, &p).await;
+        assert_eq!(outcomes(&list), ["succeeded", "proved", "proved"], "{list}");
+    }
+
+    #[tokio::test]
+    async fn a_restart_fails_this_instances_runs_and_removes_only_their_copies() {
+        let (env, p, run) = ready(&two_tests()).await;
+        let state = &env.api.state;
+        let worktree = env.pr_row(&p.pr).await.2;
+        let pr = CopiedPr {
+            workspace_id: Uuid::parse_str(&p.ws).unwrap(),
+            worktree_path: PathBuf::from(worktree),
+        };
+        let mut copies = Vec::new();
+        for instance in [state.instance.name.as_str(), "other"] {
+            let ids = [Uuid::new_v4(), Uuid::new_v4()];
+            for id in ids {
+                let copy = mutant_copy_path(env.root(), &pr, id);
+                std::fs::create_dir(&copy).unwrap();
+                copies.push(copy);
+            }
+            sqlx::query(
+                "INSERT INTO claim_proofs \
+                   (workspace_id, pr_id, claims_run_id, head_sha, instance, copy_ids, started_at) \
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, now() - interval '1 minute')",
+            )
+            .bind(&p.ws)
+            .bind(&p.pr)
+            .bind(run)
+            .bind(&p.head_sha)
+            .bind(instance)
+            .bind(&ids[..])
+            .execute(env.api.db())
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            fail_interrupted_proofs(state, chrono::Utc::now())
+                .await
+                .unwrap(),
+            1
+        );
+        let removed =
+            sweep_mutant_copies(env.api.db(), env.root(), &HashSet::new(), SystemTime::now())
+                .await
+                .unwrap();
+        assert_eq!(removed, 2);
+        let kept: Vec<bool> = copies.iter().map(|copy| copy.exists()).collect();
+        assert_eq!(kept, [false, false, true, true]);
     }
 }

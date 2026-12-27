@@ -55,6 +55,7 @@ use super::service::{
     ReviewDeps, ReviewWorkspaceError, ReviewWorkspacePr, get_review_pr, require_active_workspace,
     review_changed_files, review_clone_path,
 };
+use super::test_commands::AllowedCommands;
 use super::test_sandbox::{OnSpawn, SANDBOX_NOTES, SandboxPaths};
 use crate::AppState;
 use crate::features::agent_runs::service::{
@@ -116,13 +117,7 @@ pub fn mutation_testing_gate(
             needs_test_confirmation: false,
         })
     };
-    let head_sha = match pr.head_sha {
-        Some(head) if pr.status == "ready" => head.to_string(),
-        _ => return refuse(&format!("the pull request is {}", pr.status)),
-    };
-    if pr.worktree_status != "ready" {
-        return refuse(&format!("the checkout is {}", pr.worktree_status));
-    }
+    let head_sha = checked_out_head(&pr)?;
     if pr.setup_consent != Some("granted") {
         return refuse("running this pull request's code needs your consent first");
     }
@@ -140,6 +135,24 @@ pub fn mutation_testing_gate(
         Some("failed") => refuse("setup failed, so the tests can't be trusted to run"),
         _ => refuse("setup hasn't run"),
     }
+}
+
+/// The commit checked out for the PR, or why there is none to run.
+pub fn checked_out_head(pr: &GatedPr<'_>) -> Result<String, Blocked> {
+    let refuse = |reason: String| {
+        Err(Blocked {
+            reason,
+            needs_test_confirmation: false,
+        })
+    };
+    let head_sha = match pr.head_sha {
+        Some(head) if pr.status == "ready" => head.to_string(),
+        _ => return refuse(format!("the pull request is {}", pr.status)),
+    };
+    if pr.worktree_status != "ready" {
+        return refuse(format!("the checkout is {}", pr.worktree_status));
+    }
+    Ok(head_sha)
 }
 
 // ---------------------------------------------------------------------------
@@ -540,11 +553,12 @@ async fn prepare_pass(
     })
 }
 
-/// Loopback ports of this app's own services. They sit outside the ephemeral
-/// range the sandbox opens unless configured into it; listed so they stay
-/// closed even then.
+/// Loopback ports of this app's own services. The session listener's is
+/// picked by the system, so it is inside the ephemeral range the sandbox
+/// opens; the others are outside it unless configured into it.
 pub fn local_service_ports(state: &AppState) -> Vec<u16> {
     let mut ports = vec![state.config.server.bind.port()];
+    ports.extend(state.session_port.get());
     if let Ok(pool) = state.db.pool() {
         ports.push(pool.connect_options().get_port());
     }
@@ -911,6 +925,7 @@ async fn plan_and_run(
         ExecutionInput {
             copy_root: ctx.copy_path.clone(),
             plan: plan.clone(),
+            allowed: AllowedCommands::TestRunners,
             changed_paths: ctx.changed_paths.clone(),
             changed_ranges: Some(ctx.changed_ranges.clone()),
             max_mutants: settings.max_mutants as usize,

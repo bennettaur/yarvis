@@ -37,8 +37,8 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// An HTTP client that never follows redirects, the only kind this crate
 /// sends with. A provider request carries an API key, sometimes in a custom
 /// header that a redirect to another host would replay, and the conversation
-/// in its body. Where a redirect is allowed (same origin, for Ollama and
-/// System One) the crate follows it by hand after checking it.
+/// in its body. Where a redirect is allowed (same origin, for Ollama,
+/// System One and Gemini's Decisions API) the crate follows it by hand after checking it.
 #[derive(Clone, Debug)]
 pub struct HttpClient(reqwest::Client);
 

@@ -603,6 +603,22 @@ final class WorkspaceDetailModel {
         }
     }
 
+    enum EnvAction { case fill, remove }
+
+    /// Fills or removes the repo's env file. Returns the failure, or nil.
+    func changeEnv(repo workspaceRepoId: String, _ action: EnvAction) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            switch action {
+            case .fill: _ = try await client.fillWorkspaceEnv(id: id, repo: workspaceRepoId)
+            case .remove: try await client.removeWorkspaceEnv(id: id, repo: workspaceRepoId)
+            }
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
+    }
+
     /// Links a PR by number. Returns the failure, or nil.
     func linkPr(repo workspaceRepoId: String, input: String) async -> String? {
         guard let number = parsePrNumberInput(input) else { return "Enter a PR number, such as 123." }

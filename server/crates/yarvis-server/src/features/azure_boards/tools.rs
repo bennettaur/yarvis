@@ -370,6 +370,7 @@ fn create_work_item(state: AppState) -> Arc<dyn Tool> {
                             description: input.description,
                             area_path,
                             tags,
+                            parent: None,
                         },
                     )
                     .await

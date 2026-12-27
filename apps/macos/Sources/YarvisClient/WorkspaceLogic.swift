@@ -166,14 +166,25 @@ public struct PrGlanceCount: Sendable, Equatable {
 
 /// How many PRs are in each state, most pressing first, leaving out empty states.
 public func prGlanceCounts(_ prs: [WorkspaceRepoPr]) -> [PrGlanceCount] {
+    countGlances(prs.map { prGlance($0) })
+}
+
+public func prGlanceCounts(_ prs: [WorkspaceSummaryPr]) -> [PrGlanceCount] {
+    countGlances(prs.map { prGlance($0) })
+}
+
+private func countGlances(_ glances: [PrGlance]) -> [PrGlanceCount] {
     let mostPressingFirst: [PrGlance] = [.conflicts, .checksFailing, .changesRequested, .readyToMerge,
                                          .checksRunning, .approved, .open, .draft, .merged, .closed]
-    let glances = prs.map { prGlance($0) }
     return mostPressingFirst.compactMap { glance in
         let count = glances.filter { $0 == glance }.count
         return count > 0 ? PrGlanceCount(glance: glance, count: count) : nil
     }
 }
+
+/// A list row with more PRs than this shows a count per state, since that many
+/// badges would push the workspace's name off the row.
+public let maxPrBadges = 8
 
 /// A repo with more PRs than this shows only its main one until asked for the rest.
 let maxPrsShown = 3
@@ -955,6 +966,12 @@ public func stackMergeMessage(_ result: StackMergeResult) -> String {
 public func runScript(_ repo: WorkspaceRepoDetail) -> String? {
     guard repo.isReady, let script = repo.repo.runScript, !script.isEmpty else { return nil }
     return script
+}
+
+/// The label of a ready repo's env button, or nil when it has no template.
+public func envFillLabel(_ repo: WorkspaceRepoDetail) -> String? {
+    guard repo.isReady, let template = repo.repo.envTemplate, !template.isEmpty else { return nil }
+    return repo.envFile == nil ? "Fill \(repo.repo.envPath ?? ".env")" : "Refill"
 }
 
 /// What a run terminal types once its shell is up: the script, only when

@@ -145,7 +145,10 @@ final class ReviewModel {
 
     /// The workspace closed itself: archived, or gone from the server.
     func closeWorkspace(forget: Bool) {
-        if forget, let id = workspace?.id { ReviewWorkspaceModel.forgetSaved(id: id, server: client.baseURL) }
+        if forget, let id = workspace?.id {
+            ReviewWorkspaceModel.forgetSaved(id: id, server: client.baseURL)
+            app.forget(RecentPlace(.review, id: id))
+        }
         select(nil)
         Task { await refreshList() }
     }

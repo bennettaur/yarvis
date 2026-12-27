@@ -54,7 +54,7 @@ Needed for some features:
 | [Claude Code](https://claude.com/claude-code) | Workspaces. Each workspace opens a `claude` session. | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | [GitHub CLI](https://cli.github.com) + `gh-stack` | The workspace Stack tab's grouping and merge button | `brew install gh && gh extension install github/gh-stack` |
 | [uv](https://docs.astral.sh/uv/) | The local speech server for voice | `brew install uv` |
-| [1Password CLI](https://developer.1password.com/docs/cli/) | Keeping secrets in 1Password instead of the Keychain | `brew install 1password-cli` |
+| [1Password CLI](https://developer.1password.com/docs/cli/) | Keeping secrets in 1Password instead of the Keychain, or filling a repo's [env template](features/workspaces.md#secrets-from-1password) | `brew install 1password-cli` |
 
 ## 1. Install the build tools
 

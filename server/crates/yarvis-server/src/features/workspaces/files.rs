@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::env_file::holds_filled_secrets;
 use crate::error::ApiError;
 
 /// A failure the caller can turn straight into an HTTP status (400, 404 or 409).
@@ -48,6 +49,10 @@ impl From<WorktreeFileError> for ApiError {
 /// build artifact or a data blob: sending it to the frontend costs more than
 /// the editing it enables, and CodeMirror holds the whole document in memory.
 pub const MAX_FILE_BYTES: u64 = 2_000_000;
+
+/// Why an env file filled in from 1Password isn't sent to a client.
+pub const FILLED_SECRETS: &str =
+    "this file holds secrets filled in from 1Password, so Yarvis doesn't show it";
 
 /// How far in we look for a NUL byte before calling a file text. Matches what
 /// git itself samples when deciding whether a blob is binary.
@@ -152,6 +157,37 @@ pub fn resolve_in_worktree(worktree_path: &Path, path: &str) -> Result<PathBuf, 
     Ok(target)
 }
 
+/// The absolute path of a file to create, whose folder must exist. The folder
+/// is resolved like any worktree path; the last segment is joined as given, so
+/// the caller opens it without following a link.
+pub fn resolve_new_in_worktree(
+    worktree_path: &Path,
+    path: &str,
+) -> Result<PathBuf, WorktreeFileError> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if matches!(name, "" | "." | "..") || name.eq_ignore_ascii_case(".git") {
+        return Err(WorktreeFileError::bad_request("path must name a file"));
+    }
+    if has_control_characters(name) {
+        return Err(WorktreeFileError::bad_request(
+            "path must not contain control characters",
+        ));
+    }
+    // `/name` splits to an empty folder too, which `resolve_in_worktree` refuses.
+    let folder = if folder.is_empty() && !path.starts_with('/') {
+        std::fs::canonicalize(worktree_path)
+            .map_err(|_| WorktreeFileError::not_found("worktree not found"))?
+    } else {
+        resolve_in_worktree(worktree_path, folder)?
+    };
+    if !folder.is_dir() {
+        return Err(WorktreeFileError::bad_request(
+            "the file's folder doesn't exist in this worktree",
+        ));
+    }
+    Ok(folder.join(name))
+}
+
 /// Opens a path already resolved by [`resolve_in_worktree`]. The descriptor is
 /// what every later check reads, so nothing can be substituted after the path
 /// was vetted. `O_NOFOLLOW` refuses a leaf swapped for a symlink since then.
@@ -224,6 +260,9 @@ pub fn read_worktree_file(
     }
 
     let bytes = read_whole(&mut file, stat.len())?;
+    if holds_filled_secrets(&bytes) {
+        return Err(WorktreeFileError::bad_request(FILLED_SECRETS));
+    }
     let hash = sha256(&bytes);
     let size = bytes.len() as u64;
     let described = |unreadable| WorktreeFile {

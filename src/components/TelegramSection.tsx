@@ -8,8 +8,8 @@ import {
 } from "../lib/keychain";
 import { formatSecretForDisplay, generateOtpSecret, otpauthUri } from "../lib/otp";
 import { getSettings, type Settings, setTelegramOtpWindowMinutes } from "../lib/settings";
-import { StatusDot } from "./Dashboard";
 import { MaskedInput } from "./MaskedInput";
+import { StatusDot } from "./StatusDot";
 
 /**
  * Configures the Telegram remote-control bot: a bot token, the allowlist of

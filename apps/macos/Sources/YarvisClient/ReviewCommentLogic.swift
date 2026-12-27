@@ -28,6 +28,76 @@ public struct CommentTarget: Hashable, Sendable {
     }
 
     public var anchor: ZoneAnchor { ZoneAnchor(side: side, line: line) }
+
+    public func contains(side: DiffSide, line: Int) -> Bool {
+        side == self.side && line >= (startLine ?? self.line) && line <= self.line
+    }
+}
+
+/// Lines picked on one side by pressing at `anchor` and dragging, or
+/// shift-clicking, to `head`, which can be above it.
+public struct CodeLineRange: Hashable, Sendable {
+    public var side: DiffSide
+    public var anchor: Int
+    public var head: Int
+
+    public init(side: DiffSide, anchor: Int, head: Int) {
+        self.side = side
+        self.anchor = anchor
+        self.head = head
+    }
+
+    public init(side: DiffSide, line: Int) {
+        self.init(side: side, anchor: line, head: line)
+    }
+
+    public var lines: ClosedRange<Int> { min(anchor, head)...max(anchor, head) }
+
+    public func contains(side: DiffSide, line: Int) -> Bool {
+        side == self.side && lines.contains(line)
+    }
+
+    /// What a gutter action started on `anchor` covers: the lines dragged
+    /// over, or for a press that stayed on its line, the selection it is in.
+    public func acting(in selection: CodeLineRange?) -> CodeLineRange {
+        guard anchor == head, let selection, selection.contains(side: side, line: anchor) else { return self }
+        return selection
+    }
+
+    /// Moves the range's end to `pair`'s line. A row that takes no comment on
+    /// the range's side leaves it alone.
+    public mutating func drag(over pair: DiffPair, layout: DiffLayout) {
+        guard gutterSides(pair, layout: layout).contains(side),
+              let line = side == .left ? pair.old : pair.new else { return }
+        head = line
+    }
+}
+
+/// Which sides a row takes comments on: the side each line shown is from, so
+/// a removed line comments on the old file and an unchanged one on the new.
+public func gutterSides(_ pair: DiffPair, layout: DiffLayout) -> [DiffSide] {
+    switch layout {
+    case .unified: pair.new != nil ? [.right] : pair.old != nil ? [.left] : []
+    case .split: (pair.old != nil ? [.left] : []) + (pair.new != nil ? [.right] : [])
+    }
+}
+
+/// Whether a line is shaded: in the range being dragged for a comment, or
+/// without a drag, selected or covered by the open composer.
+public func isLineShaded(side: DiffSide, line: Int, drag: CodeLineRange?, selection: CodeLineRange?,
+                         composing: CommentTarget?) -> Bool {
+    if let drag { return drag.acting(in: selection).contains(side: side, line: line) }
+    return selection?.contains(side: side, line: line) == true
+        || composing?.contains(side: side, line: line) == true
+}
+
+/// The lines the composer covers after a comment action on `lines`. With
+/// `extend` it grows the open composer, if that is on the same side.
+public func composerTarget(_ current: CommentTarget?, side: DiffSide, lines: ClosedRange<Int>,
+                           extend: Bool) -> CommentTarget {
+    var target = CommentTarget(side: side, line: lines.lowerBound)
+    if extend, let current, current.side == side { target = extendTarget(current, to: lines.lowerBound) }
+    return extendTarget(target, to: lines.upperBound)
 }
 
 /// The composer's range after a shift-click on `line`.
@@ -147,6 +217,17 @@ public func splitThreads(_ threads: [PrThread], path: String) -> (inline: [PrThr
         if thread.isOutdated || thread.line == nil { outdated.append(thread) } else { inline.append(thread) }
     }
     return (inline, outdated)
+}
+
+/// Whether the user is writing a comment or a reply: in the diff of `path`,
+/// which folding would lose, or anywhere on the PR when it is nil.
+/// `composing` holds the paths with a comment box open, `replying` the ids of
+/// the threads with a reply box open.
+public func hasOpenCommentBox(in path: String?, composing: Set<String>, replying: Set<String>,
+                              threads: [PrThread]) -> Bool {
+    guard let path else { return !composing.isEmpty || threads.contains { replying.contains($0.id) } }
+    return composing.contains(path)
+        || splitThreads(threads, path: path).inline.contains { replying.contains($0.id) }
 }
 
 /// Every line with comments below it, one per side and line, top to bottom

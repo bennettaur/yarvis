@@ -171,6 +171,7 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
         return ReportChip(parts.joined(separator: ", "), second.findings.contains { $0.severity == "high" } ? .bad : .warn)
     default:
         guard let check = report.check(section) else { return nil }
+        if check.status == "incomplete" { return ReportChip("Incomplete", .warn) }
         if check.findings.isEmpty { return ReportChip("Pass", .good) }
         let high = check.findings.contains { $0.severity == "high" }
         return ReportChip(reportPlural(check.findings.count, "finding", "findings"), high ? .bad : .warn)
@@ -229,9 +230,11 @@ public func fileNotices(binary: [String], truncated: [String] = [], noInterdiff:
     ].filter { !$0.paths.isEmpty }
 }
 
-/// The estimate against the budget. The budget only warns: past it, the run still finishes.
+/// The estimate, against the budget when the user set one (0 is none). The
+/// budget only warns: past it, the run still finishes.
 public func costLine(estimatedUsd: Double, budgetUsd: Double, overBudget: Bool) -> String {
-    let line = "Estimated cost: about \(reportMoney(estimatedUsd)), against a budget of \(reportMoney(budgetUsd))."
+    let budget = budgetUsd > 0 ? ", against a budget of \(reportMoney(budgetUsd))" : ""
+    let line = "Estimated cost: about \(reportMoney(estimatedUsd))\(budget)."
     return overBudget ? line + " That's over the budget, and the run won't stop when it reaches it." : line
 }
 
@@ -317,6 +320,17 @@ public func shouldAutoStartRereview(_ latest: LatestRereview, autoStart: Bool, a
 }
 
 // MARK: Mutation testing
+
+/// What the user budgeted for a pass, or nil when they set no budget.
+public func mutationBudgetText(_ config: MutationTestingConfig) -> String? {
+    let (planning, explaining) = (config.planningBudgetUsd, config.explanationBudgetUsd)
+    if planning > 0, explaining > 0 {
+        return "Planning and explaining what survives are budgeted at \(reportMoney(planning + explaining)) and may cost more."
+    }
+    if planning > 0 { return "Planning is budgeted at \(reportMoney(planning)) and may cost more." }
+    if explaining > 0 { return "Explaining what survives is budgeted at \(reportMoney(explaining)) and may cost more." }
+    return nil
+}
 
 public func killRateText(_ summary: MutationSummary) -> String {
     guard summary.valid > 0 else { return "No mutant gave a result." }

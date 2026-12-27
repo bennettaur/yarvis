@@ -170,7 +170,8 @@ pub struct ModelRequest {
     /// [`crate::registry::wants_reasoning`] says the provider and model take it.
     pub show_reasoning: bool,
     /// Mark the system prompt and the conversation so far as cacheable, on the
-    /// providers that need it marked (Anthropic, Bedrock). Others cache on their own.
+    /// providers that need it marked (Anthropic, and Claude 4 and later on
+    /// Bedrock). Others ignore it.
     pub prompt_cache: bool,
 }
 

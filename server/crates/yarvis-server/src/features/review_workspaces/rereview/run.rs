@@ -31,7 +31,9 @@ use crate::features::agent_runs::service::{
 use crate::features::azure::{AzureGate, azure_client};
 use crate::features::github::github_client;
 use crate::features::lib::keyed_lock::KeyedLock;
-use crate::features::pr::models::{RereviewRunConfig, get_rereview_run_config};
+use crate::features::pr::models::{
+    RereviewRunConfig, budget_or_zero, get_rereview_run_config, over_budget,
+};
 use crate::features::pr::source::pr_source_for;
 use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::agent_context::{
@@ -419,7 +421,8 @@ pub struct RereviewSize {
     /// Past what one agent can hold: the run refuses to start.
     pub over_agent_budget: bool,
     pub estimated_cost_usd: f64,
-    pub budget_usd: f64,
+    #[serde(serialize_with = "budget_or_zero")]
+    pub budget_usd: Option<f64>,
     pub over_budget: bool,
 }
 
@@ -490,7 +493,7 @@ async fn rereview_size(
         over_agent_budget: read_bytes > reader_budget_bytes as u64,
         estimated_cost_usd,
         budget_usd: settings.max_budget_usd,
-        over_budget: estimated_cost_usd > settings.max_budget_usd,
+        over_budget: over_budget(estimated_cost_usd, settings.max_budget_usd),
     })
 }
 

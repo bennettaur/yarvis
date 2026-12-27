@@ -540,6 +540,14 @@ impl<T> ProviderThrottle<T> {
         }
     }
 
+    /// Makes the next [`Self::get`] for `key` ask the provider.
+    pub fn forget(&self, key: &str) {
+        self.answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
     pub async fn get<F, Fut>(&self, key: &str, ask: F, context: &str) -> Option<T>
     where
         T: Clone,
@@ -572,7 +580,7 @@ impl<T> ProviderThrottle<T> {
                 Err(e) => {
                     *until.lock().unwrap_or_else(|e| e.into_inner()) =
                         Instant::now() + self.failure_ttl;
-                    tracing::warn!("[pr] {context}: {}", yarvis_llm::error::redact_secrets(&e));
+                    tracing::warn!("{context}: {}", yarvis_llm::error::redact_secrets(&e));
                     None
                 }
             }

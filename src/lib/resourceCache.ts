@@ -120,7 +120,7 @@ function subscribe(key: string, notify: () => void): () => void {
  * `invalidate` drops the entry, so a write has nothing to compare against and
  * re-renders, which is what a write should do.
  */
-function retain<T>(previous: T | undefined, next: T): T {
+export function retain<T>(previous: T | undefined, next: T): T {
   if (previous === undefined) return next;
   if (previous === next) return previous;
   if (previous === null || typeof previous !== "object") return next;

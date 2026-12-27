@@ -12,7 +12,7 @@ import { useReviewNavigation } from "../navigation";
 import { AnnotationBar, CenteredNote } from "./FileChrome";
 import FileTab from "./FileTab";
 import { DRAFT_ROW_HEIGHT, DraftLine, DraftsBar, useDraftActions } from "./ReviewDrafts";
-import { type FileNote, fileNotes, reportDecorations } from "./reportHighlights";
+import { fileNotes, reportDecorations } from "./reportHighlights";
 import {
   draftsKey,
   modelUri,
@@ -287,6 +287,8 @@ function ChangedFileDiff({
               type="checkbox"
               checked={isViewed}
               disabled={!viewed.ready}
+              // The last file has no "Viewed, next" button for the shortcut to press.
+              data-review-control={!next && !isViewed ? "viewed-next" : undefined}
               onChange={() => void viewed.toggle(path)}
               className="h-3.5 w-3.5 accent-emerald-500"
             />
@@ -295,8 +297,11 @@ function ChangedFileDiff({
           {next && (
             <button
               type="button"
+              // Until the list loads a click would go on without marking the file.
+              disabled={!viewed.ready && !viewed.error}
               onClick={viewedAndNext}
-              title={`Mark viewed and open ${next}`}
+              title={`Mark viewed and open ${next} (⌥V)`}
+              data-review-control="viewed-next"
               className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
             >
               {isViewed ? "Next unviewed →" : "Viewed, next →"}
@@ -304,14 +309,6 @@ function ChangedFileDiff({
           )}
         </span>
       </div>
-      {(mustRead || notes.length > 0) && (
-        <ReportNotes
-          purpose={mustRead?.purpose}
-          reason={mustRead?.reason}
-          notes={notes}
-          onJump={reveal.jump}
-        />
-      )}
       {drafts.data && (
         <DraftsBar
           ctx={ctx}
@@ -330,50 +327,6 @@ function ChangedFileDiff({
       )}
       <AnnotationBar annotations={annotations} error={viewed.error} />
       <div className="relative min-h-0 flex-1">{body}</div>
-    </div>
-  );
-}
-
-/**
- * What this file's change does, why the verification report wants it read, and
- * what its checks found in it, each a click from its line. The same lines are
- * highlighted in the diff.
- */
-function ReportNotes({
-  purpose,
-  reason,
-  notes,
-  onJump,
-}: {
-  purpose?: string;
-  reason?: string;
-  notes: FileNote[];
-  onJump: (line: number) => void;
-}) {
-  return (
-    <div className="space-y-0.5 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-xs text-amber-200">
-      {purpose && <div>What it does: {purpose}</div>}
-      {reason && <div>{reason}</div>}
-      {notes.length > 0 && (
-        <ul className="space-y-0.5">
-          {notes.map((note) => (
-            <li key={`${note.source}:${note.line}:${note.title}`} className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => onJump(note.line)}
-                className="shrink-0 font-mono text-sky-400 hover:text-sky-300"
-              >
-                :{note.line}
-              </button>
-              <span className="min-w-0 text-zinc-300" title={note.detail}>
-                <span className="text-zinc-500">{note.source}</span>
-                {note.severity && <span className="text-zinc-500"> · {note.severity}</span>}{" "}
-                {note.title}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

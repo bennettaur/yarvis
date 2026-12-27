@@ -167,6 +167,75 @@ describe("a problem several sections reported", () => {
     );
   });
 
+  it("lists what the second opinion disproved under its own heading, and only there", () => {
+    const secondOpinion = {
+      verdict: "disagree" as const,
+      reason: "Guarded above",
+      path: "a.py",
+      line: 9,
+    };
+    const folded = (title: string) => ({
+      title,
+      detail: "d",
+      severity: "medium" as const,
+      path: "a.py",
+      line: 4,
+      secondOpinion,
+      folded: true as const,
+    });
+    const report: VerificationReport = {
+      mustRead: [],
+      bugs: { status: "issues", findings: [folded("Bug gone")] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [folded("Risk gone"), { title: "Risk kept", detail: "d", severity: "low" }],
+      },
+      claims: { items: [], gaps: [folded("Gap gone")] },
+    };
+    const md = verificationReportMarkdown(input({ report }), "n");
+    const [before, after] = md.split("## Disproved by the second opinion\n");
+    for (const title of ["Bug gone", "Risk gone", "Gap gone"]) {
+      expect(before).not.toContain(title);
+      expect(after?.split(title)).toHaveLength(2);
+    }
+    expect(after).toContain("  > Second opinion disagrees (`a.py:9`): Guarded above");
+    expect(before).toContain('## Bugs\n\nNone left: see "Disproved by the second opinion".');
+    expect(before).toContain("Risk kept");
+  });
+
+  it("lists what the reviewer rejected before under its own heading, and says so on one in view", () => {
+    const answer = { runId: "r", section: "bugs", kind: "finding", itemKey: "k" } as const;
+    const answers = [{ ...answer, item: { title: "Null read", detail: "d" } }];
+    const rejectedBefore = { reason: "Never null", answers };
+    const at = { detail: "d", path: "a.py", line: 4, rejectedBefore };
+    const folding = { folded: true, rejectedBefore: { ...rejectedBefore, folds: true } } as const;
+    const report: VerificationReport = {
+      mustRead: [],
+      bugs: {
+        status: "issues",
+        findings: [{ ...at, title: "Null read", severity: "low", ...folding }],
+      },
+      security: {
+        status: "issues",
+        findings: [
+          { ...at, title: "Open hole", severity: "low" },
+          { ...at, title: "Other", severity: "low", rejectedBefore: { reason: null, answers: [] } },
+        ],
+      },
+    };
+    const md = verificationReportMarkdown(input({ report }), "n");
+    const [before, after] = md.split("## You rejected this before\n");
+    expect(before).toContain('None left: see "You rejected this before".');
+    expect(before).toContain("Open hole");
+    expect(before).toContain("  > You rejected this before: Never null");
+    expect(before).toMatch(/> You rejected one like this before$/m);
+    expect(after).toContain("Null read");
+    expect(after).toContain("  > Your reason: Never null");
+    expect(md).not.toContain("Disproved by the second opinion");
+  });
+
   it("carries the second opinion's verdict under the finding it judged", () => {
     const finding = deduped.bugs?.findings[0];
     if (!finding) throw new Error("fixture has no finding");
@@ -177,7 +246,13 @@ describe("a problem several sections reported", () => {
         findings: [
           {
             ...finding,
-            secondOpinion: { verdict: "disagree", reason: "Guarded\nabove", path: "a.py", line: 9 },
+            secondOpinion: {
+              verdict: "disagree",
+              reason: "Guarded\nabove",
+              path: "a.py",
+              line: 9,
+              quote: "if ok:",
+            },
           },
         ],
       },
@@ -191,7 +266,7 @@ describe("a problem several sections reported", () => {
       },
     };
     const md = verificationReportMarkdown(input({ report }), "n");
-    expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above");
+    expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above `if ok:`");
     expect(md).toContain("## Second opinion\n\nNo findings.\n\nRan on sonnet");
     expect(md).toContain("Same model as Bugs, so it may share their blind spots.");
     // A disputed finding still counts, so the PR's own code can't talk one away.
@@ -208,6 +283,18 @@ describe("a problem several sections reported", () => {
 });
 
 describe("verificationReportMarkdown", () => {
+  it("says what a claim's test showed in words", () => {
+    const items = report.claims?.items.map((c) => ({
+      ...c,
+      proof: { outcome: "not-proved" as const, reason: "Passes without it.", current: true },
+    }));
+    const md = verificationReportMarkdown(
+      input({ report: { ...report, claims: { items: items ?? [], gaps: [] } } }),
+      "n0nce",
+    );
+    expect(md).toContain("Not proved: Passes without it.");
+  });
+
   it("puts the report inside nonce-named tags, after a warning that it is data", () => {
     const md = verificationReportMarkdown(input(), "n0nce");
     const [warning, rest] = md.split("\n\n<verification-report-n0nce>\n\n");
@@ -222,6 +309,34 @@ describe("verificationReportMarkdown", () => {
     const first = tag(verificationReportMarkdown(input()));
     expect(first).toBeDefined();
     expect(tag(verificationReportMarkdown(input()))).not.toBe(first);
+  });
+
+  it("lists the repo commands that didn't run", () => {
+    const command = (argv: string[], status: "passed" | "couldnt-run", reason: string | null) => ({
+      argv,
+      why: "AGENTS.md",
+      status,
+      exitCode: 1,
+      reason,
+      output: "",
+    });
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          repoVerify: {
+            status: "incomplete",
+            findings: [],
+            commands: [
+              command(["bun", "test"], "passed", null),
+              command(["bun", "run", "lint"], "couldnt-run", "`biome` isn't installed"),
+            ],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("Commands that didn't run:\n\n- bun run lint: ");
+    expect(md).not.toContain("- bun test");
   });
 
   it("opens with the PR's title, link, branch and head", () => {
@@ -278,6 +393,12 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("| Risk | not run; last run failed: timed out |");
   });
 
+  it("says which commit a reused result is from", () => {
+    const kept = run({ headSha: "0123456789", reusedFrom: "0123456789" });
+    const md = verificationReportMarkdown(input({ items: [item("risk", "Risk", kept)] }));
+    expect(md).toContain("| Risk | current head, reused from 0123456 |");
+  });
+
   it("says a check is running, re-running or was cancelled", () => {
     const md = verificationReportMarkdown(
       input({
@@ -321,6 +442,42 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain(
       "- **[contradicted] Retries three times** (from description) (`src/upload.ts:14`)\n  > It retries forever.",
     );
+  });
+
+  it("says how well each claim is backed, and lists what the PR doesn't mention", () => {
+    const claims = {
+      items: [
+        {
+          claim: "Backs off",
+          source: "title",
+          status: "verified" as const,
+          support: "tested" as const,
+          evidence: "It doubles the wait.",
+          path: "src/upload.ts",
+          line: 20,
+          test: { path: "src/upload.test.ts", line: 8 },
+          behaviours: [{ behaviour: "Waits longer each time", path: "src/upload.ts", line: 21 }],
+        },
+      ],
+      gaps: [],
+      unclaimed: [
+        { behaviour: "Deletes the draft", path: "src/upload.ts", line: 30 },
+        { behaviour: "Logs each try", path: "src/upload.ts", minor: true },
+      ],
+      blindNotes: ["Not read: a.ts"],
+    };
+    const md = verificationReportMarkdown(input({ report: { ...report, claims } }));
+    expect(md).toContain(
+      "## Claim ledger\n\n- **[verified, tested] Backs off** (from title) (`src/upload.ts:20`)\n  > It doubles the wait.\n  > Test: (`src/upload.test.ts:8`)\n  > Covers: Waits longer each time (`src/upload.ts:21`)",
+    );
+    expect(md).toContain(
+      "### Not in the description\n\n- **Deletes the draft** (`src/upload.ts:30`)\n- **[minor] Logs each try** (`src/upload.ts`)\n\n- Not read: a.ts",
+    );
+    const partly = { ...claims, claimsNotMatched: 1 };
+    expect(verificationReportMarkdown(input({ report: { ...report, claims: partly } }))).toContain(
+      "### No listed claim covers this\n",
+    );
+    expect(verificationReportMarkdown(input())).toContain("## Claims\n");
   });
 
   it("fences the flow diagram longer than any backtick run inside it", () => {
@@ -591,6 +748,40 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain(
       "- **[high] Unbounded retry**\n  > No cap.\n  > Suggested fix: Cap the loop at three.",
     );
+  });
+
+  it("gives a finding's fix and says when it cites no line", () => {
+    const md = verificationReportMarkdown(
+      input({
+        report: {
+          ...report,
+          bugs: {
+            status: "issues",
+            findings: [
+              {
+                title: "Leak",
+                detail: "d",
+                severity: "high",
+                fix: "Close it.",
+                path: "a.ts",
+                line: 3,
+                quote: "open()",
+              },
+              { title: "Race", detail: "d", severity: "high", path: "a.ts", noLine: true },
+            ],
+          },
+          risk: {
+            level: "low",
+            clientImpact: "",
+            mitigations: [],
+            concerns: [{ title: "Load", detail: "d", noLine: true }],
+          },
+        },
+      }),
+    );
+    expect(md).toContain("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it.");
+    expect(md).toContain("- **[high] Race** (`a.ts`) (No line given)\n  > d");
+    expect(md).toContain("- **Load** (No line given)\n  > d");
   });
 
   it("says when the report can't tell which files its checks read", () => {

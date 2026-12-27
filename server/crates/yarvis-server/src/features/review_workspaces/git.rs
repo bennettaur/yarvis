@@ -938,6 +938,52 @@ pub struct FileAtSide {
     pub size: u64,
 }
 
+async fn has_blob(runners: &ReviewGit, clone_path: &Path, object: &str) -> Result<bool, GitError> {
+    let present = runners
+        .local
+        .run(
+            vec!["cat-file".into(), "-e".into(), object.into()],
+            GitRunOptions::in_dir(clone_path),
+        )
+        .await?;
+    Ok(present.exit_code == 0)
+}
+
+/// The regular file at `path` in commit `sha`, whole, and whether it is
+/// executable. `None` when there is none: a symlink or submodule isn't one.
+pub async fn read_whole_file(
+    runners: &ReviewGit,
+    clone_path: &Path,
+    sha: &str,
+    path: &str,
+) -> Result<Option<(Vec<u8>, bool)>, ReviewGitError> {
+    assert_safe_repo_path(path)?;
+    let Some(entry) = tree_entry(&*runners.local, clone_path, sha, path)
+        .await?
+        .filter(|entry| entry.mode.starts_with("100"))
+    else {
+        return Ok(None);
+    };
+    if !has_blob(runners, clone_path, &entry.object).await? {
+        fetch_blobs(runners, clone_path, std::slice::from_ref(&entry.object)).await?;
+    }
+    let read = runners
+        .bytes
+        .run_bytes(
+            vec!["cat-file".into(), "blob".into(), entry.object.clone()],
+            GitRunOptions::in_dir(clone_path),
+        )
+        .await?;
+    if read.exit_code != 0 {
+        return Err(ReviewGitError::Other(format!(
+            "git cat-file failed ({}): {}",
+            read.exit_code,
+            read.stderr.trim()
+        )));
+    }
+    Ok(Some((read.stdout, entry.mode == "100755")))
+}
+
 /// The contents of `path` at commit `sha`, or `None` when the tree has no
 /// file there. Only blobs are read: a directory or submodule at that path is
 /// "not a file". A blob the clone doesn't have yet (any file the PR didn't
@@ -961,14 +1007,7 @@ pub async fn read_file_at(
     if entry.kind != "blob" {
         return Ok(None);
     }
-    let present = runners
-        .local
-        .run(
-            vec!["cat-file".into(), "-e".into(), entry.object.clone()],
-            GitRunOptions::in_dir(clone_path),
-        )
-        .await?;
-    if present.exit_code != 0 {
+    if !has_blob(runners, clone_path, &entry.object).await? {
         if !fetch_missing {
             return Ok(None);
         }

@@ -3,7 +3,8 @@ import { buildFileTree, flattenFileTree } from "../../lib/fileTree";
 import { isMarkdownPath } from "../../lib/markdownFile";
 import { usePrDetail, usePrFileContent, usePrFileDiff, usePrFiles } from "../../lib/pr/cache";
 import { rowHtml } from "../../lib/pr/highlight";
-import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { PrFile, PrFileSet, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { Resource } from "../../lib/resourceCache";
 import { CodeText, rowClass } from "../diff/DiffRow";
 import { DiffPreviewToggle, MarkdownPreview } from "../diff/MarkdownPreview";
 import LoadingIndicator from "../LoadingIndicator";
@@ -32,6 +33,7 @@ import {
   focusRange,
   JUMP_TO_FILE_EVENT,
   prFileAnchorId,
+  TOGGLE_FILE_VIEWED_EVENT,
 } from "./shared";
 import { useAskSelection } from "./useAskSelection";
 import { useExpandOnApproach } from "./useExpandOnApproach";
@@ -69,6 +71,7 @@ export function DiffBody({
   highlight,
   insights,
   headSha = "",
+  outdatedServer,
 }: {
   prRef: PrRef;
   file: PrFile;
@@ -79,9 +82,11 @@ export function DiffBody({
   /** Omitted where there is no review to ask questions in (Omni widgets). */
   insights?: InsightsController;
   headSha?: string;
+  /** See `useLineComments`. */
+  outdatedServer?: boolean;
 }) {
   const newLineText = useNewLineText(expansion.rows);
-  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText);
+  const comments = useLineComments(prRef, file, threads, { headSha }, newLineText, outdatedServer);
   const ask = useAskSelection(file.filename, expansion.rows, insights);
   const syntax = useSyntaxHighlight(prRef, file.filename, file.patch ?? "", headSha);
 
@@ -307,6 +312,7 @@ function FileDiff({
   foldAll,
   split,
   headSha,
+  outdatedServer,
   focus,
   insights,
 }: {
@@ -323,6 +329,8 @@ function FileDiff({
   split: boolean;
   /** Commit the file's full text is read at; empty disables expansion. */
   headSha: string;
+  /** See `useLineComments`. */
+  outdatedServer?: boolean;
   /** Set only on the file a guided review is currently pointing at. */
   focus: DiffFocus | null;
   insights: InsightsController;
@@ -401,7 +409,11 @@ function FileDiff({
     };
   }, [reveal]);
 
-  const { data: loaded, loading } = usePrFileDiff(prRef, file, open);
+  const {
+    data: loaded,
+    loading,
+    error: diffError,
+  } = usePrFileDiff(prRef, file, headSha || null, open);
   const patch = loaded?.patch ?? file.patch;
   const highlight = focusRange(focus);
   const fileThreads = useMemo(
@@ -445,6 +457,15 @@ function FileDiff({
       }
     });
   };
+  const toggleViewedRef = useRef(toggleViewed);
+  toggleViewedRef.current = toggleViewed;
+  useEffect(() => {
+    const detailsEl = detailsRef.current;
+    if (!detailsEl) return;
+    const onToggle = () => toggleViewedRef.current();
+    detailsEl.addEventListener(TOGGLE_FILE_VIEWED_EVENT, onToggle);
+    return () => detailsEl.removeEventListener(TOGGLE_FILE_VIEWED_EVENT, onToggle);
+  }, []);
 
   return (
     <details
@@ -518,6 +539,7 @@ function FileDiff({
                 highlight={highlight}
                 insights={insights}
                 headSha={headSha}
+                outdatedServer={outdatedServer}
               />
             ) : (
               <DiffBody
@@ -528,9 +550,12 @@ function FileDiff({
                 highlight={highlight}
                 insights={insights}
                 headSha={headSha}
+                outdatedServer={outdatedServer}
               />
             )}
           </>
+        ) : diffError ? (
+          <p className="px-3 py-2 text-xs text-red-400">Could not load this diff: {diffError}</p>
         ) : (
           <p className="px-3 py-2 text-xs text-zinc-600">No textual diff (binary or too large).</p>
         ))}
@@ -541,12 +566,18 @@ function FileDiff({
 /** The changed files of a PR rendered as expandable, comment-able diffs. */
 export default function PrFileDiffs({
   prRef,
+  files,
   prUrl = "",
   viewed,
   onToggleViewed,
   focus = null,
 }: {
   prRef: PrRef;
+  /**
+   * The files as the host read them, for a host that reviews or merges at their
+   * commit. Read here when left out, but a remount could then show a newer push.
+   */
+  files?: Resource<PrFileSet>;
   /**
    * The PR's web URL, which the per-file provider links are derived from. Empty
    * where the host doesn't know it (an Omni widget names a PR by owner/repo/number
@@ -558,8 +589,9 @@ export default function PrFileDiffs({
   /** Where a guided review wants the reader looking, if one is running. */
   focus?: DiffFocus | null;
 }) {
-  const insights = usePrInsights(prRef);
-  const fileSet = usePrFiles(prRef);
+  const ownFiles = usePrFiles(files ? null : prRef);
+  const fileSet = files ?? ownFiles;
+  const insights = usePrInsights(prRef, fileSet.data);
   const { error, loading } = fileSet;
   const data = fileSet.data?.files;
   const detail = usePrDetail(prRef);
@@ -575,7 +607,8 @@ export default function PrFileDiffs({
     [data],
   );
 
-  if (error) return <p className="text-sm text-red-400">{error}</p>;
+  const problem = error && <p className="text-sm text-red-400">{error}</p>;
+  if (problem && !data) return problem;
   if (loading || !data) return <LoadingIndicator label="Loading diff…" />;
   if (data.length === 0) return <p className="text-sm text-zinc-600">No file changes.</p>;
 
@@ -583,10 +616,14 @@ export default function PrFileDiffs({
 
   return (
     <div className="space-y-2">
+      {problem}
       <div className="flex items-center gap-2 text-xs text-zinc-500">
         <span>
           {data.length} {data.length === 1 ? "file" : "files"}
-          {fileSet.data?.incomplete && " (GitHub lists at most 3,000 files; the rest aren't shown)"}
+          {fileSet.data?.incomplete &&
+            (prRef.provider === "github"
+              ? " (GitHub lists at most 3,000 files; the rest aren't shown)"
+              : " (the list from Azure DevOps was too long to read to the end; the rest aren't shown)")}
         </span>
         <div className="ml-auto flex overflow-hidden rounded border border-zinc-700">
           <button
@@ -637,7 +674,8 @@ export default function PrFileDiffs({
           onToggleViewed={onToggleViewed}
           foldAll={foldAll}
           split={split}
-          headSha={fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+          headSha={fileSet.data?.headSha ?? ""}
+          outdatedServer={fileSet.data?.outdatedServer}
           focus={focus?.path === f.filename ? focus : null}
           insights={insights}
         />

@@ -3,6 +3,7 @@ import { refKey } from "../../../lib/pr/ref";
 import type { PrRef } from "../../../lib/pr/types";
 import { listViewed, markManyViewed, setViewed } from "../../../lib/pr/viewed";
 import {
+  cachedFetch,
   invalidate,
   PROVIDER_FRESHNESS,
   primeCache,
@@ -25,7 +26,11 @@ import {
   reviewWorkspacePrefix,
   useReviewChangedFiles,
 } from "../../../lib/reviewWorkspaces/cache";
-import { listReviewDrafts, type ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
+import {
+  listReviewDrafts,
+  type ReviewDraft,
+  type ReviewDrafts,
+} from "../../../lib/reviewWorkspaces/drafts";
 import {
   type FeedbackInput,
   type ReportFeedback,
@@ -132,17 +137,23 @@ export function useVerificationChecklist(
 }
 
 /**
- * The PR's draft comments. The key carries the head and the report's newest
- * results, so a push or a finished check reads them again: the server brings
- * them in line with the report on every read.
+ * The PR's draft comments. The key carries the head, the report's newest
+ * results and whether each holds there, so a push, a finished check or a kept
+ * result reads them again: the server brings them in line with the report on
+ * every read.
  */
+export const draftsPrefix = (prId: string) => `${reviewWorkspacePrefix(prId)}drafts:`;
+
 export function draftsKey(
   prId: string,
   headSha: string | null,
   checklist: VerificationChecklist | null,
 ): string {
-  const results = checklist?.items.map((i) => i.result?.id ?? "").join(",") ?? "";
-  return `${reviewWorkspacePrefix(prId)}drafts:${headSha ?? ""}:${results}`;
+  const results =
+    checklist?.items
+      .map(({ result }) => (result ? `${result.id}${result.current ? "" : " old"}` : ""))
+      .join(",") ?? "";
+  return `${draftsPrefix(prId)}${headSha ?? ""}:${results}`;
 }
 
 export function useReviewDrafts(
@@ -151,6 +162,15 @@ export function useReviewDrafts(
   key: string,
 ): Resource<ReviewDrafts> {
   return useCachedResource(key, () => listReviewDrafts(workspaceId, prId), SIDECAR_FRESHNESS);
+}
+
+/** The PR's drafts read once, for a caller that isn't showing them; shares the hooks' cache. */
+export async function readReviewDrafts(workspaceId: string, pr: PrShas): Promise<ReviewDraft[]> {
+  const checklist = await cachedFetch(verificationKey(pr.id), () =>
+    verificationChecklist(workspaceId, pr.id),
+  );
+  const key = draftsKey(pr.id, pr.headSha, checklist);
+  return (await cachedFetch(key, () => listReviewDrafts(workspaceId, pr.id))).drafts;
 }
 
 /** What CI, scanners and bots said about the PR. A provider call, so held longer. */

@@ -200,7 +200,7 @@ pub struct WatchCheck {
 
 /// Records one check of a watch. Met: tells the user and closes it as done.
 /// Not met: keeps what was found and moves the next check on by its cadence.
-/// The finding goes in `waiting_on`, which the stream's card already shows,
+/// The finding goes in `waiting_on`, which the Automations page shows,
 /// rather than the notes, which would grow by one on every check. `None`, with
 /// nothing written or raised, when the watch is gone, closed, expired, or
 /// paused by the user since it was read.

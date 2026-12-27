@@ -27,7 +27,7 @@ import { prColor } from "./prColors";
 import ReviewNav, { prLabel } from "./ReviewNav";
 import ReviewPrBar from "./ReviewPrBar";
 import ReviewTabGroups from "./ReviewTabGroups";
-import { isTextEntry, resolveReviewShortcut } from "./reviewShortcuts";
+import { isItemShortcut, isTextEntry, resolveReviewShortcut } from "./reviewShortcuts";
 import SetupConsentDialog from "./SetupConsentDialog";
 import { changedFileOrder } from "./tabs/DiffTab";
 import {
@@ -43,6 +43,7 @@ import {
 } from "./tabs/tabLayout";
 import { type StaticTabKind, type TabContext, type TabSpec, tabId } from "./tabs/types";
 import { usePrunedTabs } from "./usePrunedTabs";
+import { useReviewItems } from "./useReviewItems";
 
 const DIFF_MODE_KEY = "yarvis.review.diffMode";
 
@@ -88,6 +89,11 @@ export function isSettling(ws: Pick<ReviewWorkspace, "status" | "prs">): boolean
     )
   );
 }
+
+/** Whether a dialog is over the page, whose items the shortcuts must then leave alone. */
+const dialogOpen = () =>
+  document.querySelector('[aria-modal="true"]') !== null ||
+  document.activeElement?.closest('[role="dialog"]') != null;
 
 /**
  * The latest clone log line per cloning PR, followed live, so the PR's header
@@ -241,18 +247,51 @@ export default function ReviewWorkspaceView({
     [prs],
   );
 
-  // Keyboard: answered only while focus is inside the workspace, like the
-  // terminal surface, and never for a key a text field is waiting for.
+  // Hiding a tab or dropping a draft leaves the focus on the page body, which
+  // counts as in here until the user focuses or clicks something else.
+  const inUse = useRef(true);
+  useEffect(() => {
+    const note = (e: Event) => {
+      inUse.current = e.target instanceof Node && root.current?.contains(e.target) === true;
+    };
+    window.addEventListener("focusin", note, true);
+    window.addEventListener("pointerdown", note, true);
+    return () => {
+      window.removeEventListener("focusin", note, true);
+      window.removeEventListener("pointerdown", note, true);
+    };
+  }, []);
   const changedPaths = useMemo(
     () => (changed.data ? changedFileOrder(changed.data.files) : []),
     [changed.data],
   );
+  const runItemShortcut = useReviewItems({
+    workspaceId,
+    pr: frontPr,
+    current,
+    changedPaths,
+    open,
+    onError: setError,
+  });
+  // Keyboard: answered only while focus is inside the workspace, like the
+  // terminal surface, and never for a key a text field is waiting for.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!root.current?.contains(document.activeElement)) return;
+      const focus = document.activeElement;
+      const here = root.current?.contains(focus) || (focus === document.body && inUse.current);
+      if (!here) return;
       const action = resolveReviewShortcut(e, currentChordStyle());
       if (!action) return;
       const typing = isTextEntry(e.target);
+      if (isItemShortcut(action)) {
+        // A select jumps to an option by its letter.
+        if (typing || e.target instanceof HTMLSelectElement || dialogOpen()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        // Held down, only stepping repeats: the rest would act on items not read yet.
+        if (!e.repeat || action === "next-item" || action === "prev-item") runItemShortcut(action);
+        return;
+      }
       if (typing && (action === "close-tab" || action === "next-file" || action === "prev-file")) {
         return;
       }
@@ -285,7 +324,7 @@ export default function ReviewWorkspaceView({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [update, open, frontPr, current, changedPaths]);
+  }, [update, open, frontPr, current, changedPaths, runItemShortcut]);
 
   const attempt = async (op: () => Promise<void>) => {
     setError(null);

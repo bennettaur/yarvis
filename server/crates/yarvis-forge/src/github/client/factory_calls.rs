@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use super::super::app::{InstallationAccess, InstallationToken};
 use super::super::errors::ClientError;
 use super::super::json::{arr, opt_str, str_or};
+use super::super::shapes::allowed_merge_methods;
 use super::{GithubClient, repo_path};
+use crate::types::pr::MergeMethod;
 
 const CREATE_COMMIT_ON_BRANCH_MUTATION: &str = "mutation($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid } }
@@ -129,9 +131,13 @@ fn review_from(node: &Value) -> Option<PrReviewState> {
 }
 
 const FACTORY_PR_STATE_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){
-  repository(owner:$owner,name:$repo){ pullRequest(number:$number){
-    state merged isDraft headRefOid baseRefName mergeStateStatus
-  }}
+  repository(owner:$owner,name:$repo){
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+    pullRequest(number:$number){
+      state merged isDraft headRefOid baseRefName mergeStateStatus isMergeQueueEnabled
+      latestOpinionatedReviews(first:50){ nodes{ state } }
+    }
+  }
 }";
 
 const FACTORY_CHECKS_QUERY: &str = "query($owner:String!,$repo:String!,$oid:GitObjectID!){
@@ -176,6 +182,26 @@ pub struct FactoryPrState {
     pub checks_sha: Option<String>,
     /// Every check run and commit status on that commit.
     pub checks: Vec<CheckOutcome>,
+    /// A reviewer's last word on the PR asks for changes.
+    pub changes_requested: bool,
+    /// PRs into the base branch go through a merge queue.
+    pub merge_queue: bool,
+    /// The merge strategies the repo allows.
+    pub merge_methods: Vec<MergeMethod>,
+}
+
+impl FactoryPrState {
+    /// How to merge the PR: squashed when the repo allows it, or any way it
+    /// does allow.
+    pub fn merge_method(&self) -> MergeMethod {
+        if self.merge_methods.contains(&MergeMethod::Squash) {
+            return MergeMethod::Squash;
+        }
+        self.merge_methods
+            .first()
+            .copied()
+            .unwrap_or(MergeMethod::Squash)
+    }
 }
 
 fn check_from(node: &Value) -> Option<CheckOutcome> {
@@ -201,7 +227,8 @@ fn check_from(node: &Value) -> Option<CheckOutcome> {
 
 /// `commit` is the head commit's object as [`FACTORY_CHECKS_QUERY`] reads it,
 /// `Null` for a PR with no head.
-fn factory_pr_state_from(pr: &Value, commit: &Value) -> FactoryPrState {
+fn factory_pr_state_from(repository: &Value, commit: &Value) -> FactoryPrState {
+    let pr = &repository["pullRequest"];
     let contexts = &commit["statusCheckRollup"]["contexts"]["nodes"];
     FactoryPrState {
         state: str_or(&pr["state"], ""),
@@ -212,6 +239,11 @@ fn factory_pr_state_from(pr: &Value, commit: &Value) -> FactoryPrState {
         merge_state_status: opt_str(&pr["mergeStateStatus"]),
         checks_sha: opt_str(&commit["oid"]),
         checks: arr(contexts).iter().filter_map(check_from).collect(),
+        changes_requested: arr(&pr["latestOpinionatedReviews"]["nodes"])
+            .iter()
+            .any(|review| review["state"] == "CHANGES_REQUESTED"),
+        merge_queue: pr["isMergeQueueEnabled"] == true,
+        merge_methods: allowed_merge_methods(repository),
     }
 }
 impl GithubClient {
@@ -533,17 +565,17 @@ impl GithubClient {
         }
         let commit = match opt_str(&pr["headRefOid"]) {
             Some(oid) => {
-                let data = self
+                let checks = self
                     .graphql_strict(
                         FACTORY_CHECKS_QUERY,
                         json!({ "owner": owner, "repo": repo, "oid": oid }),
                     )
                     .await?;
-                data["repository"]["object"].clone()
+                checks["repository"]["object"].clone()
             }
             None => Value::Null,
         };
-        Ok(factory_pr_state_from(pr, &commit))
+        Ok(factory_pr_state_from(&data["repository"], &commit))
     }
 
     /// Merges like `merge_pull_request`, with the commit's headline and body
@@ -554,7 +586,7 @@ impl GithubClient {
         owner: &str,
         repo: &str,
         number: i64,
-        method: crate::types::pr::MergeMethod,
+        method: MergeMethod,
         expected_head_sha: &str,
         headline: &str,
         body: &str,

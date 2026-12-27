@@ -190,6 +190,26 @@ async fn waits_while_a_prep_of_one_of_its_prs_is_still_running() {
 }
 
 #[tokio::test]
+async fn waits_while_a_claims_tests_are_still_running() {
+    let env = PrepEnv::new().await;
+    let (ws, prs) = workspace(&env, &[github(1)], "review-prep", false).await;
+    sqlx::query(
+        "INSERT INTO claim_proofs (workspace_id, pr_id, claims_run_id, head_sha, instance, copy_ids) \
+         VALUES ($1, $2, gen_random_uuid(), $3, 'test', '{}')",
+    )
+    .bind(ws)
+    .bind(prs[0])
+    .bind(HEAD_SHA)
+    .execute(env.db())
+    .await
+    .unwrap();
+    set_done(&env, &[github(1)]);
+    let result = upkeep(&env).await;
+    assert!(result.archived.is_empty() && result.asked.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+}
+
+#[tokio::test]
 async fn leaves_a_workspace_the_user_opened_while_its_prs_are_only_approved() {
     let env = PrepEnv::new().await;
     let (ws, _) = workspace(&env, &[github(1)], "user", false).await;

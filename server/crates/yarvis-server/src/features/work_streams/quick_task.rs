@@ -565,7 +565,7 @@ pub async fn create_stream_for_kind(
         priority: Some(proposal.priority),
         // A workspace is where the user's own code gets written.
         category: has_workspace.then_some(AttentionCategory::Build),
-        note: Some("Added from Omni Chat.".into()),
+        note: Some("Added by the user.".into()),
         ..CreateStreamInput::new(&proposal.title)
     };
     match proposal.kind {

@@ -111,10 +111,21 @@ private val mostPressingFirst = listOf(
 )
 
 /** How many PRs are in each state, most pressing first, leaving out empty states. */
-fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> {
-    val counts = prs.groupingBy { prGlance(it) }.eachCount()
+fun prGlanceCounts(prs: List<WorkspaceRepoPr>): List<Pair<PrGlance, Int>> = countGlances(prs.map { prGlance(it) })
+
+@JvmName("summaryPrGlanceCounts")
+fun prGlanceCounts(prs: List<WorkspaceSummaryPr>): List<Pair<PrGlance, Int>> = countGlances(prs.map { prGlance(it) })
+
+private fun countGlances(glances: List<PrGlance>): List<Pair<PrGlance, Int>> {
+    val counts = glances.groupingBy { it }.eachCount()
     return mostPressingFirst.mapNotNull { glance -> counts[glance]?.let { glance to it } }
 }
+
+/**
+ * A list row with more PRs than this shows a count per state, since that many
+ * badges would push the workspace's name off the row.
+ */
+const val MAX_PR_BADGES = 8
 
 /** A repo with more PRs than this shows only its main one until asked for the rest. */
 private const val MAX_PRS_SHOWN = 3
@@ -252,4 +263,14 @@ fun archiveDescription(detail: WorkspaceDetail): String {
     val tasks = if (openTasks > 0) " and marks $openTasks linked task${if (openTasks == 1) "" else "s"} done" else ""
     return "Removes the workspace folder and its worktrees from disk$tasks. " +
         "Runs in the background — you can keep working while it finishes."
+}
+
+/**
+ * The remote branches to suggest for what the branch field holds. A full branch
+ * name (a picked one) lists them all, so switching doesn't need the field cleared.
+ */
+fun branchSuggestions(branches: List<String>, typed: String): List<String> {
+    val query = typed.trim()
+    if (query.isEmpty() || query in branches) return branches
+    return branches.filter { it.contains(query, ignoreCase = true) }
 }

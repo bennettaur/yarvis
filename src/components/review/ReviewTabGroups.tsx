@@ -216,6 +216,7 @@ function GroupView({
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
       onPointerDownCapture={() => onChange((l) => setFocusedGroup(l, index))}
+      onFocusCapture={() => onChange((l) => setFocusedGroup(l, index))}
     >
       <div
         className={`flex shrink-0 items-stretch overflow-x-auto border-b bg-zinc-950 ${

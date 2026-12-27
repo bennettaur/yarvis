@@ -34,6 +34,7 @@ use crate::AppState;
 use crate::auth::DeviceContext;
 use crate::error::{ApiError, ApiResult};
 use crate::features::factory::app_identity::{app_bot_login, engine_client};
+use crate::features::factory::ship::{check_failed, factory_merge};
 use crate::features::json_body;
 use crate::security_keys::{
     AssertionBody, CEREMONY_TIMEOUT_MS, Ceremony, Page, begin_signing, finish_signing,
@@ -76,7 +77,28 @@ struct PullRequest {
     draft: bool,
 }
 
-/// Starts an approval of the PR's current head.
+/// Why the factory holds back a merge of the PR at `head`, if it does. The
+/// routes here already need the approve scope, the rest of what a factory
+/// PR's merge asks for.
+async fn factory_refusal(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    head: &str,
+) -> ApiResult<Option<&'static str>> {
+    let check = factory_merge(state.db.pool()?, owner, repo, number, head).await?;
+    Ok(check.refusal)
+}
+
+async fn bot_login(state: &AppState, owner: &str, repo: &str) -> ApiResult<String> {
+    app_bot_login(state, owner, repo)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))
+}
+
+/// Starts an approval of the PR's current head. Refuses a PR the factory opened
+/// as the user and still holds back, before the user touches their key.
 async fn start(
     State(state): State<AppState>,
     Extension(device): Extension<DeviceContext>,
@@ -90,6 +112,13 @@ async fn start(
     } = json_body(&body)?;
     let engine = bot_client(&state, &owner, &repo).await?;
     let target = read_open_pr(&engine, &owner, &repo, number).await?;
+    // The app's own PRs are signed here too, for their factory request, which
+    // has its own checks.
+    if let Some(why) = factory_refusal(&state, &owner, &repo, number, &target.head_sha).await?
+        && target.author_login != bot_login(&state, &owner, &repo).await?
+    {
+        return Err(ApiError::conflict(why));
+    }
     let expires = Utc::now() + TimeDelta::milliseconds(CEREMONY_TIMEOUT_MS);
     let statement = Statement::new(&target, number, expires).to_text();
     let ceremony = begin_signing(
@@ -254,13 +283,13 @@ async fn approve(
             "the PR has a new commit or base branch since you signed: review it and approve again",
         ));
     }
-    let bot = app_bot_login(&state, owner, repo)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
-    if target.author_login == bot {
+    if target.author_login == bot_login(&state, owner, repo).await? {
         return Err(ApiError::bad_request(
             "the factory opened this PR: approve it from its factory request",
         ));
+    }
+    if let Some(why) = factory_refusal(&state, owner, repo, *pr, head).await? {
+        return Err(ApiError::conflict(why));
     }
     // Posted before the bot approves, so a failure here leaves nothing
     // approved without its signature on the PR.
@@ -281,7 +310,7 @@ async fn approve(
             "the PR moved past the commit you signed, so it wasn't set to merge",
         ));
     }
-    let merge = arm_merge(&engine, &approval, owner, repo, target.is_draft)
+    let merge = arm_merge(&state, &engine, &approval, owner, repo, target.is_draft)
         .await
         .unwrap_or_else(|e| Merge::Refused(e.to_string()));
     Ok(Json(Approved {
@@ -296,7 +325,11 @@ async fn approve(
 /// GitHub checks the head only when auto-merge is turned on, so a later push
 /// would merge on this approval unless the base branch's rules ask for a new
 /// one. Without such a rule it stays off.
+///
+/// The factory's run can move on while GitHub answers, so whether it holds the
+/// PR back is read again right before each of the two.
 async fn arm_merge(
+    state: &AppState,
     engine: &GithubClient,
     approval: &SignedApproval,
     owner: &str,
@@ -313,6 +346,9 @@ async fn arm_merge(
             "no ruleset on {base} requires a review and dismisses it when new commits are pushed, \
              so a later push could merge without your signature"
         ));
+    }
+    if let Some(why) = held_back(state, owner, repo, *pr, head).await {
+        return refused(why);
     }
     let armed = engine
         .enable_auto_merge(owner, repo, *pr, MergeMethod::Squash, head)
@@ -337,10 +373,27 @@ async fn arm_merge(
     if !approval.covers(owner, repo, *pr, &now.head_sha, &now.base_ref) {
         return refused("the PR changed while it was being approved".into());
     }
+    if let Some(why) = held_back(state, owner, repo, *pr, head).await {
+        return refused(why);
+    }
     engine
         .merge_pull_request(owner, repo, *pr, MergeMethod::Squash, head)
         .await?;
     Ok(Merge::Merged)
+}
+
+/// [`factory_refusal`], with a check that failed counting as a refusal.
+async fn held_back(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    head: &str,
+) -> Option<String> {
+    match factory_refusal(state, owner, repo, number, head).await {
+        Ok(why) => why.map(str::to_string),
+        Err(e) => Some(check_failed(&e)),
+    }
 }
 
 async fn bot_client(state: &AppState, owner: &str, repo: &str) -> ApiResult<GithubClient> {

@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { usePrStatus } from "../../lib/pr/cache";
 import { nestStacks } from "../../lib/pr/listStacks";
-import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
+import { refDisplayRepo, refKey, refNumber } from "../../lib/pr/ref";
 import type { PrStatus, PrSummary } from "../../lib/pr/types";
 import { formatRelativeTime } from "../../lib/time";
 import { openExternal } from "../../lib/url";
@@ -26,10 +26,12 @@ function readCollapsedRepos(): Set<string> {
   }
 }
 
-export function useCollapsedRepos(): {
-  isCollapsed: (repo: string) => boolean;
+export interface CollapsedRepos {
+  collapsed: Set<string>;
   toggle: (repo: string) => void;
-} {
+}
+
+export function useCollapsedRepos(): CollapsedRepos {
   const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsedRepos);
 
   const toggle = useCallback((repo: string) => {
@@ -45,8 +47,7 @@ export function useCollapsedRepos(): {
     });
   }, []);
 
-  const isCollapsed = useCallback((repo: string) => collapsed.has(repo), [collapsed]);
-  return { isCollapsed, toggle };
+  return { collapsed, toggle };
 }
 
 function createdMs(pr: PrSummary): number {
@@ -71,6 +72,16 @@ export function groupByRepo(prs: PrSummary[]): { repo: string; prs: PrSummary[] 
   return groups;
 }
 
+/**
+ * The rows a grouped list draws, top to bottom: repos in their order with
+ * folded ones left out, and each stack's bottom PR before its layers.
+ */
+export function visiblePrOrder(prs: PrSummary[], collapsed: Set<string>): PrSummary[] {
+  return groupByRepo(prs)
+    .filter((group) => !collapsed.has(group.repo))
+    .flatMap((group) => nestStacks(group.prs).flatMap(({ pr, layers }) => [pr, ...layers]));
+}
+
 function DraftBadge() {
   return (
     <span
@@ -82,28 +93,34 @@ function DraftBadge() {
   );
 }
 
-/** CI/merge state for a row. Renders nothing while loading or when no signal. */
-function StatusBadge({ status }: { status: PrStatus | null }) {
-  if (!status) return null;
+/**
+ * CI/merge state for a row, or that it couldn't be read. Renders nothing while
+ * loading or when no signal.
+ */
+function StatusBadge({ status, error }: { status: PrStatus | null; error: string | null }) {
   let text: string | null = null;
   let title = "";
   let color = "";
-  if (status.checks.failure > 0) {
+  if (status && status.checks.failure > 0) {
     text = "CI failing";
     title = "At least one check has failed";
     color = "bg-red-900 text-red-200";
-  } else if (status.checks.pending > 0) {
+  } else if (status && status.checks.pending > 0) {
     text = "CI running";
     title = "Some checks are still running";
     color = "bg-amber-900 text-amber-200";
-  } else if (status.mergeable === false) {
+  } else if (status?.mergeable === false) {
     text = "conflicts";
     title = "This PR has merge conflicts with its base branch";
     color = "bg-red-900 text-red-200";
-  } else if (status.checks.total > 0) {
+  } else if (status && status.checks.total > 0) {
     text = "CI passing";
     title = "All checks have passed";
     color = "bg-emerald-900 text-emerald-200";
+  } else if (error) {
+    text = "CI unknown";
+    title = `Couldn't read this PR's checks: ${error}`;
+    color = "bg-zinc-700 text-zinc-300";
   }
   if (!text) return null;
   return (
@@ -122,8 +139,10 @@ function PrRow({
   note,
   layersAbove = 0,
   isStackLayer = false,
+  selected,
   onToggleStar,
   onReview,
+  onMenu,
 }: {
   pr: PrSummary;
   starred: boolean;
@@ -132,20 +151,35 @@ function PrRow({
   layersAbove?: number;
   /** A layer above a stack's bottom, drawn indented under it. */
   isStackLayer?: boolean;
+  /** The row the arrow keys are on. */
+  selected: boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => void;
   onReview: (pr: PrSummary) => void;
+  onMenu: PrListProps["onMenu"];
 }) {
   // GitHub's status is one cheap call per row. Azure's only yields `mergeable`
   // at the cost of a full PR-detail fetch per row, so for a list of N PRs that's
   // N heavy calls for little signal — skip it and let the detail view show merge
   // state instead.
-  const { data: status } = usePrStatus(pr.ref.provider === "github" ? pr.ref : null);
+  const { data: status, error: statusError } = usePrStatus(
+    pr.ref.provider === "github" ? pr.ref : null,
+  );
 
   return (
     <li
+      data-pr-key={refKey(pr.ref)}
+      aria-current={selected || undefined}
       onClick={() => onReview(pr)}
-      className={`flex cursor-pointer items-center gap-3 py-3 pr-4 hover:bg-zinc-800/50 ${
-        isStackLayer ? "bg-zinc-900/80 pl-10" : "pl-4"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu(pr, e.clientX, e.clientY);
+      }}
+      className={`flex cursor-pointer items-center gap-3 py-3 pr-4 ${
+        isStackLayer ? "pl-10" : "pl-4"
+      } ${
+        selected
+          ? "bg-indigo-600/20"
+          : `hover:bg-zinc-800/50 ${isStackLayer ? "bg-zinc-900/80" : ""}`
       }`}
     >
       {isStackLayer && (
@@ -179,7 +213,7 @@ function PrRow({
         </span>
       )}
       {pr.draft && <DraftBadge />}
-      <StatusBadge status={status} />
+      <StatusBadge status={status} error={statusError} />
       <span className="shrink-0 text-xs text-zinc-600" title={`Updated ${pr.updatedAt}`}>
         {formatRelativeTime(pr.updatedAt)}
       </span>
@@ -201,6 +235,11 @@ export interface PrListProps {
   isStarred: (pr: PrSummary) => boolean;
   onToggleStar: (pr: PrSummary, starred: boolean) => void;
   onReview: (pr: PrSummary) => void;
+  /** Opens a row's context menu at a point on the screen. */
+  onMenu: (pr: PrSummary, x: number, y: number) => void;
+  /** The row the arrow keys are on, by `refKey`. */
+  selectedKey: string | null;
+  collapsedRepos: CollapsedRepos;
 }
 
 /** Renders PRs grouped under collapsible repo headers, newest-first. */
@@ -210,6 +249,9 @@ export default function PrGroupedList({
   isStarred,
   onToggleStar,
   onReview,
+  onMenu,
+  selectedKey,
+  collapsedRepos,
 }: PrListProps & {
   prs: PrSummary[];
   note?: PrRowNote;
@@ -218,16 +260,15 @@ export default function PrGroupedList({
     () => groupByRepo(prs).map((group) => ({ ...group, items: nestStacks(group.prs) })),
     [prs],
   );
-  const { isCollapsed, toggle } = useCollapsedRepos();
   if (prs.length === 0) return <p className="text-sm text-zinc-600">None.</p>;
   return (
     <div className="space-y-5">
       {groups.map((group) => {
-        const collapsed = isCollapsed(group.repo);
+        const collapsed = collapsedRepos.collapsed.has(group.repo);
         return (
           <section key={group.repo}>
             <button
-              onClick={() => toggle(group.repo)}
+              onClick={() => collapsedRepos.toggle(group.repo)}
               aria-expanded={!collapsed}
               className="mb-2 flex items-center gap-2 text-sm font-medium text-zinc-300 hover:text-zinc-100"
             >
@@ -244,8 +285,10 @@ export default function PrGroupedList({
                     starred={isStarred(pr)}
                     note={note?.(pr) ?? null}
                     layersAbove={layers.length}
+                    selected={refKey(pr.ref) === selectedKey}
                     onToggleStar={onToggleStar}
                     onReview={onReview}
+                    onMenu={onMenu}
                   />,
                   ...layers.map((layer) => (
                     <PrRow
@@ -254,8 +297,10 @@ export default function PrGroupedList({
                       starred={isStarred(layer)}
                       note={note?.(layer) ?? null}
                       isStackLayer
+                      selected={refKey(layer.ref) === selectedKey}
                       onToggleStar={onToggleStar}
                       onReview={onReview}
+                      onMenu={onMenu}
                     />
                   )),
                 ])}

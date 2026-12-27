@@ -31,10 +31,10 @@ pub const SETUP_WITHHELD_ENV: [&str; 4] = [
     "GIT_SSH_COMMAND",
 ];
 
-/// Said in the consent prompt: agreeing runs the PR's code, and only the
-/// tests mutation testing runs get a sandbox.
+/// Said in the consent prompt: agreeing runs the PR's code, and only
+/// what runs after setup gets a sandbox.
 pub const SETUP_SANDBOX_NOTES: &str = "Agreeing runs this pull request's code on your machine as you. The setup script runs without \
-     a sandbox, with no provider secrets or SSH agent. Mutation testing later runs its tests in a \
+     a sandbox, with no provider secrets or SSH agent. Mutation testing and repo verification later run theirs in a \
      macOS sandbox (loopback-only network, writes only to a scratch copy, no reads of your \
      credentials); that is a second line of defence, not a reason to run code you don't trust.";
 
