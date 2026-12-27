@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
-use yarvis_llm::decision::{DecisionMode, TrialMode};
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::decision::{DecisionMode, DecisionModelConfig, TrialMode};
+use yarvis_llm::error::{LineRedactor, redact_secrets};
 
 use super::agent_context::{clip, unfenced_patch};
 use super::patch_files::PatchIndexEntry;
@@ -65,27 +65,34 @@ impl TriageRun {
         if config.review_triage != TrialMode::Trial || config.model.is_none() {
             return;
         }
-        let questions = self.questions(&report, context.path()).await;
-        drop(context);
-        let name = RecordedDecision::ReportTripwire.as_str();
-        let (state, config) = (&self.state, &config);
+        // Redacting a big patch is slow, so not on a thread requests share.
+        let read = tokio::task::spawn_blocking(move || {
+            let questions = self.questions(&report, context.path());
+            (self, questions)
+        });
+        let Ok((run, questions)) = read.await else {
+            tracing::warn!("[review-triage] could not read the patches");
+            return;
+        };
+        let (state, config) = (&run.state, &config);
         let mut answers = futures_util::stream::iter(questions)
             .map(|question| async move {
                 let _permit = ASKING.acquire().await;
-                let judged = judge(state, config, name, &question.input, None).await;
+                let judged = ask(state, config, &question.input).await;
                 (question, judged)
             })
             .buffered(AT_ONCE);
         while let Some((question, judged)) = answers.next().await {
-            // No usable model, or the specialist is switched off.
+            // No usable model, the specialist is switched off, or the
+            // setting has changed.
             let Some(judged) = judged else { return };
-            if let Err(e) = self.record(&question, &judged).await {
+            if let Err(e) = run.record(&question, &judged).await {
                 tracing::warn!("[review-triage] could not record an answer: {e}");
             }
         }
     }
 
-    async fn questions(&self, report: &Value, context_dir: &Path) -> Vec<Question> {
+    fn questions(&self, report: &Value, context_dir: &Path) -> Vec<Question> {
         let tripwires: Vec<Tripwire> =
             serde_json::from_value(report["malice"]["tripwires"].clone()).unwrap_or_default();
         if tripwires.len() > MAX_QUESTIONS {
@@ -100,10 +107,8 @@ impl TriageRun {
             let Some(entry) = self.index.iter().find(|e| e.path == tripwire.path) else {
                 continue;
             };
-            let written = match &entry.patch_file {
-                Some(file) => tokio::fs::read_to_string(context_dir.join(file)).await.ok(),
-                None => None,
-            };
+            let file = entry.patch_file.as_ref();
+            let written = file.and_then(|f| std::fs::read_to_string(context_dir.join(f)).ok());
             let patch = match written.as_deref().and_then(|w| unfenced_patch(w, "diff")) {
                 Some(text) => ShownPatch::Text {
                     text,
@@ -117,7 +122,7 @@ impl TriageRun {
             questions.push(Question {
                 path: tripwire.path.clone(),
                 subject: subject(tripwire),
-                outcome: outcome(report, &tripwire.path),
+                outcome: outcome(report, entry),
                 input,
             });
         }
@@ -148,20 +153,34 @@ impl TriageRun {
     }
 }
 
+/// Asks one question, unless the trial has been switched off or given another
+/// model since `config` was read.
+async fn ask(state: &AppState, config: &DecisionModelConfig, input: &str) -> Option<Judged> {
+    let now = decision_model_config(state).await;
+    if now.review_triage != TrialMode::Trial || now.model != config.model {
+        return None;
+    }
+    let name = RecordedDecision::ReportTripwire.as_str();
+    judge(state, config, name, input, None).await
+}
+
 /// What the check decided about the file a tripwire is in, since a finding
 /// names a file rather than a tripwire. `None` when the check may not have
-/// read the file.
-fn outcome(report: &Value, path: &str) -> Option<&'static str> {
+/// read all of the file, or when a finding doesn't say which file it is in.
+fn outcome(report: &Value, entry: &PatchIndexEntry) -> Option<&'static str> {
+    let path = entry.path.as_str();
     let findings = report["malice"]["findings"].as_array();
     let findings = findings.map(Vec::as_slice).unwrap_or_default();
     let failed = |f: &Value| f["title"] == CHECK_FAILED_TITLE;
     if findings.iter().any(|f| !failed(f) && f["path"] == path) {
         return Some("reported");
     }
+    let read_in_full = entry.patch_file.is_some() && entry.skim.is_none() && !entry.truncated;
     let unread = report[UNREAD_KEY]
         .as_array()
         .is_some_and(|paths| paths.iter().any(|p| p == path));
-    (!unread && !findings.iter().any(failed)).then_some("not-reported")
+    let unsure = findings.iter().any(|f| failed(f) || !f["path"].is_string());
+    (read_in_full && !unread && !unsure).then_some("not-reported")
 }
 
 fn subject(tripwire: &Tripwire) -> String {
@@ -205,14 +224,23 @@ pub(super) fn question_input(
 fn excerpt(tripwire: &Tripwire, patch: &str, cut_off: bool) -> Option<String> {
     let lines: Vec<&str> = patch.lines().collect();
     let target = target_line(tripwire, &lines)?;
-    let mut kept = vec![shown(lines[target], MAX_TARGET_LINE_CHARS)];
+    // Every line in order, since only a private key's first line says it is one.
+    let mut redactor = LineRedactor::default();
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let (gutter, text) = split_gutter(line);
+            format!("{gutter}{}", redactor.redact(text))
+        })
+        .collect();
+    let mut kept = vec![visible(&lines[target], MAX_TARGET_LINE_CHARS)];
     let mut left = MAX_EXCERPT_CHARS.saturating_sub(kept[0].chars().count());
     let (mut first, mut last) = (target, target);
     let (mut before_fits, mut after_fits) = (true, true);
     while before_fits || after_fits {
         after_fits = after_fits && last + 1 < lines.len();
         if after_fits {
-            let line = shown(lines[last + 1], MAX_LINE_CHARS);
+            let line = visible(&lines[last + 1], MAX_LINE_CHARS);
             let size = line.chars().count() + 1;
             after_fits = size <= left;
             if after_fits {
@@ -223,7 +251,7 @@ fn excerpt(tripwire: &Tripwire, patch: &str, cut_off: bool) -> Option<String> {
         }
         before_fits = before_fits && first > 0;
         if before_fits {
-            let line = shown(lines[first - 1], MAX_LINE_CHARS);
+            let line = visible(&lines[first - 1], MAX_LINE_CHARS);
             let size = line.chars().count() + 1;
             before_fits = size <= left;
             if before_fits {
@@ -270,14 +298,25 @@ fn numbered(line: &str, mark: char) -> Option<&str> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(number)
 }
 
-/// Text as the model and Settings see it: secrets out, invisible characters
-/// written as codes, and cut to `max` characters.
+/// A patch line's mark and number, and the file's own text after them.
+fn split_gutter(line: &str) -> (&str, &str) {
+    let number = ['+', '-', ' '].iter().find_map(|m| numbered(line, *m));
+    let text = number.and_then(|n| line.split_once(&format!("{n}  ")));
+    let text = text.map_or(line, |(_, text)| text);
+    line.split_at(line.len() - text.len())
+}
+
+/// Text as the model and Settings see it: secrets out, then [`visible`].
 fn shown(text: &str, max: usize) -> String {
-    let redacted = redact_secrets(text);
-    let mut out = String::with_capacity(redacted.len());
+    visible(&redact_secrets(text), max)
+}
+
+/// Invisible characters written as codes, and cut to `max` characters.
+fn visible(text: &str, max: usize) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut first_hidden = None;
     let mut run = 0;
-    for c in redacted.chars().chain(std::iter::once(' ')) {
+    for c in text.chars().chain(std::iter::once(' ')) {
         if has_hidden_text(c.encode_utf8(&mut [0; 4])) {
             first_hidden.get_or_insert_with(|| out.chars().count());
             run += 1;
@@ -423,15 +462,124 @@ mod tests {
         assert!(hidden.contains("\\u{202e}") && hidden.chars().count() <= 300);
     }
 
+    /// The `n`th full line of a made-up private key's body.
+    fn key_line(n: usize) -> String {
+        format!("{n:04}{}", "aB3/".repeat(15))
+    }
+
+    fn key_patch(body_lines: usize) -> String {
+        let body: Vec<String> = (0..body_lines)
+            .map(|n| format!("+{}", key_line(n)))
+            .collect();
+        format!(
+            "@@ -0,0 +1,{} @@\n+-----BEGIN PRIVATE KEY-----\n{}\n+c2hvcnRsYXN0\n+-----END PRIVATE KEY-----\n+after the key",
+            body_lines + 4,
+            body.join("\n")
+        )
+    }
+
+    #[test]
+    fn takes_every_line_of_a_private_key_out() {
+        let wire = tripwire(TripwireKind::OpaqueBlob, Some(3));
+        let text = input(&wire, &key_patch(5)).unwrap();
+        assert!(
+            !text.contains("aB3/") && !text.contains("c2hvcnRsYXN0"),
+            "{text}"
+        );
+        assert!(text.contains("+     3  [redacted-token]\n"), "{text}");
+        assert!(text.ends_with("+     9  after the key"), "{text}");
+    }
+
+    #[test]
+    fn takes_a_private_key_out_when_its_first_line_is_not_in_the_excerpt() {
+        // Redacted lines are short, so long ones around the key fill the excerpt.
+        let filler = format!("+{}\n", "x y ".repeat(75)).repeat(20);
+        let patch = format!(
+            "@@ -0,0 +1,140 @@\n+-----BEGIN PRIVATE KEY-----\n{filler}+{}\n{filler}",
+            key_line(1)
+        );
+        let wire = tripwire(TripwireKind::OpaqueBlob, Some(22));
+        let text = input(&wire, &patch).unwrap();
+        assert!(text.contains(&format!("{NOT_SHOWN}\n+")), "{text}");
+        assert!(!text.contains("aB3/"), "{text}");
+        assert!(text.contains("+    22  [redacted-token]\n"), "{text}");
+    }
+
+    #[test]
+    fn splits_the_gutter_from_the_files_own_text() {
+        let patch = number_patch("@@ -1,2 +1,2 @@\n ctx\n-1  old\n+2  new\n+");
+        let split: Vec<_> = patch.lines().map(split_gutter).collect();
+        assert_eq!(
+            split,
+            [
+                ("", "@@ -1,2 +1,2 @@"),
+                ("      1  ", "ctx"),
+                ("-    b2  ", "1  old"),
+                ("+     2  ", "2  new"),
+                ("+     3  ", ""),
+            ]
+        );
+    }
+
+    fn entry(path: &str) -> PatchIndexEntry {
+        PatchIndexEntry {
+            path: path.into(),
+            old_path: None,
+            status: "modified".into(),
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            patch_file: Some(format!("patches/{path}.diff")),
+            lines: 1,
+            bytes: 1,
+            truncated: false,
+            no_patch: None,
+            hunks: Vec::new(),
+            skim: None,
+            marked_by_pr: false,
+            long_lines: 0,
+        }
+    }
+
     #[test]
     fn the_outcome_is_whether_the_check_reported_the_file() {
         let report = |findings: Value, unread: Value| json!({ "malice": { "findings": findings }, UNREAD_KEY: unread });
         let named = report(json!([{ "title": "t", "path": "a" }]), json!(["a"]));
-        assert_eq!(outcome(&named, "a"), Some("reported"));
-        assert_eq!(outcome(&named, "b"), Some("not-reported"));
+        assert_eq!(outcome(&named, &entry("a")), Some("reported"));
+        assert_eq!(outcome(&named, &entry("b")), Some("not-reported"));
         let unread = report(json!([]), json!(["a"]));
-        assert_eq!(outcome(&unread, "a"), None);
+        assert_eq!(outcome(&unread, &entry("a")), None);
         let failed = report(json!([{ "title": CHECK_FAILED_TITLE }]), json!([]));
-        assert_eq!(outcome(&failed, "a"), None);
+        assert_eq!(outcome(&failed, &entry("a")), None);
+    }
+
+    #[test]
+    fn a_finding_with_no_file_leaves_the_other_files_undecided() {
+        let findings = json!([{ "title": "t", "path": "a" }, { "title": "u", "noLine": true }]);
+        let report = json!({ "malice": { "findings": findings }, UNREAD_KEY: [] });
+        assert_eq!(outcome(&report, &entry("a")), Some("reported"));
+        assert_eq!(outcome(&report, &entry("b")), None);
+    }
+
+    #[test]
+    fn a_file_the_check_was_not_made_to_read_has_an_outcome_only_when_reported() {
+        let skimmed = PatchIndexEntry {
+            skim: Some("lockfile".into()),
+            ..entry("a")
+        };
+        let without_patch = PatchIndexEntry {
+            patch_file: None,
+            ..entry("a")
+        };
+        let cut_off = PatchIndexEntry {
+            truncated: true,
+            ..entry("a")
+        };
+        let quiet = json!({ "malice": { "findings": [] }, UNREAD_KEY: [] });
+        let named = json!({ "malice": { "findings": [{ "title": "t", "path": "a" }] } });
+        for entry in [skimmed, without_patch, cut_off] {
+            assert_eq!(outcome(&quiet, &entry), None);
+            assert_eq!(outcome(&named, &entry), Some("reported"));
+        }
     }
 }

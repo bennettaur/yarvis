@@ -2,6 +2,8 @@
 //! under `/api/decision-records`. Settings shows each answer beside what
 //! really happened, so the user can judge a use before switching it on.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -15,8 +17,10 @@ use super::decide::Judged;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::QueryPairs;
+use crate::features::jobs::schedule::every_hours;
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
-/// Records older than this aren't reported, and are deleted as new ones come in.
+/// Records older than this aren't reported, and are deleted daily.
 const KEEP_DAYS: i32 = 30;
 
 /// The most records one read returns, newest first. The summary counts all.
@@ -122,6 +126,27 @@ pub async fn prune_decision_records(state: AppState) -> Result<usize, String> {
     .await
     .map_err(|e| e.to_string())?;
     Ok(deleted.rows_affected() as usize)
+}
+
+pub fn jobs() -> Vec<JobDefinition> {
+    vec![JobDefinition {
+        name: "decision-record-expiry".into(),
+        description: "Every day, delete the decision model's recorded answers older than 30 days."
+            .into(),
+        schedule: every_hours(24),
+        lease: None,
+        lane: JobLane::Independent,
+        run: Arc::new(|ctx| {
+            Box::pin(async move {
+                let deleted = prune_decision_records(ctx.state.clone()).await?;
+                Ok(JobResult {
+                    detail: Some(format!("deleted {deleted} records")),
+                    skipped: deleted == 0,
+                    ..JobResult::default()
+                })
+            })
+        }),
+    }]
 }
 
 /// Stores a record. False when the item (in the same mode) or message already

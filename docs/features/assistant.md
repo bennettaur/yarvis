@@ -1083,8 +1083,8 @@ harmless or needs a closer look.
   session's review of its own work before the PR opens, a replay, or a check that
   wasn't needed.
 - The rule, the file's path and the part of its patch around the tripwire are sent
-  to the decision model, with anything that looks like a key or token taken out.
-  The PR's description isn't sent.
+  to the decision model, with known key and token formats taken out. Other secrets
+  in the code are sent as they are. The PR's description isn't sent.
 - That text, PR code included, is kept in the database with the answer, so
   [`review:triage-eval`](../development.md#testing-review-triage) can ask again.
   No page shows it.
@@ -1093,10 +1093,11 @@ harmless or needs a closer look.
 what really happened: whether you read the item within 5 minutes, whether the
 assistant saved a memory on that turn itself, whether the older memory was
 replaced later, or whether the check reported anything in the tripwire's file. The
-last says "nothing to compare" when the check didn't read the file or part of it
-failed. The counts at the top cover the last 30 days. A record goes when
-the item, message, memory or run it is about is deleted, and otherwise after
-about 30 days.
+last says "nothing to compare" when the check may not have read all of the file (a
+lockfile it only skims, a binary, a patch that was cut off), part of it failed, or
+it reported something without saying where. The counts at the top cover the last
+30 days. A record goes when the item, message, memory or run it is about is
+deleted, and otherwise after about 30 days.
 
 You can override any of the six with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks

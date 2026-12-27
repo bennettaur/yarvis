@@ -19,11 +19,12 @@ use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::{
     DecisionModelConfig, DecisionRequest, SystemOneDecision, decide, resolve_decision_model,
 };
-use yarvis_llm::error::{describe_error, redact_secrets};
+use yarvis_llm::error::{describe_error, error_kind, redact_secrets};
 use yarvis_llm::registry::ProviderContext;
 use yarvis_llm::system_one::{NoulCriteria, NoulQuestion};
 
 use super::catalog::{SpecialistDefinition, SpecialistKind};
+use super::decision_records::RecordedDecision;
 use crate::AppState;
 use crate::features::fencing::{fence, new_nonce};
 use crate::features::llm::provider_context;
@@ -94,8 +95,20 @@ pub enum AskError {
     /// The model answered without picking one of the options.
     #[error("{0}")]
     NoPick(String),
-    #[error("{0}")]
-    Failed(String),
+    /// `kind` is the failure without anything the provider said.
+    #[error("{message}")]
+    Failed { message: String, kind: String },
+}
+
+impl AskError {
+    /// Why there is no pick, with no text from the model or its provider,
+    /// which can echo the input.
+    fn kind(&self) -> &str {
+        match self {
+            Self::NoPick(_) => "the decision model picked none of the options",
+            Self::Failed { kind, .. } => kind,
+        }
+    }
 }
 
 /// Asks the decision model to pick one of the options. Errors on any
@@ -107,7 +120,10 @@ pub async fn ask_decision(
     request: AskDecision<'_>,
 ) -> Result<DecisionAnswer, AskError> {
     if let Some(problem) = options_problem(request.options) {
-        return Err(AskError::Failed(problem));
+        return Err(AskError::Failed {
+            message: problem,
+            kind: "the options can't be asked about".into(),
+        });
     }
     let values: Vec<String> = request.options.iter().map(|o| o.value.clone()).collect();
     // `reason` first so a model decoding against the schema explains itself
@@ -136,7 +152,10 @@ pub async fn ask_decision(
         },
     )
     .await
-    .map_err(|e| AskError::Failed(describe_error(&e)))?;
+    .map_err(|e| AskError::Failed {
+        message: describe_error(&e),
+        kind: error_kind(&e),
+    })?;
     if !values.contains(&answer.choice) {
         // System One's "not sure" arrives as an empty choice with the reason.
         return Err(AskError::NoPick(if answer.choice.is_empty() {
@@ -356,7 +375,13 @@ async fn ask_specialist(
     match answer {
         Ok(answer) => Some(Ok(answer)),
         Err(e) => {
-            let e = redact_secrets(&e.to_string());
+            // This one's input is a pull request's code, which stays out of
+            // the log and the API.
+            let e = if name == RecordedDecision::ReportTripwire.as_str() {
+                e.kind().to_string()
+            } else {
+                redact_secrets(&e.to_string())
+            };
             tracing::warn!("[decision] {name}: failed, falling back: {e}");
             Some(Err(e))
         }

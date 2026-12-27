@@ -823,7 +823,7 @@ pub mod decision_model {
         calls: Arc<Mutex<Vec<Value>>>,
         /// The reply body, or a 500 when `None`.
         reply: Arc<Mutex<Option<Value>>>,
-        /// Never answers.
+        /// Doesn't answer while set.
         stuck: Arc<Mutex<bool>>,
     }
 
@@ -939,9 +939,13 @@ pub mod decision_model {
                 answer.map(|a| json!({ "message": { "content": a.to_string() } }));
         }
 
-        /// The fake takes requests and never answers them.
+        /// The fake takes requests and doesn't answer them until [`Self::unstuck`].
         pub fn stuck(&self) {
             *self.fake.stuck.lock().unwrap() = true;
+        }
+
+        pub fn unstuck(&self) {
+            *self.fake.stuck.lock().unwrap() = false;
         }
 
         /// The fake answers System One's way with each option's probability.
@@ -1011,9 +1015,8 @@ pub mod decision_model {
         axum::Json(body): axum::Json<Value>,
     ) -> (StatusCode, axum::Json<Value>) {
         fake.calls.lock().unwrap().push(body);
-        let stuck = *fake.stuck.lock().unwrap();
-        if stuck {
-            std::future::pending::<()>().await;
+        while *fake.stuck.lock().unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         match fake.reply.lock().unwrap().clone() {
             Some(reply) => (StatusCode::OK, axum::Json(reply)),
@@ -1105,7 +1108,7 @@ mod ask_decision {
 
         app.answering(None);
         let error = ask(&app, &options()).await.unwrap_err();
-        assert!(matches!(error, AskError::Failed(_)), "{error}");
+        assert!(matches!(error, AskError::Failed { .. }), "{error}");
     }
 
     #[tokio::test]

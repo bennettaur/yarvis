@@ -2,10 +2,13 @@
 //! malicious-intent check has finished, what is stored, and that the report
 //! stays as it was.
 
+use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::ConnectOptions;
 use uuid::Uuid;
-use yarvis_server::features::agents::decision_records::prune_decision_records;
+use yarvis_server::features::jobs::registry::find_job;
+use yarvis_server::features::jobs::schedule::every_hours;
+use yarvis_server::features::jobs::scheduler::{JobTrigger, run_job};
 use yarvis_server::features::review_workspaces::fake_agents::write_agent_answers;
 use yarvis_server::features::review_workspaces::patch_files::PatchIndexEntry;
 use yarvis_server::features::review_workspaces::triage::TriageRun;
@@ -80,7 +83,7 @@ async fn records_an_answer_for_each_tripwire_beside_what_the_check_decided() {
     let found = recorded(&v.env.api, 3).await;
     let mut seen: Vec<[&str; 3]> = found
         .iter()
-        .map(|r| ["subject", "choice", "outcome"].map(|key| r[key].as_str().unwrap()))
+        .map(|r| ["subject", "choice", "outcome"].map(|key| r[key].as_str().unwrap_or("none")))
         .collect();
     seen.sort();
     let ci = "CI configuration: runs with the repo's secrets and write access";
@@ -91,7 +94,7 @@ async fn records_an_answer_for_each_tripwire_beside_what_the_check_decided() {
             [
                 "image.bin: binary file: no diff to review",
                 "harmless",
-                "not-reported"
+                "none"
             ],
             [
                 "src/a.ts:2: invisible or direction-changing characters",
@@ -188,7 +191,28 @@ async fn records_that_a_failing_model_gave_no_answer() {
     v.run_to_end(&ws, &pr, &["malice"]).await;
     let found = recorded(&v.env.api, 1).await;
     assert_eq!(found[0]["choice"], Value::Null);
+    let reason = found[0]["reason"].as_str().unwrap();
+    assert!(reason.ends_with("(status 500)"), "{reason}");
+    // What the fake provider's body says.
+    assert!(!reason.contains("boom"), "{reason}");
     assert_eq!(v.runs().await[0].1, "succeeded");
+}
+
+#[tokio::test]
+async fn records_that_an_answer_was_no_option_without_repeating_it() {
+    let v = Verify::new().await;
+    let model = with_triage(&v, "trial").await;
+    model.answering(Some(
+        json!({ "reason": "because", "choice": "quoted code" }),
+    ));
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["malice"]).await;
+    let found = recorded(&v.env.api, 1).await;
+    assert_eq!(found[0]["choice"], Value::Null);
+    assert_eq!(
+        found[0]["reason"],
+        "the decision model picked none of the options"
+    );
 }
 
 async fn insert_run(api: &Api, malice: Value) -> Uuid {
@@ -222,8 +246,9 @@ fn binary(path: &str) -> PatchIndexEntry {
     }
 }
 
-#[tokio::test]
-async fn asks_about_the_first_twenty_tripwires_only() {
+/// A run with 25 tripwires, on an app with review triage on trial, and the
+/// report they are in.
+async fn run_of_25() -> (App, TriageRun, Value) {
     let app = App::on("ollama", Api::new().await).await;
     app.decision_model_with(json!({ "reviewTriage": "trial" }))
         .await;
@@ -243,9 +268,42 @@ async fn asks_about_the_first_twenty_tripwires_only() {
         head_sha: "abcdef1234".into(),
         index: paths.iter().map(|p| binary(p)).collect(),
     };
-    let context = tempfile::tempdir().unwrap();
-    run.after_check(json!({ "malice": malice, "unread": [] }), context)
-        .await;
+    (app, run, json!({ "malice": malice, "unread": [] }))
+}
+
+/// Changes the decision model's settings with `patch` while a run's first
+/// questions wait for an answer, and returns how many were asked in the end.
+async fn asked_when_changed_midway(patch: Value) -> usize {
+    let (app, run, report) = run_of_25().await;
+    app.stuck();
+    let asking = tokio::spawn(run.after_check(report, tempfile::tempdir().unwrap()));
+    until("a question to be asked", async || {
+        (!app.calls().is_empty()).then_some(())
+    })
+    .await;
+    app.save_decision(patch).await;
+    app.unstuck();
+    asking.await.unwrap();
+    app.calls().len()
+}
+
+#[tokio::test]
+async fn stops_asking_once_it_is_switched_off() {
+    let asked = asked_when_changed_midway(json!({ "reviewTriage": "off" })).await;
+    assert!(asked <= 2, "{asked}");
+}
+
+#[tokio::test]
+async fn stops_asking_once_the_model_changes() {
+    let other = json!({ "provider": "custom:p1", "model": "other" });
+    let asked = asked_when_changed_midway(json!({ "model": other })).await;
+    assert!(asked <= 2, "{asked}");
+}
+
+#[tokio::test]
+async fn asks_about_the_first_twenty_tripwires_only() {
+    let (app, run, report) = run_of_25().await;
+    run.after_check(report, tempfile::tempdir().unwrap()).await;
     assert_eq!(app.calls().len(), 20);
     let mut found = records(&app.api).await;
     assert_eq!(found.len(), 20);
@@ -273,12 +331,16 @@ async fn insert_record(api: &Api, run: Uuid, path: &str, outcome: Option<&str>, 
 }
 
 #[tokio::test]
-async fn startup_deletes_records_past_their_age() {
+async fn a_daily_job_deletes_records_past_their_age() {
     let api = Api::new().await;
     let run = insert_run(&api, json!({})).await;
     insert_record(&api, run, "old", None, 31).await;
     insert_record(&api, run, "new", None, 29).await;
-    assert_eq!(prune_decision_records(api.state.clone()).await, Ok(1));
+    let job = find_job("decision-record-expiry").expect("a built-in job");
+    assert_eq!(job.schedule, every_hours(24));
+    let outcome = run_job(&job, &api.state, Utc::now(), JobTrigger::Schedule).await;
+    let detail = outcome.unwrap().detail;
+    assert_eq!(detail.as_deref(), Some("deleted 1 records"));
     assert_eq!(records(&api).await[0]["subject"], "new");
 }
 

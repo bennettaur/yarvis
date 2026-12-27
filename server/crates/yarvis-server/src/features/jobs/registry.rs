@@ -25,6 +25,7 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         workspaces::disk::jobs(),
         workspaces::env_file::jobs(),
         browser::history::jobs(),
+        agents::decision_records::jobs(),
     ]
     .concat()
 }
