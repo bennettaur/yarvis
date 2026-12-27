@@ -1,7 +1,78 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PLAYBOOK_FIELDS, parseRepoRemote, type Repo, repoPrRef } from "./repos";
+import { stubServerRoutes } from "../test/serverRoutes";
+import { setCodePrompter } from "./auth";
+import { PLAYBOOK_FIELDS, parseRepoRemote, type Repo, repoPrRef, updateRepo } from "./repos";
+
+describe("updateRepo", () => {
+  it("asks for a code when the server wants one, then sends the whole save again", async () => {
+    let fresh = false;
+    const server = stubServerRoutes({
+      "PATCH /api/sidecar/api/repos/r1": () =>
+        fresh
+          ? Response.json({ id: "r1" })
+          : Response.json({ error: "reauth_required" }, { status: 403 }),
+      "POST /api/auth/reverify": () => {
+        fresh = true;
+        return Response.json({ verifiedAt: 1 });
+      },
+    });
+    const removePrompter = setCodePrompter(async () => "123456");
+    try {
+      const patch = { name: "renamed", requireSignedApproval: false };
+      expect(await updateRepo("r1", patch)).toMatchObject({ id: "r1" });
+      expect(server.calls).toEqual([
+        { route: "PATCH /api/sidecar/api/repos/r1", body: patch },
+        { route: "POST /api/auth/reverify", body: { code: "123456" } },
+        { route: "PATCH /api/sidecar/api/repos/r1", body: patch },
+      ]);
+    } finally {
+      removePrompter();
+      server.restore();
+    }
+  });
+
+  it("sends nothing more when the user cancels the code", async () => {
+    const server = stubServerRoutes({
+      "PATCH /api/sidecar/api/repos/r1": () =>
+        Response.json({ error: "reauth_required" }, { status: 403 }),
+    });
+    const removePrompter = setCodePrompter(async () => null);
+    try {
+      const patch = { name: "renamed", requireSignedApproval: false };
+      await expect(updateRepo("r1", patch)).rejects.toMatchObject({ status: 403 });
+      expect(server.calls).toEqual([{ route: "PATCH /api/sidecar/api/repos/r1", body: patch }]);
+    } finally {
+      removePrompter();
+      server.restore();
+    }
+  });
+
+  it.each([
+    ["the server fails", 500, 200, true],
+    ["the server refuses the save", 400, 200, false],
+    ["the code check fails", 403, 500, false],
+  ])("says whether the save may be stored when %s", async (_, save, check, expected) => {
+    const error = save === 403 ? "reauth_required" : "no";
+    const server = stubServerRoutes({
+      "PATCH /api/sidecar/api/repos/r1": () => Response.json({ error }, { status: save }),
+      "POST /api/auth/reverify": () => Response.json({ error: "no" }, { status: check }),
+    });
+    const removePrompter = setCodePrompter(async () => "123456");
+    let maybeStored = false;
+    const saving = updateRepo("r1", { name: "renamed" }, () => {
+      maybeStored = true;
+    });
+    try {
+      await expect(saving).rejects.toThrow();
+      expect(maybeStored).toBe(expected);
+    } finally {
+      removePrompter();
+      server.restore();
+    }
+  });
+});
 
 describe("parseRepoRemote", () => {
   it("classifies a GitHub ssh remote", () => {
