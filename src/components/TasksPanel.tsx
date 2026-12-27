@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { localDay } from "../lib/localDay";
 import { requestNewWorkspace } from "../lib/nav";
 import { useCachedResource } from "../lib/resourceCache";
 import {
@@ -12,8 +13,11 @@ import {
   type TaskStage,
   updateTask,
 } from "../lib/tasks";
+import { useWip } from "../lib/useWip";
+import type { WipItem } from "../lib/wip";
 import LoadingIndicator from "./LoadingIndicator";
 import RefreshingIndicator from "./RefreshingIndicator";
+import WipList from "./WipList";
 
 /** How many finished tasks the Done section shows for each owner. */
 const DONE_LIMIT = 30;
@@ -72,13 +76,9 @@ function useOwnerTasks(owner: TaskOwner, shown: boolean) {
   };
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /** Friendly date label for a task's target date, relative to today. */
 function describeDate(target: string): string {
-  const today = todayIso();
+  const today = localDay();
   if (target === today) return "Today";
   const t = new Date(`${target}T00:00:00`);
   const now = new Date(`${today}T00:00:00`);
@@ -92,7 +92,7 @@ function describeDate(target: string): string {
 
 function isOverdue(target: string | null): boolean {
   if (!target) return false;
-  return target < todayIso();
+  return target < localDay();
 }
 
 export interface TaskGroups {
@@ -244,7 +244,7 @@ function TaskRow({
           className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
             overdue
               ? "bg-red-900/40 text-red-200"
-              : task.targetDate === todayIso()
+              : task.targetDate === localDay()
                 ? "bg-indigo-900/40 text-indigo-200"
                 : "bg-zinc-800 text-zinc-400"
           }`}
@@ -363,7 +363,50 @@ function TaskGroup({
   );
 }
 
-export default function TasksPanel() {
+/**
+ * The attention bar's In progress list without the tasks, which have groups of
+ * their own on this page.
+ */
+function InProgressSection({ onOpen }: { onOpen: (item: WipItem) => void }) {
+  const { wip, unavailable, error, loading, refresh } = useWip(true);
+  // A task can hold the workspace linked to it, which still belongs here.
+  const items = wip
+    .flatMap((item) => (item.source === "task" ? (item.related ?? []) : [item]))
+    .map((item) => ({ ...item, related: item.related?.filter((r) => r.source !== "task") }));
+  if (items.length === 0 && unavailable.length === 0 && !error) return null;
+
+  return (
+    <section className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/50">
+      <header className="flex items-center gap-3 border-b border-zinc-800 px-5 py-3">
+        <span aria-hidden="true" className="h-5 w-1 rounded-full bg-zinc-600" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-zinc-100">In progress</h2>
+          <p className="text-xs text-zinc-500">
+            Pull requests, tickets and workspaces you have open
+          </p>
+        </div>
+        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs text-zinc-400">
+          {items.length}
+        </span>
+      </header>
+      <WipList
+        items={items}
+        unavailable={unavailable}
+        error={error}
+        refreshing={loading}
+        onOpen={onOpen}
+        onRefresh={refresh}
+      />
+    </section>
+  );
+}
+
+export default function TasksPanel({
+  onOpenWip,
+}: {
+  /** Opens an in-progress item. Without it, as in an Omni widget, only tasks show. */
+  onOpenWip?: (item: WipItem) => void;
+}) {
   const [title, setTitle] = useState("");
   const [scope, setScope] = useState<"daily" | "weekly">("daily");
 
@@ -385,7 +428,7 @@ export default function TasksPanel() {
     await createTask({
       title: trimmed,
       scope,
-      targetDate: scope === "daily" ? todayIso() : null,
+      targetDate: scope === "daily" ? localDay() : null,
     });
     setTitle("");
     await refresh();
@@ -404,7 +447,7 @@ export default function TasksPanel() {
   }, [refresh]);
 
   const { overdue, today, upcoming, weekly, fromAgents } = useMemo(
-    () => groupTasks(mine.open, todayIso()),
+    () => groupTasks(mine.open, localDay()),
     [mine.open],
   );
   const done = useMemo(
@@ -510,6 +553,7 @@ export default function TasksPanel() {
                   accent="zinc"
                 />
               )}
+              {onOpenWip && <InProgressSection onOpen={onOpenWip} />}
             </>
           )}
           {showYarvis && (

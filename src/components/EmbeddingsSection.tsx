@@ -12,7 +12,7 @@ import {
   memSetEmbeddingsConfig,
   setEmbeddingsSecret,
 } from "../lib/memory";
-import { StatusDot } from "./Dashboard";
+import { StatusDot } from "./StatusDot";
 
 interface Draft {
   baseUrl: string;

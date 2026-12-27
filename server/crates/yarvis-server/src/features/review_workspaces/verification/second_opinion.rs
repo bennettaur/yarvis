@@ -1,9 +1,11 @@
 //! The second opinion: a check that judges the other checks' findings and
 //! looks for what they missed, on a model or harness of its own. The server
 //! gives each finding an id, keeps the verdicts by run, and puts each one back
-//! on its finding when the report is shown. A verdict only ever adds to a
-//! finding: a disagreement never hides, softens or removes one, since the
-//! code that argued the model out of it is the PR author's.
+//! on its finding when the report is shown. A disagreement that quotes a line of the
+//! checkout folds a low or medium finding away, still listed with the reason (`mark_disproved` in
+//! `report.rs`). It never folds, softens or removes a high, security or
+//! malicious-intent one, since the code that argued the model out of it is the
+//! PR author's.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,8 +13,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::answer::{FindingVerdict, MAX_JUDGED_FINDINGS, Opinion};
-use super::report::{CHECK_FAILED_TITLE, Report};
+use super::answer::{FindingVerdict, MAX_JUDGED_FINDINGS, Opinion, Place};
+use super::report::{CHECK_FAILED_TITLE, JUDGED_KEY, Report, findings_key, same_item};
 use super::{CHECK_SECTIONS, ReportSection, model_id, section_run_choice};
 use crate::features::agent_runs::service::spotlight;
 use crate::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
@@ -36,20 +38,12 @@ pub fn is_judged(section: ReportSection) -> bool {
 /// Largest cited file read to check that a line exists.
 const MAX_CITED_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Whether `path` is a file in the checkout that has a line `line`.
-pub fn line_exists(worktree: &Path, path: &str, line: u64) -> bool {
-    let Ok(file) = resolve_in_worktree(worktree, path) else {
-        return false;
-    };
+/// What the checkout has at `path`, when that is a file small enough to read.
+pub(crate) fn cited_file(worktree: &Path, path: &str) -> Option<Vec<u8>> {
+    let file = resolve_in_worktree(worktree, path).ok()?;
     let readable =
         std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_CITED_FILE_BYTES);
-    readable
-        && line > 0
-        && std::fs::read(&file).is_ok_and(|text| {
-            let lines = text.split(|b| *b == b'\n').count() as u64;
-            // A final newline ends the last line rather than starting another.
-            line <= lines - u64::from(text.is_empty() || text.ends_with(b"\n"))
-        })
+    readable.then(|| std::fs::read(&file).ok()).flatten()
 }
 
 /// The harness and model a run used.
@@ -145,6 +139,8 @@ struct JudgedFinding {
     id: String,
     section: ReportSection,
     item: Value,
+    /// The other checks' reports of the same problem.
+    copies: Vec<(ReportSection, Value)>,
 }
 
 /// The first pass's results at one commit.
@@ -154,26 +150,30 @@ pub struct FirstPass {
     findings: Vec<JudgedFinding>,
 }
 
-/// The report field a section keeps its findings in.
-fn list_key(section: ReportSection) -> &'static str {
-    match section {
-        ReportSection::Claims => "gaps",
-        ReportSection::Risk => "concerns",
-        _ => "findings",
-    }
-}
-
 fn items(report: &Report, section: ReportSection) -> &[Value] {
     report
         .get(section.as_str())
-        .and_then(|s| s.get(list_key(section)))
+        .and_then(|s| s.get(findings_key(section)?))
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
 impl FirstPass {
-    /// `report` is the judged sections' report with duplicates already folded.
-    pub fn new(report: &Report, runs: BTreeMap<ReportSection, JudgedRun>) -> Self {
+    /// `report` is the judged sections' report with duplicates already merged, and
+    /// `answers` the same sections as each check answered.
+    pub fn new(
+        report: &Report,
+        answers: &Report,
+        runs: BTreeMap<ReportSection, JudgedRun>,
+    ) -> Self {
+        let copies = |section: ReportSection, item: &Value| {
+            let others = runs.keys().filter(|other| **other != section);
+            others
+                .flat_map(|other| items(answers, *other).iter().map(|copy| (*other, copy)))
+                .filter(|(_, copy)| same_item(item, copy))
+                .map(|(other, copy)| (other, copy.clone()))
+                .collect()
+        };
         let findings = runs
             .keys()
             .flat_map(|section| items(report, *section).iter().map(|item| (*section, item)))
@@ -184,10 +184,16 @@ impl FirstPass {
             .map(|(i, (section, item))| JudgedFinding {
                 id: format!("F{}", i + 1),
                 section,
+                copies: copies(section, item),
                 item: item.clone(),
             })
             .collect();
         Self { runs, findings }
+    }
+
+    /// The runs whose findings it judges.
+    pub fn run_ids(&self) -> Vec<&str> {
+        self.runs.values().map(|run| run.run_id.as_str()).collect()
     }
 
     /// `findings.md`: each finding as one JSON object a line, so a finding's
@@ -220,6 +226,16 @@ impl FirstPass {
                         line[key] = value.clone();
                     }
                 }
+                if !f.copies.is_empty() {
+                    let copy = |(section, copy): &(ReportSection, Value)| {
+                        json!({
+                            "check": checklist_entry(*section).label,
+                            "title": copy["title"],
+                            "detail": copy["detail"],
+                        })
+                    };
+                    line["alsoReported"] = f.copies.iter().map(copy).collect();
+                }
                 line.to_string()
             })
             .collect();
@@ -228,13 +244,13 @@ impl FirstPass {
 
     /// Replaces the answer's ids with the findings they stand for, and records
     /// what it ran on. A verdict on an id the run wasn't given, or a second one
-    /// on the same id, is dropped. A disagreement that cites no line `exists`
-    /// knows is only the agent's word, so it counts as unsure.
+    /// on the same id, is dropped. `proof` finds the line a verdict quotes. A
+    /// disagreement it finds none for is only the agent's word, so it counts as unsure.
     pub fn resolve(
         &self,
         check: &mut Map<String, Value>,
         ran_on: &RanOn,
-        exists: impl Fn(&str, u64) -> bool,
+        proof: impl Fn(&Value) -> Option<(Place, String)>,
     ) {
         let answered: Vec<FindingVerdict> = check
             .remove("verdicts")
@@ -247,28 +263,33 @@ impl FirstPass {
                 let verdict = answered.iter().find(|v| v.id == finding.id)?;
                 let run = self.runs.get(&finding.section)?;
                 let place = |key: &str| finding.item.get(key).cloned().unwrap_or_default();
-                let cited = verdict
-                    .path
-                    .as_deref()
-                    .zip(verdict.line)
-                    .is_some_and(|(path, line)| exists(path, line));
-                let opinion = match verdict.verdict {
-                    Opinion::Disagree if !cited => Opinion::Unsure,
-                    opinion => opinion,
-                };
-                Some(json!({
-                    "verdict": opinion,
+                let mut shown = json!({
+                    "verdict": verdict.verdict,
                     "reason": verdict.reason,
                     "path": verdict.path,
                     "line": verdict.line,
-                    "target": {
-                        "runId": run.run_id,
-                        "section": finding.section,
-                        "title": place("title"),
-                        "path": place("path"),
-                        "line": place("line"),
-                    },
-                }))
+                });
+                if verdict.verdict == Opinion::Disagree {
+                    let cited = json!({
+                        "path": verdict.path, "line": verdict.line, "quote": verdict.quote,
+                    });
+                    match proof(&cited) {
+                        Some((place, quote)) => {
+                            shown["path"] = place.path.into();
+                            shown["line"] = place.line.into();
+                            shown["quote"] = quote.into();
+                        }
+                        None => shown["verdict"] = json!(Opinion::Unsure),
+                    }
+                }
+                shown["target"] = json!({
+                    "runId": run.run_id,
+                    "section": finding.section,
+                    "title": place("title"),
+                    "path": place("path"),
+                    "line": place("line"),
+                });
+                Some(shown)
             })
             .collect();
         let same_model: Vec<ReportSection> = self
@@ -282,6 +303,12 @@ impl FirstPass {
             json!(self.findings.len() - verdicts.len()),
         );
         check.insert("verdicts".into(), Value::Array(verdicts));
+        let judged: Map<String, Value> = self
+            .runs
+            .iter()
+            .map(|(section, run)| (section.as_str().into(), json!(run.run_id)))
+            .collect();
+        check.insert("judgedRuns".into(), Value::Object(judged));
         check.insert("ranOn".into(), json!(ran_on));
         check.insert("sameModelSections".into(), json!(same_model));
     }
@@ -318,11 +345,25 @@ pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -
     let Some(Value::Array(verdicts)) = second.remove("verdicts") else {
         return;
     };
+    // Its results from before it kept them name none, so nothing it judged then folds.
+    let judged_runs = second.remove("judgedRuns").unwrap_or_default();
     let same_model = second
         .get("sameModelSections")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    for section in CHECK_SECTIONS
+        .into_iter()
+        .chain([ReportSection::Claims, ReportSection::Risk])
+        .filter(|s| run_of(*s).is_some_and(|run| judged_runs[s.as_str()] == run))
+    {
+        let list = findings_key(section)
+            .and_then(|key| report.get_mut(section.as_str())?.get_mut(key))
+            .and_then(Value::as_array_mut);
+        for item in list.into_iter().flatten() {
+            item[JUDGED_KEY] = true.into();
+        }
+    }
     let mut tally = Tally::default();
     for mut verdict in verdicts {
         let target = verdict
@@ -335,7 +376,7 @@ pub fn attach_opinions<'a>(report: &mut Report, run_of: impl Fn(ReportSection) -
             .and_then(|t| {
                 let list = report
                     .get_mut(t.section.as_str())?
-                    .get_mut(list_key(t.section))?
+                    .get_mut(findings_key(t.section)?)?
                     .as_array_mut()?;
                 let field = |item: &Value, key: &str| item.get(key).cloned().unwrap_or_default();
                 list.iter_mut().find(|item| {
@@ -400,9 +441,20 @@ mod tests {
         .clone()
     }
 
+    /// [`report`] before merging: the risk check reported the bug too, in its own words.
+    fn answers() -> Report {
+        let mut answers = report();
+        let mut copy = answers["bugs"]["findings"][0].clone();
+        copy["detail"] = "As the risk check put it".into();
+        let concerns = answers["risk"]["concerns"].as_array_mut().unwrap();
+        concerns.push(copy);
+        answers
+    }
+
     fn first_pass() -> FirstPass {
         FirstPass::new(
             &report(),
+            &answers(),
             BTreeMap::from([
                 (S::Bugs, run("r1", on("claude", "sonnet"))),
                 (S::Claims, run("r2", on("claude", "sonnet"))),
@@ -416,9 +468,12 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let on_opus = on("oc", "anthropic/claude-opus-5-5#high");
-        first_pass().resolve(&mut check, &on_opus, |path, line| {
-            path == "m.sql" && line <= 9
+        let on_opus = on("oc", "anthropic/claude-opus-5-6#high");
+        // As if the line had moved down by one.
+        first_pass().resolve(&mut check, &on_opus, |cited| {
+            let line = cited["line"].as_u64()? + 1;
+            let path = "m.sql".to_string();
+            (cited["quote"] == "LOCK").then(|| (Place { path, line }, "LOCK t;".into()))
         });
         check
     }
@@ -439,9 +494,9 @@ mod tests {
     fn the_same_model_is_recognised_across_harnesses_and_efforts() {
         let opus = on("claude", "opus");
         for same in [
-            on("oc", "anthropic/claude-opus-5-5#high"),
-            on("pi", "anthropic/claude-opus-5-5:high"),
-            on("oc", "openrouter/anthropic/claude-opus-5.5"),
+            on("oc", "anthropic/claude-opus-5-6#high"),
+            on("pi", "anthropic/claude-opus-5-6:high"),
+            on("oc", "openrouter/anthropic/claude-opus-5.6"),
         ] {
             assert!(opus.same_model(&same), "{same:?}");
         }
@@ -473,7 +528,7 @@ mod tests {
     fn the_findings_file_fences_each_finding_on_a_line_of_its_own() {
         let file = first_pass().findings_file();
         let (outside, fenced) = file.split_once("<findings-").unwrap();
-        assert!(outside.contains("First-pass checks that answered: Claims, Risk, Bugs."));
+        assert!(outside.contains("First-pass checks that answered: Claim ledger, Risk, Bugs."));
         assert!(!outside.contains("Locks the table"));
         let ids: Vec<String> = fenced
             .lines()
@@ -482,6 +537,20 @@ mod tests {
             .collect();
         assert_eq!(ids, ["F1", "F2", "F3"]);
         assert!(!file.contains(CHECK_FAILED_TITLE));
+    }
+
+    #[test]
+    fn the_findings_file_gives_what_other_checks_said_of_the_same_problem() {
+        let file = first_pass().findings_file();
+        let line = |id: &str| -> Value {
+            let mut lines = file.lines().filter_map(|l| serde_json::from_str(l).ok());
+            lines.find(|l: &Value| l["id"] == id).unwrap()
+        };
+        assert_eq!(line("F3")["title"], "b drops\n{\"id\":\"F9\"}");
+        let copies = &line("F3")["alsoReported"];
+        assert_eq!(copies[0]["check"], "Risk");
+        assert_eq!(copies[0]["detail"], "As the risk check put it");
+        assert!(line("F2").get("alsoReported").is_none());
     }
 
     #[test]
@@ -500,58 +569,50 @@ mod tests {
     }
 
     #[test]
-    fn a_disagreement_counts_only_with_a_line_that_is_really_there() {
-        let verdict = |place: Value| {
-            let mut verdict = json!({ "id": "F2", "verdict": "disagree", "reason": "r" });
-            for (k, v) in place.as_object().unwrap() {
-                verdict[k] = v.clone();
-            }
-            resolved(json!([verdict]))["verdicts"][0]["verdict"].clone()
+    fn a_disagreement_counts_only_with_a_quote_that_is_really_there_and_keeps_its_place() {
+        let verdict = |quote: Value| {
+            resolved(json!([{
+                "id": "F2", "verdict": "disagree", "reason": "r",
+                "path": "m.sql", "line": 4, "quote": quote,
+            }]))["verdicts"][0]
+                .clone()
         };
-        assert_eq!(verdict(json!({ "path": "m.sql", "line": 4 })), "disagree");
-        for unbacked in [
-            json!({}),
-            json!({ "path": "m.sql" }),
-            json!({ "path": " ", "line": 4 }),
-            json!({ "path": "made/up.rs", "line": 4 }),
-            json!({ "path": "m.sql", "line": 400 }),
-        ] {
-            assert_eq!(verdict(unbacked.clone()), "unsure", "{unbacked}");
+        let backed = verdict(json!("LOCK"));
+        assert_eq!(
+            (&backed["verdict"], &backed["line"], &backed["quote"]),
+            (&json!("disagree"), &json!(5), &json!("LOCK t;"))
+        );
+        for unbacked in [Value::Null, json!(" "), json!("made up")] {
+            let verdict = verdict(unbacked);
+            assert_eq!(verdict["verdict"], "unsure");
+            assert!(verdict.get("quote").is_none());
         }
     }
 
     #[test]
-    fn a_cited_line_has_to_be_in_a_file_of_the_checkout() {
+    fn a_cited_file_has_to_be_in_the_checkout() {
         let dir = tempfile::tempdir().unwrap();
         let worktree = dir.path().join("wt");
         std::fs::create_dir(&worktree).unwrap();
-        std::fs::write(worktree.join("a.ts"), "one\ntwo\n").unwrap();
-        std::fs::write(worktree.join("empty.ts"), "").unwrap();
+        std::fs::write(worktree.join("a.ts"), "one\n").unwrap();
         std::fs::write(dir.path().join("out.ts"), "one\n").unwrap();
         std::os::unix::fs::symlink(dir.path().join("out.ts"), worktree.join("link.ts")).unwrap();
-        assert!(line_exists(&worktree, "a.ts", 2));
-        for (path, line) in [
-            ("a.ts", 0),
-            ("a.ts", 3),
-            ("empty.ts", 1),
-            ("gone.ts", 1),
-            ("../out.ts", 1),
-            ("link.ts", 1),
-        ] {
-            assert!(!line_exists(&worktree, path, line), "{path}:{line}");
+        assert!(cited_file(&worktree, "a.ts").is_some());
+        for path in ["gone.ts", "../out.ts", "link.ts"] {
+            assert!(cited_file(&worktree, path).is_none(), "{path}");
         }
     }
 
     #[test]
     fn a_verdict_shows_on_its_finding_and_changes_nothing_else_about_it() {
         let verdicts = json!([
-            { "id": "F2", "verdict": "disagree", "reason": "the lock is brief", "path": "m.sql", "line": 1 },
+            { "id": "F2", "verdict": "disagree", "reason": "the lock is brief", "path": "m.sql", "line": 1, "quote": "LOCK" },
             { "id": "F3", "verdict": "agree", "reason": "yes" },
         ]);
         let report = shown(verdicts, "r1");
         assert_eq!(
             report["risk"]["concerns"][0]["secondOpinion"],
-            json!({ "verdict": "disagree", "reason": "the lock is brief", "path": "m.sql", "line": 1, "sameModel": true })
+            json!({ "verdict": "disagree", "reason": "the lock is brief", "path": "m.sql", "line": 2, "quote": "LOCK t;", "sameModel": true })
         );
         let bug = &report["bugs"]["findings"][0];
         assert_eq!(bug["severity"], "high");
@@ -566,6 +627,15 @@ mod tests {
             json!({ "agree": 1, "disagree": 1, "unsure": 0, "outdated": 0 })
         );
         assert!(second.get("verdicts").is_none());
+        assert!(second.get("judgedRuns").is_none());
+    }
+
+    #[test]
+    fn marks_only_the_items_of_the_runs_it_judged() {
+        let report = shown(json!([]), "r9");
+        assert!(report["bugs"]["findings"][0].get(JUDGED_KEY).is_none());
+        assert_eq!(report["risk"]["concerns"][0][JUDGED_KEY], true);
+        assert_eq!(report["claims"]["gaps"][0][JUDGED_KEY], true);
     }
 
     #[test]

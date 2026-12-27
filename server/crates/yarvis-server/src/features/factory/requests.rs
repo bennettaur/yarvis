@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::breakdown::answer_gate_b;
 use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
 use super::feeder::answer_fed;
@@ -44,7 +45,7 @@ pub const MAX_ANSWER_CHARS: usize = 4000;
 /// second ends the run as failed.
 pub const CONTINUE_OPTION: &str = "Continue the build";
 pub const FAIL_OPTION: &str = "Fail the run";
-/// Gate A's options, beside [`FAIL_OPTION`].
+/// The options of gates A and B, beside [`FAIL_OPTION`].
 pub const APPROVE_OPTION: &str = "Approve";
 pub const SEND_BACK_OPTION: &str = "Send back";
 /// The options on a fed ticket waiting for the user to start it.
@@ -65,12 +66,17 @@ pub const STOP_RUN_OPTION: &str = "Stop the run";
 /// The options when the PR closed without merging.
 pub const ACCEPT_CLOSE_OPTION: &str = "Accept the close";
 pub const QUEUE_AGAIN_OPTION: &str = "Queue it again";
+/// Gate C's options: end the run, add tickets for what the final check found,
+/// or run a check that failed again.
+pub const SIGN_OFF_OPTION: &str = "Sign off";
+pub const BUILD_FIX_OPTION: &str = "Build a fix";
+pub const CHECK_AGAIN_OPTION: &str = "Check again";
 /// The first option when the ship stream was dropped with the PR still open.
 pub const LEAVE_PR_OPTION: &str = "Leave the PR to me";
 
 /// Labels only the app's own requests offer. A session can't offer them, so
 /// a button with one of these labels is always the app's.
-const RESERVED_OPTIONS: [&str; 13] = [
+const RESERVED_OPTIONS: [&str; 16] = [
     CONTINUE_OPTION,
     FAIL_OPTION,
     APPROVE_OPTION,
@@ -84,6 +90,9 @@ const RESERVED_OPTIONS: [&str; 13] = [
     ACCEPT_CLOSE_OPTION,
     QUEUE_AGAIN_OPTION,
     LEAVE_PR_OPTION,
+    SIGN_OFF_OPTION,
+    BUILD_FIX_OPTION,
+    CHECK_AGAIN_OPTION,
 ];
 
 /// What a request is for. Set by the app when it files the request, so an
@@ -98,6 +107,10 @@ pub enum RequestPurpose {
     Unreported,
     /// Run gate A.
     Gate,
+    /// Run gate B: the user approves the tickets.
+    GateB,
+    /// Run gate C: the user signs off a run whose tickets have all merged.
+    GateC,
     /// The escalation for a ticket too vague to refine.
     VagueRefine,
     /// The escalation after the criteria checker failed twice.
@@ -142,6 +155,8 @@ impl RequestPurpose {
             Self::Blocked => "blocked",
             Self::Unreported => "unreported",
             Self::Gate => "gate",
+            Self::GateB => "gate_b",
+            Self::GateC => "gate_c",
             Self::VagueRefine => "vague_refine",
             Self::ReviewFailed => "review_failed",
             Self::PublishFailed => "publish_failed",
@@ -167,6 +182,8 @@ impl RequestPurpose {
             "blocked" => Self::Blocked,
             "unreported" => Self::Unreported,
             "gate" => Self::Gate,
+            "gate_b" => Self::GateB,
+            "gate_c" => Self::GateC,
             "vague_refine" => Self::VagueRefine,
             "review_failed" => Self::ReviewFailed,
             "publish_failed" => Self::PublishFailed,
@@ -191,7 +208,10 @@ impl RequestPurpose {
     /// them. `None` for a purpose whose requests never carry notes.
     pub fn notes_speaker(self) -> Option<&'static str> {
         match self {
-            Self::Gate | Self::VagueRefine | Self::ReviewFailed => Some("The criteria checker"),
+            Self::Gate | Self::GateB | Self::VagueRefine | Self::ReviewFailed => {
+                Some("The criteria checker")
+            }
+            Self::GateC => Some("The final check"),
             Self::PrReviewUnresolved | Self::PrReviewFailed => Some("The PR reviewer"),
             Self::Question
             | Self::Blocked
@@ -308,34 +328,41 @@ pub struct FactoryRequest {
     pub repo_name: String,
     pub source_number: Option<i32>,
     pub source_title: String,
+    /// The number of the ticket it is about, on a run that was broken down.
+    pub ticket_number: Option<i32>,
     /// How many tickets of the run count.
     pub run_tickets: i64,
+    /// How many repos those are in.
+    pub run_repos: i64,
+    /// How many unfinished tickets wait on the answer: the one it is about and
+    /// those that build on it, or all of the run's.
+    pub holds_up: i64,
 }
 
 /// Said with a request that can end one ticket of several, since its options
 /// speak of the run.
-pub const ENDS_ONE_REPO: &str =
-    "Ending it here ends only this repo's part of the run. The other repos carry on.";
+pub const ENDS_ONE_TICKET: &str = "Ending it here ends only this ticket. The run's other tickets carry on, unless they build on it.";
 
 impl FactoryRequest {
     /// What the request is about, as titles name it.
     pub fn label(&self) -> String {
         let (owner, repo) = (&self.repo_owner, &self.repo_name);
         if self.ticket_id.is_some() {
-            return ticket_label(owner, repo, self.source_number, self.run_id);
+            let label = ticket_label(owner, repo, self.source_number, self.run_id);
+            return numbered_label(label, self.ticket_number.filter(|_| self.run_tickets > 1));
         }
-        let tickets = usize::try_from(self.run_tickets).unwrap_or(1);
-        plan_label(owner, repo, self.source_number, self.run_id, tickets)
+        let repos = usize::try_from(self.run_repos).unwrap_or(1);
+        plan_label(owner, repo, self.source_number, self.run_id, repos)
     }
 
-    /// [`ENDS_ONE_REPO`], on a request about one ticket of several that offers
+    /// [`ENDS_ONE_TICKET`], on a request about one ticket of several that offers
     /// to end the run.
     pub fn ending_note(&self) -> Option<&'static str> {
         let ends = self
             .options
             .iter()
             .any(|o| [FAIL_OPTION, STOP_RUN_OPTION, LEAVE_PR_OPTION].contains(&o.label.as_str()));
-        (ends && self.ticket_id.is_some() && self.run_tickets > 1).then_some(ENDS_ONE_REPO)
+        (ends && self.ticket_id.is_some() && self.run_tickets > 1).then_some(ENDS_ONE_TICKET)
     }
 
     fn body_source(&self) -> BodySource {
@@ -351,9 +378,25 @@ macro_rules! select_request {
     ($rest:literal) => {
         concat!(
             "SELECT q.*, r.owner AS repo_owner, r.repo AS repo_name,
-                    f.source_number, f.source_title,
+                    f.source_number, f.source_title, t.number AS ticket_number,
+                    (SELECT count(DISTINCT a.repo_id) FROM factory_tickets a
+                     WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_repos,
                     (SELECT count(*) FROM factory_tickets a
-                     WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_tickets
+                     WHERE a.run_id = f.id AND a.replaced_at IS NULL) AS run_tickets,
+                    -- At gate B the tickets are still only proposed.
+                    CASE WHEN q.purpose = 'gate_b' AND f.breakdown IS NOT NULL
+                    THEN jsonb_array_length(f.breakdown->'tickets')::bigint ELSE
+                    (WITH RECURSIVE held(id, number, status) AS (
+                         SELECT a.id, a.number, a.status FROM factory_tickets a
+                         WHERE a.run_id = f.id AND a.replaced_at IS NULL
+                           AND (q.ticket_id IS NULL OR a.id = q.ticket_id)
+                         UNION
+                         SELECT a.id, a.number, a.status
+                         FROM factory_tickets a JOIN held h ON h.number = ANY(a.depends_on)
+                         WHERE a.run_id = f.id AND a.replaced_at IS NULL)
+                     SELECT count(*) FROM held WHERE status NOT IN
+                         ('merged', 'closed', 'handed_off', 'failed', 'cancelled'))
+                    END AS holds_up
              FROM factory_requests q
              JOIN factory_runs f ON f.id = q.run_id
              LEFT JOIN factory_tickets t ON t.id = q.ticket_id
@@ -382,17 +425,25 @@ pub fn ticket_label(owner: &str, repo: &str, number: Option<i32>, run_id: Uuid) 
     }
 }
 
+/// A ticket's label with its number, when its run was split into several.
+pub fn numbered_label(label: String, number: Option<i32>) -> String {
+    match number {
+        Some(number) => format!("{label} (ticket {number})"),
+        None => label,
+    }
+}
+
 /// A whole run as a title about its plan names it: its first repo, and for a
-/// run with several `tickets`, how many more.
+/// run in several `repos`, how many more.
 pub fn plan_label(
     owner: &str,
     repo: &str,
     number: Option<i32>,
     run_id: Uuid,
-    tickets: usize,
+    repos: usize,
 ) -> String {
     let label = ticket_label(owner, repo, number, run_id);
-    match tickets.saturating_sub(1) {
+    match repos.saturating_sub(1) {
         0 => label,
         1 => format!("{label} (and 1 more repo)"),
         more => format!("{label} (and {more} more repos)"),
@@ -454,10 +505,11 @@ pub async fn get_request(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRe
         .await
 }
 
-/// Open requests, oldest first, which is the order to answer them in.
+/// Open requests in the order to answer them: the one holding up the most
+/// tickets first, and the oldest first among equals.
 pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
     sqlx::query_as(select_request!(
-        "WHERE q.status = 'open' ORDER BY q.created_at, q.id"
+        "WHERE q.status = 'open' ORDER BY holds_up DESC, q.created_at, q.id"
     ))
     .fetch_all(db)
     .await
@@ -889,6 +941,13 @@ pub async fn answer_request(
     match request.purpose() {
         Some(RequestPurpose::Gate) if request.kind == RequestKind::Gate => {
             return answer_gate(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::GateB) if request.kind == RequestKind::Gate => {
+            return answer_gate_b(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::GateC) if request.kind == RequestKind::Gate => {
+            return super::integration::answer_gate_c(state, &request, choice, text, answer.via)
+                .await;
         }
         Some(RequestPurpose::VagueRefine) if escalation => {
             return answer_vague(state, &request, choice, text, answer.via).await;

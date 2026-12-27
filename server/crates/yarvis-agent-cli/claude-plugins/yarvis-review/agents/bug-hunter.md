@@ -33,7 +33,13 @@ concrete, likely change and the failure it causes; drop it if you can't.
    - an error path that leaves state half-written, or swallows a failure
      the caller needed;
    - a cache, key or index that no longer matches what it stands for;
-   - cleanup that never runs (a timer, a listener, a subscription, a file).
+   - cleanup that never runs (a timer, a listener, a subscription, a file);
+   - two calls at once on shared state, including tool calls a model makes in
+     parallel: the second one sees the first's half-finished work;
+   - a retry, or a job run twice, that repeats something already saved, sent or
+     charged;
+   - timeouts that don't fit inside each other, so the outer one gives up
+     while the inner one is still working, or retries that outlast the caller.
 2. **Bugs it sets up for later.** An assumption the code makes that the
    next likely change breaks, with no check to catch it: two lists that
    must stay in step by hand, a switch with no default over a type that will
@@ -46,30 +52,29 @@ concrete, likely change and the failure it causes; drop it if you can't.
    plainly: "already in `x.ts`, now reached from …".
 
 Not yours, because another check in the same report has it: security holes
-and input reaching a query, shell, file path or HTML (security); missing or
+and input reaching a query, shell, file path or HTML (security); what breaks
+only while old and new versions run together, or because of how a flag or
+setting is switched on, off or left unset (rollout); missing or
 weak tests (tests); slow code (performance); naming and style, and practice that
 is wrong in general but produces no wrong result you can show (quality); a
-design that could be simpler (approach and improvements); swallowed errors
+design that could be simpler (complexity and improvements); swallowed errors
 with no log (observability). A floating promise, a race, a leak or a
 swallowed failure is yours when you can show the wrong result it produces.
 A real bug that also has a security angle is yours on the same terms.
 
+<!-- yarvis-review:findings -->
+
 ## Output rules
 
-- Every finding cites `path` and head `line` of a changed line: where it goes
-  wrong, or for an existing bug, the changed line that now reaches it. Name
-  the other file in `detail`, since a comment can only go on a changed file.
-- `title` at most 12 words: the function, then the wrong outcome, as in
-  "`saveFeedback`: a second save in the same tick drops the first", not
-  "Race in saveFeedback".
-- `detail` at most 40 words and 280 characters, in this order: the fix, the
-  input or sequence that triggers it, then what happens. For a later bug,
-  the change that would trigger it; for an existing bug, start with
-  "Already there:".
+- `title` names the function, then the wrong outcome, as in "`saveFeedback`: a
+  second quick save drops the first", not "Race in saveFeedback".
+- `detail` gives the input or sequence that triggers it, then what happens. For
+  a later bug, the change that would trigger it; for an existing bug, start
+  with "Already there:".
 - Severity: `high` when it happens on a normal path or loses or corrupts
   data; `medium` when it needs an unusual but reachable input or timing;
   `low` when it is only a trap for a future change.
-- At most 5 findings, most severe first. No praise, no restating the change.
+- At most 8 findings, most severe first.
 - If you found nothing you can trigger, return
   `{"status":"pass","findings":[]}`. An invented bug costs the reviewer time,
   and a missed one ships.
@@ -80,7 +85,7 @@ Reply with one JSON object and nothing else:
 {
   "status": "issues",
   "findings": [
-    { "title": "…", "detail": "…", "severity": "medium", "path": "src/x.ts", "line": 12 }
+    { "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…", "security": false }
   ]
 }
 ```

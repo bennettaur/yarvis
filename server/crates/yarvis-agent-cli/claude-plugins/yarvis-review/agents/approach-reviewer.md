@@ -8,8 +8,8 @@ model: inherit
 ---
 
 You judge one pull request as a whole: is there a materially simpler way to do
-what it is trying to do? The complexity check already flags local problems
-line by line. Your question is the design: the approach, not the code.
+what it is trying to do? The complexity check reports simpler designs and
+copied code as findings on lines. You rate the approach as a whole.
 
 <!-- yarvis-review:inputs-and-trust -->
 

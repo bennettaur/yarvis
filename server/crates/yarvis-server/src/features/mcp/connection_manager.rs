@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -25,13 +25,16 @@ use rmcp::{Peer, RoleClient, ServiceExt};
 use serde_json::{Map, Value};
 use tokio::io::AsyncBufReadExt;
 use url::Url;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::{LineRedactor, redact_secrets};
 use yarvis_llm::generate::{Tool, ToolContext, ToolError};
 use yarvis_llm::types::ToolSpec;
 
 use super::chat_tools::{McpLiveTool, McpToolSource};
 use super::oauth::{CoreOAuthWriter, OAuthProviders, OAuthWriter, check_off_server};
 use crate::AppState;
+use crate::features::agent_tools::store::{
+    ToolDescriptor as RegistryDescriptor, ToolSource, content_hash,
+};
 use crate::features::core::Core;
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
@@ -52,18 +55,25 @@ type Service = RunningService<RoleClient, ClientConfig>;
 struct Connection {
     service: Service,
     tools: Vec<McpLiveTool>,
+    /// The endpoint hash it was made to, set once the registry describes these
+    /// tools, since consent is read from there. Until then none is callable.
+    offered: Option<String>,
 }
 
 #[derive(Default)]
 struct Inner {
     connections: RwLock<HashMap<String, Connection>>,
-    /// Every connected server's tools, rebuilt on connect and disconnect.
+    /// One lock per server, held from connecting through the registry sync.
+    connecting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Every offered tool, rebuilt on connect, offer and disconnect.
     /// Every chat turn reads it, so a read is a clone and nothing more.
     live: RwLock<Arc<Vec<McpLiveTool>>>,
     oauth: OAuthProviders,
     writer_override: RwLock<Option<Arc<dyn OAuthWriter>>>,
     /// Whether the tool routes have seeded the built-ins into the registry.
     builtins_synced: AtomicBool,
+    /// Held while the decision model rates a server's tools.
+    rating: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -93,6 +103,23 @@ pub struct ToolDescriptor {
     pub name: String,
     pub description: Option<String>,
     pub input_schema: Value,
+    pub annotations: Option<Value>,
+}
+
+impl ToolDescriptor {
+    /// The tool as the registry stores it.
+    pub fn for_registry(&self, server_id: &str) -> RegistryDescriptor {
+        RegistryDescriptor {
+            id: format!("mcp:{server_id}:{}", self.name),
+            source: ToolSource::Mcp,
+            server_id: Some(server_id.to_string()),
+            name: self.name.clone(),
+            description: self.description.clone().unwrap_or_default(),
+            input_schema: Some(self.input_schema.clone()),
+            annotations: self.annotations.clone(),
+            default_policy: None,
+        }
+    }
 }
 
 /// Why a connect failed.
@@ -161,6 +188,10 @@ impl McpManager {
         &self.inner.builtins_synced
     }
 
+    pub(crate) async fn lock_rating(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.inner.rating.clone().lock_owned().await
+    }
+
     /// Where OAuth bundles are written: the core, scoped to one server's
     /// `oauth` subtree, unless a test set its own writer.
     pub fn oauth_writer(&self, state: &AppState) -> Arc<dyn OAuthWriter> {
@@ -182,9 +213,40 @@ impl McpManager {
             .unwrap_or_else(|e| e.into_inner()) = Some(writer);
     }
 
-    /// (Re)connects to a server and keeps its tools ready. Replaces any
-    /// connection the server already had. Returns the tools as listed, for
-    /// the registry sync.
+    /// Held while connecting to a server and syncing its tools, so an older
+    /// tool list can't be synced over a newer one.
+    pub(crate) async fn lock_connecting(
+        &self,
+        server_id: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .inner
+            .connecting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(server_id.to_string())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Makes a connected server's tools callable, once the registry has them.
+    /// `endpoint_hash` says what the connection was made to.
+    pub fn offer(&self, server_id: &str, endpoint_hash: String) {
+        let mut connections = self
+            .inner
+            .connections
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = connections.get_mut(server_id) {
+            conn.offered = Some(endpoint_hash);
+            self.rebuild_live(&connections);
+        }
+    }
+
+    /// (Re)connects to a server. Replaces any connection the server already
+    /// had. Returns the tools as listed, for the registry sync; they are
+    /// callable only after [`Self::offer`].
     pub async fn connect(
         &self,
         server_id: &str,
@@ -218,13 +280,21 @@ impl McpManager {
                 name: tool.name.to_string(),
                 description: tool.description.as_ref().map(|d| d.to_string()),
                 input_schema: Value::Object((*tool.input_schema).clone()),
+                annotations: tool
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| serde_json::to_value(a).ok()),
             })
             .collect();
         let tools = descriptors
             .iter()
-            .map(|d| McpLiveTool {
-                registry_id: format!("mcp:{server_id}:{}", d.name),
-                tool: Arc::new(LiveTool::new(d, peer.clone())) as Arc<dyn Tool>,
+            .map(|d| {
+                let registered = d.for_registry(server_id);
+                McpLiveTool {
+                    content_hash: content_hash(&registered),
+                    registry_id: registered.id,
+                    tool: Arc::new(LiveTool::new(d, peer.clone())) as Arc<dyn Tool>,
+                }
             })
             .collect();
 
@@ -234,7 +304,14 @@ impl McpManager {
                 .connections
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            let replaced = connections.insert(server_id.to_string(), Connection { service, tools });
+            let replaced = connections.insert(
+                server_id.to_string(),
+                Connection {
+                    service,
+                    tools,
+                    offered: None,
+                },
+            );
             self.rebuild_live(&connections);
             replaced
         };
@@ -266,16 +343,22 @@ impl McpManager {
     fn rebuild_live(&self, connections: &HashMap<String, Connection>) {
         let tools: Vec<McpLiveTool> = connections
             .values()
+            .filter(|conn| conn.offered.is_some())
             .flat_map(|conn| conn.tools.iter().cloned())
             .collect();
         *self.inner.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(tools);
     }
 
-    /// Whether a server is connected, and how many tools it offers.
+    /// What this process's connection to a server was made to, if it has one.
+    pub fn connected_endpoint(&self, server_id: &str) -> Option<String> {
+        self.connections().get(server_id)?.offered.clone()
+    }
+
+    /// Whether a server's tools can be called, and how many it offers.
     pub fn status(&self, server_id: &str) -> (bool, usize) {
         match self.connections().get(server_id) {
-            Some(conn) => (true, conn.tools.len()),
-            None => (false, 0),
+            Some(conn) if conn.offered.is_some() => (true, conn.tools.len()),
+            _ => (false, 0),
         }
     }
 
@@ -383,8 +466,9 @@ fn stdio_process(
 fn log_stderr(server_name: String, stderr: tokio::process::ChildStderr) {
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
+        let mut redactor = LineRedactor::default();
         while let Ok(Some(line)) = lines.next_line().await {
-            tracing::info!("[mcp] {server_name}: {}", redact_secrets(&line));
+            tracing::info!("[mcp] {server_name}: {}", redactor.redact(&line));
         }
     });
 }
@@ -467,7 +551,7 @@ pub fn model_output(result: &CallToolResult) -> Value {
 
 /// A server's text under a fresh nonce, after the warning that names it.
 /// A protocol error's message is the server's text too, so it goes the same way.
-fn fenced_text(text: &str) -> String {
+pub(crate) fn fenced_text(text: &str) -> String {
     let nonce = new_nonce();
     format!(
         "{}\n{}",

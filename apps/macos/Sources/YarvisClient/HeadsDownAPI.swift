@@ -150,6 +150,32 @@ extension YarvisClient {
         try await send("POST", Self.headsDownPath("/questions/\(encodePathSegment(id))/answer"), body: .object(body))
     }
 
+    /// Approves an MCP tool's call, then lets heads-down mode call the tool
+    /// without asking. In that order, so a refused answer allows nothing.
+    /// Allows only the definition `hash` names, the one the user was asked about.
+    /// Returns why the tool still asks when only the second step failed.
+    public func approveAndAlwaysAllow(_ tool: String, hash: String, questionId: String) async throws -> ToolAllowError? {
+        try await answerHeadsDownQuestion(id: questionId, choice: "approve")
+        let why: String
+        do {
+            if try await allowInHeadsDown(tool, hash: hash) { return nil }
+            why = "it or its suggested risk changed after this prompt was shown, or the server removed it."
+        } catch {
+            why = error.localizedDescription
+        }
+        return ToolAllowError(tool: tool, message: "The call was approved, but \(tool) still asks each time: \(why)")
+    }
+
+    /// False when nothing was allowed: the tool is gone, or no longer the definition `hash` names.
+    private func allowInHeadsDown(_ tool: String, hash: String) async throws -> Bool {
+        struct Outcome: Decodable { var updated: [String] }
+        let outcome = try Self.decode(Outcome.self, await send(
+            "PUT", Self.sidecar("/api/mcp/tools/consent"),
+            body: .object(["tools": .array([.object(["id": .string(tool), "contentHash": .string(hash)])]),
+                           "headsDown": .bool(true)])))
+        return !outcome.updated.isEmpty
+    }
+
     public func dismissHeadsDownQuestion(id: String) async throws {
         try await send("POST", Self.headsDownPath("/questions/\(encodePathSegment(id))/dismiss"), body: .object([:]))
     }
@@ -166,6 +192,32 @@ extension YarvisClient {
         if let status { body["status"] = .string(status) }
         if let paused { body["paused"] = .bool(paused) }
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
+    }
+
+    /// The head commit GitHub shows for a ship stream's PR now, to show before marking it.
+    public func safeToShipHead(id: String) async throws -> String {
+        struct Head: Decodable { var headSha: String }
+        return try await get(Head.self, Self.safeToShipPath(id)).headSha
+    }
+
+    /// Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit.
+    /// Returns the stream's `ship` with the mark on it.
+    public func markSafeToShip(id: String, headSha: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("POST", id: id, body: .object(["headSha": .string(headSha)]))
+    }
+
+    public func unmarkSafeToShip(id: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("DELETE", id: id)
+    }
+
+    private static func safeToShipPath(_ id: String) -> String {
+        sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship")
+    }
+
+    private func changeSafeToShip(_ method: String, id: String, body: JSONValue? = nil) async throws -> WorkStreamShip {
+        // The answer is a stream without its links, so it doesn't decode as a `WorkStream`.
+        struct Changed: Decodable { var ship: WorkStreamShip }
+        return try Self.decode(Changed.self, await send(method, Self.safeToShipPath(id), body: body)).ship
     }
 
     /// Review prep's PRs, shown on the Overview.

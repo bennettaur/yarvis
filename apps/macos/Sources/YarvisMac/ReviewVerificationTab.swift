@@ -166,6 +166,10 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 
     func postToPr(key: String, path: String, line: Int, body: String, _ pr: ReviewPrModel) {
+        if let refusal = pr.reviewRefusal {
+            posts[key] = .failed(refusal)
+            return
+        }
         posts[key] = .posting
         let (client, ref, seen) = (client, ref, pr.pr.seen)
         run("post:\(key)") { [self] in
@@ -208,8 +212,12 @@ final class ReviewVerificationModel: ReviewTabModel {
 
     func approve(_ body: String, pr: ReviewPrModel, done: @escaping @MainActor () -> Void) {
         guard !deciding else { return }
-        deciding = true
         clearDecisionMessages()
+        if let refusal = pr.reviewRefusal {
+            decisionError = refusal
+            return
+        }
+        deciding = true
         let (seen, text) = (pr.pr.seen, body.trimmingCharacters(in: .whitespacesAndNewlines))
         run("decide") { [self] in
             do {
@@ -228,8 +236,12 @@ final class ReviewVerificationModel: ReviewTabModel {
     func requestChanges(_ chosen: [DraftComment], summary: String, pr: ReviewPrModel,
                         done: @escaping @MainActor () -> Void) {
         guard !deciding else { return }
-        deciding = true
         clearDecisionMessages()
+        if let refusal = pr.reviewRefusal {
+            decisionError = refusal
+            return
+        }
+        deciding = true
         let head = pr.pr.headSha ?? ""
         let already = postedIds(head: head)
         let seen = pr.pr.seen

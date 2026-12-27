@@ -5,6 +5,7 @@ pub mod cc_sessions;
 pub mod config;
 pub mod consolidate;
 pub mod cron;
+pub mod digest_scope;
 pub mod github_review_sync;
 pub mod registry;
 pub mod routes;

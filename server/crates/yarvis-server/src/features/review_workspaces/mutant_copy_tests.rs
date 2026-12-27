@@ -2,7 +2,7 @@
 //! `tests/app/review_workspaces_mutation.rs`.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::Mutex;
 
 use super::*;
@@ -336,6 +336,59 @@ mod removing_a_mutant_copy {
             .unwrap();
         assert!(!exists(&copy.path));
         assert!(exists(&f.worktree));
+    }
+
+    #[tokio::test]
+    async fn removes_folders_the_pr_locked_every_way_it_can() {
+        let f = Fixture::new();
+        let copy = f.copy(&MutantCopyDeps::default()).await.unwrap();
+        let outside = f.root.join("outside");
+        fs::write(&outside, "x").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o400)).unwrap();
+        let locked = |name: &str| {
+            let dir = copy.path.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("f"), "x").unwrap();
+            dir
+        };
+        let unreadable = locked("unreadable");
+        std::os::unix::fs::symlink(&outside, copy.path.join("link")).unwrap();
+        #[cfg(target_os = "macos")]
+        for (program, change, dir) in [
+            (
+                "chmod",
+                vec!["+a", "everyone deny delete,delete_child"],
+                locked("acl"),
+            ),
+            ("chflags", vec!["uchg"], locked("flagged").join("f")),
+        ] {
+            let status = std::process::Command::new(program)
+                .args(change)
+                .arg(dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{program}");
+        }
+        #[cfg(target_os = "macos")]
+        for (flag, path) in [
+            (vec!["-h", "uchg"], copy.path.join("link")),
+            (vec!["uchg"], unreadable.join("f")),
+        ] {
+            let status = std::process::Command::new("chflags")
+                .args(flag)
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        remove_mutant_copy(&f.root, WORKSPACE, &copy.path)
+            .await
+            .unwrap();
+        assert!(!exists(&copy.path));
+        // The link's target is left as it was.
+        let mode = fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o400);
     }
 
     fn sh_chmod(path: &Path) {

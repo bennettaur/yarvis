@@ -11,6 +11,11 @@ public func prsTabs(for provider: PrProvider) -> [PrsTab] {
     provider == .github ? [.mine, .review, .reviewing, .filters] : [.mine, .review, .filters]
 }
 
+/// The Ready to merge queue is GitHub-only, and sits at the top of My PRs.
+public func mergeQueueShows(on tab: PrsTab, provider: PrProvider, available: Set<PrProvider>) -> Bool {
+    tab == .mine && provider == .github && available.contains(.github)
+}
+
 /// What to tell the user when Azure DevOps is set up but doesn't work. A
 /// missing token says nothing: that is how a GitHub-only setup looks.
 public func azureSetupMessage(_ probe: AzureProbe?) -> String? {
@@ -178,6 +183,107 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
     return out
 }
 
+// MARK: Saved filters
+
+/// The Filters tab's search: which saved filter it is for and what it found.
+/// Each start and clear begins a new run, and an answer for an older run is
+/// dropped, so a slow search can't land under a filter the user has moved off.
+public struct PrFilterSearch: Sendable, Equatable {
+    private var run = 0
+    /// Counts provider switches, which also switch the add form.
+    private var switches = 0
+    /// The saved filter whose PRs are on show, or being searched for.
+    public private(set) var activeId: String?
+    public private(set) var isSearching = false
+    public private(set) var error: String?
+    /// Why the last add failed. It shows by the form, so results stay up.
+    public private(set) var addError: String?
+    private var found: [PrSummary]?
+
+    public init() {}
+
+    /// The PRs to list; nil while `message` or `error` shows instead.
+    public var results: [PrSummary]? {
+        guard !isSearching, error == nil, let found, !found.isEmpty else { return nil }
+        return found
+    }
+
+    /// What to say when there is no list and no error.
+    public var message: String? {
+        if error != nil { return nil }
+        if isSearching { return "Searching…" }
+        guard let found else { return "Pick a filter to list its PRs." }
+        return found.isEmpty ? "No PRs match this filter." : nil
+    }
+
+    /// Returns the run to finish or fail with.
+    public mutating func start(_ id: String) -> Int {
+        run += 1
+        activeId = id
+        isSearching = true
+        error = nil
+        addError = nil
+        return run
+    }
+
+    public mutating func finish(_ run: Int, _ prs: [PrSummary]) {
+        guard run == self.run else { return }
+        found = prs
+        isSearching = false
+    }
+
+    public mutating func fail(_ run: Int, _ message: String) {
+        guard run == self.run else { return }
+        found = nil
+        isSearching = false
+        error = message
+    }
+
+    /// What was on show when an add began, to tell what the user has left since.
+    public struct Add: Sendable {
+        fileprivate var run: Int
+        fileprivate var switches: Int
+    }
+
+    /// Doesn't begin a run, so a search in flight still lands.
+    public mutating func startAdd() -> Add {
+        addError = nil
+        return Add(run: run, switches: switches)
+    }
+
+    /// Starts searching for a filter just added. Nil when the user moved to
+    /// another filter or provider while it saved, which leaves theirs on show.
+    public mutating func added(_ id: String, since add: Add) -> Int? {
+        add.run == run ? start(id) : nil
+    }
+
+    /// Shows even when the user picked another filter while it saved, since the
+    /// form is still up. Another provider has a form of its own.
+    public mutating func failToAdd(_ message: String, since add: Add) {
+        if add.switches == switches { addError = message }
+    }
+
+    /// For a provider switch.
+    public mutating func clear() {
+        switches += 1
+        addError = nil
+        clearSearch()
+    }
+
+    private mutating func clearSearch() {
+        run += 1
+        activeId = nil
+        found = nil
+        isSearching = false
+        error = nil
+    }
+
+    /// A deleted filter takes its results with it.
+    public mutating func deleted(_ id: String) {
+        if activeId == id { clearSearch() }
+    }
+}
+
 // MARK: The detail's section summaries
 
 /// "2 passing · 1 failing", for the folded Checks header.
@@ -310,10 +416,91 @@ public let tooManyFilesToMerge = "GitHub lists only the first 3,000 changed file
     + "here. Merge it on GitHub."
 
 /// The commit a merge from the PRs page is pinned to: the diff's, and only
-/// when the diff holds every file. Otherwise why there is none.
-public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?) {
+/// when the diff holds every file. Otherwise why there is none. Azure has
+/// none, since merging there isn't supported.
+public func prsMergePin(_ files: PrFileSet?, provider: PrProvider) -> (head: String?, refusal: String?) {
+    guard provider == .github else { return (nil, nil) }
     if files?.incomplete == true { return (nil, tooManyFilesToMerge) }
     return (files?.headSha, nil)
+}
+
+/// Why Azure reviews are refused on a server that can't name the diff's commit.
+public let outdatedServerRefusal = "This Yarvis server is too old to say which commit an Azure DevOps diff is of. "
+    + "Update the server to approve or comment."
+
+/// The commit the PRs page's diff was read at, which a review, comment or
+/// merge acts on. A push never moves it: only loading the files again does,
+/// when the user asks for the new commits.
+public struct PrDiffCommit: Sendable, Equatable {
+    /// Nil until a diff is in, or when its list came without a commit.
+    public private(set) var head: String?
+    private var hasDiff = false
+    private var outdatedServer = false
+    /// A newer head a poll saw, whose detail was kept off the screen.
+    private var pushed: String?
+
+    public init() {}
+
+    /// The files on screen are now `files`.
+    public mutating func loaded(_ files: PrFileSet?) {
+        head = files?.headSha
+        hasDiff = files != nil
+        outdatedServer = files?.outdatedServer == true
+        pushed = nil
+    }
+
+    /// Whether a polled detail may replace the one on screen, whose head is
+    /// `shown`. Not when it is for a newer commit, since its checks and
+    /// threads would then sit beside a diff they don't belong to.
+    public mutating func admits(polled: String?, shown: String?) -> Bool {
+        if let head, polled != head, polled != shown {
+            pushed = polled
+            return false
+        }
+        pushed = nil
+        return true
+    }
+
+    /// Whether the detail on screen is for another commit than the diff, as
+    /// after a review, which reads the detail again.
+    public func differs(from shown: String?) -> Bool {
+        guard let head, let shown else { return false }
+        return shown != head
+    }
+
+    /// Why a review or comment can't be sent: there is no commit to put it on.
+    public var reviewRefusal: String? {
+        if head != nil { return nil }
+        if outdatedServer { return outdatedServerRefusal }
+        return "The commit of the diff on this page isn't known, so there's nothing to review yet. "
+            + "Wait for the diff, or reload it, then try again."
+    }
+
+    /// The button beside `newCommitsText`. Nil when loading the diff again can't help.
+    public var loadLabel: String? {
+        if head != nil { return "Load new commits" }
+        return outdatedServer ? nil : "Reload the diff"
+    }
+
+    /// The line that says the PR was pushed to, or that the diff's commit
+    /// isn't known. Nil when the diff is current.
+    public func newCommitsText(shown: String?, provider: PrProvider) -> String? {
+        guard let head else {
+            if outdatedServer { return outdatedServerRefusal }
+            return hasDiff ? "The diff's commit isn't known, most likely because of a push while it was loading. "
+                + "Reload it to approve or comment." : nil
+        }
+        guard differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
+        let sha = head.prefix(7)
+        // An Azure vote names no commit.
+        let text = provider == .azure
+            ? "New commits were pushed. The diff stays at \(sha) until you load them, but your vote covers the "
+                + "whole PR, new commits included."
+            : "New commits were pushed. The diff, and anything you approve or merge, stays at \(sha) until you "
+                + "load them."
+        return differs(from: shown)
+            ? text + " The status, checks and reviews shown are for the new commits." : text
+    }
 }
 
 // MARK: Keyboard and filtering

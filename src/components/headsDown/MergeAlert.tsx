@@ -72,7 +72,12 @@ export default function MergeAlert({
   const announcementId = currentReview ? undefined : currentId;
   // It pops up over whatever the user is doing, so a keypress or click already
   // on its way mustn't dismiss it before it's been seen.
-  const armed = useArmed(announcementId ?? null, armingMs ?? AUTO_OPEN_ARMING_MS);
+  // Keyed on all it shows, so one that changes under the pointer waits again.
+  const announcementShown =
+    announcementId && current
+      ? JSON.stringify([announcementId, current.merge, current.item.navTarget, merges.length])
+      : null;
+  const armed = useArmed(announcementShown, armingMs ?? AUTO_OPEN_ARMING_MS);
   // Keyed on the id, so an unrelated bell update doesn't move focus.
   useFocusOnShow(dialogRef, announcementId ?? null);
 

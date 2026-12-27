@@ -214,14 +214,16 @@ export interface PrFile {
 
 /**
  * A pull request's changed files and the commit they were read at. `headSha`
- * is null when the provider doesn't say (Azure) or a push landed mid-read.
+ * is null when a push landed mid-read, or the provider didn't name one.
  * `incomplete` is set when the provider stopped listing before the last file
- * (GitHub lists at most 3,000).
+ * (GitHub lists at most 3,000). `outdatedServer` is set when `headSha` is null
+ * because the server is too old to send it, which no reload helps.
  */
 export interface PrFileSet {
   headSha: string | null;
   files: PrFile[];
   incomplete: boolean;
+  outdatedServer?: boolean;
 }
 
 /**

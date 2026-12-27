@@ -16,7 +16,7 @@ use yarvis_server::features::review_workspaces::session_review::{ReviewRequest, 
 use yarvis_server::features::review_workspaces::verification::ReportSection;
 use yarvis_server::settings::SectionUpdate;
 
-use super::{Verify, at, item, pass, report};
+use super::{Verify, at, item, pass, report, report_with_second_opinion};
 use crate::common::features::Api;
 use crate::mcp_server::Mcp;
 use crate::review_workspaces_core::fixture::{sh, write};
@@ -338,6 +338,8 @@ async fn a_review_lists_what_holds_the_push_and_the_same_question_runs_nothing_a
 #[tokio::test]
 async fn the_agents_read_a_copy_of_the_commit_and_the_draft_as_material() {
     let s = Session::held().await;
+    // One agent, so what it was given is what the test reads.
+    s.v.deps.repo.lock().unwrap().default_sections = vec![ReportSection::Tests];
     let request = ReviewRequest {
         repo: "r".into(),
         title: TITLE.into(),
@@ -368,7 +370,7 @@ async fn the_agents_read_a_copy_of_the_commit_and_the_draft_as_material() {
     let poll = state.review_workspaces.kickoff_timing.poll;
     joined.finished(state, poll).await.unwrap();
     assert!(!review.report(state).await.unwrap().running());
-    assert_eq!(s.sections_run().await.len(), 2);
+    assert_eq!(s.sections_run().await.len(), 1);
     s.settled().await;
 }
 
@@ -557,7 +559,9 @@ async fn a_disagreement_stands_on_later_commits_and_a_high_one_needs_the_user() 
 
     // The same problems a few lines down, on a new commit.
     let mut moved = report();
-    moved["tests"]["findings"] = json!([at("b is never read and is untested", 4)]);
+    let mut finding = at("b is never read and is untested", 2);
+    finding["line"] = json!(4);
+    moved["tests"]["findings"] = json!([finding]);
     super::write_agent_answers(s.v.fake.path(), &moved).unwrap();
     commit(
         &s.tree,
@@ -641,6 +645,67 @@ async fn a_failed_check_holds_the_push_until_it_is_run_again() {
     let retried = s.review(json!({ "retryFailed": true })).await;
     assert_eq!(retried["holdsPush"], false, "{retried}");
     assert_eq!(s.sections_run().await.len(), 3);
+    s.settled().await;
+}
+
+#[tokio::test]
+async fn a_finding_the_second_opinion_disproves_doesnt_hold_the_push() {
+    let s = Session::new().await;
+    s.v.deps.second_opinion.lock().unwrap().enabled = true;
+    let mut answers = report_with_second_opinion();
+    answers["claims"]["items"] = json!([]);
+    answers["secondOpinion"]["status"] = json!("pass");
+    answers["secondOpinion"]["findings"] = json!([]);
+    super::write_agent_answers(s.v.fake.path(), &answers).unwrap();
+
+    let review = s.review(json!({})).await;
+    assert_eq!(review["findings"], json!([]), "{review}");
+    assert_eq!(review["unfinishedChecks"], json!([]));
+    assert_eq!(review["holdsPush"], false);
+    let ran = s.sections_run().await;
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    s.settled().await;
+
+    // Only what reads the description runs again, and the tests finding stays disproved.
+    let reworded = s.review(json!({ "body": "Another description." })).await;
+    assert_eq!(reworded["findings"], json!([]), "{reworded}");
+    assert_eq!(reworded["holdsPush"], false);
+    let mut again = s.sections_run().await;
+    again.sort();
+    assert_eq!(
+        again,
+        [
+            "claims",
+            "claims",
+            "secondOpinion",
+            "secondOpinion",
+            "tests"
+        ]
+    );
+    s.settled().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_with_nothing_to_judge_doesnt_hold_the_push() {
+    let s = Session::new().await;
+    s.v.deps.second_opinion.lock().unwrap().enabled = true;
+    s.v.deps.repo.lock().unwrap().default_sections = vec![ReportSection::Tests];
+    std::fs::remove_file(s.v.fake_file("answers/test-reviewer.jsonl")).unwrap();
+    let review = s.review(json!({})).await;
+    only(&review, "unfinishedChecks", "tests");
+    assert_eq!(review["unfinishedChecks"].as_array().unwrap().len(), 1);
+    assert_eq!(s.sections_run().await, ["tests"]);
+    s.settled().await;
+}
+
+#[tokio::test]
+async fn a_check_with_nothing_to_look_at_counts_as_finished() {
+    let s = Session::new().await;
+    s.v.deps.repo.lock().unwrap().default_sections =
+        vec![ReportSection::Rollout, ReportSection::Malice];
+    let review = s.review(json!({})).await;
+    assert_eq!(review["unfinishedChecks"], json!([]), "{review}");
+    assert_eq!(review["holdsPush"], false);
     s.settled().await;
 }
 

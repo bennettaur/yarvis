@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use yarvis_server::auth::Scope;
 
+use crate::common::features::{Api, clone_path};
 use crate::github::{Fake, Seen, json_reply, setup};
 
 const HEAD_1: &str = "1111111111111111111111111111111111111111";
@@ -51,6 +53,17 @@ fn queue_github_with(
     merge_state: &'static str,
     after_merge: &'static str,
     signed_main: bool,
+) {
+    queue_github_then(fake, merge_state, after_merge, signed_main, || {});
+}
+
+/// [`queue_github_with`], running `on_merge` before GitHub answers a merge.
+fn queue_github_then(
+    fake: &Fake,
+    merge_state: &'static str,
+    after_merge: &'static str,
+    signed_main: bool,
+    on_merge: impl Fn() + Send + Sync + 'static,
 ) {
     let merged = Arc::new(AtomicBool::new(false));
     fake.answer(move |seen: &Seen| {
@@ -108,6 +121,7 @@ fn queue_github_with(
             data
         } else if query.contains("mergePullRequest") {
             merged.store(true, Ordering::SeqCst);
+            on_merge();
             json!({})
         } else if query.contains("pullRequest(number:$number){ id }") {
             json!({ "repository": { "pullRequest": { "id": "PR_node" } } })
@@ -267,7 +281,7 @@ async fn rejects_an_empty_merge_list_and_a_short_sha_with_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-async fn merge_all(api: &crate::common::features::Api, prs: Value) -> Value {
+async fn merge_all(api: &Api, prs: Value) -> Value {
     let (status, body) = api
         .call(
             "POST",
@@ -351,4 +365,227 @@ async fn rejects_a_pr_named_twice_with_400() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A factory run whose ticket opened `owner/repo#number` and ships it at
+/// `shipped`.
+pub(crate) async fn add_factory_pr(
+    api: &Api,
+    (owner, repo, number): (&str, &str, i32),
+    status: &str,
+    shipped: &str,
+) {
+    sqlx::query(
+        "WITH repo AS (
+            INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+            VALUES ($6, $5, $6, 'git@github.com:' || $5 || '/' || $6 || '.git', $4)
+            RETURNING id),
+         run AS (
+            INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body,
+                 source_url, status, position)
+            SELECT id, 'github_issue', 9, 'Ticket', 'Do it.',
+                'https://github.com/' || $5 || '/' || $6 || '/issues/9',
+                CASE WHEN $2 = 'pr_open' THEN 'pr_open' ELSE 'building' END, 1
+            FROM repo
+            RETURNING id, repo_id)
+         INSERT INTO factory_tickets (run_id, repo_id, pr_number, status, shipped_head_sha)
+         SELECT id, repo_id, $1, $2, $3 FROM run",
+    )
+    .bind(number)
+    .bind(status)
+    .bind(shipped)
+    .bind(clone_path(api.db(), repo))
+    .bind(owner)
+    .bind(repo)
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+/// Puts the ticket [`add_factory_pr`] made back in its first build: its PR is
+/// linked to its workspace, but the ticket has no PR number yet.
+pub(crate) async fn return_to_first_build(api: &Api) {
+    sqlx::query(
+        "WITH workspace AS (
+            INSERT INTO workspaces (name, slug, root_path)
+            VALUES ('Build', 'build', '/tmp/w') RETURNING id),
+         linked AS (
+            INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
+            SELECT w.id, t.repo_id, 'b', 'main', '/tmp/w/r'
+            FROM workspace w, factory_tickets t
+            RETURNING id),
+         pr AS (
+            INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number)
+            SELECT l.id, t.pr_number FROM linked l, factory_tickets t)
+         UPDATE factory_tickets
+         SET status = 'build', pr_number = NULL, shipped_head_sha = NULL,
+             workspace_id = (SELECT id FROM workspace)",
+    )
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+/// Runs `sql` from inside a fake GitHub's answer, which isn't async. Needs a
+/// multi-threaded test.
+pub(crate) fn run_blocking(db: &sqlx::PgPool, sql: &'static str) {
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current()
+            .block_on(sqlx::raw_sql(sql).execute(db))
+            .unwrap()
+    });
+}
+
+fn both_prs() -> Value {
+    json!([
+        { "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 },
+        { "owner": "o", "repo": "r", "number": 4, "headSha": HEAD_4 },
+    ])
+}
+
+#[tokio::test]
+async fn stops_at_a_factory_pr_still_in_the_works_or_changed_after_its_review() {
+    let other = "f".repeat(40);
+    for (status, shipped, why) in [
+        ("build", HEAD_1, "still building or reviewing"),
+        ("pr_review", HEAD_1, "still building or reviewing"),
+        ("pr_open", other.as_str(), "changed after its review"),
+    ] {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        queue_github_with(&fake, "CLEAN", "CLEAN", false);
+        add_factory_pr(&api, ("o", "r", 1), status, shipped).await;
+        let body = merge_all(&api, both_prs()).await;
+        assert_eq!(body["merged"], json!([]), "{status}");
+        assert_eq!(body["stopped"]["number"], json!(1), "{status}");
+        let reason = body["stopped"]["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{status}: {reason}");
+        assert!(merges(&fake).is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn says_what_merged_before_a_refused_factory_pr() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 4), "pr_review", HEAD_4).await;
+    let body = merge_all(&api, both_prs()).await;
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    assert_eq!(body["stopped"]["number"], json!(4));
+    assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn stops_only_at_the_linked_factory_pr_whose_first_build_isnt_done() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 4), "build", HEAD_4).await;
+    return_to_first_build(&api).await;
+    let body = merge_all(&api, both_prs()).await;
+    // The repo's other PR isn't the factory's, so it merges.
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    let reason = body["stopped"]["reason"].as_str().unwrap();
+    assert!(reason.contains("still building or reviewing"), "{reason}");
+    assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn a_pr_from_a_cancelled_first_build_still_needs_the_approve_scope() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 1), "build", HEAD_1).await;
+    return_to_first_build(&api).await;
+    sqlx::query("UPDATE factory_tickets SET status = 'cancelled'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
+    let body = json!({ "prs": both_prs() });
+    let (_, refused) = api
+        .call_as(
+            Some(&chat),
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(body),
+        )
+        .await;
+    assert_eq!(
+        refused["stopped"]["reason"],
+        json!("merging a factory PR needs a device with the approve scope")
+    );
+    assert!(merges(&fake).is_empty());
+    let merged = merge_all(&api, both_prs()).await;
+    assert_eq!(merged["stopped"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_each_factory_pr_right_before_its_merge() {
+    for (during_first_merge, why) in [
+        (
+            "UPDATE factory_tickets SET status = 'pr_review'",
+            "still building or reviewing",
+        ),
+        (
+            "ALTER TABLE factory_tickets RENAME TO unreadable",
+            "couldn't check whether the factory is done with it",
+        ),
+    ] {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        add_factory_pr(&api, ("o", "r", 4), "pr_open", HEAD_4).await;
+        let db = api.db().clone();
+        queue_github_then(&fake, "CLEAN", "CLEAN", false, move || {
+            run_blocking(&db, during_first_merge)
+        });
+        let body = merge_all(&api, both_prs()).await;
+        assert_eq!(
+            body["merged"],
+            json!([{ "owner": "o", "repo": "r", "number": 1 }])
+        );
+        let reason = body["stopped"]["reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(merges(&fake).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn merges_a_factory_pr_at_the_commit_its_review_read() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 1), "pr_open", HEAD_1).await;
+    let body = merge_all(&api, both_prs()).await;
+    assert_eq!(body["stopped"], Value::Null);
+    assert_eq!(merges(&fake).len(), 2);
+}
+
+#[tokio::test]
+async fn merging_a_queued_factory_pr_needs_the_approve_scope() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    add_factory_pr(&api, ("o", "r", 4), "pr_open", HEAD_4).await;
+    let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
+    let (status, body) = api
+        .call_as(
+            Some(&chat),
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(json!({ "prs": both_prs() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A PR no factory run opened is the chat device's to merge.
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    assert_eq!(
+        body["stopped"]["reason"],
+        json!("merging a factory PR needs a device with the approve scope")
+    );
+    assert_eq!(merges(&fake).len(), 1);
 }

@@ -10,7 +10,7 @@
 //! checks the options, records the run, and turns its output into an outcome.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ use yarvis_agent_cli::process::{
 };
 use yarvis_agent_cli::sandboxed_cli::{SANDBOX_EXEC, SandboxOptions, sandbox_profile};
 use yarvis_agent_cli::stream_json::{
-    ClaudeStreamResult, FileRead, ProcessParser, StreamJsonParser,
+    ClaudeStreamResult, FileRead, FileSearch, ProcessParser, StreamJsonParser,
 };
 use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus, SubagentPhase};
 use yarvis_llm::error::redact_secrets;
@@ -77,6 +77,8 @@ pub struct RunActivity {
     /// The Read calls of a fan-out run's processes whose answers were kept. What
     /// a process read before it failed says nothing about the answers in hand.
     pub answered_reads: Vec<FileRead>,
+    /// What else its processes looked at, those that failed included.
+    pub searches: BTreeSet<FileSearch>,
     /// Each delegation's subagent type, by the delegation id a read carries.
     pub subagents: HashMap<String, String>,
 }
@@ -92,6 +94,11 @@ pub type FinishOutput = Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, Str
 /// is true where that part failed twice and gave its fallback.
 pub type Combine = Box<dyn FnOnce(Vec<Value>, Vec<bool>) -> Result<Value, String> + Send>;
 
+/// One more part, run once every other part has answered, given what [`Combine`]
+/// would be. Its answer comes last in `combine`'s list, no [`FollowUp`] is asked
+/// about it, and an error fails the run.
+pub type LastPart = Box<dyn FnOnce(&[Value], &[bool]) -> Result<RunPart, String> + Send>;
+
 /// Work the server does on a succeeded fan-out run's answer before the run
 /// ends, such as running commands the answer named. The run stays `running`
 /// until it settles, so a viewer, a cancel and the startup sweep all see it as
@@ -105,6 +112,20 @@ pub type AfterAnswer =
 /// on the same lane, and its answer reaches `combine` beside the part's own.
 pub type FollowUp = Arc<dyn Fn(usize, usize, &[FileRead]) -> Option<RunPart> + Send + Sync>;
 
+type Ask = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+type Settle = Arc<dyn Fn(Value, Value) -> Value + Send + Sync>;
+
+/// Sends an answer that fits its shape back to its agent, once, when the
+/// caller finds something in it that doesn't hold up. It shares the part's one
+/// retry, so an answer that took a second try to fit isn't sent back again.
+#[derive(Clone)]
+pub struct Recheck {
+    /// What to add to the task for the second try, or `None` when the answer holds up.
+    pub ask: Ask,
+    /// The answer to keep, given the first and the second.
+    pub settle: Settle,
+}
+
 type Validate = Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>;
 
 /// An answer's shape: the JSON schema Claude Code is handed as
@@ -115,23 +136,28 @@ pub struct OutputSpec {
     validate: Validate,
 }
 
+impl std::fmt::Debug for OutputSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OutputSpec")
+            .field(&self.json_schema)
+            .finish()
+    }
+}
+
 impl OutputSpec {
     /// The schema and check for `T`: the answer has to deserialize into it,
     /// and what is kept is `T` serialized again, so fields `T` doesn't know
     /// are dropped.
     pub fn of<T: JsonSchema + DeserializeOwned + Serialize>() -> Self {
-        let mut schema = yarvis_llm::schema::input_schema::<T>();
-        // Claude Code rejects a `$schema` it doesn't know, so the key goes.
-        if let Some(root) = schema.as_object_mut() {
-            root.remove("$schema");
-        }
-        Self {
-            json_schema: schema.to_string(),
-            validate: Arc::new(|value| {
-                let parsed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
-                serde_json::to_value(parsed).map_err(|e| e.to_string())
-            }),
-        }
+        Self::parsed_as::<T>(yarvis_llm::schema::input_schema::<T>())
+    }
+
+    /// [`of`](Self::of) with a schema that asks for more than `T` needs.
+    pub fn parsed_as<T: DeserializeOwned + Serialize>(json_schema: Value) -> Self {
+        Self::new(json_schema, |value| {
+            let parsed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            serde_json::to_value(parsed).map_err(|e| e.to_string())
+        })
     }
 
     /// A schema built at run time, for an answer whose bounds depend on the
@@ -181,17 +207,49 @@ pub struct ClaudeRunOptions {
     pub meta: Value,
 }
 
-/// One process of a fan-out run: the plugin agent it runs as, and its task.
+/// One process of a fan-out run: the plugin agent it runs as, if any, and its task.
 #[derive(Debug, Clone)]
 pub struct RunPart {
     /// What sets it apart from the run's other parts, shown on its lane (e.g. "group 2").
     pub description: String,
     /// The plugin agent the process's main thread runs as, e.g. `yarvis-review:risk-reviewer`.
-    pub agent: String,
+    /// `None` runs plain Claude Code on the prompt; OpenCode and Pi need one.
+    pub agent: Option<String>,
     pub prompt: String,
     /// The part's answer when it fails twice, in the shape `part_schema`
     /// takes. Used only while another part answered.
     pub fallback: Option<Value>,
+    /// Set for a part that doesn't share the run's folders and answer shape.
+    pub own: Option<PartOwn>,
+}
+
+/// Where a part runs, and its answer's shape, when they aren't the run's. Its
+/// file tools are held to these folders.
+#[derive(Debug, Clone)]
+pub struct PartOwn {
+    /// Absolute path of an existing directory.
+    pub cwd: String,
+    pub add_dirs: Vec<String>,
+    pub answer: OutputSpec,
+}
+
+impl RunPart {
+    /// What its lane is called.
+    fn name(&self) -> &str {
+        self.agent.as_deref().unwrap_or(&self.description)
+    }
+
+    /// The agent a sandboxed backend takes its prompt from.
+    fn sandboxed_agent(&self) -> Result<&str, String> {
+        self.agent
+            .as_deref()
+            .ok_or_else(|| "a part on OpenCode or Pi needs an agent".to_string())
+    }
+
+    /// Its answer's shape: its own, or else the run's.
+    fn answer<'a>(&'a self, part_schema: &'a OutputSpec) -> &'a OutputSpec {
+        self.own.as_ref().map_or(part_schema, |own| &own.answer)
+    }
 }
 
 /// The CLIs a fan-out run's parts can run on.
@@ -208,7 +266,7 @@ pub struct FanOutRunOptions {
     pub kind: String,
     pub target_key: String,
     pub cwd: String,
-    /// Everything but the agent, which each part names.
+    /// Everything but the agent, which each part names if it runs as one.
     pub policy: RunPolicy,
     /// One process each, run at once as far as the slots allow. `timeout`
     /// bounds the whole run, waits for a slot included, and stops every part
@@ -220,9 +278,11 @@ pub struct FanOutRunOptions {
     /// as given, not the parsed one, so a schema that scores or cuts does so
     /// once, on the combined answer.
     pub part_schema: OutputSpec,
+    pub recheck: Option<Recheck>,
     /// A pass it asks for that fails or runs out of time is dropped, and the
     /// answers the part already gave stand.
     pub follow_up: Option<FollowUp>,
+    pub last_part: Option<LastPart>,
     pub combine: Combine,
     /// The combined answer's shape; the run fails unless it fits.
     pub output: OutputSpec,
@@ -409,6 +469,31 @@ async fn register_run(
     .await
     .map_err(|e| format!("could not record the agent run: {e}"))?;
     Ok((id, copies))
+}
+
+/// Records a run that answered without starting a process, as a finished one.
+pub async fn record_finished_run(
+    state: &AppState,
+    kind: &str,
+    target_key: &str,
+    meta: &Value,
+    result: &Value,
+) -> Result<Uuid, String> {
+    let pool = state.db.pool().map_err(|e| e.to_string())?;
+    sqlx::query_scalar(
+        "INSERT INTO agent_runs
+             (kind, target_key, status, instance, meta, result, cost_usd, events, started_at, finished_at)
+         VALUES ($1, $2, 'succeeded', $3, $4, $5, 0, '[]', $6, $6) RETURNING id",
+    )
+    .bind(kind)
+    .bind(target_key)
+    .bind(&state.instance.name)
+    .bind(meta)
+    .bind(result)
+    .bind(Utc::now())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("could not record the agent run: {e}"))
 }
 
 /// How a run's process ended, or that it never started.
@@ -783,6 +868,7 @@ pub async fn start_claude_run(
         let activity = RunActivity {
             answered_reads: reads.clone(),
             reads,
+            searches: parser.searches(),
             subagents: parser.subagents(),
         };
         let outcome = match ending_outcome(
@@ -837,8 +923,8 @@ struct PreparedProcess {
     cleanup: Box<dyn FnOnce() + Send>,
 }
 
-/// Readies part `index` (zero-based) to run against the checkout.
-type Prepare = Box<dyn Fn(&RunPart, usize, &Path) -> Result<PreparedProcess, String> + Send + Sync>;
+/// Readies a part to run in the folder given.
+type Prepare = Box<dyn Fn(&RunPart, &Path) -> Result<PreparedProcess, String> + Send + Sync>;
 
 /// How a backend that runs under `sandbox-exec` readies each of a run's processes.
 struct SandboxedSetup {
@@ -883,10 +969,14 @@ struct FanOut {
     signal: CancellationToken,
     slots: Arc<Semaphore>,
     part_schema: OutputSpec,
+    recheck: Option<Recheck>,
     follow_up: Option<FollowUp>,
+    /// How many parts run before a [`LastPart`], when there is one.
+    before_last: Option<usize>,
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
     answered_reads: Mutex<Vec<FileRead>>,
+    searches: Mutex<BTreeSet<FileSearch>>,
     subagents: Mutex<HashMap<String, String>>,
     costs: Mutex<Vec<f64>>,
 }
@@ -902,6 +992,44 @@ impl FanOut {
         self.registry.emit(&self.id.to_string(), event);
     }
 
+    /// An outcome's fields as far as the run has come.
+    fn outcome_base(&self) -> OutcomeBase {
+        let costs = Self::lock(&self.costs);
+        OutcomeBase {
+            cost_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
+            duration_ms: Some(self.started_at.elapsed().as_millis() as i64),
+            ..OutcomeBase::default()
+        }
+    }
+
+    /// Why the run can't answer from these results, or `None` when it can.
+    fn problem(&self, parts: &[RunPart], results: &[PartRun]) -> Option<String> {
+        if results
+            .iter()
+            .any(|r| matches!(r.result, PartResult::Stopped))
+        {
+            return Some(timed_out(self.timeout));
+        }
+        let failed: Vec<(usize, &str)> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match &r.result {
+                PartResult::Failed(error) => Some((i, error.as_str())),
+                _ => None,
+            })
+            .collect();
+        // A last part still to run may answer yet.
+        let all_ran = self.before_last.is_none_or(|before| results.len() > before);
+        if let Some((_, first)) = failed.first()
+            && all_ran
+            && failed.len() == results.len()
+        {
+            return Some(format!("every part of the run failed; the first: {first}"));
+        }
+        let (i, error) = failed.iter().find(|(i, _)| parts[*i].fallback.is_none())?;
+        Some(format!("{} failed: {error}", parts[*i].description))
+    }
+
     fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -913,11 +1041,22 @@ impl FanOut {
             .saturating_sub(reserve)
     }
 
+    /// The time an extra pass of part `index` leaves for what comes after it.
+    fn reserve(&self, index: usize, follow_up_next: bool) -> Duration {
+        let mut tenths = 1;
+        if follow_up_next {
+            tenths += 3;
+        }
+        if self.before_last.is_some_and(|parts| index < parts) {
+            tenths += 2;
+        }
+        self.timeout * tenths / 10
+    }
+
     /// One process of a part. It stops `reserve` before the run's deadline.
     async fn attempt(
         &self,
         part: &RunPart,
-        index: usize,
         lane: &str,
         reserve: Duration,
     ) -> Result<PartResult, String> {
@@ -929,7 +1068,8 @@ impl FanOut {
         let Some(permit) = permit else {
             return Ok(PartResult::Stopped);
         };
-        let prepared = (self.prepare)(part, index, &self.cwd)?;
+        let cwd = part.own.as_ref().map(|own| Path::new(&own.cwd));
+        let prepared = (self.prepare)(part, cwd.unwrap_or(&self.cwd))?;
         let PreparedProcess {
             program,
             args,
@@ -983,11 +1123,12 @@ impl FanOut {
             read.subagent_id.get_or_insert_with(|| lane.to_string());
         }
         Self::lock(&self.subagents).extend(parser.subagents());
-        let (result, cost) = self.read_part_ending(ending, parser.estimated_cost_usd());
+        let (result, cost) = self.read_part_ending(part, ending, parser.estimated_cost_usd());
         if matches!(result, PartResult::Answered(_)) {
             Self::lock(&self.answered_reads).extend(reads.iter().cloned());
         }
         Self::lock(&self.reads).extend(reads);
+        Self::lock(&self.searches).extend(parser.searches());
         if let Some(cost) = cost {
             Self::lock(&self.costs).push(cost);
         }
@@ -997,6 +1138,7 @@ impl FanOut {
     /// A part's process's ending, read as an answer to its schema, and what it spent.
     fn read_part_ending(
         &self,
+        part: &RunPart,
         ending: RunEnding,
         estimated_cost_usd: f64,
     ) -> (PartResult, Option<f64>) {
@@ -1020,7 +1162,7 @@ impl FanOut {
                     );
                 }
                 let answer = redact_deep(result.structured_output);
-                let result = match self.part_schema.parse(answer.clone()) {
+                let result = match part.answer(&self.part_schema).parse(answer.clone()) {
                     Ok(_) => PartResult::Answered(answer),
                     Err(e) => PartResult::Failed(format!(
                         "its answer did not match the expected shape: {e}"
@@ -1031,24 +1173,82 @@ impl FanOut {
         }
     }
 
+    /// The reads behind the answers `lane` has given.
+    fn lane_reads(&self, lane: &str) -> Vec<FileRead> {
+        Self::lock(&self.answered_reads)
+            .iter()
+            .filter(|r| r.subagent_id.as_deref() == Some(lane))
+            .cloned()
+            .collect()
+    }
+
+    fn set_lane_reads(&self, lane: &str, reads: Vec<FileRead>) {
+        let mut answered = Self::lock(&self.answered_reads);
+        answered.retain(|r| r.subagent_id.as_deref() != Some(lane));
+        answered.extend(reads);
+    }
+
+    /// `answer`, put right by its agent when [`Recheck`] asks for that. It
+    /// already fits, so a second try that fails, or that there is no time for,
+    /// leaves it as it was.
+    async fn recheck(&self, part: &RunPart, index: usize, lane: &str, answer: Value) -> Value {
+        let Some(Recheck { ask, settle }) = self.recheck.clone() else {
+            return answer;
+        };
+        // Leaves a follow-up pass its time: reading what was skipped matters more.
+        let last = self.before_last == Some(index);
+        let reserve = self.reserve(index, self.follow_up.is_some() && !last);
+        if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
+            return answer;
+        }
+        // Both read files, so they stay off the async workers.
+        let checked = answer.clone();
+        let Ok(Some(note)) = tokio::task::spawn_blocking(move || ask(&checked)).await else {
+            return answer;
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Asking again about part of the answer: {}",
+            part.description
+        )));
+        let again = RunPart {
+            prompt: format!("{}\n\n{note}", part.prompt),
+            ..part.clone()
+        };
+        let reads = self.lane_reads(lane);
+        let error = match self.attempt(&again, lane, reserve).await {
+            Ok(PartResult::Answered(second)) => {
+                // It was told not to review again, so what it opened doesn't count as reviewed.
+                self.set_lane_reads(lane, reads);
+                let first = answer.clone();
+                return tokio::task::spawn_blocking(move || settle(first, second))
+                    .await
+                    .unwrap_or(answer);
+            }
+            Ok(PartResult::Failed(error)) | Err(error) => error,
+            Ok(PartResult::Stopped) => "it ran out of time".into(),
+        };
+        self.emit(AgentRunEvent::status(format!(
+            "Kept the first answer of {}: {error}",
+            part.description
+        )));
+        answer
+    }
+
     /// The passes a [`FollowUp`] asks for once a part has answered.
     async fn follow_up(&self, index: usize, lane: &str) -> Vec<Value> {
         let mut more = Vec::new();
-        let Some(next) = &self.follow_up else {
+        let next = self.follow_up.as_ref();
+        let Some(next) = next.filter(|_| self.before_last != Some(index)) else {
             return more;
         };
         // The part's own answer is already in hand, so a pass must end in time
         // for it to be put together, and isn't worth starting near the deadline.
-        let reserve = self.timeout / 10;
+        let reserve = self.reserve(index, false);
         for pass in 0..FOLLOW_UP_PASSES {
             if self.signal.is_cancelled() || self.remaining(reserve) < self.timeout / 5 {
                 break;
             }
-            let reads: Vec<FileRead> = Self::lock(&self.answered_reads)
-                .iter()
-                .filter(|r| r.subagent_id.as_deref() == Some(lane))
-                .cloned()
-                .collect();
+            let reads = self.lane_reads(lane);
             let Some(part) = next(index, pass, &reads) else {
                 break;
             };
@@ -1056,9 +1256,9 @@ impl FanOut {
                 "Following up: {}",
                 part.description
             )));
-            let error = match self.attempt(&part, index, lane, reserve).await {
+            let error = match self.attempt(&part, lane, reserve).await {
                 Ok(PartResult::Answered(answer)) => {
-                    more.push(answer);
+                    more.push(self.recheck(&part, index, lane, answer).await);
                     continue;
                 }
                 Ok(PartResult::Failed(error)) | Err(error) => error,
@@ -1075,11 +1275,11 @@ impl FanOut {
 
     async fn run_part(&self, part: &RunPart, index: usize) -> PartRun {
         let lane = format!("part-{}", index + 1);
-        Self::lock(&self.subagents).insert(lane.clone(), part.agent.clone());
+        Self::lock(&self.subagents).insert(lane.clone(), part.name().to_string());
         let shown = |phase, failed| AgentRunEvent::Subagent {
             phase,
             id: lane.clone(),
-            name: part.agent.clone(),
+            name: part.name().to_string(),
             description: part.description.clone(),
             failed,
         };
@@ -1094,7 +1294,7 @@ impl FanOut {
                     part.description
                 )));
             }
-            result = match self.attempt(part, index, &lane, Duration::ZERO).await {
+            result = match self.attempt(part, &lane, Duration::ZERO).await {
                 Ok(result) => result,
                 // Kept to this part, so the run still waits for the others' processes.
                 Err(error) => {
@@ -1102,6 +1302,13 @@ impl FanOut {
                     break;
                 }
             };
+            if let PartResult::Answered(answer) = &mut result
+                && tries < PART_ATTEMPTS
+            {
+                *answer = self
+                    .recheck(part, index, &lane, std::mem::take(answer))
+                    .await;
+            }
             if !matches!(result, PartResult::Failed(_)) {
                 break;
             }
@@ -1136,19 +1343,18 @@ pub async fn start_claude_fan_out_run(
     let registry = state.agent_runs.registry.clone();
     let sandboxed = match options.backend {
         FanOutBackend::ClaudeCode => None,
-        FanOutBackend::OpenCode => Some(
-            open_code_setup(
-                state,
-                &options.policy,
-                &options.cwd,
-                &options.part_schema,
-                &deps,
-            )
-            .await?,
-        ),
+        FanOutBackend::OpenCode => {
+            Some(open_code_setup(state, &options.policy, &options.part_schema, &deps).await?)
+        }
         FanOutBackend::Pi => Some(pi_setup(&options, &deps)?),
     };
     let cwd = check_run_options(&options.cwd, &options.policy)?;
+    for own in options.parts.iter().filter_map(|part| part.own.as_ref()) {
+        validate_working_dir(&own.cwd)?;
+        for dir in &own.add_dirs {
+            validate_working_dir(dir)?;
+        }
+    }
     let (label, prepare, plugins): (&'static str, Prepare, Vec<PluginCopy>) = match sandboxed {
         // An OpenCode or Pi part gets its agent's prompt as text, not as a plugin.
         Some(setup) => (setup.label, setup.prepare, Vec::new()),
@@ -1164,27 +1370,22 @@ pub async fn start_claude_fan_out_run(
                 .collect::<Result<Vec<_>, _>>()?;
             let dirs: Vec<PathBuf> = plugins.iter().map(|p| p.dir.clone()).collect();
             let home = home_dir();
-            let args: Vec<Vec<String>> = options
-                .parts
-                .iter()
-                .map(|part| {
-                    let policy = RunPolicy {
-                        agent: Some(part.agent.clone()),
-                        ..options.policy.clone()
-                    };
-                    build_claude_args(
-                        &policy,
-                        &dirs,
-                        Some(options.part_schema.json_schema()),
-                        &home,
-                    )
-                })
-                .collect();
+            let policy = options.policy.clone();
+            let part_schema = options.part_schema.clone();
             let env = deps.env.clone();
-            let prepare: Prepare = Box::new(move |part, index, checkout| {
+            let prepare: Prepare = Box::new(move |part, checkout| {
+                let mut policy = RunPolicy {
+                    agent: part.agent.clone(),
+                    ..policy.clone()
+                };
+                if let Some(own) = &part.own {
+                    policy.add_dirs = own.add_dirs.clone();
+                    policy.restricted = true;
+                }
+                let schema = part.answer(&part_schema).json_schema();
                 Ok(PreparedProcess {
                     program: program.clone(),
-                    args: args.get(index).cloned().unwrap_or_default(),
+                    args: build_claude_args(&policy, &dirs, Some(schema), &home),
                     stdin: part.prompt.clone(),
                     cwd: checkout.to_path_buf(),
                     env: env.clone(),
@@ -1241,15 +1442,19 @@ pub async fn start_claude_fan_out_run(
             .clone()
             .unwrap_or_else(|| state.agent_runs.slots.clone()),
         part_schema: options.part_schema,
+        recheck: options.recheck,
         follow_up: options.follow_up,
+        before_last: options.last_part.is_some().then_some(count),
         prepare,
         reads: Mutex::default(),
         answered_reads: Mutex::default(),
+        searches: Mutex::default(),
         subagents: Mutex::default(),
         costs: Mutex::default(),
     });
     let FanOutRunOptions {
-        parts,
+        mut parts,
+        last_part,
         combine,
         output,
         finish_output,
@@ -1261,7 +1466,7 @@ pub async fn start_claude_fan_out_run(
     let done = tokio::spawn(async move {
         // Removed when the run ends, whatever the outcome.
         let _plugins = plugins;
-        let results = futures_util::future::join_all(
+        let mut results = futures_util::future::join_all(
             parts
                 .iter()
                 .enumerate()
@@ -1271,6 +1476,20 @@ pub async fn start_claude_fan_out_run(
         // The hooks are the caller's code: a panic in one fails the run
         // rather than leaving its row running.
         let settled = AssertUnwindSafe(async {
+            let stopped = || cancelled.is_cancelled() || timed_out.load(Ordering::SeqCst);
+            if let Some(last_part) = last_part
+                && !stopped()
+                && fan_out.problem(&parts, &results).is_none()
+            {
+                let (answers, fell_back) = flat_answers(&parts, &results);
+                match last_part(&answers, &fell_back) {
+                    Ok(part) => {
+                        results.push(fan_out.run_part(&part, parts.len()).await);
+                        parts.push(part);
+                    }
+                    Err(e) => return failure(&e, fan_out.outcome_base()),
+                }
+            }
             let outcome = finish_fan_out(
                 &fan_out,
                 FanOutEnd {
@@ -1303,6 +1522,23 @@ pub async fn start_claude_fan_out_run(
     Ok(ClaudeRunHandle { id, done })
 }
 
+/// Every part's answer or fallback, each followed by its follow-up passes'
+/// answers, and which are fallbacks.
+fn flat_answers(parts: &[RunPart], results: &[PartRun]) -> (Vec<Value>, Vec<bool>) {
+    let mut fell_back: Vec<bool> = Vec::new();
+    let mut answers: Vec<Value> = Vec::new();
+    for (run, part) in results.iter().zip(parts) {
+        fell_back.push(!matches!(run.result, PartResult::Answered(_)));
+        answers.push(match &run.result {
+            PartResult::Answered(answer) => answer.clone(),
+            _ => part.fallback.clone().unwrap_or(Value::Null),
+        });
+        fell_back.extend(run.more.iter().map(|_| false));
+        answers.extend(run.more.iter().cloned());
+    }
+    (answers, fell_back)
+}
+
 /// What a fan-out run's parts came to, and what it needs to answer from them.
 struct FanOutEnd<'a> {
     parts: &'a [RunPart],
@@ -1317,61 +1553,17 @@ struct FanOutEnd<'a> {
 
 /// Puts the parts' results together into the run's outcome.
 fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
-    let costs = FanOut::lock(&fan_out.costs).clone();
-    let base = OutcomeBase {
-        text: None,
-        cost_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
-        duration_ms: Some(fan_out.started_at.elapsed().as_millis() as i64),
-        session_id: None,
-    };
+    let base = fan_out.outcome_base();
     if end.cancelled {
         return base.with(AgentRunFinalStatus::Cancelled, None);
     }
-    if end.timed_out
-        || end
-            .results
-            .iter()
-            .any(|r| matches!(r.result, PartResult::Stopped))
-    {
+    if end.timed_out {
         return failure(&timed_out(end.timeout), base);
     }
-    let failed: Vec<(usize, &str)> = end
-        .results
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| match &r.result {
-            PartResult::Failed(error) => Some((i, error.as_str())),
-            _ => None,
-        })
-        .collect();
-    if let Some((_, first)) = failed.first()
-        && failed.len() == end.results.len()
-    {
-        return failure(
-            &format!("every part of the run failed; the first: {first}"),
-            base,
-        );
+    if let Some(problem) = fan_out.problem(end.parts, &end.results) {
+        return failure(&problem, base);
     }
-    if let Some((i, error)) = failed
-        .iter()
-        .find(|(i, _)| end.parts[*i].fallback.is_none())
-    {
-        return failure(
-            &format!("{} failed: {error}", end.parts[*i].description),
-            base,
-        );
-    }
-    let mut fell_back: Vec<bool> = Vec::new();
-    let mut answers: Vec<Value> = Vec::new();
-    for (run, part) in end.results.into_iter().zip(end.parts) {
-        fell_back.push(!matches!(run.result, PartResult::Answered(_)));
-        answers.push(match run.result {
-            PartResult::Answered(answer) => answer,
-            _ => part.fallback.clone().unwrap_or(Value::Null),
-        });
-        fell_back.extend(run.more.iter().map(|_| false));
-        answers.extend(run.more);
-    }
+    let (answers, fell_back) = flat_answers(end.parts, &end.results);
     let combined = match (end.combine)(answers, fell_back) {
         Ok(combined) => combined,
         Err(e) => {
@@ -1384,6 +1576,7 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     let activity = RunActivity {
         reads: FanOut::lock(&fan_out.reads).clone(),
         answered_reads: FanOut::lock(&fan_out.answered_reads).clone(),
+        searches: FanOut::lock(&fan_out.searches).clone(),
         subagents: FanOut::lock(&fan_out.subagents).clone(),
     };
     answer_outcome(
@@ -1515,10 +1708,10 @@ fn harness_program(program: &str) -> Result<PathBuf, String> {
 
 /// The folders a sandboxed part may read outside its own: the checkout and
 /// the context folders.
-fn readable_dirs(cwd: &str, policy: &RunPolicy) -> Vec<PathBuf> {
-    std::iter::once(cwd)
-        .chain(policy.add_dirs.iter().map(String::as_str))
-        .map(PathBuf::from)
+fn readable_dirs(part: &RunPart, cwd: &Path, add_dirs: &[String]) -> Vec<PathBuf> {
+    let add_dirs = part.own.as_ref().map_or(add_dirs, |own| &own.add_dirs);
+    std::iter::once(cwd.to_path_buf())
+        .chain(add_dirs.iter().map(PathBuf::from))
         .collect()
 }
 
@@ -1531,22 +1724,17 @@ fn readable_dirs(cwd: &str, policy: &RunPolicy) -> Vec<PathBuf> {
 async fn open_code_setup(
     state: &AppState,
     policy: &RunPolicy,
-    cwd: &str,
     part_schema: &OutputSpec,
     deps: &RunDeps,
 ) -> Result<SandboxedSetup, String> {
     let (program, model, sandbox_exec) = check_sandboxed_run("OpenCode", policy, deps)?;
     let actions = open_code_actions(&policy.allowed_tools)?;
-    let readable = readable_dirs(cwd, policy);
-    let readable_text: Vec<String> = readable
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
+    let add_dirs = policy.add_dirs.clone();
     // OpenCode's grep and glob run ripgrep: the one on PATH, or one it downloads into its folder.
     let programs: Vec<PathBuf> = std::iter::once(program.clone())
         .chain(on_path("rg"))
         .collect();
-    let answer_schema = part_schema.json_schema().to_string();
+    let part_schema = part_schema.clone();
     let catalog = match &deps.catalog {
         Some(catalog) => catalog.clone(),
         None => open_code_catalog(state).await,
@@ -1554,16 +1742,23 @@ async fn open_code_setup(
     let append = policy.append_system_prompt.clone();
     let env = deps.env.clone();
     let program = program.to_string_lossy().into_owned();
-    let prepare: Prepare = Box::new(move |part, _, checkout| {
+    let prepare: Prepare = Box::new(move |part, checkout| {
         let dirs = make_open_code_dirs(None).map_err(|e| e.to_string())?;
         let prepared = (|| {
+            let readable = readable_dirs(part, checkout, &add_dirs);
+            let readable_text: Vec<String> = readable
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let answer_schema = part.answer(&part_schema).json_schema();
             // The plugin's name isn't part of an OpenCode agent id.
-            let agent_id = part.agent.rsplit(':').next().unwrap_or(&part.agent);
+            let agent = part.sandboxed_agent()?;
+            let agent_id = agent.rsplit(':').next().unwrap_or(agent);
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
-                &open_code_instructions(&checkout_text, &answer_schema),
+                agent,
+                &open_code_instructions(&checkout_text, answer_schema),
             )?;
             write_open_code_config(
                 &dirs,
@@ -1637,21 +1832,23 @@ fn pi_setup(options: &FanOutRunOptions, deps: &RunDeps) -> Result<SandboxedSetup
         );
     }
     let launch = pi_launch(&program, on_path, &home_dir())?;
-    let mut readable = readable_dirs(&options.cwd, &options.policy);
-    readable.extend(launch.readable.iter().cloned());
+    let add_dirs = options.policy.add_dirs.clone();
     let mut programs = launch.programs.clone();
     programs.extend(helpers.into_values().flatten());
-    let answer_schema = options.part_schema.json_schema().to_string();
+    let part_schema = options.part_schema.clone();
     let append = options.policy.append_system_prompt.clone();
     let env = deps.env.clone();
-    let prepare: Prepare = Box::new(move |part, _, checkout| {
+    let prepare: Prepare = Box::new(move |part, checkout| {
         let dirs = make_pi_dirs(None).map_err(|e| e.to_string())?;
         let prepared = (|| {
+            let mut readable = readable_dirs(part, checkout, &add_dirs);
+            readable.extend(launch.readable.iter().cloned());
+            let answer_schema = part.answer(&part_schema).json_schema();
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
-                &pi_instructions(&checkout_text, &answer_schema, &tools),
+                part.sandboxed_agent()?,
+                &pi_instructions(&checkout_text, answer_schema, &tools),
             )?;
             write_pi_system_prompt(&dirs, &system).map_err(|e| e.to_string())?;
             let profile = sandbox_profile(&SandboxOptions {
@@ -1794,16 +1991,21 @@ pub async fn list_agent_runs(
 /// recorded start time. Answers whether it was ours to kill.
 pub type KillLeftovers = Arc<dyn Fn(i32, Option<String>) -> BoxFuture<'static, bool> + Send + Sync>;
 
-/// Marks runs a crashed process left running as failed, and kills what they
-/// left. Returns how many.
+/// The error of a run whose process went away before it ended. Its
+/// `finished_at` is when the sweep found it, not when it stopped.
+pub const INTERRUPTED_ERROR: &str = "interrupted: Yarvis stopped while this run was in progress";
+
+/// Marks runs a crashed process of `instance` left running as failed, and
+/// kills what they left. Returns how many.
 pub async fn fail_interrupted_runs(
     state: &AppState,
+    instance: &str,
     booted_at: DateTime<Utc>,
 ) -> Result<usize, String> {
     let pool = state.db.pool().map_err(|e| e.to_string())?;
     fail_interrupted_agent_runs(
         pool,
-        &state.instance.name,
+        instance,
         booted_at,
         Arc::new(|pid, started| {
             Box::pin(async move { kill_leftover_group(pid, started.as_deref()).await })
@@ -1826,13 +2028,14 @@ pub async fn fail_interrupted_agent_runs(
     let rows: Vec<(Uuid, Option<i32>, Option<String>, Value)> = sqlx::query_as(
         "UPDATE agent_runs
          SET status = 'failed',
-             error = 'interrupted: Yarvis stopped while this run was in progress',
+             error = $3,
              finished_at = now()
          WHERE status = 'running' AND instance = $1 AND started_at < $2
          RETURNING id, pid, pid_started_at, processes",
     )
     .bind(instance)
     .bind(started_before)
+    .bind(INTERRUPTED_ERROR)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;

@@ -14,9 +14,10 @@ use super::remote::{
     RepoRemote, assert_safe_branch_name, parse_repo_remote, slugify, workspace_repo_folder,
 };
 use super::{
-    Repo, Workspace, WorkspaceDetail, WorkspaceError, WorkspaceExtraWorktree, WorkspaceForPr,
-    WorkspaceRepo, WorkspaceRepoDetail, WorkspaceRepoPr, WorkspaceRepoStatus, WorkspaceResult,
-    WorkspaceStatus, WorkspaceSummary, WorkspaceSummaryPr, is_unique_violation,
+    Repo, Workspace, WorkspaceDetail, WorkspaceEnvFile, WorkspaceError, WorkspaceExtraWorktree,
+    WorkspaceFactoryRun, WorkspaceForPr, WorkspaceRepo, WorkspaceRepoDetail, WorkspaceRepoPr,
+    WorkspaceRepoStatus, WorkspaceResult, WorkspaceStatus, WorkspaceSummary, WorkspaceSummaryPr,
+    is_unique_violation,
 };
 use crate::AppState;
 use crate::features::cc::{cc_project_dir_for, latest_session_file};
@@ -335,6 +336,15 @@ struct Membership {
     name: String,
 }
 
+#[derive(sqlx::FromRow)]
+struct ListedWorkspace {
+    #[sqlx(flatten)]
+    workspace: Workspace,
+    factory_run_id: Option<Uuid>,
+    factory_run_title: Option<String>,
+    factory_run_number: Option<i32>,
+}
+
 /// Every workspace, oldest first. `with_activity` fills `last_active_at`, which
 /// reads each agent transcript folder, so only the list the user sees asks for it.
 pub async fn list_workspaces(
@@ -342,11 +352,43 @@ pub async fn list_workspaces(
     with_activity: bool,
 ) -> WorkspaceResult<Vec<WorkspaceSummary>> {
     let db = state.db.pool()?;
-    let rows: Vec<Workspace> = sqlx::query_as("SELECT * FROM workspaces ORDER BY created_at")
-        .fetch_all(db)
-        .await?;
-    if rows.is_empty() {
+    // DISTINCT ON because no constraint stops two runs naming one workspace,
+    // and the join would then list it twice.
+    let listed: Vec<ListedWorkspace> = sqlx::query_as(
+        "SELECT w.*, f.id AS factory_run_id, f.source_title AS factory_run_title,
+                f.source_number AS factory_run_number
+         FROM workspaces w
+         LEFT JOIN (
+            SELECT DISTINCT ON (made.workspace_id)
+                   made.workspace_id, r.id, r.source_title, r.source_number
+            FROM (
+                SELECT planning_workspace_id AS workspace_id, id AS run_id FROM factory_runs
+                UNION ALL
+                SELECT workspace_id, run_id FROM factory_tickets
+            ) made
+            JOIN factory_runs r ON r.id = made.run_id
+            WHERE made.workspace_id IS NOT NULL
+            ORDER BY made.workspace_id, r.created_at DESC
+         ) f ON f.workspace_id = w.id
+         ORDER BY w.created_at",
+    )
+    .fetch_all(db)
+    .await?;
+    if listed.is_empty() {
         return Ok(Vec::new());
+    }
+    let mut factory_runs: HashMap<Uuid, WorkspaceFactoryRun> = HashMap::new();
+    let mut rows: Vec<Workspace> = Vec::with_capacity(listed.len());
+    for row in listed {
+        if let (Some(id), Some(title)) = (row.factory_run_id, row.factory_run_title) {
+            let run = WorkspaceFactoryRun {
+                id,
+                title,
+                source_number: row.factory_run_number,
+            };
+            factory_runs.insert(row.workspace.id, run);
+        }
+        rows.push(row.workspace);
     }
 
     // Ordered so a multi-repo workspace's names and PR badges keep the same
@@ -430,6 +472,7 @@ pub async fn list_workspaces(
             main_pr_number: mains.remove(&w.id).and_then(title_pr_number),
             last_active_at: last_active.get(&w.id).copied(),
             code_in_container: w.code_in_container,
+            factory_run: factory_runs.remove(&w.id),
             id: w.id,
             name: w.name,
             slug: w.slug,
@@ -512,8 +555,9 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
     let wr_ids: Vec<Uuid> = wr_rows.iter().map(|r| r.id).collect();
     let repo_ids: Vec<Uuid> = wr_rows.iter().map(|r| r.repo_id).collect();
 
-    let (repos, prs, extras, tasks, issues) = if wr_rows.is_empty() {
+    let (repos, prs, extras, env_files, tasks, issues) = if wr_rows.is_empty() {
         (
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -533,6 +577,11 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
             sqlx::query_as::<_, WorkspaceExtraWorktree>(
                 "SELECT * FROM workspace_extra_worktrees WHERE workspace_repo_id = ANY($1)
                  ORDER BY created_at",
+            )
+            .bind(&wr_ids)
+            .fetch_all(db),
+            sqlx::query_as::<_, WorkspaceEnvFile>(
+                "SELECT * FROM workspace_env_files WHERE workspace_repo_id = ANY($1)",
             )
             .bind(&wr_ids)
             .fetch_all(db),
@@ -559,6 +608,10 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
                 .filter(|e| e.workspace_repo_id == wr.id)
                 .cloned()
                 .collect(),
+            env_file: env_files
+                .iter()
+                .find(|f| f.workspace_repo_id == wr.id)
+                .cloned(),
             repo,
             row: wr,
         });

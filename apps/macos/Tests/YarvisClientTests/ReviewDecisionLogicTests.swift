@@ -56,6 +56,16 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(running.concerns == ["CI: 2 running"])
     }
 
+    @Test func doesntSuggestApprovingWhenARepoCommandCouldntRun() throws {
+        let json = #"{"status":"incomplete","findings":[],"commands":[{"argv":["bun","test"],"why":"w","status":"couldnt-run","exitCode":127,"reason":"`bun` isn't installed","output":""}]}"#
+        var report = clean
+        report.repoVerify = try JSONDecoder().decode(RepoVerifyCheck.self, from: Data(json.utf8))
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a.suggestion == .reviewDeeper)
+        #expect(a.concerns == ["Repo verification: 1 command didn't run, so nothing is known from it"])
+        #expect(resultVerdict(section: "repoVerify", report: report) == ReportChip("Incomplete", .warn))
+    }
+
     @Test func asksForChangesForEachThingThatBlocksOnItsOwn() {
         var report = clean
         report.claims?.items.append(VerificationClaim(claim: "Expires", source: "title", status: "missing", evidence: ""))
@@ -80,9 +90,18 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.suggestion == .reviewDeeper)
         #expect(a.concerns == [
             "Security bots commented: 1 comment", "1 claim only partly met", "1 medium finding",
-            "High risk: Logins break.", "1 change doesn't seem to belong to the PR's goal: Logo",
+            "1 change doesn't seem to belong to the PR's goal: Logo",
             "A much simpler way exists",
         ])
+        #expect(a.attention == ["High risk: Logins break."])
+    }
+
+    @Test func saysARiskyChangeWithNothingWrongHasNoIssues() {
+        var report = clean
+        report.risk = VerificationRisk(level: "high", clientImpact: "Logins break.", mitigations: [], concerns: [])
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a == ReviewAssessment(suggestion: .readFirst, blockers: [], concerns: [],
+                                      attention: ["High risk: Logins break."], notRun: []))
     }
 
     @Test func wontSuggestApprovingWhileChecksHaventRun() {
@@ -99,6 +118,30 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let a = assessReview(report: report, evidence: green, items: items())
         #expect(a.suggestion == .requestChanges)
         #expect(a.blockers == ["1 high finding"])
+    }
+
+    @Test(arguments: ["rollout", "bugs", "repoVerify", "playbookVerify"]) func holdsThePROnAHighFindingFrom(_ section: String) throws {
+        let json = #"{"\#(section)":{"status":"issues","findings":[{"title":"t","detail":"d","severity":"high"}]}}"#
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(json.utf8))
+        #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])
+    }
+
+    @Test func neverHoldsThePROnAnImprovement() {
+        var report = clean
+        report.improvements = VerificationCheck(status: "issues", findings: [finding("Share the helper", "high")])
+        let a = assessReview(report: report, evidence: green, items: items(notRun: ["improvements"]))
+        #expect(a == ReviewAssessment(suggestion: .approve, blockers: [], concerns: [], notRun: []))
+        #expect(whereToLook(report).isEmpty)
+        #expect(draftComments(report: report, evidence: nil, currentSections: ["improvements"]).map(\.pickedByDefault) == [false])
+    }
+
+    @Test func keepsACommentOnAFileThePRDoesNotChangeOffTheDiff() {
+        var report = clean
+        report.bugs = VerificationCheck(status: "issues", findings: [finding("Caller breaks", "high")])
+        let elsewhere = draftComments(report: report, evidence: nil, currentSections: ["bugs"], changedPaths: ["src/b.ts"])
+        #expect(elsewhere.map(\.isOnLine) == [false])
+        let changed = draftComments(report: report, evidence: nil, currentSections: ["bugs"], changedPaths: ["src/a.ts"])
+        #expect(changed.map(\.isOnLine) == [true])
     }
 
     @Test func wontSuggestApprovingOnACheckThatCoveredOnlyPartOfTheChange() {

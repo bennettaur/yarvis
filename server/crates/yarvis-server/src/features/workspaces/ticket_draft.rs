@@ -712,7 +712,7 @@ async fn file_ticket(
                 title: title.to_string(),
                 description: Some(text.to_string()),
                 area_path,
-                tags: Vec::new(),
+                ..NewWorkItem::default()
             };
             create_item(&db, &client, &project, &item_type, &item).await
         }

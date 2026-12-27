@@ -292,7 +292,7 @@ pub struct WorkStreamShip {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeToShip {
-    /// The PR's head commit when the user marked it, read from GitHub.
+    /// The PR's head commit the user was shown when they marked it.
     pub head_sha: String,
     pub at: String,
 }

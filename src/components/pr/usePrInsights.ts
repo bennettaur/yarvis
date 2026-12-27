@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import {
   askAboutLines,
   deletePrInsight,
@@ -7,7 +8,10 @@ import {
   postInsight,
 } from "../../lib/pr/insights";
 import { refKey } from "../../lib/pr/ref";
-import type { PrRef } from "../../lib/pr/types";
+import type { PrFileSet, PrRef } from "../../lib/pr/types";
+
+const UNKNOWN_COMMIT =
+  "The commit of this diff isn't known, so the answer could land on the wrong line. Copy your question, reload the diff, then ask it.";
 
 /** The lines a question is being asked about. */
 export interface LineSelection {
@@ -16,6 +20,8 @@ export interface LineSelection {
   endLine: number;
   /** The selected lines' text, sent so the agent sees what the reader sees. */
   selection: string;
+  /** The commit the lines were on when they were picked. */
+  headSha?: string;
 }
 
 export interface InsightsController {
@@ -52,13 +58,21 @@ function bucket(insights: PrInsight[]): Map<string, PrInsight[]> {
  * its duration rather than closing optimistically — there is nothing to show in
  * its place until the answer arrives, and closing would leave the reader
  * wondering whether it registered.
+ *
+ * `files` is the diff the questions are asked on. An answer can be posted on
+ * its line later, so one is only asked for at that diff's commit.
  */
-export function usePrInsights(prRef: PrRef): InsightsController {
+export function usePrInsights(
+  prRef: PrRef,
+  files: Pick<PrFileSet, "headSha" | "outdatedServer"> | null,
+): InsightsController {
   const [insights, setInsights] = useState<PrInsight[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState<LineSelection | null>(null);
   const [pending, setPending] = useState(false);
+  const headSha = files?.headSha ?? undefined;
+  const outdatedServer = files?.outdatedServer ?? false;
 
   const key = refKey(prRef);
   const refValue = useRef(prRef);
@@ -92,6 +106,10 @@ export function usePrInsights(prRef: PrRef): InsightsController {
     async (question: string) => {
       const target = asking;
       if (!target || !question.trim()) return;
+      if (!target.headSha) {
+        setError(outdatedServer ? OUTDATED_SERVER : UNKNOWN_COMMIT);
+        return;
+      }
       // The answer is an agent run, and the detail view is reused across PRs
       // rather than remounted — without pinning the identity one PR's answer
       // would be filed against whichever PR is on screen when it returns.
@@ -113,7 +131,7 @@ export function usePrInsights(prRef: PrRef): InsightsController {
         if (current()) setPending(false);
       }
     },
-    [asking],
+    [asking, outdatedServer],
   );
 
   const post = useCallback(async (id: string) => {
@@ -125,6 +143,13 @@ export function usePrInsights(prRef: PrRef): InsightsController {
     }
   }, []);
 
+  const openAsk = useCallback(
+    (selection: LineSelection) => {
+      setError(null);
+      setAsking({ ...selection, headSha });
+    },
+    [headSha],
+  );
   const closeAsk = useCallback(() => setAsking(null), []);
 
   const remove = useCallback(async (id: string) => {
@@ -150,13 +175,13 @@ export function usePrInsights(prRef: PrRef): InsightsController {
       loading,
       error,
       asking,
-      openAsk: setAsking,
+      openAsk,
       closeAsk,
       pending,
       submit,
       post,
       remove,
     }),
-    [byPath, loading, error, asking, closeAsk, pending, submit, post, remove],
+    [byPath, loading, error, asking, openAsk, closeAsk, pending, submit, post, remove],
   );
 }

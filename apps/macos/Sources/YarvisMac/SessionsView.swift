@@ -16,17 +16,24 @@ struct SessionsView: View {
             .labelsHidden()
             .fixedSize()
             switch model.view {
-            case .live: LiveSessionsList(model: model)
-            case .sessions: sessions
-            case .plans: plans
-            }
-            if let error = model.error {
-                Text(error).foregroundStyle(.red).font(.callout)
+            case .live:
+                LiveSessionsList(model: model)
+            case .sessions:
+                sessions
+                errorText(model.projectsError)
+                errorText(model.sessionsError)
+            case .plans:
+                plans
+                errorText(model.plansError)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { model.appeared() }
+    }
+
+    @ViewBuilder private func errorText(_ error: String?) -> some View {
+        if let error { ErrorText(error) }
     }
 
     private var projectBinding: Binding<String> {
@@ -66,7 +73,7 @@ struct SessionsView: View {
             .sessionsPanel()
         } else if model.projects.isEmpty {
             // Only once the read answered without error, or it would claim none.
-            if model.error == nil { SessionsEmpty(text: "No Claude Code projects found.") }
+            if model.projectsError == nil { SessionsEmpty(text: "No Claude Code projects found.") }
         } else {
             TextField("Search sessions", text: $sessionQuery)
                 .textFieldStyle(.roundedBorder)
@@ -74,7 +81,7 @@ struct SessionsView: View {
             let rows = ccSessionRows(model.sessions, query: sessionQuery)
             if model.sessions.isEmpty {
                 // Only once the read answered without error, or it would claim none.
-                if model.error == nil { SessionsEmpty(text: "No sessions in this project.") }
+                if model.sessionsError == nil { SessionsEmpty(text: "No sessions in this project.") }
             } else if rows.isEmpty {
                 SessionsEmpty(text: "No sessions match your search.")
             } else {
@@ -107,7 +114,7 @@ struct SessionsView: View {
             }
             .sessionsPanel()
         } else if model.plans.isEmpty {
-            if model.error == nil { SessionsEmpty(text: "No saved plans.") }
+            if model.plansError == nil { SessionsEmpty(text: "No saved plans.") }
         } else {
             List(model.plans) { plan in
                 Button { Task { await model.openPlan(plan) } } label: {

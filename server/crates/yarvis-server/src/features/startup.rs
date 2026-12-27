@@ -211,6 +211,11 @@ pub fn before_migrations() {
 /// a crashed process left from one this process started.
 pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     // Every instance.
+    tokio::spawn(async {
+        use review_workspaces::agent_context::{SECOND_SWEEP_AFTER, sweep_context_dirs};
+        tokio::time::sleep(SECOND_SWEEP_AFTER).await;
+        let _ = tokio::task::spawn_blocking(sweep_context_dirs).await;
+    });
     if let Some(base) = state.settings.path().parent() {
         log_count(
             "factory",
@@ -223,11 +228,16 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     tokio::spawn(async move {
         log_count(
             "agent-runs",
-            agent_runs::service::fail_interrupted_runs(&s, booted_at).await,
+            agent_runs::service::fail_interrupted_runs(&s, &s.instance.name, booted_at).await,
         );
+        review_workspaces::kickoff::resume_second_opinions(&s).await;
         log_count(
             "mutation-testing",
             review_workspaces::mutation_testing::fail_interrupted_runs(&s, booted_at).await,
+        );
+        log_count(
+            "claim-proof",
+            review_workspaces::claim_proof::fail_interrupted_proofs(&s, booted_at).await,
         );
         log_count(
             "mutation-testing",

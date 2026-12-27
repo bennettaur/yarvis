@@ -18,28 +18,34 @@ use super::config::{
     HeadsDownConfig, SleepInput, choose_sleep, get_heads_down_config, is_night_shift,
     is_within_working_hours,
 };
+use super::control::next_pass_at;
 use super::conversation::last_said;
 use super::hub::HeadsDownStreamEvent;
-use super::merge_feedback::{MergeFeedbackLoader, provider_loader};
+use super::merge_feedback::{
+    MergeFeedbackLoader, PrDetailReader, merge_feedback_loader, provider_loader,
+};
 use super::pass_record::{AttemptRecord, clip};
 use super::pass_tools::{PassOutcome, PassToolDeps, build_pass_tools};
 use super::policy::{
-    AnnouncedMerges, PASS_REFUSED_TOOLS, PassHookOptions, pass_approval_hooks, pass_confirmed_tools,
+    AnnouncedMerges, PASS_REFUSED_TOOLS, PassHookOptions, approvals_since, pass_approval_hooks,
+    pass_confirmed_tools,
 };
 use super::prompt::{
     ALWAYS_ON_INSTRUCTIONS, LastFailure, PASS_INSTRUCTIONS, PassContext, PromptRoutine,
     PromptRoutineTool, PromptWatch, build_pass_prompt, build_retry_prompt,
 };
+use super::reply_approvals::unposted_replies;
 use super::routines::{
     DueInput, SLACK_WATCHER, ToolRow, due_routines, remove_finished_once_routines,
     resolve_routine_tools, routine_catalog, with_switches,
 };
 use super::service::{
     FinishPassInput, HeadsDownMessage, HeadsDownRun, ListQuestionsOptions, QuestionStatus,
-    answered_since, any_pass_had_comments, claim_stream_comments, earlier_messages,
-    earlier_stream_comments, finish_pass, get_active_run, last_finished_pass,
-    last_user_activity_at, list_questions, mark_messages_seen, mark_pass_had_comments,
-    may_run_passes, ms_until_stop, pass_tool_calls, routine_history, start_pass, unseen_messages,
+    any_pass_had_comments, claim_stream_comments, earlier_messages, earlier_stream_comments,
+    finish_pass, get_active_run, last_finished_pass, last_pass_notes, last_user_activity_at,
+    list_questions, mark_messages_seen, mark_pass_had_comments, mark_replies_delivered,
+    mark_replies_shown, may_run_passes, ms_until_stop, pass_tool_calls, routine_history,
+    start_pass, tool_calls_since, undelivered_replies, unmark_replies_shown, unseen_messages,
     unspent_approvals,
 };
 use crate::AppState;
@@ -54,15 +60,21 @@ use crate::features::chat::tool_family::ToolDeps;
 use crate::features::chat::tool_review::MAX_REQUEST_CHARS;
 use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActivity};
 use crate::features::llm::provider_context;
-use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
+use crate::features::mcp::chat_tools::{McpLiveTool, ToolStandIn};
+use crate::features::pr::resolve_conflicts::SendInstruction;
+use crate::features::scheduled_tasks::service::{
+    claim_due_wakes, list_pending_wakes, mark_wakes_delivered, return_wakes,
+};
 use crate::features::work_streams::service::{
     ListStreamsOptions, list_streams, load_links_by_stream,
 };
-use crate::features::work_streams::ship::github_pr_state_check;
+use crate::features::work_streams::ship::{PrStateCheck, pr_state_check};
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
     MAX_WATCHES_PER_PASS, due_watches, expire_watches, mark_watches_offered,
 };
+use crate::secret_blob::SecretBlob;
+use crate::settings::SettingsStore;
 
 /// The built-in families a pass works with, mounted for it so it doesn't
 /// spend steps finding them. Anything else (an MCP Slack server, say) it can
@@ -118,9 +130,40 @@ pub struct PassResult {
     pub pass_id: Uuid,
     pub sleep_minutes: i64,
     pub sleep_reason: String,
+    pub failure: Option<PassFailure>,
 }
 
-/// What a test can swap out. The loop sets only `timeout`.
+/// Why a pass failed. A replay scores what the model did in the first kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassFailure {
+    /// The model ran out of steps, output or time, said nothing, or never
+    /// called finish_pass.
+    Unfinished,
+    /// The provider failed, or the pass couldn't be set up.
+    Broken,
+}
+
+/// What a replay puts in place of everything a pass reaches outside its own
+/// database. Every field is required, so none can be left real by mistake.
+#[derive(Clone)]
+pub struct PassStandIns {
+    /// The model with its budget, since the state's own settings are empty.
+    pub model: Arc<dyn LanguageModel>,
+    pub budget: ChatConfig,
+    pub model_ref: ModelRef,
+    /// Swaps every tool the pass is offered, its own and the meta tools included.
+    pub tool: ToolStandIn,
+    /// The MCP tools it is offered.
+    pub live_tools: Vec<McpLiveTool>,
+    /// Reads a PR's open review feedback.
+    pub pr_detail: PrDetailReader,
+    /// Reads whether a PR merged, and its head commit.
+    pub check_pr: PrStateCheck,
+    /// Types into a workspace's session.
+    pub send_instruction: SendInstruction,
+}
+
+/// What a test or a replay can swap out. The loop sets only `timeout`.
 #[derive(Default)]
 pub struct PassOptions {
     /// How long the pass may run; the configured pass timeout when `None`.
@@ -133,6 +176,8 @@ pub struct PassOptions {
     pub merge_feedback: Option<MergeFeedbackLoader>,
     /// Replaces the decision model's reviewer.
     pub review_deps: Option<Arc<dyn ReviewDeps>>,
+    /// Set by a replay, over the fields above. The decision model isn't asked.
+    pub stand_ins: Option<PassStandIns>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +194,8 @@ struct AttemptResult {
     transient: bool,
     /// The turn saved its own transcript.
     saved: bool,
+    /// The model ended the turn with no reply.
+    model_stopped: bool,
 }
 
 /// The registry ids of the families a pass gets mounted.
@@ -198,19 +245,20 @@ async fn save_attempt_transcript(
 }
 
 /// The model passes run on, with its budget.
-async fn pass_model(
-    state: &AppState,
+pub async fn pass_model(
+    secrets: &SecretBlob,
+    settings: &SettingsStore,
     config: &HeadsDownConfig,
 ) -> Result<(Arc<dyn LanguageModel>, ChatConfig, ModelRef), String> {
-    let chosen = pass_model_choice(state, config)
+    let chosen = pass_model_choice(secrets, settings, config)
         .await?
         .ok_or("no LLM provider is configured")?;
-    let ctx = provider_context(&state.secrets, &state.settings)
+    let ctx = provider_context(secrets, settings)
         .await
         .map_err(|e| e.to_string())?;
     let model = resolve_model(&ctx, &chosen.provider, &chosen.model, None)
         .map_err(|e| describe_error(&e))?;
-    let budget = get_chat_budget(&state.settings, &ctx, &chosen.provider, &chosen.model)
+    let budget = get_chat_budget(settings, &ctx, &chosen.provider, &chosen.model)
         .await
         .map_err(|e| e.to_string())?;
     Ok((
@@ -360,15 +408,25 @@ pub async fn run_pass(
             routine_history(db),
         )
         .map_err(|e| e.to_string())?;
-    let (answers, approved_calls) = tokio::try_join!(
-        answered_since(
-            db,
-            last.as_ref().map_or(run.started_at.0, |p| p.started_at.0)
-        ),
-        // The same window decide_call spends grants in: this run, and the last day.
-        unspent_approvals(db, run.started_at.0.max(now - ChronoDuration::days(1))),
+    let since = approvals_since(run);
+    let (replies, last_notes, mut approved_calls, agreed_posts) = tokio::try_join!(
+        undelivered_replies(db, run.started_at.0),
+        last_pass_notes(db, run.id),
+        unspent_approvals(db, since),
+        unposted_replies(db, since),
     )
     .map_err(|e| e.to_string())?;
+    approved_calls.extend(agreed_posts);
+    let reply_ids: Vec<Uuid> = replies.iter().map(|q| q.id).collect();
+    let first_shown: Vec<Uuid> = replies
+        .iter()
+        .filter(|q| q.shown_at.is_none())
+        .map(|q| q.id)
+        .collect();
+    let replies_shown_since = replies.iter().filter_map(|q| q.shown_at).map(|t| t.0).min();
+    let (answers, dismissed): (Vec<_>, Vec<_>) = replies
+        .into_iter()
+        .partition(|q| q.status == QuestionStatus::Answered);
     let within_working_hours = is_within_working_hours(&local_now, config.working_hours.as_ref());
     let during_night_shift = is_night_shift(&local_now, config.night_shift.as_ref());
     let always_on = config.always_on;
@@ -436,7 +494,7 @@ pub async fn run_pass(
         });
     let minutes_since_user_replied =
         ((now - last_activity).num_milliseconds() as f64 / 60_000.0).round() as i64;
-    // A failed pass left no notes, so this one is told what it got through instead.
+    // A failed pass left no notes of its own, so this one is told what it got through.
     let last_failure = match last
         .as_ref()
         .and_then(|p| Some((p.error.clone()?, p.chat_session_id?)))
@@ -504,16 +562,24 @@ pub async fn run_pass(
     stop.arm_read_stop_time(stop_at.map(|t| t.0));
     let announced_merges = AnnouncedMerges::default();
     let pass_started_at = Utc::now();
-    let merge_feedback = options
-        .merge_feedback
-        .clone()
-        .unwrap_or_else(|| provider_loader(state, db.clone()));
+    let stand_ins = options.stand_ins.as_ref();
+    let merge_feedback = match stand_ins {
+        Some(s) => merge_feedback_loader(db.clone(), s.pr_detail.clone()),
+        None => options
+            .merge_feedback
+            .clone()
+            .unwrap_or_else(|| provider_loader(state, db.clone())),
+    };
 
     let mut prompt_sent = false;
     let mut attempt = AttemptRecord::default();
     // Whether `attempt` is already in the transcript, so a failure after it can't save it twice.
     let mut attempt_saved = false;
-    let mut error: Option<String> = None;
+    let mut error: Option<(PassFailure, String)> = None;
+    let mut wake_ids: Vec<Uuid> = Vec::new();
+    // Whether the model said or called anything, so has read the prompt.
+    let mut model_answered = false;
+    let mounts = state.mounted_tools.hold(&session.id.to_string());
 
     let body = async {
         // Stopped, paused or past its stop time while the pass was getting
@@ -533,9 +599,6 @@ pub async fn run_pass(
             stop.stop(by);
             return Err("stopped before it started".to_string());
         }
-        // Claimed only once the pass is sure to run, so a paused run keeps them.
-        let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
-        let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
         let last_said = last_said(db, run.id, LAST_SAID_SHOWN)
             .await
             .map_err(|e| e.to_string())?;
@@ -544,10 +607,12 @@ pub async fn run_pass(
         let user_said_something =
             run.focus.as_deref().is_some_and(|f| !f.is_empty()) || !said.is_empty();
         let user_request = user_request_for(run, &said, config.guidance.as_deref());
-        let (model, budget, model_ref) = match &options.model {
-            Some(model) => (model.clone(), DEFAULT_CHAT_CONFIG, None),
-            None => {
-                let (model, budget, model_ref) = pass_model(state, &config).await?;
+        let (model, budget, model_ref) = match (stand_ins, &options.model) {
+            (Some(s), _) => (s.model.clone(), s.budget, Some(s.model_ref.clone())),
+            (None, Some(model)) => (model.clone(), DEFAULT_CHAT_CONFIG, None),
+            (None, None) => {
+                let (model, budget, model_ref) =
+                    pass_model(&state.secrets, &state.settings, &config).await?;
                 (model, budget, Some(model_ref))
             }
         };
@@ -556,6 +621,33 @@ pub async fn run_pass(
         mounted.extend(routine_tools.ids.iter().cloned());
         state.mounted_tools.mount(&session_key, &mounted);
 
+        // Claimed only once the pass has a model to run on: each claim uses up
+        // one of a wake-up's few deliveries.
+        let wakes = claim_due_wakes(db, now).await.map_err(|e| e.to_string())?;
+        wake_ids = wakes.iter().map(|w| w.id).collect();
+        let pending_wakes = list_pending_wakes(db).await.map_err(|e| e.to_string())?;
+        mark_replies_shown(db, &reply_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Repeats come with every call made since they were first shown, not
+        // only the last pass's: any of those passes may have acted on them.
+        let shown_since = wakes
+            .iter()
+            .filter(|w| w.wake_deliveries > 1)
+            .filter_map(|w| w.fired_at)
+            .chain(replies_shown_since)
+            .min();
+        let calls_since_shown = match shown_since {
+            Some(since) => {
+                let mut except = vec![pass.id];
+                // Already listed with its error.
+                except.extend(last.as_ref().filter(|p| p.error.is_some()).map(|p| p.id));
+                tool_calls_since(db, run.id, since, &except)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            None => vec![],
+        };
         // Before the claim, so a new comment isn't listed as an earlier one too.
         let earlier_comments = earlier_stream_comments(db, EARLIER_COMMENTS_PER_STREAM)
             .await
@@ -615,11 +707,13 @@ pub async fn run_pass(
             comments,
             earlier_comments,
             answers,
+            dismissed,
             approved_calls,
             open_questions,
             last_said,
-            last_notes: last.as_ref().and_then(|p| p.notes.clone()),
+            last_notes,
             last_failure,
+            calls_since_shown,
             routines: routines
                 .iter()
                 .map(|r| PromptRoutine {
@@ -682,10 +776,14 @@ pub async fn run_pass(
                 run.clone(),
                 changed.clone(),
                 PassHookOptions {
-                    // With nothing the user said this run, no call can be shown to fit it.
-                    review: user_said_something.then(|| PassReviewContext {
+                    review: stand_ins.is_none().then(|| PassReviewContext {
                         db: db.clone(),
-                        user_request: user_request.clone(),
+                        // With nothing the user said this run, no call can be shown to fit it.
+                        user_request: if user_said_something {
+                            user_request.clone()
+                        } else {
+                            String::new()
+                        },
                         any_pass_had_comments,
                         cancel: stop.cancel.clone(),
                         deps: review_deps.clone(),
@@ -693,14 +791,19 @@ pub async fn run_pass(
                     announced_merges: announced_merges.clone(),
                     within_working_hours,
                     merge_feedback: Some(merge_feedback.clone()),
-                    send_instruction: None,
+                    send_instruction: stand_ins.map(|s| s.send_instruction.clone()),
                     review_prep_since,
-                    check_pr: Some(github_pr_state_check(state.clone())),
+                    check_pr: Some(
+                        stand_ins
+                            .map_or_else(|| pr_state_check(state.clone()), |s| s.check_pr.clone()),
+                    ),
                 },
             ));
             params.confirm_builtins = Some(confirm_builtins.clone());
             params.instructions = Some(instructions.clone());
             params.extra_tools = build_pass_tools(&tool_deps);
+            params.live_tools = stand_ins.map(|s| s.live_tools.clone());
+            params.stand_in = stand_ins.map(|s| s.tool.clone());
             params.max_retries = Some(PASS_MODEL_RETRIES);
             params
         };
@@ -718,16 +821,19 @@ pub async fn run_pass(
             while let Some(event) = turn.next().await {
                 prompt_sent = true;
                 attempt.record(&event);
+                model_answered |= !attempt.text.is_empty() || !attempt.activity.is_empty();
                 if let AgentEvent::Error {
                     message,
                     transient,
                     saved,
+                    model_stopped,
                     ..
                 } = &event
                 {
                     result.error = Some(message.clone());
                     result.transient = *transient;
                     result.saved = *saved;
+                    result.model_stopped = *model_stopped;
                 }
                 publish(
                     state,
@@ -753,7 +859,12 @@ pub async fn run_pass(
             if stop.cancel.is_cancelled() {
                 break;
             }
-            error = Some(failure.clone());
+            let kind = if result.model_stopped {
+                PassFailure::Unfinished
+            } else {
+                PassFailure::Broken
+            };
+            error = Some((kind, failure.clone()));
             let finished = outcome.lock().unwrap_or_else(|e| e.into_inner()).finished;
             // Once finish_pass has run there is nothing left to retry.
             let delay = retry_delays.get(retry).copied();
@@ -784,7 +895,7 @@ pub async fn run_pass(
         tracing::error!("[heads-down] pass failed: {message}");
         // A failure caused by the stop or the timeout isn't the pass's own.
         if !stop.cancel.is_cancelled() {
-            error = Some(message.clone());
+            error = Some((PassFailure::Broken, message.clone()));
         }
         if !attempt_saved
             && let Err(save_error) =
@@ -799,7 +910,7 @@ pub async fn run_pass(
     stop.disarm();
     handles.set_pass_abort(None);
     handles.set_pass_stop_time_handler(None);
-    state.mounted_tools.unmount_all(&session.id.to_string());
+    drop(mounts);
     // Seen once a pass has had them in its prompt, even one that failed
     // part-way: re-sending the same instruction every pass would loop on it.
     if prompt_sent {
@@ -811,6 +922,23 @@ pub async fn run_pass(
 
     let outcome = outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let stopped_by = stop.stopped_by();
+    // Only now: a pass cut short may not have acted on them, so a later one
+    // is given them again.
+    if outcome.finished {
+        if let Err(e) = mark_replies_delivered(db, &reply_ids).await {
+            tracing::error!("[heads-down] marking answers delivered failed: {e}");
+        }
+        if let Err(e) = mark_wakes_delivered(db, &wake_ids).await {
+            tracing::error!("[heads-down] marking wake-ups delivered failed: {e}");
+        }
+    } else if !model_answered {
+        if let Err(e) = unmark_replies_shown(db, &first_shown).await {
+            tracing::error!("[heads-down] marking answers unread failed: {e}");
+        }
+        if let Err(e) = return_wakes(db, &wake_ids).await {
+            tracing::error!("[heads-down] giving wake-ups back failed: {e}");
+        }
+    }
     // Once finish_pass has run, the pass is done: a turn that then ends with
     // no closing text, or fails on a later step, hasn't lost anything. A stop
     // the user asked for, or the stop time they set, is not a failure.
@@ -825,13 +953,18 @@ pub async fn run_pass(
             (timeout.as_secs_f64() / 60.0).round()
         );
         error = Some(match error {
-            Some(e) => format!("{ran_out} (after: {e})"),
-            None => ran_out,
+            Some((kind, e)) => (kind, format!("{ran_out} (after: {e})")),
+            None => (PassFailure::Unfinished, ran_out),
         });
     } else if error.is_none() {
-        error = Some("the pass ended without calling finish_pass".into());
+        error = Some((
+            PassFailure::Unfinished,
+            "the pass ended without calling finish_pass".into(),
+        ));
     }
-    let error = error.map(|e| clip(&e, MAX_ERROR_CHARS));
+    let (failure, error) = error
+        .map(|(kind, e)| (kind, clip(&e, MAX_ERROR_CHARS)))
+        .unzip();
     // The pass is recorded whatever happens here: a failure to read the
     // streams just loses the idle reasons, not the record.
     let awake = list_streams(
@@ -895,18 +1028,23 @@ pub async fn run_pass(
     {
         tracing::error!("[heads-down] removing finished one-off routines failed: {e}");
     }
+    let finished = Utc::now();
+    let next_pass = next_pass_at(db, &config, finished, sleep.minutes)
+        .await
+        .unwrap_or(finished + ChronoDuration::minutes(sleep.minutes));
     publish(
         state,
         HeadsDownStreamEvent::PassFinished {
             pass_id: pass.id.to_string(),
             sleep_minutes: sleep.minutes,
-            next_pass_at: iso(Utc::now() + ChronoDuration::minutes(sleep.minutes)),
+            next_pass_at: iso(next_pass),
         },
     );
     Ok(PassResult {
         pass_id: pass.id,
         sleep_minutes: sleep.minutes,
         sleep_reason,
+        failure,
     })
 }
 
@@ -928,7 +1066,8 @@ pub struct PassModelChoice {
 /// The saved model, or the default chat model when none is saved. `None`
 /// when no provider is configured.
 pub async fn pass_model_choice(
-    state: &AppState,
+    secrets: &SecretBlob,
+    settings: &SettingsStore,
     config: &super::config::HeadsDownConfig,
 ) -> Result<Option<PassModelChoice>, String> {
     if let (Some(provider), Some(model)) = (&config.provider, &config.model) {
@@ -938,7 +1077,7 @@ pub async fn pass_model_choice(
             source: ModelSource::Saved,
         }));
     }
-    let ctx = provider_context(&state.secrets, &state.settings)
+    let ctx = provider_context(secrets, settings)
         .await
         .map_err(|e| e.to_string())?;
     Ok(

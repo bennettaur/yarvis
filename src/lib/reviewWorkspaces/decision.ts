@@ -1,32 +1,42 @@
 /**
  * What the verification checklist adds up to: a suggested decision on the PR
- * with the reasons for it, the comments a "request changes" review would
- * carry, and where to look when the answer is "review deeper".
+ * with the reasons for it, and the comments a "request changes" review would
+ * carry.
  *
- * The rules are deliberately few and visible: the panel shows every reason, so
- * the reviewer can see why it suggests what it does and disagree.
+ * The rules are deliberately few and visible: the review page keeps everything
+ * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
-import type { MutationRun } from "./mutation";
+import type { FeedbackItem, FeedbackKind, RejectedBefore } from "./feedback";
+import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
   type ChecklistItem,
   changedUpstack,
+  claimsLabel,
+  commandsWithoutResult,
   DEFAULT_SECTIONS,
   type EvidenceItem,
   findingCommentBody,
+  type ReportSection,
   type Severity,
   VERIFICATION_CHECKS,
-  type VerificationCheckKey,
   type VerificationReport,
   type VerificationUpstack,
+  wrongProof,
 } from "./verification";
 
-export type Suggestion = "approve" | "request_changes" | "review_deeper" | "run_checks";
+export type Suggestion =
+  | "approve"
+  | "read_first"
+  | "request_changes"
+  | "review_deeper"
+  | "run_checks";
 
-/** What each suggestion says, on the decision panel and in an exported report. */
+/** What each suggestion says in an exported report. */
 export const SUGGESTION_LABEL: Record<Suggestion, string> = {
   approve: "Looks ready to approve",
+  read_first: "No issues, but read the risky parts yourself",
   request_changes: "Changes needed",
   review_deeper: "Review deeper first",
   run_checks: "Run the checks first",
@@ -38,12 +48,17 @@ export interface Assessment {
   blockers: string[];
   /** What deserves a closer look before approving. */
   concerns: string[];
+  /**
+   * What makes the change worth a person's reading though nothing is wrong
+   * with it. The author can't fix these, so they never read as problems.
+   */
+  attention: string[];
   /** Labels of the default checks with no result for the PR's head. */
   notRun: string[];
 }
 
-/** Impact bands run 1 to 5; 4 and 5 are the ones `verify/impact.ts` calls high. */
-const HIGH_IMPACT_BAND = 4;
+/** Impact bands run 1 to 5; from this one up a change needs attention, as `ATTENTION_BAND` in `scripts/verify/shared/impact.ts`. */
+export const HIGH_IMPACT_BAND = 4;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -53,14 +68,18 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * of one that hasn't happened isn't waited on. They are still listed, marked
  * on the diff and exported like any finding; their severity ranks value.
  */
-const FOLLOW_UP_CHECKS: ReadonlySet<VerificationCheckKey> = new Set(["improvements"]);
+export const FOLLOW_UP_CHECKS: ReadonlySet<string> = new Set(["improvements"]);
+
+/** Whether a section's check has to run, whole, before the verdict can be ready. */
+export const isRequiredCheck = (section: ReportSection) =>
+  DEFAULT_SECTIONS.includes(section) && !FOLLOW_UP_CHECKS.has(section);
 
 function countFindings(report: VerificationReport, severity: Severity): number {
   const inChecks = VERIFICATION_CHECKS.filter((key) => !FOLLOW_UP_CHECKS.has(key)).flatMap(
     (key) => report[key]?.findings ?? [],
   );
   const all = [...inChecks, ...(report.claims?.gaps ?? [])];
-  return all.filter((f) => f.severity === severity).length;
+  return all.filter((f) => f.severity === severity && !f.folded).length;
 }
 
 /** What CI says about approving: a blocker when it fails, a concern until it passes. */
@@ -76,12 +95,14 @@ function ciReasons(
 }
 
 /**
- * The suggested decision. Changes are needed when CI fails, a scanner raised a
+ * The suggested decision. A reason added here is also counted by
+ * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
- * look is due for a risky change, an outlier, a partial claim, a medium
+ * look is due for an outlier, a partial claim, a claim its test doesn't show, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
  * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
- * when none of that is there.
+ * when none of that is there. A high-risk change with none of it has no issues,
+ * and is one to read before approving.
  *
  * `evidence` is null when there is none for the PR's head: not loaded yet, or
  * read at another commit.
@@ -95,11 +116,8 @@ export function assessReview(
 ): Assessment {
   const blockers: string[] = [];
   const concerns: string[] = [];
-  const judged = items.filter(
-    (i) =>
-      DEFAULT_SECTIONS.includes(i.section) &&
-      !FOLLOW_UP_CHECKS.has(i.section as VerificationCheckKey),
-  );
+  const attention: string[] = [];
+  const judged = items.filter((i) => isRequiredCheck(i.section));
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
   ciReasons(evidence, blockers, concerns);
@@ -129,6 +147,12 @@ export function assessReview(
     if (partial > 0) {
       concerns.push(plural(partial, "claim only partly met", "claims only partly met"));
     }
+    const unproved = report.claims?.items.filter(wrongProof).length ?? 0;
+    if (unproved > 0) {
+      concerns.push(
+        plural(unproved, "claim its test doesn't show", "claims their tests don't show"),
+      );
+    }
 
     const high = countFindings(report, "high");
     if (high > 0) blockers.push(plural(high, "high finding", "high findings"));
@@ -151,9 +175,18 @@ export function assessReview(
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
 
+    const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
+    if (unrun > 0) {
+      concerns.push(
+        `Repo verification: ${plural(unrun, "command", "commands")} didn't run, so nothing is known from ${unrun === 1 ? "it" : "them"}`,
+      );
+    } else if (report.repoVerify?.status === "incomplete") {
+      concerns.push("Repo verification is incomplete: not every command passed");
+    }
+
     const { risk } = report;
     if (risk && (risk.level === "high" || (risk.impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {
-      concerns.push(`High risk: ${risk.clientImpact}`);
+      attention.push(`High risk: ${risk.clientImpact}`);
     }
     const outliers = report.changeMap?.themes.filter((t) => t.cohesion === "outlier") ?? [];
     if (outliers.length > 0) {
@@ -170,8 +203,7 @@ export function assessReview(
   }
 
   // Mutation testing runs the PR's code, so it is opt-in: not having run it isn't a gap.
-  const summary =
-    mutation?.isCurrentHead && mutation.status === "succeeded" ? mutation.summary : null;
+  const summary = currentMutationSummary(mutation);
   if (summary && (summary.verdict === "weak" || summary.verdict === "mixed")) {
     concerns.push(
       `Mutation testing: ${summary.verdict}, ${plural(summary.survived, "mutant", "mutants")} the tests missed`,
@@ -183,8 +215,8 @@ export function assessReview(
   if (blockers.length > 0) suggestion = "request_changes";
   else if (nothingRun) suggestion = "run_checks";
   else if (concerns.length > 0 || notRun.length > 0) suggestion = "review_deeper";
-  else suggestion = "approve";
-  return { suggestion, blockers, concerns, notRun };
+  else suggestion = attention.length > 0 ? "read_first" : "approve";
+  return { suggestion, blockers, concerns, attention, notRun };
 }
 
 /** A comment a "request changes" review can carry, drafted from the report. */
@@ -202,10 +234,20 @@ export interface DraftComment {
   line?: number;
   /** Ticked at first: the ones a reviewer would almost always raise. */
   pickedByDefault: boolean;
+  /** The report item it came from, so posting it is kept as feedback on that item. Absent for CI. */
+  about?: { section: ReportSection; kind: FeedbackKind; item: FeedbackItem };
+  /** What it is about is out of view: disproved, or with `rejectedBefore`, rejected. */
+  folded?: true;
+  rejectedBefore?: RejectedBefore;
 }
 
 interface DraftInput {
-  section: string;
+  section: ReportSection | "evidence";
+  /** What the report item is; with `rating`, as its own buttons on the report save it. */
+  kind?: FeedbackKind;
+  rating?: string;
+  folded?: true;
+  rejectedBefore?: RejectedBefore;
   source: string;
   title: string;
   detail: string;
@@ -215,6 +257,10 @@ interface DraftInput {
   pickedByDefault: boolean;
 }
 
+/** What goes wrong and the fix, for a comment to the author. */
+export const withFix = (f: { detail: string; fix?: string }) =>
+  f.fix ? `${f.detail}\nSuggested fix: ${f.fix}` : f.detail;
+
 /**
  * Comments for a "request changes" review: unmet claims, outlier questions,
  * unfinished work, high and medium findings, risk concerns, and failing CI.
@@ -222,6 +268,8 @@ interface DraftInput {
  * numbers may point at different code now; `currentSections` names those.
  * So do only lines in `changedPaths`, when given: GitHub refuses a comment on
  * a file the PR doesn't change, which a bug or improvement can cite.
+ * What the server folded is marked, so a form can keep one
+ * the reviewer already picked.
  */
 export function draftComments(
   report: VerificationReport | null,
@@ -231,7 +279,9 @@ export function draftComments(
 ): DraftComment[] {
   const drafts: DraftComment[] = [];
   const ids = new Set<string>();
-  const add = ({ section, source, path, line, pickedByDefault, ...f }: DraftInput) => {
+  const add = (input: DraftInput) => {
+    const { section, kind, rating, source, path, line, pickedByDefault, ...rest } = input;
+    const { folded, rejectedBefore, ...f } = rest;
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -246,6 +296,11 @@ export function draftComments(
       severity: f.severity,
       ...(located && { path, line }),
       pickedByDefault,
+      ...(kind &&
+        section !== "evidence" && {
+          about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
+        }),
+      ...(folded && { folded, rejectedBefore }),
     });
   };
 
@@ -256,13 +311,17 @@ export function draftComments(
       const severity: Severity = c.status === "partial" ? "medium" : "high";
       add({
         section: "claims",
-        source: `Claims: ${c.status}`,
+        kind: "claim",
+        rating: c.status,
+        source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
         detail: c.evidence,
         severity,
         path: c.path,
         line: c.line,
-        pickedByDefault: severity === "high",
+        // The line given for a contradiction may not be there, so the reviewer decides.
+        pickedByDefault:
+          severity === "high" && !(c.status === "contradicted" && c.support === "unverified"),
       });
     }
     for (const t of report.changeMap?.themes ?? []) {
@@ -270,6 +329,8 @@ export function draftComments(
       if (t.cohesion !== "outlier" || !t.question || !first) continue;
       add({
         section: "changeMap",
+        kind: "theme",
+        rating: t.risk,
         source: "Change map",
         title: t.title,
         detail: t.question,
@@ -283,7 +344,10 @@ export function draftComments(
       if (g.severity === "low") continue;
       add({
         ...g,
+        detail: withFix(g),
         section: "claims",
+        kind: "gap",
+        rating: g.severity,
         source: "Unfinished work",
         pickedByDefault: g.severity === "high",
       });
@@ -293,7 +357,10 @@ export function draftComments(
         if (f.severity === "low") continue;
         add({
           ...f,
+          detail: withFix(f),
           section: key,
+          kind: "finding",
+          rating: f.severity,
           source: CHECK_LABEL[key],
           pickedByDefault: f.severity === "high" && !FOLLOW_UP_CHECKS.has(key),
         });
@@ -305,8 +372,10 @@ export function draftComments(
       const severity = c.severity ?? "medium";
       add({
         ...c,
-        detail: c.fix ? `${c.detail}\nSuggested fix: ${c.fix}` : c.detail,
+        detail: withFix(c),
         section: "risk",
+        kind: "concern",
+        rating: c.severity,
         source: "Risk",
         severity,
         pickedByDefault: severity === "high",
@@ -344,49 +413,4 @@ export function reviewSummary(picked: readonly DraftComment[]): string {
     parts.push(`${plural(onDiff.length, "more comment is", "more comments are")} on the diff.`);
   }
   return parts.join("\n\n");
-}
-
-/** A place to read when the answer is "review deeper", most important first. */
-interface Place {
-  path: string;
-  line?: number;
-  /** Why to look there. */
-  reason: string;
-}
-
-/**
- * Where a closer look pays: outlier and high-risk themes, then the must-read
- * files, then each high finding's line. A file appears once, under its first
- * reason.
- */
-export function whereToLook(report: VerificationReport | null): Place[] {
-  if (!report) return [];
-  const places: Place[] = [];
-  const seen = new Set<string>();
-  const add = (place: Place) => {
-    if (seen.has(place.path)) return;
-    seen.add(place.path);
-    places.push(place);
-  };
-  const themes = report.changeMap?.themes ?? [];
-  for (const t of themes.filter((t) => t.cohesion === "outlier")) {
-    for (const f of t.files) {
-      add({ path: f.path, line: f.lines?.start, reason: `Outlier: ${t.title}` });
-    }
-  }
-  for (const t of themes.filter((t) => t.risk === "high" && t.cohesion !== "outlier")) {
-    for (const f of t.files) {
-      add({ path: f.path, line: f.lines?.start, reason: `High risk: ${t.title}` });
-    }
-  }
-  for (const m of report.mustRead) add({ path: m.path, line: m.lines?.start, reason: m.reason });
-  for (const key of VERIFICATION_CHECKS) {
-    if (FOLLOW_UP_CHECKS.has(key)) continue;
-    for (const f of report[key]?.findings ?? []) {
-      if (f.severity === "high" && f.path) {
-        add({ path: f.path, line: f.line, reason: `${CHECK_LABEL[key]}: ${f.title}` });
-      }
-    }
-  }
-  return places;
 }

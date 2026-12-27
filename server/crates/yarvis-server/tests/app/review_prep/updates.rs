@@ -60,7 +60,7 @@ struct FakeRereview {
     program: Mutex<String>,
     broken_program: String,
     threads: Mutex<Vec<ReviewThread>>,
-    max_budget_usd: Mutex<f64>,
+    max_budget_usd: Mutex<Option<f64>>,
     reader_budget_bytes: AtomicUsize,
 }
 
@@ -93,7 +93,7 @@ impl FakeRereview {
             program: Mutex::new(program),
             broken_program,
             threads: Mutex::default(),
-            max_budget_usd: Mutex::new(100.0),
+            max_budget_usd: Mutex::default(),
             reader_budget_bytes: AtomicUsize::new(
                 yarvis_server::features::review_workspaces::patch_files::READER_BUDGET_BYTES,
             ),
@@ -466,7 +466,7 @@ async fn takes_over_a_claim_whose_alert_was_never_raised() {
 async fn asks_for_a_go_ahead_instead_of_running_whats_changed_over_its_budget() {
     let t = UpdatesEnv::new().await;
     t.reviewed_workspace().await;
-    *t.rereview.max_budget_usd.lock().unwrap() = 0.0;
+    *t.rereview.max_budget_usd.lock().unwrap() = Some(0.01);
     *t.rereview.threads.lock().unwrap() = vec![thread("1", "src/a.ts", false, "me")];
     t.push_and_alert().await;
 
@@ -478,7 +478,7 @@ async fn asks_for_a_go_ahead_instead_of_running_whats_changed_over_its_budget() 
         "{body}"
     );
     let over = regex::Regex::new(
-        r"What's changed didn't run: it needs your go-ahead, since it would cost about \$[\d.]+, over its \$0\.00 budget\.",
+        r"What's changed didn't run: it needs your go-ahead, since it would cost about \$[\d.]+, over its \$0\.01 budget\.",
     )
     .unwrap();
     assert!(over.is_match(body), "{body}");

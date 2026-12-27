@@ -401,6 +401,7 @@ async fn creates_with_a_json_patch_putting_a_bugs_text_in_repro_steps() {
         description: Some("Click login".into()),
         area_path: Some("Web App\\Auth".into()),
         tags: vec!["backend".into(), "urgent".into()],
+        parent: None,
     };
     let created = client
         .create_work_item("Web App", "Bug", &input)

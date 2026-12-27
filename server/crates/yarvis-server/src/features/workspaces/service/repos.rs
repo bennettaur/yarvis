@@ -8,7 +8,8 @@ use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
 
 use super::remote::{
-    assert_safe_clone_url, is_github_clone_url, parse_git_url, primary_clone_path,
+    RepoRemote, assert_safe_clone_url, is_github_clone_url, parse_git_url, parse_repo_remote,
+    primary_clone_path,
 };
 use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
@@ -29,6 +30,16 @@ pub struct CreateRepoInput {
     /// Verification report sections its PRs run when none are picked; `None`
     /// for the app's defaults.
     pub verification_checks: Option<Vec<String>>,
+    pub env: EnvSettings,
+}
+
+/// A repo's env template and how it is filled, already checked
+/// (`env_template.rs`). In an edit, `None` leaves a field alone.
+#[derive(Debug, Clone, Default)]
+pub struct EnvSettings {
+    pub template: Option<Option<String>>,
+    pub path: Option<Option<String>>,
+    pub ttl_minutes: Option<Option<i32>>,
 }
 
 /// A repo edit. `None` leaves a field alone; `Some(None)` clears a nullable one.
@@ -46,6 +57,35 @@ pub struct UpdateRepoInput {
     pub github_identity: Option<GithubIdentity>,
     pub min_builder_isolation: Option<Option<BuilderIsolation>>,
     pub container_builds: Option<bool>,
+    /// Already normalized (`normalize_protected_paths`); replaces the list.
+    pub protected_paths: Option<Vec<String>>,
+    pub env: EnvSettings,
+}
+
+/// The paths as the review compares them: from the repo's root, with no
+/// leading `./` or `/` and no trailing `/`. Blank lines are dropped.
+pub fn normalize_protected_paths(paths: &[String]) -> Result<Vec<String>, String> {
+    let mut kept: Vec<String> = Vec::new();
+    for typed in paths {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            continue;
+        }
+        let path = typed.strip_prefix("./").unwrap_or(typed).trim_matches('/');
+        if path.chars().any(char::is_control) {
+            return Err("protectedPaths: a path can't hold control characters".into());
+        }
+        // These would match nothing, and the user would think they did.
+        if path.contains('*') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            return Err(format!(
+                "protectedPaths: \"{typed}\" isn't a file or folder in the repo; write its path from the repo's root, with no wildcards"
+            ));
+        }
+        if !kept.iter().any(|k| k == path) {
+            kept.push(path.to_string());
+        }
+    }
+    Ok(kept)
 }
 
 fn json_or_null<T: serde::Serialize>(value: Option<&T>) -> Option<Value> {
@@ -75,8 +115,9 @@ pub async fn create_repo(
     let row = sqlx::query_as(
         "INSERT INTO repos
            (name, owner, repo, clone_url, primary_clone_path, setup_script, run_script,
-            pull_issues, tracker, playbooks, verification_checks)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            pull_issues, tracker, playbooks, verification_checks,
+            env_template, env_path, env_ttl_minutes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING *",
     )
     .bind(name)
@@ -94,6 +135,9 @@ pub async fn create_repo(
             .unwrap_or_else(|| Value::Object(Default::default())),
     )
     .bind(json_or_null(input.verification_checks.as_ref()))
+    .bind(input.env.template.flatten())
+    .bind(input.env.path.flatten())
+    .bind(input.env.ttl_minutes.flatten())
     .fetch_one(db)
     .await
     .map_err(|e| {
@@ -117,12 +161,22 @@ pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
 
 /// The registered repo a clone URL names, if any. On github.com an SSH and an
 /// HTTPS URL for one repo are the same repo, so owner/repo decides,
-/// case-insensitively. Elsewhere only the exact (trimmed) URL does:
-/// `parse_git_url` reads the last two path segments, so every Azure DevOps URL
-/// parses to owner `_git`, and owner/repo would match the wrong repo.
+/// case-insensitively. An Azure DevOps repo is known by its organization,
+/// project and name, since what it is stored under depends on the URL.
+/// Elsewhere only the exact (trimmed) URL counts.
 pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<Option<Repo>> {
     let url = clone_url.trim();
     let rows = list_repos(db).await?;
+    if let Some(RepoRemote::Azure { org, project, repo }) = parse_repo_remote(url) {
+        let wanted = [org, project, repo];
+        return Ok(rows.into_iter().find(|r| {
+            matches!(parse_repo_remote(&r.clone_url), Some(RepoRemote::Azure { org, project, repo })
+                if [&org, &project, &repo]
+                    .iter()
+                    .zip(&wanted)
+                    .all(|(have, want)| have.eq_ignore_ascii_case(want)))
+        }));
+    }
     if !is_github_clone_url(url) {
         return Ok(rows.into_iter().find(|r| r.clone_url == url));
     }
@@ -163,6 +217,18 @@ pub async fn update_repo(
     {
         return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
     }
+    if patch.github_identity == Some(GithubIdentity::App) {
+        let url = match &patch.clone_url {
+            Some(url) => Some(url.clone()),
+            None => get_repo(db, id).await?.map(|r| r.clone_url),
+        };
+        if url.is_some_and(|url| matches!(parse_repo_remote(&url), Some(RepoRemote::Azure { .. })))
+        {
+            return Err(WorkspaceError::invalid(
+                "only a repo on GitHub can build as the GitHub App",
+            ));
+        }
+    }
     let mut query = sqlx::QueryBuilder::new("UPDATE repos SET updated_at = now()");
     if let Some(name) = patch.name {
         query.push(", name = ").push_bind(name);
@@ -200,6 +266,18 @@ pub async fn update_repo(
         query
             .push(", container_builds = ")
             .push_bind(container_builds);
+    }
+    if let Some(paths) = patch.protected_paths {
+        query.push(", protected_paths = ").push_bind(paths);
+    }
+    if let Some(template) = patch.env.template {
+        query.push(", env_template = ").push_bind(template);
+    }
+    if let Some(path) = patch.env.path {
+        query.push(", env_path = ").push_bind(path);
+    }
+    if let Some(minutes) = patch.env.ttl_minutes {
+        query.push(", env_ttl_minutes = ").push_bind(minutes);
     }
     if let Some(playbooks) = patch.playbooks {
         query.push(", playbooks = ").push_bind(playbooks);

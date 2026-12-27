@@ -215,6 +215,10 @@ struct ReviewRereviewSummary: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 FileNoticesView(notices: fileNotices(binary: size.binary, noInterdiff: size.noInterdiff, skimmed: size.skimmed))
+                if !model.confirming, !size.overAgentBudget, good?.current != true {
+                    Text(costLine(estimatedUsd: size.estimatedCostUsd, budgetUsd: size.budgetUsd, overBudget: size.overBudget))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if model.confirming, let size, !running {
                 VStack(alignment: .leading, spacing: 6) {

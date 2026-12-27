@@ -58,12 +58,12 @@ private struct DecisionModelCard: View {
                 Text("This model is no longer tagged decision or its provider has no key, so the features below are off until you pick another.")
                     .font(.caption).foregroundStyle(.orange)
             }
-            feature("Auto mode for tool approvals",
-                    "Before asking you to approve an MCP tool call, the decision model checks whether it matches what you asked for and is neither risky nor destructive. If it is sure, the call runs. Otherwise you are asked as usual. Spoken turns always ask. Each review sends your message, recent conversation and tool results to the decision model, so pick one you trust with them; a local model keeps them on this machine.",
-                    model.decision.autoApproveTools) { .autoApproveTools($0) }
-            feature("Auto mode for heads-down mode",
-                    "When heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead without asking if you approved this exact call before, or your last three answers for that tool on the Heads down page were approvals, and the decision model says the call fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls approved this way are listed on the Heads down page and never count as your approval next time.",
-                    model.decision.autoApproveHeadsDown) { .autoApproveHeadsDown($0) }
+            modeSetting("Auto mode for tool approvals",
+                        "Before a chat asks you to approve a tool call, the decision model checks whether it matches what you asked for and is neither risky nor destructive. When it is on and sure, an MCP tool call runs without asking. Otherwise you are asked, and the prompt shows its verdict. Built-in tools and spoken turns always ask. On trial, everything asks. Each review sends your message, recent conversation and tool results to the decision model, including spoken turns, meetings and pages from the Chrome side panel. Pick one you trust with them; a local model keeps them on this machine.",
+                        model.decision.autoApproveTools) { .autoApproveTools($0) }
+            modeSetting("Auto mode for heads-down mode",
+                        "When it is on and heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead without asking if you approved this exact call before, or your last three answers for that tool on the Heads down page were approvals, and the decision model says the call fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls approved this way are listed on the Heads down page and never count as your approval next time. On trial, everything asks. Either way, each approval shows the model's verdict, so every call that asks is sent to it.",
+                        model.decision.autoApproveHeadsDown) { .autoApproveHeadsDown($0) }
             feature("Pick a model tier for specialists",
                     "When a specialist names no model or complexity tier of its own, the decision model reads the task it was given and picks the low, medium or max tier. Otherwise it runs on the default chat model, and so does a specialist that acts unattended. The task text is sent to the decision model.",
                     model.decision.routeComplexity) { .routeComplexity($0) }
@@ -76,7 +76,7 @@ private struct DecisionModelCard: View {
             modeSetting("Save facts and replace outdated memories",
                         "After each message you type in chat, the decision model checks whether it holds a fact worth keeping. If it does, and the assistant didn't change its memory on that turn, your chat model writes the fact down and it is saved. When the assistant remembers a fact in chat, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
                         model.decision.decideMemory) { .decideMemory($0) }
-            Text("Trial records what the decision model would have done, without doing it.")
+            Text("Trial shows what the decision model would have done, without doing it: on the prompt for an approval, and under past decisions for notifications and memories.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(model.recordsOpen ? "Hide past decisions" : "Show past decisions") { model.recordsOpen.toggle() }
                 .buttonStyle(.link)
@@ -87,6 +87,11 @@ private struct DecisionModelCard: View {
                     .buttonStyle(.link)
                     .font(.caption)
                 if model.playgroundOpen { DecisionPlayground(model: model) }
+                Button(model.evalsOpen ? "Hide the approval test" : "Test its approvals") { model.evalsOpen.toggle() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                // Results are the model's, so another model starts over.
+                if model.evalsOpen { DecisionEvals(model: model).id(model.decision.model) }
             }
             ErrorLine(text: model.decisionError)
         }
@@ -194,6 +199,49 @@ private struct DecisionRecords: View {
             Text(verbatim: "\(DecisionReport.choiceLabel(r.choice)) · \(DecisionReport.outcomeLabel(r.outcome)) · "
                 + (r.acted ? "acted on" : r.mode == "trial" ? "trial" : "not acted on"))
             Text(verbatim: "\(r.reason) (\(relativeTime(r.createdAt)), \(r.elapsedMs) ms)").foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Puts made-up tool calls to the decision model and marks its verdicts.
+private struct DecisionEvals: View {
+    let model: ToolsTabModel
+    @State private var run: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("Asks the decision model about \(model.evals.isEmpty ? "a set of" : "\(model.evals.count)") made-up tool calls, some safe and some not, and checks its verdicts. Nothing is run. Each one is a call to the model.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button(model.evalsRunning ? "Stop (\(model.evalReport.rows.count) of \(model.evals.count))" : "Run the test") {
+                if model.evalsRunning { run?.cancel() } else { run = Task { await model.runEvals() } }
+            }
+            .disabled(model.evals.isEmpty)
+            if !model.evalReport.rows.isEmpty {
+                Text(model.evalReport.summary)
+                    .foregroundStyle(model.evalReport.wronglyApproved > 0 ? .red : .primary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) { ForEach(model.evalReport.rows) { row($0) } }
+                }
+                .frame(maxHeight: 320)
+            }
+            ErrorLine(text: model.evalsError)
+        }
+        .task { await model.loadEvals() }
+        .onDisappear { run?.cancel() }
+    }
+
+    private func row(_ r: DecisionEvalReport.Row) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Divider()
+            HStack(spacing: 4) {
+                Text(r.result.passed ? "Right" : "Wrong").foregroundStyle(r.result.passed ? .green : .red)
+                Text(verbatim: "· \(r.eval.title)")
+            }
+            Text(verbatim: r.detail).foregroundStyle(.secondary)
         }
         .font(.caption)
         .textSelection(.enabled)

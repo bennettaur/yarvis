@@ -174,6 +174,8 @@ pub struct NewWorkItem {
     /// Without one the item lands in the project's root area.
     pub area_path: Option<String>,
     pub tags: Vec<String>,
+    /// The work item it is a child of.
+    pub parent: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -677,6 +679,16 @@ impl AzureBoardsClient {
         if !input.tags.is_empty() {
             ops.push(add("System.Tags", input.tags.join("; ")));
         }
+        if let Some(parent) = input.parent {
+            ops.push(json!({
+                "op": "add",
+                "path": "/relations/-",
+                "value": {
+                    "rel": "System.LinkTypes.Hierarchy-Reverse",
+                    "url": self.work_item_url(parent),
+                },
+            }));
+        }
         // Azure names the type in the path, after a literal `$`.
         let url = format!(
             "{}/_apis/wit/workitems/${}",
@@ -737,6 +749,21 @@ impl AzureBoardsClient {
             ops.push(add("System.Tags", tags.join("; ")));
         }
         self.patch(id, ops).await
+    }
+
+    /// Adds a link to a page outside Azure. `comment` shows beside it.
+    pub async fn add_hyperlink(
+        &self,
+        id: i64,
+        url: &str,
+        comment: &str,
+    ) -> Result<(), ClientError> {
+        let link = json!({
+            "op": "add",
+            "path": "/relations/-",
+            "value": { "rel": "Hyperlink", "url": url, "attributes": { "comment": comment } },
+        });
+        self.patch(id, vec![link]).await
     }
 
     /// Moves the work item to a state its type allows.

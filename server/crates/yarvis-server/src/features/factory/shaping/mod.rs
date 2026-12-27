@@ -437,7 +437,7 @@ build it. If they do, write `{plan}`:
 }}
 ```
 
-List each GitHub repo that needs a change, once. Every acceptance criterion in
+List each GitHub or Azure DevOps repo that needs a change, once. Every acceptance criterion in
 the doc belongs to at least one repo, and each is one line that can be checked
 in that repo alone. Leave out `buildAndTest` and `tooling` when you don't know.
 Keep the plan in step with the doc. Then tell the user to press **Build it** on

@@ -25,8 +25,9 @@ pub use archive::{
 pub use extra::{ExtraWorktreeError, add_extra_worktree};
 pub use provision::{
     AGENT_KICKOFF_INSTRUCTION, ProvisionEvent, ProvisionOptions, ProvisionRun, SessionStarter,
-    clear_pending_brief, follow_provision, ignore_workspace_error, provision_and_wait,
-    provision_workspace, resume_kick_offs, start_kick_off, write_workspace_files,
+    clear_pending_brief, follow_provision, ignore_workspace_error, open_claimed_workspace,
+    provision_and_wait, provision_workspace, resume_kick_offs, start_kick_off,
+    write_workspace_files,
 };
 pub use remote::{
     GitUrlParts, RepoRemote, assert_safe_branch_name, assert_safe_clone_url, error_text,
@@ -34,9 +35,10 @@ pub use remote::{
     primary_clone_path, slugify, workspace_repo_folder,
 };
 pub use repos::{
-    CreateRepoInput, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo, delete_repo,
-    find_registered_repo, get_repo, list_repo_branches, list_repos, repo_requires_signed_approval,
-    set_require_signed_approval, update_repo,
+    CreateRepoInput, EnvSettings, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo,
+    delete_repo, find_registered_repo, get_repo, list_repo_branches, list_repos,
+    normalize_protected_paths, repo_requires_signed_approval, set_require_signed_approval,
+    update_repo,
 };
 pub use sync::{
     RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,

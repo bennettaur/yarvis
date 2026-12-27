@@ -2099,12 +2099,20 @@ async fn wont_let_the_agent_link_a_forks_pr_or_more_than_its_cap() {
         .unwrap();
     assert_eq!(pr_row(db, wr).await["head_branch"], "forker:yarvis/a");
 
-    for i in 0..MAX_AGENT_LINKED_PRS as i32 {
+    // With #42 above, this leaves room for exactly one more.
+    for i in 0..MAX_AGENT_LINKED_PRS as i32 - 2 {
         insert_pr(db, wr, 100 + i, Seed::default()).await;
     }
-    let (own, _) =
-        graphql_client(|_| json!({ "data": { "p0": { "pullRequest": polled_pr(7) } } })).await;
-    let refused = link_workspace_pr_with(db, &github(own), workspace_id, wr, 7, false)
+    let (own, _) = graphql_client(|variables| {
+        let number = variables["n0"].as_i64().unwrap();
+        json!({ "data": { "p0": { "pullRequest": polled_pr(number) } } })
+    })
+    .await;
+    let own = github(own);
+    link_workspace_pr_with(db, &own, workspace_id, wr, 7, false)
+        .await
+        .unwrap();
+    let refused = link_workspace_pr_with(db, &own, workspace_id, wr, 8, false)
         .await
         .unwrap_err();
     assert!(
@@ -2113,6 +2121,40 @@ async fn wont_let_the_agent_link_a_forks_pr_or_more_than_its_cap() {
             .contains("ask the user to unlink some first"),
         "{refused}"
     );
+}
+
+#[tokio::test]
+async fn re_reads_every_pr_of_a_repo_at_the_link_limit_in_batches() {
+    let api = Api::new().await;
+    let db = api.db();
+    let wr = seed_ready_repo(db, "a").await;
+    for i in 0..MAX_AGENT_LINKED_PRS as i32 {
+        insert_pr(db, wr, 100 + i, Seed::default()).await;
+    }
+    let (gh, asked) = graphql_client(|variables| {
+        let data: serde_json::Map<String, Value> = (0..)
+            .map_while(|i| {
+                let number = variables[format!("n{i}")].as_i64()?;
+                Some((format!("p{i}"), json!({ "pullRequest": polled_pr(number) })))
+            })
+            .collect();
+        json!({ "data": data })
+    })
+    .await;
+
+    poll_once(db, &github(gh), &|_| Some(RefreshMode::Number), None)
+        .await
+        .unwrap();
+
+    assert_eq!(asked.queries().len(), 4);
+    let read: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workspace_repo_pr WHERE workspace_repo_id = $1 AND pr_state = 'open'",
+    )
+    .bind(wr)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(read as usize, MAX_AGENT_LINKED_PRS);
 }
 
 #[tokio::test]
@@ -2542,4 +2584,27 @@ async fn wakes_heads_down_once_for_each_ship_stream_whose_pr_merged_while_it_wai
         .unwrap();
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
     assert_eq!(woken_for, HashSet::from([second, third]));
+
+    // An Azure DevOps stream names its repo by organization and project too,
+    // so its PR is known by its URL.
+    let azure = ship_stream(db, "acme/Shop/ra", 12, ShipStage::Merge).await;
+    insert_pr(db, wr, 12, merged()).await;
+    let url = "https://dev.azure.com/acme/Shop/_git/ra/pullrequest/12";
+    sqlx::query("UPDATE workspace_repo_pr SET pr_url = $1 WHERE pr_number = 12")
+        .bind(url)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE work_streams SET ship = jsonb_set(ship, '{url}', to_jsonb($1::text)) WHERE id = $2",
+    )
+    .bind(url)
+    .bind(azure)
+    .execute(db)
+    .await
+    .unwrap();
+    wake_for_ship_merges(&api.state, db, &mut woken_for)
+        .await
+        .unwrap();
+    assert!(woken_for.contains(&azure));
 }

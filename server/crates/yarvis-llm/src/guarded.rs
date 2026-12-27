@@ -1,6 +1,5 @@
-//! Requests to a user-configured provider outside the
-//! [`crate::model::LanguageModel`] clients: Ollama's native chat, System One,
-//! and the model list a connection test asks for.
+//! Requests to a provider outside the [`crate::model::LanguageModel`] clients:
+//! Ollama's native chat, System One, Gemini's Decisions API, and the model list a connection test asks for.
 //!
 //! Every one of these carries the provider's credentials, and the POSTs carry
 //! the user's conversation, so a redirect to another origin is refused rather

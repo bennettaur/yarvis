@@ -5,9 +5,8 @@
  * change risky (running a process, calling a privileged command, changing
  * what runs without asking). No area is presumed safe: a file starts low only
  * if none of these fire. Beyond that, how risky a change is depends on what
- * it does, which the `/verify-pr` skill assesses and signs into the report.
- * The tier a PR gets is the stricter of the two. Both the skill and the CI
- * gate compute this floor, and the gate trusts its own over the report's.
+ * it does, which the `/verify-pr` skill assesses. The tier a PR gets is the
+ * stricter of the two.
  */
 
 export type Tier = "low" | "standard" | "high";
@@ -32,8 +31,8 @@ export interface TierResult {
   /**
    * Files whose risk depends on what the change does there, which a pattern
    * can't tell: a lint script and a script that downloads and runs a binary
-   * look alike to it. The `/verify-pr` skill rates each one and signs the
-   * paths it rated; any it didn't rate counts as high.
+   * look alike to it. The `/verify-pr` skill rates each one; any it didn't
+   * rate counts as high.
    */
   assess: { path: string; reason: string }[];
 }
@@ -45,9 +44,7 @@ interface PathRule {
 
 /** Paths where a mistake leaks secrets, widens what the agent may do, or loses data. */
 const HIGH_RISK_PATHS: PathRule[] = [
-  // The verifier must not be able to approve a change to itself, so its
-  // workflows are high whatever the change, unlike the rest of `.github/`.
-  { pattern: /^\.github\/workflows\/verify[^/]*\.ya?ml$/, reason: "the verification layer itself" },
+  // The verifier can't vouch for a change to itself.
   { pattern: /^scripts\/verify\//, reason: "the verification layer itself" },
   // The keys that can approve a merge, and what checks their signatures.
   {
@@ -55,12 +52,11 @@ const HIGH_RISK_PATHS: PathRule[] = [
       /^(\.github\/(approval-keys\.json|workflows\/signed-approval\.yml)$|scripts\/approvals\/)/,
     reason: "the signed approval check",
   },
-  // The merge reviewer's half: its prompt, its tools and signer, the grant that
-  // lets it post, the fencing it reads through, and how its key reaches it.
-  // An agent review can approve standard-risk changes, so these must be high.
+  // What a specialist may do unattended, the fencing it reads through, and how
+  // keys reach the server.
   {
     pattern:
-      /^(server\/crates\/yarvis-server\/src\/features\/(verify\/|agents\/(definitions\/merge-reviewer\.md|catalog\.rs|run\.rs|frontmatter\.rs|tools\.rs)$|chat\/(destructive_tools|builtin_tools|agent)\.rs$|fencing\.rs$)|server\/crates\/yarvis-forge\/src\/github(\.rs$|\/)|server\/crates\/yarvis-server\/src\/config\.rs$|src-tauri\/src\/lib\.rs$)/,
+      /^(server\/crates\/yarvis-server\/src\/features\/(verify\/|agents\/(catalog\.rs|run\.rs|frontmatter\.rs|tools\.rs)$|chat\/(destructive_tools|builtin_tools|agent)\.rs$|fencing\.rs$)|server\/crates\/yarvis-forge\/src\/github(\.rs$|\/)|server\/crates\/yarvis-server\/src\/config\.rs$|src-tauri\/src\/lib\.rs$)/,
     reason: "the verification layer itself",
   },
   // Instructions and hooks the verifying agent itself loads.
@@ -115,21 +111,21 @@ const HIGH_RISK_PATHS: PathRule[] = [
     pattern: /^extension\/(page|background|site)\.js$|^extension\/manifest\.json$/,
     reason: "what the Chrome extension may do in a page",
   },
-  // The verify workflows install and run the default branch's code with the
-  // merge credential, so what shapes that run is part of the verifier.
+  // The signed approval check runs the default branch's code with a credential
+  // that can set its status, so what shapes that run is part of the check.
   {
     pattern: /^(bunfig\.toml|tsconfig\.json|\.npmrc)$|^\.github\/actions\//,
-    reason: "what the verify workflows install and run with",
+    reason: "what CI installs and runs with",
   },
   // Bun resolves a bare import through the nearest `node_modules`, and the
   // nearest tsconfig's `paths`, so one planted on the path of anything the
-  // verifier imports replaces it.
-  // `video/` is a separate package the verifier never loads. Bun also loads a
-  // `.env` into the process that holds the merge credential.
+  // check imports replaces it.
+  // `video/` is a separate package the check never loads. Bun also loads a
+  // `.env` into the process that holds the credential.
   {
     pattern:
       /(^|\/)node_modules\/|^(?!video\/)(.+\/)?(tsconfig|jsconfig)[^/]*\.json$|^(?!video\/)[^/]+\/(.+\/)?(package\.json|bunfig\.toml|\.npmrc)$|(^|\/)\.env/,
-    reason: "what the verify workflows install and run with",
+    reason: "what CI installs and runs with",
   },
 ];
 
@@ -151,17 +147,16 @@ const ASSESSED_PATHS: PathRule[] = [
 
 /**
  * Added lines in a `.github/` file that reach a secret, a write token, a
- * trigger that runs with them, or the CI workflow's name, which
- * `verify-revert.yml` and the required checks go by. A change with any of
- * these is high without assessment: the merge credential is a repo secret
- * any workflow can read. Crude on purpose; a false hit only means a person looks.
+ * trigger that runs with them, or the CI workflow's name, which the required
+ * checks go by. A change with any of these is high without assessment, since
+ * any workflow can read a repo secret. Crude on purpose; a false hit only means a person looks.
  */
 const PRIVILEGED_WORKFLOW_TEXT = new RegExp(
   [
     "\\bsecrets\\b",
     "YARVIS_",
     "github\\.token",
-    // The environment that holds the merge credential, or any other.
+    // An environment can hold secrets, such as the signed approval app's key.
     "^\\s*[\"']?environment[\"']?\\s*:",
     "create-github-app-token",
     ":\\s*[\"']?write\\b",
@@ -177,8 +172,7 @@ const PRIVILEGED_WORKFLOW_TEXT = new RegExp(
 );
 
 /**
- * Lifecycle hooks and settings that run code on `bun install`, including the
- * verify workflows'. A JSON escape (`\\u`) could spell any of these, so one
+ * Lifecycle hooks and settings that run code on `bun install`. A JSON escape (`\\u`) could spell any of these, so one
  * counts too.
  */
 const INSTALL_HOOK_TEXT =
@@ -462,7 +456,7 @@ export function classify(files: ChangedFile[]): TierResult {
 
 /**
  * The floor once the report's assessment is in: high if any file that needed
- * assessing isn't among the paths the signed report says it assessed.
+ * assessing isn't among the paths the report says it assessed.
  */
 export function floorTier(result: TierResult, assessedPaths: readonly string[]): Tier {
   const assessed = new Set(assessedPaths);

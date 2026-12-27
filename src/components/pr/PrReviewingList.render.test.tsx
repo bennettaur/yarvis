@@ -43,25 +43,40 @@ const listProps = {
   isStarred: () => false,
   onToggleStar: () => {},
   onReview: () => {},
+  onMenu: () => {},
+  selectedKey: null,
+  collapsedRepos: { collapsed: new Set<string>(), toggle: () => {} },
+};
+
+const hostProps = {
+  filter: "",
+  open: { inProgress: true, complete: false },
+  onOpenChange: () => {},
+  listProps,
 };
 
 describe("PrReviewingList", () => {
-  it("shows both halves with their counts, and starts Complete collapsed", async () => {
+  it("shows both halves with their counts, and folds the one the host has folded", async () => {
     const html = await renderToHtml(
       createElement(PrReviewingList, {
         list: {
           inProgress: [involvement(1)],
           complete: [involvement(2, { merged: true }), involvement(3, { state: "closed" })],
         },
-        listProps,
+        ...hostProps,
+        open: { inProgress: false, complete: true },
       }),
     );
     expect(html).toContain("In progress");
     expect(html).toContain("(1)");
     expect(html).toContain("Complete");
     expect(html).toContain("(2)");
-    // `open` is only present on the In progress <details>.
-    expect(html.match(/<details open=""/g)?.length).toBe(1);
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const folds = [...host.querySelectorAll("details")].filter((d) =>
+      /In progress|Complete/.test(d.querySelector("summary")?.textContent?.trim() ?? ""),
+    );
+    expect(folds.map((d) => d.hasAttribute("open"))).toEqual([false, true]);
   });
 
   it("annotates rows with why they count as done, or what the user last said", async () => {
@@ -77,12 +92,25 @@ describe("PrReviewingList", () => {
             involvement(4, { myReviewStates: ["approved"] }),
           ],
         },
-        listProps,
+        ...hostProps,
       }),
     );
     expect(html).toContain("you commented");
     expect(html).toContain("you requested changes");
     expect(html).toContain("merged");
     expect(html).toContain("you approved");
+  });
+
+  it("narrows both halves to the page's filter", async () => {
+    const html = await renderToHtml(
+      createElement(PrReviewingList, {
+        list: { inProgress: [involvement(1), involvement(2)], complete: [involvement(3)] },
+        ...hostProps,
+        filter: "#2",
+      }),
+    );
+    expect(html).toContain("PR 2");
+    expect(html).not.toContain("PR 1");
+    expect(html).not.toContain("PR 3");
   });
 });

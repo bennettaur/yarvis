@@ -68,7 +68,11 @@ export default function OpenInReviewWorkspace({ pr }: { pr: PrSummary }) {
         ▾
       </button>
       {menu && (
-        <div className="absolute right-0 top-full z-20 mt-1 flex w-64 flex-col gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+        <div
+          role="dialog"
+          aria-label="Add to review workspace"
+          className="absolute right-0 top-full z-20 mt-1 flex w-64 flex-col gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg"
+        >
           <div className="px-2 py-1 text-xs text-zinc-500">Add to review workspace</div>
           {menu.length === 0 && (
             <div className="px-2 py-1 text-xs text-zinc-500">No review workspaces yet.</div>

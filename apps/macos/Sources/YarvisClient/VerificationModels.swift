@@ -97,18 +97,87 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var secondOpinion: FindingOpinion?
     /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
     public var sessionAnswer: SessionAnswer?
+    /// What would put it right. Nil on older reports, which say it in `detail`.
+    public var fix: String?
+    /// The text of the line it cites, as the server found it there.
+    public var quote: String?
+    /// The server found no line for what it quotes, so it has none to open or post on.
+    public var noLine: Bool?
+
+    /// `detail` with the fix, for a comment. Mirrors the server's review drafts.
+    public var commentDetail: String {
+        guard let fix, !fix.isEmpty else { return detail }
+        return detail.isEmpty ? "Suggested fix: \(fix)" : "\(detail)\n\nSuggested fix: \(fix)"
+    }
 }
 
-/// One check's verdict: "pass" exactly when it has no findings, else "issues".
+/// One check's verdict and what it found.
 public struct VerificationCheck: Codable, Sendable, Equatable {
+    /// "pass", "issues", or "incomplete" when it found nothing but a command
+    /// it asked for didn't run.
     public var status: String
     public var findings: [VerificationFinding]
+    /// Why no agent ran, when the change gave the check nothing to look at.
+    public var notNeeded: String?
+}
+
+/// A command the repo's instructions asked for, run by the server. `status` is
+/// "passed", "failed", "not-run" or "couldnt-run".
+public struct RepoCommand: Codable, Sendable, Equatable {
+    public var argv: [String]
+    public var why: String?
+    public var status: String
+    public var reason: String?
+    /// Written by the PR's code: shown as plain text.
+    public var output: String?
+
+    /// It says nothing for the PR either way.
+    public var hasNoResult: Bool { status == "not-run" || status == "couldnt-run" }
+
+    public var statusLabel: String {
+        switch status {
+        case "passed": return "Passed"
+        case "failed": return "Failed"
+        case "couldnt-run": return "Couldn't run"
+        default: return "Not run"
+        }
+    }
+}
+
+/// A step the repo's instructions gave that a read-only run couldn't take.
+public struct SkippedStep: Codable, Sendable, Equatable {
+    public var step: String
+    public var reason: String
+}
+
+/// The instruction files the check followed, and the commit they came from.
+public struct RepoInstructions: Codable, Sendable, Equatable {
+    public var branch: String
+    public var commit: String
+    public var files: [String]
+    public var omitted: Int
+
+    public var sentence: String {
+        let more = omitted > 0 ? ", and \(omitted) more left out" : ""
+        let list = files.isEmpty ? "the repo has none" : files.joined(separator: ", ") + more
+        return "Instructions from \(branch) at \(commit.prefix(7)): \(list)."
+    }
+}
+
+/// The check that follows the repo's own instructions.
+public struct RepoVerifyCheck: Codable, Sendable, Equatable {
+    public var status: String
+    public var findings: [VerificationFinding]
+    public var instructions: RepoInstructions?
+    public var commands: [RepoCommand]?
+    public var skipped: [SkippedStep]?
 }
 
 /// The malicious-intent check, plus what the server's fixed rules found.
 public struct MaliceCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
+    public var notNeeded: String?
     public var tripwires: [VerificationTripwire]?
     public var tripwiresOmitted: Int?
 }
@@ -132,6 +201,12 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var secondOpinion: FindingOpinion?
     /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
     public var sessionAnswer: SessionAnswer?
+    /// The change that would resolve or contain it; may be empty.
+    public var fix: String?
+    /// The text of the line it cites, as the server found it there.
+    public var quote: String?
+    /// The server found no line for what it quotes, so it has none to open or post on.
+    public var noLine: Bool?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
@@ -299,12 +374,17 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
     public var security: VerificationCheck?
+    public var rollout: VerificationCheck?
+    public var bugs: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
     public var comments: VerificationCheck?
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
+    public var repoVerify: RepoVerifyCheck?
+    public var playbookVerify: VerificationCheck?
+    public var improvements: VerificationCheck?
     public var secondOpinion: SecondOpinionCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
@@ -314,14 +394,19 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     /// come from `malice`, and the second opinion's from `secondOpinion`.
     public func check(_ key: String) -> VerificationCheck? {
         switch key {
-        case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings, notNeeded: $0.notNeeded) }
         case "security": return security
+        case "rollout": return rollout
+        case "bugs": return bugs
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
         case "comments": return comments
         case "observability": return observability
         case "quality": return quality
+        case "repoVerify": return repoVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "playbookVerify": return playbookVerify
+        case "improvements": return improvements
         case "secondOpinion": return secondOpinion.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
@@ -387,11 +472,22 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "secondOpinion"]
+    public static let checks = [
+        "malice", "security", "rollout", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality",
+        "repoVerify", "playbookVerify", "improvements", "secondOpinion",
+    ]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram, and the
-    /// second opinion, which judges the others once they have finished.
-    public static let defaults = all.filter { $0 != "flow" && $0 != "secondOpinion" }
+    /// What runs when none are picked: everything but the diagram, the
+    /// simpler-approach rating, the second opinion, which judges the others once they have finished, and the
+    /// repo's own checks.
+    public static let defaults = all.filter {
+        $0 != "flow" && $0 != "approach" && $0 != "secondOpinion" && !ReposRules.repoSections.contains($0)
+    }
+    /// The one check whose findings are follow-ups: they never hold the PR,
+    /// and a run of it that hasn't happened isn't waited on.
+    public static let followUp = "improvements"
+    /// The checks whose findings can hold the PR.
+    public static let holding = checks.filter { $0 != followUp }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -442,6 +538,7 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
         public var effort: String
     }
 
+    /// 0 is no budget.
     public var maxBudgetUsd: Double
     public var harness: String?
     public var harnesses: [Harness]
@@ -618,6 +715,7 @@ public struct StartedMutation: Codable, Sendable, Equatable {
 
 public struct MutationTestingConfig: Codable, Sendable, Equatable {
     public var planningModel: String?
+    /// 0 is no budget, here and for the explanation.
     public var planningBudgetUsd: Double
     public var explanationModel: String?
     public var explanationBudgetUsd: Double
@@ -626,7 +724,7 @@ public struct MutationTestingConfig: Codable, Sendable, Equatable {
 
     /// What the tab shows when the config can't be read.
     public static let defaults = MutationTestingConfig(
-        planningModel: "sonnet", planningBudgetUsd: 1, explanationModel: "sonnet", explanationBudgetUsd: 0.5,
+        planningModel: "sonnet", planningBudgetUsd: 0, explanationModel: "sonnet", explanationBudgetUsd: 0,
         maxMutants: 12, testTimeoutCapSeconds: 300)
 }
 
@@ -670,12 +768,17 @@ public enum MutationProgressEvent: Sendable, Equatable {
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
     "security": "Security",
+    "rollout": "Rollout",
+    "bugs": "Bugs",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",
     "comments": "Comment quality",
     "observability": "Observability",
     "quality": "Code quality",
+    "repoVerify": "Repo verification",
+    "playbookVerify": "Playbook verification",
+    "improvements": "Improvements",
     "secondOpinion": "Second opinion",
 ]
 
@@ -686,10 +789,6 @@ public func findingListLabel(_ key: String) -> String? {
     switch key {
     case "gaps": return "Unfinished work"
     case "concerns": return "Risk"
-    case "bugs": return "Bugs"
-    case "improvements": return "Improvements"
-    case "repoVerify": return "Repo verification"
-    case "playbookVerify": return "Playbook verification"
     default: return verificationCheckLabels[key]
     }
 }

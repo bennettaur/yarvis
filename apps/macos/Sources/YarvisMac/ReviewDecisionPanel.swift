@@ -21,7 +21,8 @@ struct ReviewDecisionPanel: View {
     private var pr: ReviewPrModel { context.pr }
 
     var body: some View {
-        let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections)
+        let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections,
+                                   changedPaths: pr.changedFiles.value.map { Set($0.files.map(\.path)) })
         let postedIds = model.postedIds(head: pr.pr.headSha ?? "")
         let busy = model.deciding
         VStack(alignment: .leading, spacing: 8) {
@@ -60,6 +61,7 @@ struct ReviewDecisionPanel: View {
     private var suggestionColor: Color {
         switch assessment.suggestion {
         case .approve: return .green
+        case .readFirst: return .blue
         case .requestChanges: return .red
         case .reviewDeeper: return .orange
         case .runChecks: return .secondary
@@ -67,13 +69,15 @@ struct ReviewDecisionPanel: View {
     }
 
     @ViewBuilder private var reasons: some View {
-        if assessment.blockers.isEmpty && assessment.concerns.isEmpty && assessment.notRun.isEmpty {
+        if assessment.blockers.isEmpty && assessment.concerns.isEmpty && assessment.attention.isEmpty
+            && assessment.notRun.isEmpty {
             Text("CI passed, and the claims and checks found nothing that blocks this PR.").font(.caption)
                 .foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(assessment.blockers.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.red) }
                 ForEach(Array(assessment.concerns.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.orange) }
+                ForEach(Array(assessment.attention.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.blue) }
                 if !assessment.notRun.isEmpty {
                     Text("• Not run on this commit: \(assessment.notRun.joined(separator: ", "))").foregroundStyle(.secondary)
                 }
@@ -128,7 +132,7 @@ private struct ReviewApproveForm: View {
 
 /// A TextEditor takes the height it is offered and scrolls inside it, which hides
 /// most of a drafted comment, so a hidden copy of the text sets the height.
-private struct GrowingTextEditor: View {
+struct GrowingTextEditor: View {
     @Binding var text: String
     let font: Font
     let minHeight: CGFloat

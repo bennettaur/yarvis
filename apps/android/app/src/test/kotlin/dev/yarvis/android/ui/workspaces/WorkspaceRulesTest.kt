@@ -34,6 +34,16 @@ class WorkspaceRulesTest {
     }
 
     @Test
+    fun `branch suggestions narrow by the typed text, and a full name lists them all`() {
+        val branches = listOf("main", "feature/Login", "feature/logout")
+
+        assertEquals(listOf("feature/Login", "feature/logout"), branchSuggestions(branches, " LOG "))
+        assertEquals(emptyList<String>(), branchSuggestions(branches, "nope"))
+        assertEquals(branches, branchSuggestions(branches, "main"))
+        assertEquals(branches, branchSuggestions(branches, "  "))
+    }
+
+    @Test
     fun `archived workspaces show only when asked for`() {
         val list = listOf(summary("a"), summary("b", status = "archived"))
 
@@ -89,6 +99,13 @@ class WorkspaceRulesTest {
             ).map { it to 1 },
             counts,
         )
+    }
+
+    @Test
+    fun `list row PRs are counted by state`() {
+        val prs = listOf(pr(state = "merged"), pr(rollup = "failure"), pr(state = "merged"))
+
+        assertEquals(listOf(PrGlance.ChecksFailing to 1, PrGlance.Merged to 2), prGlanceCounts(prs))
     }
 
     @Test

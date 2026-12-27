@@ -42,7 +42,8 @@ final class PrsModel {
     private(set) var stars: [PrProvider: Set<String>] = [:]
     private(set) var reviewing: ReviewingList?
     private(set) var reviewingLoading = false
-    private(set) var filterResults: [PrSummary]?
+    private(set) var filterSearch = PrFilterSearch()
+    let mergeQueue: MergeQueueModel
     /// PRs opened lately on any device, newest first.
     private(set) var recent: [RecentPr] = []
     private(set) var recentError: String?
@@ -56,7 +57,7 @@ final class PrsModel {
     /// Why the lists didn't load.
     private(set) var listsError: String?
     private(set) var reviewingError: String?
-    /// A star or filter action that failed.
+    /// A star or review workspace action that failed.
     private(set) var actionError: String?
 
     /// The cheap per-row status, GitHub only, keyed by `PrRef.key`.
@@ -89,10 +90,11 @@ final class PrsModel {
 
     private var generation = 0
 
-    init(app: AppModel, client: YarvisClient, persistsPlace: Bool = true) {
+    init(app: AppModel, client: YarvisClient, mergeQueue: MergeQueueModel, persistsPlace: Bool = true) {
         self.app = app
         self.client = client
         self.persistsPlace = persistsPlace
+        self.mergeQueue = mergeQueue
         serverDefaults = ServerDefaults(server: client.baseURL)
         let place = persistsPlace ? PrsPlace.restored(from: serverDefaults.data("prs.place")) : PrsPlace()
         provider = place.provider
@@ -187,6 +189,7 @@ final class PrsModel {
         }
         guard probeComplete, let next = fallbackProvider(current: provider, available: available) else { return }
         provider = next
+        filterSearch.clear()
         // A restored PR the new provider can't read would sit on a detail that only errors.
         if let detail, detail.ref.prProvider != next { closeDetail() }
         if !tabs.contains(tab) { tab = .mine }
@@ -198,7 +201,7 @@ final class PrsModel {
     func selectProvider(_ next: PrProvider) {
         guard next != provider else { return }
         provider = next
-        filterResults = nil
+        filterSearch.clear()
         listsError = nil
         closeDetail()
         if !tabs.contains(tab) { tab = .mine }
@@ -207,6 +210,8 @@ final class PrsModel {
     }
 
     func selectTab(_ next: PrsTab) { tab = next }
+
+    var showsMergeQueue: Bool { mergeQueueShows(on: tab, provider: provider, available: available) }
 
     // MARK: Lists
 
@@ -306,7 +311,7 @@ final class PrsModel {
         case .mine: lists = [currentLists.mine]
         case .review: lists = [currentLists.review]
         case .reviewing: lists = openReviewingLists
-        case .filters: lists = [filterResults ?? []]
+        case .filters: lists = [filterSearch.results ?? []]
         }
         return lists.flatMap { visiblePrOrder(filtered($0), collapsed: collapsedRepos) }
     }
@@ -407,40 +412,44 @@ final class PrsModel {
     var newAzureFilterScope = AzureScope.mine
     var newAzureFilterProject = ""
 
-    private func runFilter(_ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
+    private func performSearch(_ run: Int, _ read: @escaping @Sendable (YarvisClient) async throws -> [PrSummary]) {
         Task { [client] in
             do {
-                filterResults = try await read(client)
-                actionError = nil
+                filterSearch.finish(run, try await read(client))
             } catch {
-                actionError = error.localizedDescription
+                filterSearch.fail(run, error.localizedDescription)
             }
         }
     }
 
-    func runGithubFilter(_ filter: GithubFilter) {
+    func runGithubFilter(_ filter: GithubFilter) { search(filter, run: filterSearch.start(filter.id)) }
+
+    private func search(_ filter: GithubFilter, run: Int) {
         let query = filter.query
-        runFilter { try await $0.githubSearch(query) }
+        performSearch(run) { try await $0.githubSearch(query) }
     }
 
-    func runAzureFilter(_ filter: AzureFilter) {
+    func runAzureFilter(_ filter: AzureFilter) { search(filter, run: filterSearch.start(filter.id)) }
+
+    private func search(_ filter: AzureFilter, run: Int) {
         let (scope, project) = (filter.scope, filter.project)
-        runFilter { try await $0.azureSearch(scope: scope, project: project) }
+        performSearch(run) { try await $0.azureSearch(scope: scope, project: project) }
     }
 
     func addGithubFilter() {
         let name = newGithubFilterName.trimmingCharacters(in: .whitespacesAndNewlines)
         let query = newGithubFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !query.isEmpty else { return }
+        let adding = filterSearch.startAdd()
         Task { [client] in
             do {
-                try await client.createGithubFilter(name: name, query: query)
+                let created = try await client.createGithubFilter(name: name, query: query)
                 newGithubFilterName = ""
                 newGithubFilterQuery = ""
-                actionError = nil
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run: run) }
                 reloadLists()
             } catch {
-                actionError = error.localizedDescription
+                filterSearch.failToAdd(error.localizedDescription, since: adding)
             }
         }
     }
@@ -450,27 +459,30 @@ final class PrsModel {
         guard !name.isEmpty else { return }
         let project = newAzureFilterProject.trimmingCharacters(in: .whitespacesAndNewlines)
         let scope = newAzureFilterScope
+        let adding = filterSearch.startAdd()
         Task { [client] in
             do {
-                try await client.createAzureFilter(name: name, scope: scope, project: project.isEmpty ? nil : project)
+                let created = try await client.createAzureFilter(name: name, scope: scope, project: project.isEmpty ? nil : project)
                 newAzureFilterName = ""
                 newAzureFilterScope = .mine
                 newAzureFilterProject = ""
-                actionError = nil
+                if let run = filterSearch.added(created.id, since: adding) { search(created, run: run) }
                 reloadLists()
             } catch {
-                actionError = error.localizedDescription
+                filterSearch.failToAdd(error.localizedDescription, since: adding)
             }
         }
     }
 
     func deleteGithubFilter(_ filter: GithubFilter) async throws {
         try await client.deleteGithubFilter(id: filter.id)
+        filterSearch.deleted(filter.id)
         reloadLists()
     }
 
     func deleteAzureFilter(_ filter: AzureFilter) async throws {
         try await client.deleteAzureFilter(id: filter.id)
+        filterSearch.deleted(filter.id)
         reloadLists()
     }
 
@@ -482,7 +494,7 @@ final class PrsModel {
         // it only to a provider that works.
         if pr.ref.prProvider != provider, available.contains(pr.ref.prProvider) {
             provider = pr.ref.prProvider
-            filterResults = nil
+            filterSearch.clear()
             listsError = nil
             if !tabs.contains(tab) { tab = .mine }
             reloadLists()

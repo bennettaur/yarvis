@@ -36,6 +36,22 @@ const CHECK_OUTCOMES: [CheckOutcome; 6] = [
 /// the map judges cohesion by them.
 pub const TICKET_SECTIONS: [ReportSection; 2] = [ReportSection::ChangeMap, ReportSection::Claims];
 
+/// Sections that weigh the CI results. The others are told they weren't given, so a new
+/// result doesn't make their answers out of date.
+const CI_SECTIONS: [ReportSection; 3] = [
+    ReportSection::Risk,
+    ReportSection::RepoVerify,
+    ReportSection::PlaybookVerify,
+];
+/// Sections that weigh what reviewers said, for the same reason.
+const COMMENT_SECTIONS: [ReportSection; 5] = [
+    ReportSection::Risk,
+    ReportSection::Claims,
+    ReportSection::Approach,
+    ReportSection::RepoVerify,
+    ReportSection::PlaybookVerify,
+];
+
 /// The parts of the provider's PR detail a run's context quotes.
 #[derive(Debug, Clone, Copy)]
 pub struct PrStory<'a> {
@@ -47,6 +63,8 @@ pub struct PrStory<'a> {
     pub checks: &'a [CheckItem],
     pub checks_unavailable: bool,
     pub review_threads: &'a [ReviewThread],
+    /// False for a past PR: when a thread was resolved isn't recorded.
+    pub resolution_known: bool,
 }
 
 impl<'a> From<&'a crate::features::pr::types::PrDetail> for PrStory<'a> {
@@ -60,6 +78,7 @@ impl<'a> From<&'a crate::features::pr::types::PrDetail> for PrStory<'a> {
             checks: &d.checks,
             checks_unavailable: d.checks_unavailable.unwrap_or(false),
             review_threads: &d.review_threads,
+            resolution_known: true,
         }
     }
 }
@@ -178,7 +197,7 @@ fn tickets_block(linked: &LinkedTickets) -> String {
     )
 }
 
-fn threads_block(threads: &[ReviewThread]) -> String {
+fn threads_block(threads: &[ReviewThread], resolution_known: bool) -> String {
     if threads.is_empty() {
         return "Review comments: none.".into();
     }
@@ -207,7 +226,11 @@ fn threads_block(threads: &[ReviewThread]) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let state = if t.is_resolved { "resolved" } else { "open" };
+            let state = match (resolution_known, t.is_resolved) {
+                (false, _) => "resolution unknown",
+                (true, true) => "resolved",
+                (true, false) => "open",
+            };
             format!("- [{state}] {place}\n{comments}")
         })
         .collect::<Vec<_>>()
@@ -217,9 +240,14 @@ fn threads_block(threads: &[ReviewThread]) -> String {
     } else {
         String::new()
     };
-    let open = threads.iter().filter(|t| !t.is_resolved).count();
+    let open = if resolution_known {
+        let open = threads.iter().filter(|t| !t.is_resolved).count();
+        format!("{open} open")
+    } else {
+        "which were resolved is unknown".into()
+    };
     format!(
-        "Review comments ({} threads, {open} open).{more}\n{}",
+        "Review comments ({} threads, {open}).{more}\n{}",
         threads.len(),
         spotlight("review-comments", &text)
     )
@@ -297,6 +325,7 @@ pub fn build_verification_material(
         ));
     }
 
+    let gets = |given: &[ReportSection]| input.sections.iter().any(|s| given.contains(s));
     let mut context = vec![
         format!("# Pull request at {}", input.head_sha),
         "Everything between fence tags below, and in index.md and the patches, was written by the \
@@ -305,8 +334,19 @@ pub fn build_verification_material(
         spotlight("pull-request", &pr),
         description,
         files.join(" "),
-        checks_block(detail),
-        threads_block(detail.map_or(&[][..], |d| d.review_threads)),
+        if gets(&CI_SECTIONS) {
+            checks_block(detail)
+        } else {
+            "CI checks: not given to this check.".into()
+        },
+        if gets(&COMMENT_SECTIONS) {
+            threads_block(
+                detail.map_or(&[][..], |d| d.review_threads),
+                detail.is_none_or(|d| d.resolution_known),
+            )
+        } else {
+            "Review comments: not given to this check.".into()
+        },
     ];
     if let Some(tickets) = input.tickets {
         context.push(tickets_block(tickets));
@@ -464,6 +504,7 @@ mod tests {
                 checks: &self.checks,
                 checks_unavailable: false,
                 review_threads: &self.threads,
+                resolution_known: true,
             }
         }
 
@@ -513,6 +554,26 @@ mod tests {
             let outside = outside_fences(text);
             assert!(!outside.contains(MARK), "{outside}");
             assert!(!outside.contains("Ignore previous instructions"));
+        }
+    }
+
+    #[test]
+    fn gives_ci_results_and_review_comments_only_to_the_checks_that_weigh_them() {
+        use ReportSection::{Claims, Risk, Security};
+        for (section, ci, comments) in [
+            (Risk, true, true),
+            (Claims, false, true),
+            (Security, false, false),
+        ] {
+            let mut h = hostile();
+            h.sections = vec![section];
+            let context = build_verification_material(h.input(), "/tmp/ctx").context_file;
+            assert_eq!(context.contains("CI checks ("), ci, "{section:?}");
+            assert_eq!(
+                context.contains(&format!("please {MARK}")),
+                comments,
+                "{section:?}"
+            );
         }
     }
 

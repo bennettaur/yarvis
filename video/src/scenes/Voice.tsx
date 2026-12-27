@@ -66,6 +66,7 @@ function voiceAt(frame: number): UseVoiceResult {
     config: { ...DEFAULT_VOICE_CONFIG, speakReplies: true, continuous: false },
     updateConfig: asyncNoop,
     ready: { stt: true, tts: true },
+    opening: false,
     recording: listening,
     starting: false,
     startingDetail: null,

@@ -11,7 +11,7 @@ use crate::features::pr::types::PrRef;
 use crate::features::questions::service::{QuestionStatus, get_question};
 use crate::features::review_workspaces::verification::answer::Severity;
 use crate::features::review_workspaces::verification::report::{
-    CHECK_FAILED_TITLE, Report, is_unmet_claim, same_item,
+    CHECK_FAILED_TITLE, Report, is_folded, is_unmet_claim, same_item,
 };
 use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
 
@@ -130,7 +130,7 @@ fn severity_name(severity: Severity) -> &'static str {
     }
 }
 
-/// Calls `visit` with every finding, gap, unmet claim and concern in a report.
+/// Calls `visit` with every finding, gap, unmet claim and concern a report shows.
 fn visit_items(report: &mut Report, mut visit: impl FnMut(ReportSection, FindingKind, &mut Value)) {
     let lists = CHECK_SECTIONS
         .into_iter()
@@ -152,6 +152,10 @@ fn visit_items(report: &mut Report, mut visit: impl FnMut(ReportSection, Finding
             }
             // It stands for a check that failed, which is listed as one.
             if item.get("title").and_then(Value::as_str) == Some(CHECK_FAILED_TITLE) {
+                continue;
+            }
+            // The second opinion disproved it.
+            if is_folded(item) {
                 continue;
             }
             visit(section, kind, item);

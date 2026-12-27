@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::features::review_workspaces::verification::report::Report;
+use crate::features::review_workspaces::verification::report::{Report, is_folded};
 use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +52,12 @@ pub struct PrepSummary {
 pub struct SectionResult {
     pub section: ReportSection,
     pub current: bool,
+    /// The result covers only part of the change.
+    pub incomplete: bool,
 }
+
+/// The lowest impact band the Decision panel also calls high risk.
+const HIGH_IMPACT_BAND: u64 = 4;
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -67,10 +72,11 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The same blockers and concerns the Decision panel counts, minus CI and the
-/// bots: a high finding or a missing claim means changes; high risk, an
-/// outlier, a partial claim, a medium finding, a simpler approach or a check
-/// not run on this commit means a closer look. `asked` is the sections the
-/// prep asked for; one it didn't ask for isn't missing.
+/// bots: a high finding or a missing claim means changes; an outlier, a partial
+/// claim, a medium finding, a simpler approach or a check not run on this
+/// commit, or that covered only part of it, means a closer look. High risk is
+/// noted either way. `asked` is the sections the prep asked for; one it didn't
+/// ask for isn't missing.
 pub fn summarize_prep(
     report: Option<&Report>,
     items: &[SectionResult],
@@ -82,8 +88,11 @@ pub fn summarize_prep(
     let mut concerns = Vec::new();
     let findings: Vec<&Value> = CHECK_SECTIONS
         .iter()
+        // Improvements are follow-ups, which never hold a PR.
+        .filter(|s| **s != ReportSection::Improvements)
         .flat_map(|s| list(field(s.as_str()).and_then(|v| v.get("findings"))))
         .chain(list(field("claims").and_then(|v| v.get("gaps"))))
+        .filter(|f| !is_folded(f))
         .collect();
     let severity = |level: &str| {
         findings
@@ -107,9 +116,6 @@ pub fn summarize_prep(
         blockers.push(plural(unmet, "claim not met", "claims not met"));
     }
 
-    if field("risk").and_then(|r| str_at(r, "level")) == Some("high") {
-        concerns.push("high risk".to_string());
-    }
     let outliers = list(field("changeMap").and_then(|v| v.get("themes")))
         .iter()
         .filter(|t| str_at(t, "cohesion") == Some("outlier"))
@@ -130,15 +136,38 @@ pub fn summarize_prep(
     ) {
         concerns.push("a simpler approach".to_string());
     }
+    let commands_not_run = list(field("repoVerify").and_then(|v| v.get("commands")))
+        .iter()
+        .filter(|c| matches!(str_at(c, "status"), Some("not-run" | "couldnt-run")))
+        .count();
+    if commands_not_run > 0 {
+        concerns.push(plural(
+            commands_not_run,
+            "repo verification command that didn't run",
+            "repo verification commands that didn't run",
+        ));
+    }
+    let waited_on = |s: ReportSection| asked.contains(&s) && s != ReportSection::Improvements;
     let not_run = items
         .iter()
-        .filter(|i| asked.contains(&i.section) && !i.current)
+        .filter(|i| waited_on(i.section) && !i.current)
         .count();
     if not_run > 0 {
         concerns.push(plural(
             not_run,
             "check without a result",
             "checks without a result",
+        ));
+    }
+    let incomplete = items
+        .iter()
+        .filter(|i| waited_on(i.section) && i.current && i.incomplete)
+        .count();
+    if incomplete > 0 {
+        concerns.push(plural(
+            incomplete,
+            "check covered only part of the change",
+            "checks covered only part of the change",
         ));
     }
 
@@ -149,10 +178,21 @@ pub fn summarize_prep(
     } else {
         ReviewPrepVerdict::NoProblems
     };
-    blockers.extend(concerns);
+    let mut reasons = blockers;
+    reasons.extend(concerns);
+    // Said whatever the verdict: how risky a change is isn't a problem with it.
+    let risk = field("risk");
+    let band = risk
+        .and_then(|r| r.pointer("/impact/band"))
+        .and_then(Value::as_u64);
+    if risk.and_then(|r| str_at(r, "level")) == Some("high")
+        || band.is_some_and(|b| b >= HIGH_IMPACT_BAND)
+    {
+        reasons.push("high risk, worth reading yourself".to_string());
+    }
     PrepSummary {
         verdict,
-        reasons: blockers,
+        reasons,
         must_read: list(field("mustRead"))
             .iter()
             .filter_map(|m| str_at(m, "path").map(str::to_string))
@@ -237,6 +277,7 @@ mod tests {
             .map(|section| SectionResult {
                 section,
                 current: true,
+                incomplete: false,
             })
             .collect()
     }
@@ -269,11 +310,32 @@ mod tests {
             [
                 "1 high finding",
                 "1 claim not met",
-                "high risk",
                 "1 claim partly met",
                 "1 medium finding",
+                "high risk, worth reading yourself",
             ]
         );
+    }
+
+    #[test]
+    fn finds_no_problems_in_a_risky_change_with_only_follow_ups_and_still_says_it_is_risky() {
+        let r = report(json!({
+            "improvements": { "status": "issues", "findings": [finding("high")] },
+            "risk": { "level": "high" },
+        }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
+        assert_eq!(summary.reasons, ["high risk, worth reading yourself"]);
+    }
+
+    #[test]
+    fn leaves_out_what_the_second_opinion_folded() {
+        let mut folded = finding("medium");
+        folded["folded"] = true.into();
+        let r = report(json!({ "tests": { "status": "issues", "findings": [folded] } }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
+        assert!(summary.reasons.is_empty());
     }
 
     #[test]
@@ -294,6 +356,55 @@ mod tests {
                 "1 check without a result"
             ]
         );
+    }
+
+    #[test]
+    fn waits_on_every_check_but_improvements() {
+        let with = |section, change: fn(&mut SectionResult)| {
+            let mut items = all_current();
+            change(items.iter_mut().find(|i| i.section == section).unwrap());
+            let r = report(json!({ "summary": "s" }));
+            summarize_prep(Some(&r), &items, None, &default_sections())
+        };
+        let missing: fn(&mut SectionResult) = |i| i.current = false;
+        let partial: fn(&mut SectionResult) = |i| i.incomplete = true;
+        for change in [missing, partial] {
+            assert_eq!(
+                with(ReportSection::Improvements, change).verdict,
+                ReviewPrepVerdict::NoProblems
+            );
+            assert_eq!(
+                with(ReportSection::Bugs, change).verdict,
+                ReviewPrepVerdict::ReviewDeeper
+            );
+        }
+        assert_eq!(
+            with(ReportSection::Bugs, partial).reasons,
+            ["1 check covered only part of the change"]
+        );
+    }
+
+    #[test]
+    fn doesnt_say_no_problems_when_a_repo_command_didnt_run() {
+        let r = report(json!({
+            "repoVerify": { "status": "incomplete", "findings": [], "commands": [
+                { "status": "passed" }, { "status": "couldnt-run" }, { "status": "not-run" },
+            ] },
+        }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::ReviewDeeper);
+        assert_eq!(
+            summary.reasons,
+            ["2 repo verification commands that didn't run"]
+        );
+    }
+
+    #[test]
+    fn calls_a_high_impact_band_risky_whatever_its_level() {
+        let r = report(json!({ "risk": { "level": "medium", "impact": { "band": 4 } } }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
+        assert_eq!(summary.reasons, ["high risk, worth reading yourself"]);
     }
 
     #[test]

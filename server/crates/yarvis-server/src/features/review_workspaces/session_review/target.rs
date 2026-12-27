@@ -11,6 +11,7 @@ use super::findings::{Branch, repo_key};
 use super::{ReviewRequest, SessionReviewError, hash_of, story_hash};
 use crate::AppState;
 use crate::features::pr::types::{PrDetail, PrRef};
+use crate::features::review_workspaces::checklist::DRAFT_KEY;
 use crate::features::review_workspaces::service::{DraftCommit, ReviewWorkspaceError};
 use crate::features::review_workspaces::verification::run::VerificationDeps;
 use crate::features::workspaces::service::{
@@ -89,7 +90,7 @@ impl Target {
 
     pub(super) fn run_meta(&self) -> Map<String, Value> {
         let meta = json!({
-            "draftKey": self.draft_key(),
+            DRAFT_KEY: self.draft_key(),
             "storyHash": self.story_hash(),
             "baseRef": self.base,
         });

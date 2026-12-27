@@ -13,6 +13,7 @@
  */
 
 import { type Assessment, SUGGESTION_LABEL } from "./decision";
+import { rejectionNote } from "./feedback";
 import type { MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
@@ -20,15 +21,19 @@ import {
   asMitigation,
   CHECK_LABEL,
   type ChecklistItem,
+  claimsLabel,
+  commandsWithoutResult,
   coverageKnown,
   type EvidenceItem,
   type FindingOpinion,
   findingListLabel,
   OPINION_LABEL,
+  PROOF_LABEL,
   SESSION_DISAGREES_LABEL,
   type SessionAnswer,
   secondOpinionSummary,
   THEME_RISK_LABEL,
+  unclaimedLabel,
   VERIFICATION_CHECKS,
   type VerificationApproach,
   type VerificationChangeMap,
@@ -127,20 +132,47 @@ const alsoInSuffix = (alsoIn: string[] | undefined) => {
 
 const opinionLine = (o: FindingOpinion | undefined) =>
   o
-    ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
+    ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}${o.quote ? ` ${code(o.quote)}` : ""}`
     : null;
 
 const sessionLine = (a: SessionAnswer | undefined) =>
   a ? `${SESSION_DISAGREES_LABEL}: ${a.reason}` : null;
 
-function findingList(findings: readonly VerificationFinding[]): string {
-  if (findings.length === 0) return "No findings.";
+const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
+
+const DISPROVED_HEADING = "Disproved by the second opinion";
+const REJECTED_HEADING = "You rejected this before";
+
+const foldedUnder = (f: Pick<VerificationFinding, "folded" | "rejectedBefore">) =>
+  f.folded ? (f.rejectedBefore?.folds ? REJECTED_HEADING : DISPROVED_HEADING) : null;
+
+/** Under the heading that says it was rejected, only the reason is left to give. */
+const rejectionLine = ({ rejectedBefore: r }: Pick<VerificationFinding, "rejectedBefore">) => {
+  if (!r) return null;
+  if (r.folds) return r.reason && `Your reason: ${r.reason}`;
+  return r.reason ? `${rejectionNote(r)}: ${r.reason}` : rejectionNote(r);
+};
+
+/** The findings in view; a folded one is listed under its own heading. */
+function findingList(all: readonly VerificationFinding[]): string {
+  const findings = all.filter((f) => !f.folded);
+  if (all.length === 0) return "No findings.";
+  if (findings.length === 0) {
+    const headings = [...new Set(all.map(foldedUnder))].map((h) => `"${h}"`);
+    return `None left: see ${headings.join(" and ")}.`;
+  }
   return findings
     .map((f) =>
       entry(
         `[${f.severity}] ${f.title}`,
-        `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail, opinionLine(f.secondOpinion), sessionLine(f.sessionAnswer)],
+        `${locationSuffix(f.path, f.line)}${noLineSuffix(f.noLine)}${alsoInSuffix(f.alsoIn)}`,
+        [
+          f.detail,
+          f.fix ? `Suggested fix: ${f.fix}` : null,
+          opinionLine(f.secondOpinion),
+          sessionLine(f.sessionAnswer),
+          rejectionLine(f),
+        ],
       ),
     )
     .join("\n");
@@ -154,7 +186,7 @@ function runState(item: ChecklistItem): string {
     !result
       ? "not run"
       : result.current
-        ? "current head"
+        ? `current head${result.reusedFrom ? `, reused from ${shortSha(result.reusedFrom)}` : ""}`
         : result.storyOutdated
           ? "older description"
           : `older head ${shortSha(result.headSha)}`,
@@ -174,6 +206,9 @@ function decisionSection(assessment: Assessment): string {
   }
   if (assessment.concerns.length > 0) {
     out.push(`Worth a closer look:\n\n${bullets(assessment.concerns)}`);
+  }
+  if (assessment.attention.length > 0) {
+    out.push(`Read these parts yourself:\n\n${bullets(assessment.attention)}`);
   }
   if (assessment.notRun.length > 0) {
     out.push(`Not run on this commit: ${assessment.notRun.map(oneLine).join(", ")}`);
@@ -238,18 +273,33 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
     const see = findingListLabel(c.coveredBy);
     const seeSuffix = see ? ` (see ${see})` : "";
     return entry(
-      `[${c.status}] ${c.claim}`,
+      `[${c.support ? `${c.status}, ${c.support}` : c.status}] ${c.claim}`,
       ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
-      [c.evidence, sessionLine(c.sessionAnswer)],
+      [
+        c.evidence,
+        sessionLine(c.sessionAnswer),
+        c.test ? `Test:${locationSuffix(c.test.path, c.test.line)}` : null,
+        c.proof?.current ? `${PROOF_LABEL[c.proof.outcome]}: ${oneLine(c.proof.reason)}` : null,
+        ...(c.behaviours ?? []).map(
+          (b) => `Covers: ${oneLine(b.behaviour)}${locationSuffix(b.path, b.line)}`,
+        ),
+      ],
     );
   });
-  const parts = ["## Claims", items.length > 0 ? items.join("\n") : "No claims."];
+  const parts = [`## ${claimsLabel(claims)}`, items.length > 0 ? items.join("\n") : "No claims."];
   if (claims.gaps.length > 0) parts.push(`### Unfinished work\n\n${findingList(claims.gaps)}`);
+  if (claims.unclaimed?.length) {
+    const unclaimed = claims.unclaimed.map((u) =>
+      entry(`${u.minor ? "[minor] " : ""}${u.behaviour}`, locationSuffix(u.path, u.line), []),
+    );
+    parts.push(`### ${unclaimedLabel(claims)}\n\n${unclaimed.join("\n")}`);
+  }
   if (claims.tickets?.length) {
     const tickets = claims.tickets.map((t) => `${oneLine(t.key)} (${oneLine(t.title)})`);
     parts.push(`Tickets read: ${tickets.join(", ")}`);
   }
-  if (claims.ticketNotes?.length) parts.push(bullets(claims.ticketNotes));
+  const notes = [...(claims.ticketNotes ?? []), ...(claims.blindNotes ?? [])];
+  if (notes.length > 0) parts.push(bullets(notes));
   return parts.join("\n\n");
 }
 
@@ -281,16 +331,18 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
     });
     parts.push(`Mitigations:\n\n${mitigations.join("\n")}`);
   }
-  if (risk.concerns.length > 0) {
-    const concerns = risk.concerns.map((c) =>
+  const inView = risk.concerns.filter((c) => !c.folded);
+  if (inView.length > 0) {
+    const concerns = inView.map((c) =>
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
-        `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
+        `${locationSuffix(c.path, c.line)}${noLineSuffix(c.noLine)}${alsoInSuffix(c.alsoIn)}`,
         [
           c.detail,
           c.fix ? `Suggested fix: ${c.fix}` : null,
           opinionLine(c.secondOpinion),
           sessionLine(c.sessionAnswer),
+          rejectionLine(c),
         ],
       ),
     );
@@ -303,7 +355,13 @@ function checkSections(report: VerificationReport): string[] {
   return VERIFICATION_CHECKS.flatMap((key) => {
     const check = report[key];
     if (!check) return [];
-    const parts = [`## ${CHECK_LABEL[key]}`, findingList(check.findings)];
+    const found = check.notNeeded ? oneLine(check.notNeeded) : findingList(check.findings);
+    const parts = [`## ${CHECK_LABEL[key]}`, found];
+    const unrun = key === "repoVerify" ? commandsWithoutResult(report.repoVerify?.commands) : [];
+    if (unrun.length > 0) {
+      const list = unrun.map((c) => `${c.argv.join(" ")}: ${c.reason ?? "no reason given"}`);
+      parts.push(`Commands that didn't run:\n\n${bullets(list)}`);
+    }
     const second = key === "secondOpinion" ? report.secondOpinion : undefined;
     if (second) parts.push(secondOpinionSummary(second).map(oneLine).join("\n\n"));
     const tripwires = key === "malice" ? (report.malice?.tripwires ?? []) : [];
@@ -360,6 +418,31 @@ function coverageSection(coverage: VerificationReport["coverage"]): string {
   return parts.join("\n\n");
 }
 
+/** What is folded under `heading`, each with why. */
+function foldedSection(report: VerificationReport, heading: string): string | null {
+  const lists = [
+    { label: "Unfinished work", items: report.claims?.gaps ?? [] },
+    { label: "Risk", items: report.risk?.concerns ?? [] },
+    ...VERIFICATION_CHECKS.map((key) => ({
+      label: CHECK_LABEL[key],
+      items: report[key]?.findings ?? [],
+    })),
+  ];
+  const entries = lists.flatMap(({ label, items }) =>
+    items
+      .filter((f) => foldedUnder(f) === heading)
+      .map((f) =>
+        entry(
+          `[${f.severity}] ${label}: ${f.title}`,
+          `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
+          [f.detail, opinionLine(f.secondOpinion), rejectionLine(f)],
+        ),
+      ),
+  );
+  if (entries.length === 0) return null;
+  return `## ${heading}\n\nThese don't count towards the decision.\n\n${entries.join("\n")}`;
+}
+
 function reportSections(report: VerificationReport): (string | null)[] {
   return [
     summarySection(report),
@@ -367,6 +450,8 @@ function reportSections(report: VerificationReport): (string | null)[] {
     claimsSection(report.claims),
     riskSection(report.risk),
     ...checkSections(report),
+    foldedSection(report, DISPROVED_HEADING),
+    foldedSection(report, REJECTED_HEADING),
     approachSection(report.approach),
     flowSection(report.flow),
     coverageSection(report.coverage),
