@@ -18,6 +18,8 @@ struct ReviewReportContext {
     let model: ReviewVerificationModel
     /// Sections whose result is for the PR's head; only those offer Post buttons.
     let currentSections: Set<String>
+    /// The sections that aren't current only because the PR's description changed.
+    let storyOutdated: Set<String>
     let upstack: VerificationUpstack?
 
     var links: ReviewLinks { ReviewLinks(context: context) }
@@ -56,7 +58,8 @@ struct ReviewReportView: View {
     }
 
     private func title(_ text: String, _ key: String) -> String {
-        ctx.currentSections.contains(key) ? text : "\(text) · older head"
+        if ctx.currentSections.contains(key) { return text }
+        return "\(text) · older \(ctx.storyOutdated.contains(key) ? "description" : "head")"
     }
 
     private func section<C: View>(_ text: String, _ key: String, @ViewBuilder content: () -> C) -> some View {
@@ -206,6 +209,7 @@ struct ReviewReportView: View {
                     }
                     location(c.path, c.line)
                     if !c.evidence.isEmpty { Text(c.evidence).font(.caption).foregroundStyle(.secondary) }
+                    if let answer = c.sessionAnswer { ReviewSessionNote(answer: answer) }
                     if isUnmetClaim(c.status) {
                         ReviewPostButtons(ctx: ctx, section: "claims", source: "Claims: \(c.status)", title: c.claim,
                                           detail: c.evidence, severity: c.status == "partial" ? "medium" : "high",
@@ -244,6 +248,7 @@ struct ReviewReportView: View {
                     alsoIn(c.alsoIn)
                     if !c.detail.isEmpty { Text(c.detail).font(.caption) }
                     if let opinion = c.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
+                    if let answer = c.sessionAnswer { ReviewSessionNote(answer: answer) }
                     ReviewPostButtons(ctx: ctx, section: "risk", source: "Risk", title: c.title, detail: c.detail,
                                       severity: nil, path: c.path, line: c.line)
                 }
@@ -374,6 +379,7 @@ private struct ReviewCheckFindings: View {
                     }
                     if !f.detail.isEmpty { Text(f.detail).font(.caption) }
                     if let opinion = f.secondOpinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
+                    if let answer = f.sessionAnswer { ReviewSessionNote(answer: answer) }
                     ReviewPostButtons(ctx: ctx, section: section, source: label, title: f.title, detail: f.detail,
                                       severity: f.severity, path: f.path, line: f.line)
                 }
@@ -401,6 +407,18 @@ private struct ReviewOpinionNote: View {
             if let path = opinion.path {
                 ReviewPathLink(path: path, line: opinion.line, canOpen: ctx.canOpen(path)) { ctx.open(path, opinion.line) }
             }
+        }
+    }
+}
+
+/// Why the session that wrote the PR left a finding, under the finding itself.
+private struct ReviewSessionNote: View {
+    let answer: SessionAnswer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Chip(text: SessionAnswer.disagreesLabel, color: .orange)
+            Text(answer.reason).font(.caption).foregroundStyle(.secondary)
         }
     }
 }

@@ -156,6 +156,14 @@ private struct PrModelSection: View {
                                         onError: { error = $0 }) { budget in
                                 Task { await saveVerification(VerificationRunConfigPatch(maxBudgetUsd: budget)) }
                             }
+                            if let startOnLink = verification.startOnLink {
+                                Toggle("Start a report when a coding session links a pull request that has none", isOn: Binding(
+                                    get: { startOnLink },
+                                    set: { on in
+                                        Task { await saveVerification(VerificationRunConfigPatch(startOnLink: on)) }
+                                    }))
+                                    .font(.caption)
+                            }
                             VerificationChecks(value: verification) { patch in
                                 Task { await saveVerification(patch) }
                             }

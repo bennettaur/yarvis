@@ -184,6 +184,15 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
         #expect(VerificationRunConfigPatch().applied(to: config) == config)
     }
 
+    @Test func startingAReportOnLinkSavesOnlyThatField() async throws {
+        let (c, id) = client(200, #"{"maxBudgetUsd":2,"harnesses":[],"startOnLink":true}"#)
+        let patch = VerificationRunConfigPatch(startOnLink: false)
+        let config = try await c.saveVerificationRunConfig(patch)
+        #expect(try sent(id).body == .object(["startOnLink": .bool(false)]))
+        #expect(config.startOnLink == true)
+        #expect(patch.applied(to: config).startOnLink == false)
+    }
+
     @Test func theSecondOpinionSavesOnlyTheFieldChanged() async throws {
         let saved = #"{"maxBudgetUsd":2,"harnesses":[],"secondOpinion":{"enabled":true,"harness":"oc"},"secondOpinionSameModel":["risk","malice"]}"#
         let (c, id) = client(200, saved)

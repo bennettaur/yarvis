@@ -423,6 +423,8 @@ public struct DecisionInputs: Sendable, Equatable {
     public var upstack: VerificationUpstack?
     /// Sections whose result is for the PR's head.
     public var currentSections: Set<String>
+    /// Sections that aren't current only because the PR's description changed.
+    public var storyOutdated: Set<String>
 }
 
 public func decisionInputs(checklist: VerificationChecklist, evidence: VerificationEvidence?,
@@ -430,7 +432,8 @@ public func decisionInputs(checklist: VerificationChecklist, evidence: Verificat
     DecisionInputs(
         evidence: evidence.flatMap { $0.headSha == checklist.headSha ? $0.items : nil },
         upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil },
-        currentSections: Set(checklist.items.filter { $0.result?.current == true }.map(\.section)))
+        currentSections: Set(checklist.items.filter { $0.result?.current == true }.map(\.section)),
+        storyOutdated: Set(checklist.items.filter { $0.result?.storyOutdated == true }.map(\.section)))
 }
 
 /// What a "Run" sends beyond its sections. Empty picks mean the Settings choice.

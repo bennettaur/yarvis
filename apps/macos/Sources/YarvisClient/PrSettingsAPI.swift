@@ -207,16 +207,18 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
     public var secondOpinionEnabled: Bool?
     /// `.some(nil)` goes back to the checks' harness.
     public var secondOpinionHarness: String??
+    public var startOnLink: Bool?
 
     public init(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil, harness: String?? = nil,
                 harnessModels: [String: [String: String]?]? = nil, secondOpinionEnabled: Bool? = nil,
-                secondOpinionHarness: String?? = nil) {
+                secondOpinionHarness: String?? = nil, startOnLink: Bool? = nil) {
         self.maxBudgetUsd = maxBudgetUsd
         self.sections = sections
         self.harness = harness
         self.harnessModels = harnessModels
         self.secondOpinionEnabled = secondOpinionEnabled
         self.secondOpinionHarness = secondOpinionHarness
+        self.startOnLink = startOnLink
     }
 
     /// `config` with this change made, to show before the save returns, so a
@@ -233,6 +235,7 @@ public struct VerificationRunConfigPatch: Sendable, Equatable {
         }
         if let secondOpinionEnabled { next.secondOpinion?.enabled = secondOpinionEnabled }
         if let secondOpinionHarness { next.secondOpinion?.harness = secondOpinionHarness }
+        if let startOnLink { next.startOnLink = startOnLink }
         return next
     }
 }
@@ -304,6 +307,7 @@ extension YarvisClient {
         if let enabled = patch.secondOpinionEnabled { second["enabled"] = .bool(enabled) }
         if let harness = patch.secondOpinionHarness { second["harness"] = harness.map(JSONValue.string) ?? .null }
         if !second.isEmpty { body["secondOpinion"] = .object(second) }
+        if let startOnLink = patch.startOnLink { body["startOnLink"] = .bool(startOnLink) }
         return try Self.decode(VerificationRunConfig.self, await send(
             "PATCH", Self.sidecar("/api/pr-models/verification"), body: .object(body)))
     }

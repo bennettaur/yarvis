@@ -329,19 +329,19 @@ struct ReviewVerificationTab: View {
                 }
                 if theme.id == "correctness" { mutationRow(model) }
                 ForEach((evidence ?? []).filter { $0.theme == theme.id }, id: \.id) { item in
-                    ReviewEvidenceRow(item: item, ctx: reportContext(model, currentSections, upstack))
+                    ReviewEvidenceRow(item: item, ctx: reportContext(model, inputs))
                 }
             }
         }
         if let report = checklist.report {
             Divider()
-            ReviewReportView(report: report, ctx: reportContext(model, currentSections, upstack))
+            ReviewReportView(report: report, ctx: reportContext(model, inputs))
         }
     }
 
-    private func reportContext(_ model: ReviewVerificationModel, _ current: Set<String>,
-                               _ upstack: VerificationUpstack?) -> ReviewReportContext {
-        ReviewReportContext(context: context, model: model, currentSections: current, upstack: upstack)
+    private func reportContext(_ model: ReviewVerificationModel, _ inputs: DecisionInputs) -> ReviewReportContext {
+        ReviewReportContext(context: context, model: model, currentSections: inputs.currentSections,
+                            storyOutdated: inputs.storyOutdated, upstack: inputs.upstack)
     }
 
     // MARK: Top bar
@@ -461,7 +461,7 @@ struct ReviewVerificationTab: View {
                         Chip(chip)
                     }
                     if let result = item.result, !result.current {
-                        Chip(text: "older head (\(reportSha(result.headSha)))", color: .orange)
+                        Chip(text: result.storyOutdated == true ? "older description" : "older head (\(reportSha(result.headSha)))", color: .orange)
                     }
                     if let cost = item.result?.costUsd { Text(reportMoney(cost)).font(.caption).foregroundStyle(.secondary) }
                     if item.result == nil && latest == nil { Text("Not run").font(.caption).foregroundStyle(.secondary) }

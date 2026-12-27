@@ -74,6 +74,16 @@ public func secondOpinionSameModelText(_ sections: [String]) -> String? {
     return "Same model as \(labels.joined(separator: ", ")), so it may share their blind spots."
 }
 
+/// What the session that wrote the PR said to a finding before opening it. It
+/// only adds to the finding: the reviewer judges the reason.
+public struct SessionAnswer: Codable, Sendable, Equatable, Hashable {
+    public static let disagreesLabel = "Coding session disagrees"
+
+    /// "disagree".
+    public var answer: String
+    public var reason: String
+}
+
 public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var detail: String
@@ -85,6 +95,8 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
 }
 
 /// One check's verdict: "pass" exactly when it has no findings, else "issues".
@@ -118,6 +130,8 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
@@ -256,6 +270,8 @@ public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     /// For an unmet claim, the list holding a finding about the same problem
     /// (see `findingListLabel`). That finding is the one drafted as a comment.
     public var coveredBy: String?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
 }
 
 public struct VerificationClaims: Codable, Sendable, Equatable {
@@ -327,8 +343,10 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     /// this server is running it, so its events can be followed.
     public var live: Bool
     public var headSha: String?
-    /// True when `headSha` is the PR's head now.
+    /// True when `headSha` is the PR's head now and the PR's text is what it read.
     public var current: Bool
+    /// True when it ran before the PR opened and read a description the PR didn't open with.
+    public var storyOutdated: Bool?
     public var error: String?
     public var costUsd: Double?
     public var startedAt: String
@@ -437,6 +455,8 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
     public var secondOpinion: SecondOpinionConfig?
     /// The checks that, with these settings, run on the second opinion's model.
     public var secondOpinionSameModel: [String]?
+    /// Start a report for a PR a coding session links, when its commit has none.
+    public var startOnLink: Bool?
 }
 
 public struct SecondOpinionConfig: Codable, Sendable, Equatable {
