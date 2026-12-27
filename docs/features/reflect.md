@@ -73,9 +73,8 @@ doing. The line at the top of the report says how many there were, on how many
 of your PRs that the checks ran on or that got one.
 
 Both lists are read when the report is made. If a PR's comments couldn't all be
-read, the report is made without them
-and names the PR. **Try again** adds them later, but doesn't ask for suggestions
-again.
+read, the report is made without them and names the PR. **Try again** adds them
+later, but doesn't ask for suggestions again.
 
 The cost is what the checks on those commits cost, for information. A reused result's cost
 counts once, with the first decision made on it. It includes

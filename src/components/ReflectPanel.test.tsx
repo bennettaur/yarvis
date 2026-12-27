@@ -207,7 +207,7 @@ describe("ReflectPanel", () => {
     expect(host.textContent).toContain("Didn't finish on some commit: Security.");
     const folds = [...host.querySelectorAll("details")];
     expect(folds.map((d) => d.open)).toEqual([false, false, false]);
-    expect(folds.at(-1)?.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
+    expect(folds[2]?.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
     const heads = [...host.querySelectorAll("th")].map((th) => th.textContent);
     expect(heads).toEqual(["Check", "Real", "Rejected", "Ignored"]);
   });
