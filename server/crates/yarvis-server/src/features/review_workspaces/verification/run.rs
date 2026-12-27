@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -198,6 +198,8 @@ pub struct StartVerificationOptions {
     /// The harness every section this call starts runs with, over the user's setting.
     /// The second opinion keeps its own.
     pub harness: Option<String>,
+    /// Fields added to each run's meta, for a caller that finds its runs by them.
+    pub meta: Map<String, Value>,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -444,6 +446,7 @@ struct RunInputs<'a> {
     named_tickets: Vec<String>,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
+    meta: Map<String, Value>,
 }
 
 /// Starts a run for each picked section of a review PR's report, each on its
@@ -467,11 +470,23 @@ pub async fn start_verification(
     // Read once for the lock key, which can't change; everything else comes
     // from the read inside.
     let first = get_review_pr(db, workspace_id, pr_id).await?;
-    let repo = deps.repo_settings(db, &first.pr_ref).await?;
-    let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
     let _guard = PR_LOCK.lock(&first.ref_key).await;
-
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    start_checks(state, pr, review_deps, deps, options).await
+}
+
+/// [`start_verification`] for a checkout the caller already has, a PR's row or
+/// a coding session's own commit. The caller keeps two calls for one ref apart.
+pub async fn start_checks(
+    state: &AppState,
+    pr: ReviewWorkspacePr,
+    review_deps: &dyn ReviewDeps,
+    deps: &dyn VerificationDeps,
+    options: StartVerificationOptions,
+) -> ReviewResult<StartedVerification> {
+    let db = state.db.pool()?;
+    let repo = deps.repo_settings(db, &pr.pr_ref).await?;
+    let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
     let head_sha = require_checkout(state.workspaces.root(), &pr)?;
     let running = running_sections(db, &pr.ref_key).await?;
     let mut runs: Vec<StartedCheck> = Vec::new();
@@ -576,6 +591,7 @@ pub async fn start_verification(
             named_tickets: options.named_tickets,
             settings,
             repo,
+            meta: options.meta,
         };
         for section in to_start {
             match start_section_run(&inputs, section).await {
@@ -1003,6 +1019,9 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     if let Some(Some(instructions)) = followed.as_ref().map(|(_, i)| i) {
         meta["instructionsCommit"] = instructions.get("commit").cloned().unwrap_or_default();
         meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
+    }
+    if let Value::Object(meta) = &mut meta {
+        meta.extend(inputs.meta.clone());
     }
 
     let options = FanOutRunOptions {

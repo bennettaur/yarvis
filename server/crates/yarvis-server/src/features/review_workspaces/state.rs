@@ -9,6 +9,7 @@ use super::mutation_testing::MutationState;
 use super::progress::Progress;
 use super::queue::Queues;
 use super::service::ReviewDeps;
+use super::session_review::SessionReviews;
 use super::verification::run::VerificationDeps;
 use crate::features::lib::keyed_lock::KeyedLock;
 
@@ -56,6 +57,8 @@ pub struct State {
     pub kickoff_timing: KickoffTiming,
     /// Verification queues this server runs or ran.
     pub queues: Queues,
+    /// Reviews coding sessions asked for before opening a PR.
+    pub session_reviews: SessionReviews,
     /// A test's provider for a PR's evidence and upstack layers; `None` reads
     /// the real one.
     pub evidence_source: Option<EvidenceSource>,
@@ -122,6 +125,7 @@ impl Default for State {
             kickoffs: Kickoffs::default(),
             kickoff_timing: KickoffTiming::default(),
             queues: Queues::default(),
+            session_reviews: SessionReviews::default(),
             evidence_source: None,
             context_root: None,
         }

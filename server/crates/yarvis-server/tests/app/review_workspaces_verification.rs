@@ -5,9 +5,12 @@
 //! open until the test writes `release` into its folder, reads src/a.ts's
 //! patch, then answers with its agent's part of [`report`].
 
+#[path = "review_workspaces_session.rs"]
+mod session;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yarvis_forge::types::pr::AllPrFiles;
 
@@ -141,6 +144,8 @@ fn detail() -> PrDetail {
 struct FakeVerification {
     program: String,
     sandbox_exec: String,
+    detail: Mutex<PrDetail>,
+    details_read: AtomicUsize,
     budget: Mutex<f64>,
     /// What the PR's registered repo says about verifying it.
     repo: Mutex<RepoVerificationSettings>,
@@ -158,7 +163,8 @@ struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
-        Ok(detail())
+        self.details_read.fetch_add(1, Ordering::SeqCst);
+        Ok(self.detail.lock().unwrap().clone())
     }
 
     async fn load_tickets(
@@ -201,6 +207,7 @@ impl VerificationDeps for FakeVerification {
                 ("pim".to_string(), tier("anthropic/claude-haiku-5-5:low")),
             ]),
             second_opinion: self.second_opinion.lock().unwrap().clone(),
+            start_on_link: true,
         })
     }
 
@@ -367,6 +374,8 @@ fi
         let deps = Arc::new(FakeVerification {
             program,
             sandbox_exec,
+            detail: Mutex::new(detail()),
+            details_read: AtomicUsize::new(0),
             budget: Mutex::new(0.5),
             repo: Mutex::new(repo_verification_settings_of(None)),
             named_tickets: Mutex::default(),

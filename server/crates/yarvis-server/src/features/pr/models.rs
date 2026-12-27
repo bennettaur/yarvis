@@ -204,6 +204,9 @@ pub struct VerificationRunConfig {
     pub harness: Option<String>,
     pub harness_models: BTreeMap<String, HarnessModels>,
     pub second_opinion: SecondOpinionConfig,
+    /// Start a report for a PR a coding session links from its workspace, when
+    /// the commit has none yet.
+    pub start_on_link: bool,
 }
 
 /// The check that challenges the others' findings. Its model and effort are
@@ -226,6 +229,7 @@ impl Default for VerificationRunConfig {
             harness: None,
             harness_models: BTreeMap::new(),
             second_opinion: SecondOpinionConfig::default(),
+            start_on_link: true,
         }
     }
 }
@@ -307,6 +311,9 @@ fn verification_config_from(stored: Option<&Value>) -> VerificationRunConfig {
                 .unwrap_or_default(),
             harness: harness_id(second_opinion.and_then(|s| s.get("harness"))),
         },
+        start_on_link: field("startOnLink")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     }
 }
 
@@ -332,6 +339,7 @@ pub struct VerificationRunConfigPatch {
     pub second_opinion_enabled: Option<bool>,
     /// `Some(None)` goes back to the checks' harness.
     pub second_opinion_harness: Option<Option<String>>,
+    pub start_on_link: Option<bool>,
 }
 
 /// Merges the given fields onto the stored settings and writes them back.
@@ -366,6 +374,9 @@ pub async fn save_verification_run_config(
             }
             if let Some(harness) = input.second_opinion_harness {
                 next.second_opinion.harness = harness;
+            }
+            if let Some(start) = input.start_on_link {
+                next.start_on_link = start;
             }
             (SectionUpdate::Save(as_section(&next)), next)
         })

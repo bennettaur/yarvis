@@ -1106,14 +1106,18 @@ fn split_fallbacks<'a>(
 
 /// Whether two answers report the same thing: the same place, or neither with
 /// one, under titles about the same thing.
-fn same_item(a: &Value, b: &Value) -> bool {
+pub fn same_item(a: &Value, b: &Value) -> bool {
     let near = match (placed(a), placed(b)) {
         (Some((x, i)), Some((y, j))) => x == y && i.abs_diff(j) <= NEARBY_LINES,
         (None, None) => str_field(a, "path") == str_field(b, "path"),
         _ => false,
     };
-    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
-    near && similar_titles(&title(a), &title(b))
+    let (x, y) = (
+        str_field(a, "title").unwrap_or_default(),
+        str_field(b, "title").unwrap_or_default(),
+    );
+    // A title of a word or two is too short to be similar even to itself.
+    near && ((!x.is_empty() && x == y) || similar_titles(x, y))
 }
 
 /// Every answer's items under `key`, each problem once. A follow-up pass over

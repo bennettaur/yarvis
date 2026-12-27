@@ -1030,6 +1030,29 @@ pub async fn has_uncommitted_changes(
     Ok(!out.trim().is_empty())
 }
 
+/// Whether a worktree's tracked files differ from its last commit, staged or
+/// not. Untracked files don't count: no commit has them, so nothing read from
+/// one is out of date because of them.
+pub async fn has_tracked_changes(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+) -> Result<bool, GitError> {
+    let out = git(
+        runner,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+        Some(worktree_path),
+        None,
+        None,
+    )
+    .await?;
+    Ok(!out.trim().is_empty())
+}
+
 /// Deletes a local branch, refusing while a worktree has it checked out. With
 /// `expected_tip`, git deletes it only if it still points there, so a commit
 /// made since the caller checked the branch is never lost.

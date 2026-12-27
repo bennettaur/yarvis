@@ -122,7 +122,15 @@ impl Kickoffs {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    fn in_background(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+    /// Whether a PR is still waiting for its checkout.
+    pub(super) fn is_waiting(&self, ref_key: &str) -> bool {
+        self.waits().contains_key(ref_key)
+    }
+
+    pub(super) fn in_background(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
         let handle = tokio::spawn(work);
         let mut background = self.background.lock().unwrap_or_else(|e| e.into_inner());
         background.retain(|h| !h.is_finished());
@@ -608,14 +616,7 @@ async fn start_when_checked_out(state: &AppState, initial: ReviewWorkspacePr, de
         if let KickoffResult::NeedsConfirmation { size, reason, .. } = &result
             && !options.quiet
         {
-            notify(
-                state,
-                &pr,
-                AttentionKind::Info,
-                "Verification report needs your go-ahead",
-                Some(&go_ahead_detail(*reason, size.as_ref())),
-            )
-            .await?;
+            notify_go_ahead(state, pr.workspace_id, pr.id, *reason, size.as_ref()).await?;
         }
         Ok(())
     }
@@ -631,6 +632,25 @@ async fn start_when_checked_out(state: &AppState, initial: ReviewWorkspacePr, de
         )
         .await;
     }
+}
+
+/// Asks the user, through the bell, for a run that waits for their go-ahead.
+pub(super) async fn notify_go_ahead(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    reason: ConfirmReason,
+    size: Option<&SizeSummary>,
+) -> ReviewResult<()> {
+    let pr = get_review_pr(state.db.pool()?, workspace_id, pr_id).await?;
+    notify(
+        state,
+        &pr,
+        AttentionKind::Info,
+        "Verification report needs your go-ahead",
+        Some(&go_ahead_detail(reason, size)),
+    )
+    .await
 }
 
 fn go_ahead_detail(reason: ConfirmReason, size: Option<&SizeSummary>) -> String {

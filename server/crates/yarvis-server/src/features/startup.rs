@@ -233,6 +233,10 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
             "mutation-testing",
             review_workspaces::mutant_copy::sweep(&s).await,
         );
+        log_count(
+            "session-review",
+            review_workspaces::service::sweep_drafts(&s).await,
+        );
     });
     if !state.instance.background_workers {
         state.readiness.set(Phase::Ready);

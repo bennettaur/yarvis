@@ -17,6 +17,7 @@ use super::service::{
     PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
     safe_message,
 };
+use super::session_review::findings::mark_session_answers;
 use super::verification::report::{
     CHECK_FAILED_TITLE, Report, ReportAudit, UNREAD_KEY, cross_check,
 };
@@ -173,8 +174,12 @@ pub struct ChecklistRun {
     pub live: bool,
     /// The commit it ran against.
     pub head_sha: Option<String>,
-    /// True when that is the PR's head now.
+    /// True when that is the PR's head now and the PR's text is what it read.
     pub current: bool,
+    /// Set on a review made before the PR opened, whose section reads the
+    /// description, when the PR's differs from the draft it read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub story_outdated: bool,
     pub error: Option<String>,
     pub cost_usd: Option<f64>,
     pub started_at: Timestamp,
@@ -223,18 +228,21 @@ pub struct VerificationChecklist {
     pub default_sections: Vec<ReportSection>,
 }
 
+/// Set on a run whose section read a draft description the PR didn't open with.
+pub(super) const STORY_OUTDATED_KEY: &str = "storyOutdated";
+
 /// More runs than any PR's checklist needs, so a PR re-run for months can't make the read unbounded.
 const MAX_RUNS_READ: i64 = 300;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct RunRow {
-    id: Uuid,
-    status: String,
+pub(super) struct RunRow {
+    pub(super) id: Uuid,
+    pub(super) status: String,
     error: Option<String>,
     cost_usd: Option<f64>,
     started_at: Timestamp,
     finished_at: Option<Timestamp>,
-    meta: Value,
+    pub(super) meta: Value,
 }
 
 impl RunRow {
@@ -244,16 +252,51 @@ impl RunRow {
             .and_then(Value::as_str)
             .map(str::to_string)
     }
+
+    fn story_outdated(&self) -> bool {
+        self.meta.get(STORY_OUTDATED_KEY) == Some(&Value::Bool(true))
+    }
+
+    /// Whether its answer is about the PR as it is at `head_sha`.
+    fn is_at(&self, head_sha: &str) -> bool {
+        self.head_sha().as_deref() == Some(head_sha) && !self.story_outdated()
+    }
+
+    pub(super) fn writes(&self, section: ReportSection) -> bool {
+        run_sections(&self.meta).contains(&section)
+    }
 }
 
 /// The PR's verification runs, newest first.
-async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
+pub(super) async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
     sqlx::query_as(
         "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
          WHERE kind = $1 AND meta->>'refKey' = $2 ORDER BY started_at DESC LIMIT $3",
     )
     .bind(VERIFICATION_RUN_KIND)
     .bind(ref_key)
+    .bind(MAX_RUNS_READ)
+    .fetch_all(db)
+    .await
+}
+
+/// The runs a coding session's reviews of one branch made at `head_sha`
+/// against `base_ref`, newest first.
+pub(super) async fn draft_run_rows(
+    db: &PgPool,
+    draft_key: &str,
+    head_sha: &str,
+    base_ref: &str,
+) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as(
+        "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
+         WHERE kind = $1 AND meta->>'draftKey' = $2 AND meta->>'headSha' = $3 \
+         AND meta->>'baseRef' = $4 ORDER BY started_at DESC LIMIT $5",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(draft_key)
+    .bind(head_sha)
+    .bind(base_ref)
     .bind(MAX_RUNS_READ)
     .fetch_all(db)
     .await
@@ -271,7 +314,7 @@ pub struct SectionAnswer {
 }
 
 impl SectionAnswer {
-    fn of(section: ReportSection, row: &RunRow, report: &Report) -> Self {
+    pub(super) fn of(section: ReportSection, row: &RunRow, report: &Report) -> Self {
         Self {
             section,
             head_sha: row.head_sha(),
@@ -330,7 +373,8 @@ pub async fn verification_checklist(
             id: row.id,
             status: row.status.clone(),
             live: is_live(row.id),
-            current: head_sha.is_some() && head_sha == pr.head_sha,
+            current: pr.head_sha.as_deref().is_some_and(|head| row.is_at(head)),
+            story_outdated: row.story_outdated(),
             head_sha,
             error: row.error.clone(),
             cost_usd: row.cost_usd,
@@ -383,8 +427,12 @@ pub async fn verification_checklist(
         None
     };
 
+    let mut report = assemble_report(&answers, pr.head_sha.as_deref());
+    if let Some(report) = &mut report {
+        mark_session_answers(db, &pr.pr_ref, report).await?;
+    }
     Ok(VerificationChecklist {
-        report: assemble_report(&answers, pr.head_sha.as_deref()),
+        report,
         head_sha: pr.head_sha,
         themes: CHECKLIST_THEMES
             .into_iter()
@@ -455,7 +503,7 @@ pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result
         .into_iter()
         .filter_map(|section| {
             let (row, report) = answers.get(&section)?;
-            (row.head_sha().as_deref() == Some(head_sha))
+            row.is_at(head_sha)
                 .then(|| SectionAnswer::of(section, row, report))
         })
         .collect();
@@ -477,7 +525,7 @@ pub async fn first_pass_at_head(
         let Some((row, report)) = results.get(&section) else {
             continue;
         };
-        if row.head_sha().as_deref() != Some(head_sha) {
+        if !row.is_at(head_sha) {
             continue;
         }
         answers.push(SectionAnswer::of(section, row, report));
@@ -523,7 +571,7 @@ fn has_answer(report: &Report, section: ReportSection) -> bool {
 /// Each section's newest succeeded run with an answer for it. Stored reports
 /// are big, so they are loaded a round at a time: each section's next
 /// candidate, newest first, until every section has an answer or runs out.
-async fn newest_answers<'a>(
+pub(super) async fn newest_answers<'a>(
     db: &PgPool,
     rows: &'a [RunRow],
 ) -> sqlx::Result<HashMap<ReportSection, (&'a RunRow, Report)>> {
@@ -578,7 +626,7 @@ async fn newest_answers<'a>(
 
 /// What a check's stored answer leaves out: files it was given and didn't
 /// read, or a reading group whose process failed.
-fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
+pub(super) fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
     let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
     let unread = list(report.get(UNREAD_KEY)).len();
     let answer = report.get(section.as_str());

@@ -16,6 +16,7 @@ use crate::AppState;
 use crate::features::github::github_client;
 use crate::features::pr::ci_logs::{FailedCiLogs, failed_ci_logs};
 use crate::features::pr::types::PrRef;
+use crate::features::questions::contract::ANSWER_WAIT;
 use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
 use crate::features::workspaces::poller::{
     PrLinkError, github_repo_of, is_azure_repo, link_workspace_pr,
@@ -80,6 +81,8 @@ pub struct Backends {
     /// How often a long `ask_user` wait sends a progress notification. Claude
     /// Code drops an HTTP tool call that sends nothing for five minutes.
     pub progress_interval: Duration,
+    /// How long `review_changes` waits for a client that sent no progress token.
+    pub review_wait: Duration,
 }
 
 impl Backends {
@@ -87,6 +90,7 @@ impl Backends {
         Self {
             actions: Arc::new(LiveActions),
             progress_interval: Duration::from_secs(30),
+            review_wait: ANSWER_WAIT,
         }
     }
 }

@@ -247,11 +247,21 @@ impl Mcp {
         Self::on(api, FakeActions::default())
     }
 
+    /// The endpoint on `api`, answering every `link_pull_request` with `linked`.
+    pub(crate) fn linking(api: Api, linked: LinkPullRequestResult) -> Self {
+        let actions = FakeActions {
+            link_reply: Some(Box::new(move || Ok(linked.clone()))),
+            ..FakeActions::default()
+        };
+        Self::on(api, actions)
+    }
+
     fn on(api: Api, actions: FakeActions) -> Self {
         let actions = Arc::new(actions);
         let backends = Backends {
             actions: actions.clone(),
             progress_interval: Duration::from_millis(20),
+            review_wait: Duration::from_secs(60),
         };
         let router = Router::new()
             .nest("/mcp", endpoint_router_with(backends))

@@ -15,6 +15,7 @@
 //! setup and code navigation wait on.
 
 mod deps;
+mod draft;
 mod lifecycle;
 mod patches;
 mod paths;
@@ -27,6 +28,7 @@ mod types;
 use axum::http::StatusCode;
 
 pub use deps::{DefaultReviewDeps, PrMeta, ReviewDeps, https_remote_for, locator_for, review_deps};
+pub use draft::{DraftCommit, check_out_draft, remove_draft, sweep_drafts};
 pub use lifecycle::{
     add_review_pr, archive_review_workspace, create_review_workspace, get_review_pr,
     get_review_workspace, list_review_workspaces, refresh_review_pr, remove_review_pr,

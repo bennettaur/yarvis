@@ -400,7 +400,12 @@ pub async fn load_tickets(
     named: &[String],
     readers: &TicketReaders,
 ) -> LinkedTickets {
-    let linked = source.linked_tickets().await;
+    // A review before the PR exists has no links to read.
+    let linked = if source.pr_ref().number() == 0 {
+        Ok(Vec::new())
+    } else {
+        source.linked_tickets().await
+    };
     load_tickets_from(source.pr_ref(), linked, pr, named, readers).await
 }
 

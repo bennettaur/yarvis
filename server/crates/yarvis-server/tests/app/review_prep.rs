@@ -228,6 +228,7 @@ impl VerificationDeps for FakeVerification {
             harness: None,
             harness_models: Default::default(),
             second_opinion: Default::default(),
+            start_on_link: true,
         })
     }
 

@@ -133,6 +133,7 @@ impl VerificationDeps for FakeVerification {
                 enabled: self.second_opinion.load(Ordering::SeqCst),
                 harness: None,
             },
+            start_on_link: true,
         })
     }
 
