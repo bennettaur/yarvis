@@ -507,6 +507,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   agent it also takes only a branch stacked on the tracked one that no
   workspace row, archived or not, has named (`assert_agent_may_track`), since
   `add_worktree` never hands an agent an existing local branch.
+  `review_changes` and `answer_finding` ask for no token either. A review
+  spends the user's model budget on a commit already in one of that
+  workspace's worktrees, publishes nothing, and one runs per commit and
+  description. It fetches the commit from the session's clone into the review
+  clone after `refusal`, and its finding text goes back fenced. `holdsPush` is
+  advice the session follows, not a gate. For a high finding, Yarvis checks
+  only that the question named is the workspace's and answered.
   `get_failed_ci_log` asks for no token either:
   it only reads, and only the failing checks' logs of a PR in one of that
   workspace's own GitHub repos, redacted and fenced. Bodies

@@ -626,7 +626,8 @@ PR merged from that branch.
 
 The agent in the workspace can link a PR too, with the MCP tool
 `link_pull_request` ([MCP](mcp.md#linking-a-pull-request)). Its `AGENTS.md`
-tells it to link each PR it opens.
+tells it to link each PR it opens. A linked PR also gets a
+[verification report](review-workspaces.md#reports-from-a-coding-session).
 
 ### Pulling, merging the base and pushing
 
