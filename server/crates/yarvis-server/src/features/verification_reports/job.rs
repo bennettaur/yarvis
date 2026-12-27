@@ -43,7 +43,7 @@ async fn run(ctx: JobContext) -> Result<JobResult, String> {
         },
         DueReport::Empty(days) => JobResult {
             skipped: true,
-            detail: Some("no decided PR had a report".into()),
+            detail: Some("no decided PR had a report, and reviewers found nothing on yours".into()),
             cursor: Some(json!({ "empty": days })),
         },
         DueReport::NotDue => JobResult {

@@ -16,7 +16,8 @@ Reports are off until you ask for one. The ⚙ button has:
   on the Monday after, or as soon as Yarvis next runs, once the reviews you gave
   on github.com are read. If GitHub can't be reached, Yarvis tries again an hour
   later. A bell item and a dot on the tab tell you it is ready. A period in
-  which you decided no PR with a report from the checks gets none. No day is in
+  which you decided no PR with a report from the checks, and reviewers found
+  nothing the checks missed on your own, gets none. No day is in
   two of these reports, so after you change how often they are made, the first
   one can start up to two weeks later.
 
@@ -61,7 +62,16 @@ you rejected it counts as shown, and one the second opinion disproved doesn't.
 Look there for what the checks missed. A question or a matter of taste lands there
 too, and so does a comment whose problem the report gave another line. It leaves out replies, comments with
 no file, comments posted from the report, your own PRs, and anything you wrote
-after your decision or before the previous one. They are read when the report is
+after your decision or before the previous one. 
+**What reviewers found on your PRs where the report showed nothing** is the same
+list for your own PRs: what other people and review bots wrote there, with who
+wrote it. It covers the PRs linked to your workspaces that were open in the period
+and whose checks had finished, and only the comments written after they first
+did. You don't have to have decided or merged the PR in Yarvis. The fewer there
+are, the more of a reviewer's work the checks are doing. The line at the top of the
+report says how many comments there were, and on how many PRs.
+
+Both lists are read when the report is
 made. If a PR's comments couldn't all be read, the report is made without them
 and names the PR. **Try again** adds them later, but doesn't ask for suggestions
 again.
@@ -76,7 +86,7 @@ report.
 A report with at least 10 answers also gets up to 10 suggested changes to the
 checks, whether it was made on a schedule or with **Make one now**. Making it
 starts a Claude Code run on Sonnet with no tools, which reads the problems, what
-you did about them, your reasons and those comments. Links, mentions, file names
+you did about them, your reasons and the comments in both lists. Links, mentions, file names
 and fenced code are taken out of the comments first. It is told which problems
 share a PR, but not the PR, repo or file. The line under each suggestion is counted by Yarvis,
 not written by the model. The page shows what the run cost, for information. If
@@ -100,9 +110,10 @@ PRs is left out, and the page says how many were. However it is written
   it is a common one such as "open"
 - the path and name of a file with a problem or such a comment, and its folders
   and its name without the ending when they are made of several words
-- words that look like code in a problem's title, your reasons or your comments,
+- words that look like code in a problem's title, your reasons or the comments,
   such as `ledger_sync`
-- the people, links and files your comments name, and their hyphenated words
+- the people, links and files the comments name, their hyphenated words, and who
+  wrote them
 
 A single ordinary word, such as a folder called `ledger` or a customer's name in
 a reason, isn't caught, and neither is a description of your code. So read each

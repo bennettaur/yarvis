@@ -11,7 +11,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::types::pr::PrRef;
 
-use super::missed::{CheckedPr, MissedComment};
+use super::missed::{CheckedPr, MissedComment, ReviewerComment};
 use super::period::Period;
 use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
 use crate::features::reflections::gather::{Flag, flags_of, same_spot};
@@ -142,6 +142,12 @@ pub struct ReportNumbers {
     /// The user's comments where the report showed nothing.
     #[serde(default)]
     pub missed: Vec<MissedComment>,
+    /// The user's own PRs with a report that were open in the period.
+    #[serde(default)]
+    pub own_prs: Vec<ReportPr>,
+    /// What others wrote on them where the report showed nothing.
+    #[serde(default)]
+    pub reviewers_found: Vec<ReviewerComment>,
     /// The PRs whose comments couldn't all be read.
     #[serde(default)]
     pub comments_unread: Vec<String>,
@@ -155,6 +161,11 @@ fn count(n: usize, one: &str) -> String {
 }
 
 impl ReportNumbers {
+    /// The decided PRs, then the user's own. One they merged can be in both.
+    pub fn all_prs(&self) -> impl Iterator<Item = &ReportPr> {
+        self.prs.iter().chain(&self.own_prs)
+    }
+
     /// A check's name; its own key when it raised nothing.
     pub fn check_label<'a>(&'a self, section: &'a str) -> &'a str {
         self.checks
@@ -170,8 +181,27 @@ impl ReportNumbers {
         to_problems + to_judgements
     }
 
+    /// Whether there is anything to tell the user. Their own PRs count only
+    /// when reviewers found something, or it couldn't be read.
+    pub fn is_empty(&self) -> bool {
+        self.prs.is_empty() && self.reviewers_found.is_empty() && self.comments_unread.is_empty()
+    }
+
     /// The report in one line.
     pub fn summary(&self) -> String {
+        let decided = (!self.prs.is_empty() || self.own_prs.is_empty()).then(|| self.decided());
+        let own = (!self.own_prs.is_empty()).then(|| {
+            format!(
+                "On {} of your own, reviewers left {} where the report showed nothing.",
+                count(self.own_prs.len(), "PR"),
+                count(self.reviewers_found.len(), "comment"),
+            )
+        });
+        let parts: Vec<String> = decided.into_iter().chain(own).collect();
+        parts.join(" ")
+    }
+
+    fn decided(&self) -> String {
         let of = |pick: fn(&CheckTally) -> usize| self.checks.iter().map(pick).sum::<usize>();
         let outcomes: Vec<String> = [
             (of(|c| c.real), "real"),
@@ -280,7 +310,7 @@ pub async fn gather_numbers(
             pr,
             label,
             since,
-            decided_at: *decided_at,
+            until: *decided_at,
         });
     }
     Ok((numbers.finish(), checked))
@@ -288,7 +318,7 @@ pub async fn gather_numbers(
 
 /// Where the PR's reports showed a problem, at every commit that had one, since
 /// the user may have read any of them.
-async fn shown_spots(
+pub(super) async fn shown_spots(
     db: &PgPool,
     ref_key: &str,
     runs: &PrRuns,
@@ -642,7 +672,7 @@ fn check_label(section: &str) -> String {
         .into()
 }
 
-fn label_of(pr: &PrRef) -> String {
+pub(super) fn label_of(pr: &PrRef) -> String {
     match pr {
         PrRef::Github {
             owner,
@@ -807,6 +837,8 @@ impl Tallies {
             items: self.items,
             reasons: self.reasons,
             missed: Vec::new(),
+            own_prs: Vec::new(),
+            reviewers_found: Vec::new(),
             comments_unread: Vec::new(),
             accounts_unread: Vec::new(),
         }

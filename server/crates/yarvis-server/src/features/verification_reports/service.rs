@@ -8,8 +8,9 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::github::GithubClient;
 
-use super::missed::add_missed_comments;
+use super::missed::{add_missed_comments, add_reviewer_comments};
 use super::numbers::{MIN_ANSWERS, ReportNumbers, gather_numbers};
+use super::own_prs::linked_prs;
 use super::period::{Period, ReportDays, ReportSchedule, last_finished_period, period_up_to};
 use super::suggestions::{
     ReportSuggestions, get_suggestions, settle_suggestions, start_suggestions,
@@ -132,11 +133,14 @@ pub async fn read_comments_again(
         end: end.0,
     };
     let (_, mut prs) = gather_numbers(db, period).await?;
+    let mut linked = linked_prs(db, period).await?;
     prs.retain(|p| numbers.comments_unread.contains(&p.label));
-    let is_read_now = |label: &String| prs.iter().any(|p| p.label == *label);
+    linked.retain(|p| numbers.comments_unread.contains(&p.label));
+    let is_read_now = |label: &String| prs.iter().chain(&linked).any(|p| p.label == *label);
     numbers.comments_unread.retain(|label| !is_read_now(label));
     numbers.accounts_unread.clear();
     add_missed_comments(&mut numbers, &prs, provider).await;
+    add_reviewer_comments(&mut numbers, &linked, provider).await;
     sqlx::query("UPDATE verification_reports SET numbers = $2 WHERE id = $1")
         .bind(id)
         .bind(Json(&numbers))
@@ -179,8 +183,8 @@ async fn suggest(state: &AppState, id: Uuid, numbers: &ReportNumbers, deps: RunD
     }
 }
 
-/// Makes the report for a period. `None` when it has no decided PR with a
-/// report, or one of its days is in a scheduled report already.
+/// Makes the report for a period. `None` when it has nothing to say, or one of
+/// its days is in a scheduled report already.
 async fn make_report(
     db: &PgPool,
     period: Period,
@@ -190,10 +194,12 @@ async fn make_report(
     let (mut numbers, prs) = gather_numbers(db, period)
         .await
         .map_err(|e| e.to_string())?;
-    if numbers.prs.is_empty() {
+    let linked = linked_prs(db, period).await.map_err(|e| e.to_string())?;
+    add_missed_comments(&mut numbers, &prs, provider).await;
+    add_reviewer_comments(&mut numbers, &linked, provider).await;
+    if numbers.is_empty() {
         return Ok(None);
     }
-    add_missed_comments(&mut numbers, &prs, provider).await;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO verification_reports \
            (period_start, period_end, start_date, end_date, numbers) \
@@ -232,7 +238,8 @@ pub async fn make_report_now(
 pub enum DueReport {
     /// Off, or the period has its report.
     NotDue,
-    /// The user decided no PR with a report in these days.
+    /// The user decided no PR with a report in these days, and reviewers found
+    /// nothing it missed on their own.
     Empty(ReportDays),
     Made(Uuid),
 }
