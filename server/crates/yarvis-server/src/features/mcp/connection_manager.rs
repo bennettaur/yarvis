@@ -461,16 +461,21 @@ fn stdio_process(
         .spawn()
 }
 
-/// Logs a stdio server's stderr, redacted. Read until it closes, so a chatty
-/// server never blocks on a full pipe.
+/// Logs a stdio server's stderr, redacted.
 fn log_stderr(server_name: String, stderr: tokio::process::ChildStderr) {
     tokio::spawn(async move {
-        let mut lines = tokio::io::BufReader::new(stderr).lines();
-        let mut redactor = LineRedactor::default();
-        while let Ok(Some(line)) = lines.next_line().await {
-            tracing::info!("[mcp] {server_name}: {}", redactor.redact(&line));
-        }
+        read_stderr(stderr, |line| tracing::info!("[mcp] {server_name}: {line}")).await;
     });
+}
+
+/// Passes each line to `log`, redacted. Reads until the stream closes, so a
+/// chatty server never blocks on a full pipe.
+async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, mut log: impl FnMut(String)) {
+    let mut lines = tokio::io::BufReader::new(stderr).lines();
+    let mut redactor = LineRedactor::default();
+    while let Ok(Some(line)) = lines.next_line().await {
+        log(redactor.redact(&line));
+    }
 }
 
 /// The client for one HTTP server. A redirect is followed only to the
@@ -614,6 +619,23 @@ impl Tool for LiveTool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn keeps_a_private_key_out_of_the_logged_stderr() {
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        let stderr = format!(
+            "starting\n-----BEGIN PRIVATE KEY-----\n{line}\n{line}\nAb==\n-----END PRIVATE KEY-----\nready\n"
+        );
+        let mut lines = Vec::new();
+        read_stderr(stderr.as_bytes(), |line| lines.push(line)).await;
+        let redacted = "[redacted-token]";
+        assert_eq!(
+            lines,
+            [
+                "starting", redacted, redacted, redacted, redacted, redacted, "ready"
+            ]
+        );
+    }
 
     #[test]
     fn the_model_schema_refuses_extra_arguments_and_always_has_properties() {
