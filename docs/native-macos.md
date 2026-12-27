@@ -53,8 +53,11 @@ Native:
   (`OmniChatContext.swift`).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
-  does (`OmniSpec.swift`), except that an array index more than one past
-  the end drops the patch instead of padding the array. Props resolve
+  0.21 does (`OmniSpec.swift`), except that an array index more than one
+  past the end drops the patch (an `add` appends) instead of padding the
+  array. The web uses 0.24, which keeps the line breaks in the prose,
+  replaces a null on a patch's path instead of dropping the patch, and
+  drops an `add` past the end of an array. Props resolve
   `$state`, `$bindState` and `$template` against the spec's state;
   `visible`, `repeat` and `$cond` aren't supported, and `$item`,
   `$index`, `$bindItem` and `$computed` resolve to nothing, as they do

@@ -13,22 +13,22 @@
     "publish:videos": "gh release upload showcase-video out/yarvis-reel.mp4 out/yarvis-walkthrough.mp4 --repo bennettaur/yarvis --clobber"
   },
   "dependencies": {
-    "@remotion/cli": "^4.0.530",
-    "@remotion/player": "^4.0.530",
-    "@remotion/tailwind-v4": "^4.0.530",
-    "@remotion/transitions": "^4.0.530",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "remotion": "^4.0.530",
-    "tailwindcss": "^4.3.3"
+    "@remotion/cli": "^4.0.550",
+    "@remotion/player": "^4.0.550",
+    "@remotion/tailwind-v4": "^4.0.550",
+    "@remotion/transitions": "^4.0.550",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.550",
+    "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.3",
-    "typescript": "^5.9",
-    "vite": "^8.3.5"
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.1",
+    "vite": "^8.4.4"
   },
   "overrides": {
     "fast-uri": "^3.1.9",
