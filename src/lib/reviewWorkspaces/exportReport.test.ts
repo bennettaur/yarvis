@@ -178,6 +178,7 @@ describe("a problem several sections reported", () => {
           {
             ...finding,
             secondOpinion: { verdict: "disagree", reason: "Guarded\nabove", path: "a.py", line: 9 },
+            sessionAnswer: { answer: "disagree", reason: "Callers\ncheck it" },
           },
         ],
       },
@@ -192,6 +193,7 @@ describe("a problem several sections reported", () => {
     };
     const md = verificationReportMarkdown(input({ report }), "n");
     expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above");
+    expect(md).toContain("  > Coding session disagrees: Callers\n  > check it");
     expect(md).toContain("## Second opinion\n\nNo findings.\n\nRan on sonnet");
     expect(md).toContain("Same model as Bugs, so it may share their blind spots.");
     // A disputed finding still counts, so the PR's own code can't talk one away.
@@ -276,6 +278,12 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("| Summary | current head |");
     expect(md).toContain("| Test quality | older head 0123456 |");
     expect(md).toContain("| Risk | not run; last run failed: timed out |");
+  });
+
+  it("says a result read an older description when the commit is the same", () => {
+    const outdated = item("claims", "Claims", run({ current: false, storyOutdated: true }));
+    const md = verificationReportMarkdown(input({ items: [outdated] }));
+    expect(md).toContain("| Claims | older description |");
   });
 
   it("says a check is running, re-running or was cancelled", () => {

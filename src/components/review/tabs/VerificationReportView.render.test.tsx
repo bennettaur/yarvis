@@ -84,6 +84,7 @@ describe("VerificationReportView", () => {
               findings: [
                 {
                   ...finding,
+                  sessionAnswer: { answer: "disagree", reason: "The generated client reads it." },
                   secondOpinion: {
                     verdict: "disagree",
                     reason: "A test in lru.test.ts fills it.",
@@ -127,6 +128,8 @@ describe("VerificationReportView", () => {
     // The disputed finding keeps its place and rating.
     expect(at("Second opinion disagrees")).toBeGreaterThan(at("Eviction is untested"));
     expect(at("src/lru.test.ts:9")).toBeLessThan(at("Two tabs race"));
+    expect(at("Coding session disagrees")).toBeGreaterThan(at("Eviction is untested"));
+    at("The generated client reads it.");
     expect(at("Second opinion agrees")).toBeGreaterThan(at("No invalidation on write"));
     expect(at("same model as this check")).toBeLessThan(at("Eviction is untested"));
     at("Ran on openai/gpt-6 with the oc harness.");

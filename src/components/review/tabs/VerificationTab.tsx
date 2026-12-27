@@ -277,7 +277,9 @@ function ChecklistRow({
         {verdict && <Chip {...verdict} />}
         {result && !result.current && (
           <span className="text-[11px] text-amber-300">
-            older head ({shortSha(result.headSha)})
+            {result.storyOutdated
+              ? "older description"
+              : `older head (${shortSha(result.headSha)})`}
           </span>
         )}
         {cost !== null && <span className="text-[11px] text-zinc-500">{usd(cost)}</span>}
@@ -601,6 +603,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     [items],
   );
 
+  const storyOutdated = useMemo(
+    () => new Set(items.filter((i) => i.result?.storyOutdated).map((i) => i.section)),
+    [items],
+  );
+
   const run = async (sections: ReportSection[]) => {
     if (sections.length === 0) return;
     setStarting(true);
@@ -904,6 +911,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
             viewed={viewed.viewed}
             actions={reportActions}
             currentSections={currentSections}
+            storyOutdated={storyOutdated}
             upstack={upstack}
             diffSource={{ workspaceId, pr }}
           />

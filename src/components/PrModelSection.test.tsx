@@ -20,6 +20,7 @@ const VERIFICATION_DEFAULTS = {
   harnesses: [{ id: "claude", name: "Claude" }],
   secondOpinion: { enabled: false },
   secondOpinionSameModel: ["risk"],
+  startOnLink: true,
   sectionDefaults: [
     { section: "risk", label: "Risk", model: "opus", effort: "high" },
     { section: "comments", label: "Comment quality", model: "haiku", effort: "low" },
@@ -334,6 +335,24 @@ describe("PrModelSection", () => {
       { secondOpinion: { harness: "oc" } },
       { secondOpinion: { harness: null } },
     ]);
+  });
+
+  it("saves whether linking a pull request starts its report", async () => {
+    verification = { ...VERIFICATION_DEFAULTS };
+    const mounted = await mountForInteraction(createElement(PrModelSection));
+    unmount = mounted.unmount;
+    await settle();
+    const box = [...mounted.host.querySelectorAll("label")]
+      .find((l) => l.textContent?.includes("coding session links"))
+      ?.querySelector("input");
+    expect(box?.checked).toBe(true);
+    box?.click();
+    const patches = () =>
+      calls.filter((c) => c.url === "/api/pr-models/verification" && c.method === "PATCH");
+    await waitFor(() => patches().length === 1);
+    expect(JSON.parse(patches()[0]?.body ?? "{}")).toEqual({ startOnLink: false });
+    await settle();
+    expect(box?.checked).toBe(false);
   });
 
   it("shows a saved harness that is gone, so it can be changed", async () => {

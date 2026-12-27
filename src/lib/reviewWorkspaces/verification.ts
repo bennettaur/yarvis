@@ -42,6 +42,17 @@ export const OPINION_LABEL: Record<FindingOpinion["verdict"], string> = {
   unsure: "Second opinion is unsure",
 };
 
+/**
+ * What the session that wrote the PR said to a finding before opening it. It
+ * only adds to the finding: the reviewer judges the reason.
+ */
+export interface SessionAnswer {
+  answer: "disagree";
+  reason: string;
+}
+
+export const SESSION_DISAGREES_LABEL = "Coding session disagrees";
+
 export interface VerificationFinding {
   title: string;
   detail: string;
@@ -52,6 +63,8 @@ export interface VerificationFinding {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
 }
 
 /** One check's verdict; `pass` exactly when it has no findings. */
@@ -110,6 +123,8 @@ export interface VerificationConcern {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
 }
 
 /**
@@ -301,6 +316,8 @@ export interface VerificationClaim {
    * (see `findingListLabel`). That finding is the one drafted as a comment.
    */
   coveredBy?: string;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
 }
 
 /** The PR's claims checked against the code, and what they were checked against. */
@@ -531,8 +548,10 @@ export interface ChecklistRun {
   live: boolean;
   /** The commit it ran against. */
   headSha: string | null;
-  /** True when that is the PR's head now. */
+  /** True when that is the PR's head now and the PR's text is what it read. */
   current: boolean;
+  /** Set when it ran before the PR opened and read a description the PR didn't open with. */
+  storyOutdated?: true;
   error: string | null;
   costUsd: number | null;
   startedAt: string;

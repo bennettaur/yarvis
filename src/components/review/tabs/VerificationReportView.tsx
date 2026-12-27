@@ -19,7 +19,9 @@ import {
   type RepoCommand,
   type RepoInstructions,
   type ReportSection,
+  SESSION_DISAGREES_LABEL,
   type SecondOpinionCheck,
+  type SessionAnswer,
   type Severity,
   sameModelWarning,
   secondOpinionSummary,
@@ -80,6 +82,19 @@ function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: Op
       {opinion.sameModel && (
         <span className="text-[11px] text-zinc-500"> · same model as this check</span>
       )}
+    </p>
+  );
+}
+
+/** Why the session that wrote the PR left a finding, under the finding itself. */
+function SessionNote({ answer }: { answer?: SessionAnswer }) {
+  if (!answer) return null;
+  return (
+    <p className="text-xs text-zinc-400">
+      <span className="mr-1.5 rounded border border-amber-700 px-1 py-0.5 text-[10px] text-amber-300">
+        {SESSION_DISAGREES_LABEL}
+      </span>
+      {answer.reason}
     </p>
   );
 }
@@ -568,6 +583,7 @@ function CheckRow({
             </div>
             <p className="text-xs text-zinc-400">{f.detail}</p>
             <OpinionNote opinion={f.secondOpinion} onOpen={onOpen} />
+            <SessionNote answer={f.sessionAnswer} />
             <ReportItemActions
               section={section}
               sectionLabel={label}
@@ -925,6 +941,7 @@ function Claims({
                 <SeeSection coveredBy={c.coveredBy} />
               </div>
               <p className="text-xs text-zinc-400">{c.evidence}</p>
+              <SessionNote answer={c.sessionAnswer} />
               <ReportItemActions
                 section="claims"
                 sectionLabel={`Claims: ${CLAIM_LABEL[c.status].toLowerCase()}`}
@@ -1436,6 +1453,7 @@ function RiskDetail({
                 </div>
                 <p className="text-xs text-zinc-400">{c.detail}</p>
                 <OpinionNote opinion={c.secondOpinion} onOpen={onOpen} />
+                <SessionNote answer={c.sessionAnswer} />
                 {c.fix && (
                   <Labelled label="Suggested fix:" tone="text-sky-200/90">
                     {c.fix}
@@ -1602,6 +1620,7 @@ export default function VerificationReportView({
   viewed = NONE_VIEWED,
   actions,
   currentSections,
+  storyOutdated,
   upstack = null,
   diffSource,
 }: {
@@ -1619,6 +1638,8 @@ export default function VerificationReportView({
    * can still be judged.
    */
   currentSections?: ReadonlySet<string>;
+  /** The sections that aren't current only because the PR's description changed. */
+  storyOutdated?: ReadonlySet<string>;
   /** Where a must-read's diff snippet is read from. */
   diffSource?: DiffSource;
 }) {
@@ -1627,7 +1648,9 @@ export default function VerificationReportView({
   const actionsFor = (section: string): ReportActions | undefined =>
     actions && (isCurrent(section) ? actions : { feedback: actions.feedback });
   const titled = (title: string, section: string) =>
-    isCurrent(section) ? title : `${title} · older head`;
+    isCurrent(section)
+      ? title
+      : `${title} · older ${storyOutdated?.has(section) ? "description" : "head"}`;
   const mustReadViewed = report.mustRead.filter((entry) => isViewed(viewed, entry.path)).length;
   const outliers = report.changeMap?.themes.filter((t) => t.cohesion === "outlier") ?? [];
   const checksFor = (question: Question) =>

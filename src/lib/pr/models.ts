@@ -77,6 +77,8 @@ export interface VerificationRunConfig {
   };
   /** The checks that, with these settings, run on the second opinion's model. */
   secondOpinionSameModel: ReportSection[];
+  /** Start a report for a PR a coding session links, when its commit has none. */
+  startOnLink: boolean;
   /** Every section, in report order, with what it runs on when not overridden. */
   sectionDefaults: {
     section: ReportSection;
@@ -96,6 +98,7 @@ export interface VerificationRunConfigPatch {
   harnessModels?: Record<string, HarnessModels | null>;
   /** `harness: null` goes back to the checks' harness. */
   secondOpinion?: { enabled?: boolean; harness?: string | null };
+  startOnLink?: boolean;
 }
 
 /**

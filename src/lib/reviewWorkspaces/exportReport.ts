@@ -25,6 +25,8 @@ import {
   type FindingOpinion,
   findingListLabel,
   OPINION_LABEL,
+  SESSION_DISAGREES_LABEL,
+  type SessionAnswer,
   secondOpinionSummary,
   THEME_RISK_LABEL,
   VERIFICATION_CHECKS,
@@ -128,6 +130,9 @@ const opinionLine = (o: FindingOpinion | undefined) =>
     ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}`
     : null;
 
+const sessionLine = (a: SessionAnswer | undefined) =>
+  a ? `${SESSION_DISAGREES_LABEL}: ${a.reason}` : null;
+
 function findingList(findings: readonly VerificationFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings
@@ -135,7 +140,7 @@ function findingList(findings: readonly VerificationFinding[]): string {
       entry(
         `[${f.severity}] ${f.title}`,
         `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-        [f.detail, opinionLine(f.secondOpinion)],
+        [f.detail, opinionLine(f.secondOpinion), sessionLine(f.sessionAnswer)],
       ),
     )
     .join("\n");
@@ -150,7 +155,9 @@ function runState(item: ChecklistItem): string {
       ? "not run"
       : result.current
         ? "current head"
-        : `older head ${shortSha(result.headSha)}`,
+        : result.storyOutdated
+          ? "older description"
+          : `older head ${shortSha(result.headSha)}`,
   ];
   if (rerun?.status === "running") parts.push("re-running");
   if (rerun?.status === "failed") {
@@ -233,7 +240,7 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
     return entry(
       `[${c.status}] ${c.claim}`,
       ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
-      [c.evidence],
+      [c.evidence, sessionLine(c.sessionAnswer)],
     );
   });
   const parts = ["## Claims", items.length > 0 ? items.join("\n") : "No claims."];
@@ -279,7 +286,12 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
       entry(
         c.severity ? `[${c.severity}] ${c.title}` : c.title,
         `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
-        [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null, opinionLine(c.secondOpinion)],
+        [
+          c.detail,
+          c.fix ? `Suggested fix: ${c.fix}` : null,
+          opinionLine(c.secondOpinion),
+          sessionLine(c.sessionAnswer),
+        ],
       ),
     );
     parts.push(`Concerns:\n\n${concerns.join("\n")}`);
