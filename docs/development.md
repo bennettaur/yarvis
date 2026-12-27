@@ -140,6 +140,24 @@ The server's features depend on each other in a loop, so the script stops at
 direct users rather than selecting nearly everything. A change can still break
 a feature further away. The nightly run catches that.
 
+### Testing review triage
+
+```bash
+bun run review:triage-eval                  # made-up tripwires only
+bun run review:triage-eval --with-records   # and those the trial recorded
+```
+
+This asks your saved decision model about tripwires whose right answer is known,
+and prints how many it got right and which it missed. It makes one paid call per
+question, says how many, and asks before it starts. Run it before letting
+[review triage](features/assistant.md#uses-you-can-try-first) do more than record.
+
+A recorded tripwire is judged by your feedback on the malicious intent check's
+findings in that file, or without any, by whether the check reported something
+there. The command reads the app's database without changing or migrating it, so
+start this version of the app once first. The made-up cases are in
+`server/crates/yarvis-server/evals/review-triage.json`.
+
 ## Test database
 
 The server's tests run against a real Postgres. Create a separate test

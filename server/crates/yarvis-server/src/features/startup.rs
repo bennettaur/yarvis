@@ -17,7 +17,7 @@ use yarvis_llm::error::redact_secrets;
 use crate::AppState;
 use crate::features::llm::secret_or_env;
 use crate::features::{
-    agent_runs, agent_tools, alarms, heads_down, jobs, keep_awake, pr, review_prep,
+    agent_runs, agent_tools, agents, alarms, heads_down, jobs, keep_awake, pr, review_prep,
     review_workspaces, telegram, voice, workspaces,
 };
 
@@ -286,6 +286,10 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     spawn_logged(
         "agent-runs",
         agent_runs::service::prune_agent_run_events(state.clone()),
+    );
+    spawn_logged(
+        "decision-records",
+        agents::decision_records::prune_decision_records(state.clone()),
     );
 }
 

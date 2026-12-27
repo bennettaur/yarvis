@@ -76,7 +76,10 @@ private struct DecisionModelCard: View {
             modeSetting("Save facts and replace outdated memories",
                         "After each message you type in chat, the decision model checks whether it holds a fact worth keeping. If it does, and the assistant didn't change its memory on that turn, your chat model writes the fact down and it is saved. When the assistant remembers a fact in chat, the decision model also checks whether it replaces a similar stored one. The old one is kept, marked as replaced. Your messages and similar memories are sent to the decision model.",
                         model.decision.decideMemory) { .decideMemory($0) }
-            Text("Trial shows what the decision model would have done, without doing it: on the prompt for an approval, and under past decisions for notifications and memories.")
+            modeSetting("Review triage",
+                        "After a report's malicious intent check finishes, the decision model says whether each tripwire it was given looks harmless. The report doesn't change. Up to 20 tripwires a check are sent to the decision model, each with the code around it, but not the pull request's description. The answers and the code sent are kept in the database for about 30 days. This can only be tried for now.",
+                        model.decision.reviewTriage, modes: DecisionMode.trialOnly) { .reviewTriage($0) }
+            Text("Trial shows what the decision model would have done, without doing it: on the prompt for an approval, and under past decisions for notifications, memories and review triage.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(model.recordsOpen ? "Hide past decisions" : "Show past decisions") { model.recordsOpen.toggle() }
                 .buttonStyle(.link)
@@ -109,15 +112,16 @@ private struct DecisionModelCard: View {
         .disabled(model.decision.model == nil)
     }
 
-    /// A use that can be tried before it acts.
+    /// A use that can be tried before it acts, or only tried.
     private func modeSetting(_ title: String, _ help: String, _ mode: DecisionMode,
+                             modes: [DecisionMode] = DecisionMode.allCases,
                              _ patch: @escaping (DecisionMode) -> DecisionModelPatch) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(title)
                 Spacer()
                 Picker("", selection: Binding(get: { mode }, set: { m in Task { await model.saveDecision(patch(m)) } })) {
-                    ForEach(DecisionMode.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    ForEach(modes, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                 }
                 .labelsHidden()
                 .fixedSize()
@@ -182,7 +186,7 @@ private struct DecisionRecords: View {
 
     private var detailPrefix: String {
         switch model.recordedDecision {
-        case .attentionTriage: ""
+        case .attentionTriage, .reportTripwire: ""
         case .memorySave: "Saved: "
         case .memoryReplace: "Older: "
         }

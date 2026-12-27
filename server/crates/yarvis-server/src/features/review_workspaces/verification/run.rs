@@ -58,6 +58,7 @@ use crate::features::review_workspaces::service::{
     assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
 };
 use crate::features::review_workspaces::test_commands::AllowedCommands;
+use crate::features::review_workspaces::triage::TriageRun;
 use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
@@ -1486,9 +1487,19 @@ async fn start_section_run(
         choice: inputs.choice,
         run_id,
     });
+    // A draft is reviewed over and over as its session works, and a replay
+    // judges a past PR, so either would count the same places many times.
+    let triage = (on_a_pr && section == ReportSection::Malice).then(|| TriageRun {
+        state: (*state).clone(),
+        run_id,
+        ref_key: pr.ref_key.clone(),
+        head_sha: head_sha.clone(),
+        index,
+    });
     let recorded = tokio::spawn(async move {
-        // The context folder goes when this task ends, whatever the outcome.
-        let _context = context;
+        // The context folder goes when this task ends, whatever the outcome,
+        // unless triage still has to read the patches in it.
+        let context = context;
         let outcome = handle.done.await;
         if let Some(ledger) = ledger {
             ledger.blind.remove().await;
@@ -1513,9 +1524,17 @@ async fn start_section_run(
         if let Err(e) = record_audit(&db, run_id, &audit).await {
             tracing::error!("[verification] could not record the audit: {e}");
         }
-        let cancelled = outcome.is_ok_and(|o| o.status == AgentRunFinalStatus::Cancelled);
+        let (status, report) = match outcome {
+            Ok(outcome) => (Some(outcome.status), outcome.output),
+            Err(_) => (None, None),
+        };
+        let cancelled = status == Some(AgentRunFinalStatus::Cancelled);
         if let Some(prevention) = prevention.filter(|_| !cancelled) {
             tokio::spawn(prevention.after_section());
+        }
+        // In a task of its own, so nothing waits for the decision model.
+        if let (Some(triage), Some(report)) = (triage, report) {
+            tokio::spawn(triage.after_check(report, context));
         }
     });
     Ok(SectionStart::Started(run_id, recorded))

@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 16;
+    const BUILTIN_COUNT: usize = 17;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -365,6 +365,7 @@ mod the_catalogue {
                 "offload-agent",
                 "planner",
                 "project-manager",
+                "report-tripwire",
                 "review-scout",
                 "session-summarizer",
                 "specialist-picker",
@@ -426,6 +427,10 @@ mod the_catalogue {
                 ),
                 ("memory-replace", &[][..]),
                 ("memory-save", &["save".to_string(), "skip".into()][..]),
+                (
+                    "report-tripwire",
+                    &["harmless".to_string(), "look-closer".into()][..]
+                ),
                 ("specialist-picker", &[][..]),
             ]
         );

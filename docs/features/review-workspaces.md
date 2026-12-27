@@ -523,7 +523,9 @@ diff there. What some of the checks say:
   comes from a branch of the repo itself, no agent runs and the check shows
   **not needed**. **Run again** starts the agent anyway, and from then on
   the agent answers for that PR. It always runs for
-  a PR from a fork, and when part of the diff was too big to scan.
+  a PR from a fork, and when part of the diff was too big to scan. With
+  [Review triage](assistant.md#uses-you-can-try-first) on trial, the decision
+  model is asked about the tripwires afterwards. Its answers are only recorded.
 - **Security** looks for holes the change opens without meaning to. It follows
   untrusted input and sensitive data through the code to where they end up: a
   missing access check, injection, an email or web page reaching a model's

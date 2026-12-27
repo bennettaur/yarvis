@@ -22,18 +22,24 @@ import EffortSelect from "./EffortSelect";
 const FIELD =
   "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
 
-/** A use that can be tried before it acts. */
-function ModeSetting({
+const MODES: Record<DecisionMode, string> = { off: "Off", trial: "Trial", on: "On" };
+const ALL_MODES = ["off", "trial", "on"] as const;
+const TRIAL_MODES = ["off", "trial"] as const;
+
+/** A use that can be tried before it acts, or only tried. */
+function ModeSetting<Mode extends DecisionMode>({
   title,
+  modes,
   mode,
   disabled,
   onChange,
   children,
 }: {
   title: string;
-  mode: DecisionMode;
+  modes: readonly Mode[];
+  mode: Mode;
   disabled: boolean;
-  onChange: (mode: DecisionMode) => void;
+  onChange: (mode: Mode) => void;
   children: ReactNode;
 }) {
   return (
@@ -45,11 +51,13 @@ function ModeSetting({
           aria-label={title}
           value={mode}
           disabled={disabled}
-          onChange={(e) => onChange(e.target.value as DecisionMode)}
+          onChange={(e) => onChange(e.target.value as Mode)}
         >
-          <option value="off">Off</option>
-          <option value="trial">Trial</option>
-          <option value="on">On</option>
+          {modes.map((m) => (
+            <option key={m} value={m}>
+              {MODES[m]}
+            </option>
+          ))}
         </select>
       </span>
       <span className="block text-xs text-zinc-600">{children}</span>
@@ -183,6 +191,7 @@ export default function DecisionModelSection() {
 
         <ModeSetting
           title="Auto mode for tool approvals"
+          modes={ALL_MODES}
           mode={config.autoApproveTools}
           disabled={!selection}
           onChange={(autoApproveTools) => void save({ autoApproveTools })}
@@ -198,6 +207,7 @@ export default function DecisionModelSection() {
 
         <ModeSetting
           title="Auto mode for heads-down mode"
+          modes={ALL_MODES}
           mode={config.autoApproveHeadsDown}
           disabled={!selection}
           onChange={(autoApproveHeadsDown) => void save({ autoApproveHeadsDown })}
@@ -252,6 +262,7 @@ export default function DecisionModelSection() {
 
         <ModeSetting
           title="Keep unimportant notifications quiet"
+          modes={ALL_MODES}
           mode={config.triageAttention}
           disabled={!selection}
           onChange={(triageAttention) => void save({ triageAttention })}
@@ -265,6 +276,7 @@ export default function DecisionModelSection() {
 
         <ModeSetting
           title="Save facts and replace outdated memories"
+          modes={ALL_MODES}
           mode={config.decideMemory}
           disabled={!selection}
           onChange={(decideMemory) => void save({ decideMemory })}
@@ -277,9 +289,23 @@ export default function DecisionModelSection() {
           model.
         </ModeSetting>
 
+        <ModeSetting
+          title="Review triage"
+          modes={TRIAL_MODES}
+          mode={config.reviewTriage}
+          disabled={!selection}
+          onChange={(reviewTriage) => void save({ reviewTriage })}
+        >
+          After a report's malicious intent check finishes, the decision model says whether each
+          tripwire it was given looks harmless. The report doesn't change. Up to 20 tripwires a
+          check are sent to the decision model, each with the code around it, but not the pull
+          request's description. The answers and the code sent are kept in the database for about 30
+          days. This can only be tried for now.
+        </ModeSetting>
+
         <p className="text-xs text-zinc-600">
           Trial shows what the decision model would have done, without doing it: on the prompt for
-          an approval, and under past decisions for notifications and memories.
+          an approval, and under past decisions for notifications, memories and review triage.
         </p>
 
         <button

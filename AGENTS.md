@@ -128,6 +128,9 @@ bun run review:replay candidates   # run the PR checks again on past PRs, to
 bun run headsdown:replay run --label x   # the same for heads-down mode, over
                                     #   invented situations with fake tools; see
                                     #   docs/features/heads-down.md
+bun run review:triage-eval         # how well the decision model judges a
+                                    #   report's tripwires; costs money, so only
+                                    #   the user starts one, at its prompt
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -1471,7 +1474,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
     the user under that kind. Memory decisions
-    (`memory/auto.rs`) only add or supersede, never delete.
+    (`memory/auto.rs`) only add or supersede, never delete. Review triage
+    (`review_workspaces/triage.rs`) has no On (`TrialMode`): it runs after a
+    report's malicious intent check is recorded, and must never change or
+    delay a report. Its records hold PR code in `input`, which no route may
+    return.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an

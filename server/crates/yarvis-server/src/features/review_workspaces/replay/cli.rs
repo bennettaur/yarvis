@@ -206,9 +206,7 @@ fn plan_text(plan: &ReplayPlan) -> String {
 /// Asks on the terminal. A run costs money, so only someone at one can start it.
 pub(crate) fn confirmed() -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
-        return Err(
-            "only you can start a replay: run this on a terminal and answer the prompt".into(),
-        );
+        return Err("only you can start this: run this on a terminal and answer the prompt".into());
     }
     eprint!("Start it? [y/N] ");
     let mut answer = String::new();

@@ -7,6 +7,8 @@
 
 #[path = "review_workspaces_session.rs"]
 mod session;
+#[path = "review_workspaces_triage.rs"]
+pub(crate) mod triage;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

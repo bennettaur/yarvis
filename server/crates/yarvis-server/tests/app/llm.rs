@@ -385,6 +385,7 @@ mod decision_model {
             "pickSpecialists": false,
             "triageAttention": "off",
             "decideMemory": "off",
+            "reviewTriage": "off",
         })
     }
 
@@ -421,6 +422,7 @@ mod decision_model {
         for body in [
             r#"{"autoApproveTools":"yes"}"#,
             r#"{"triageAttention":true}"#,
+            r#"{"reviewTriage":"on"}"#,
             "not json",
             r#"{"model":{"provider":"p","model":"../x"}}"#,
         ] {

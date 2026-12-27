@@ -256,6 +256,21 @@ describe("DecisionModelSection", () => {
     await waitFor(() => find(mounted.host)?.value === "trial", "the saved mode");
   });
 
+  it("offers review triage on trial only", async () => {
+    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED };
+    const mounted = await mountForInteraction(createElement(DecisionModelSection));
+    unmount = mounted.unmount;
+    const select = () =>
+      mounted.host.querySelector<HTMLSelectElement>("select[aria-label='Review triage']");
+    await waitFor(() => select()?.disabled === false, "the saved model to load");
+    const offered = [...(select()?.options ?? [])].map((o) => o.value);
+    expect(offered).toEqual(["off", "trial"]);
+    pick(select() as HTMLSelectElement, "trial");
+    await waitFor(() => select()?.value === "trial" && calls.length > 2, "the saved mode");
+    const saved = calls.find((c) => c.method === "PATCH");
+    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ reviewTriage: "trial" });
+  });
+
   it("compares what it decided with what happened", async () => {
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;
