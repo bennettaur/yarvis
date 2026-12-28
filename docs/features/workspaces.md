@@ -545,11 +545,47 @@ that tab. No shell tab opens with it. Press `+` or Cmd+T when you want one.
 
 Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
-editor, setup logs, and the **Run** pane for a repo's run script.
+editor, setup logs, its agent team, and the **Run** pane for a repo's run script.
 
 To keep a file or diff open beside the agent, drag its tab over the content
 area. See [Two tabs at once](terminals.md#two-tabs-at-once). Each workspace
 remembers its own split.
+
+### Agent teams
+
+When Claude Code runs an [agent team](https://code.claude.com/docs/en/agent-teams)
+with teammates in split panes, it keeps their terminals in a tmux server of its
+own. That takes `"teammateMode": "tmux"` in `~/.claude/settings.json`, and tmux
+on the server's machine.
+
+Press **Teammates** in the workspace's header to see them in a tab, one card
+each, with the teammate's name, what it is doing and its model. The terminals
+are the real ones: click into one and type, and the teammate gets it. Until it
+has the keyboard focus, a terminal gets nothing from you, and scrolling over it
+scrolls the tab. If the connection to a terminal is lost, its card says so. The `tmux attach` command Claude Code prints still works beside the
+tab, and the tab never resizes a window you have open that way. With no such
+window open, tmux may resize the panes to make room for every teammate.
+
+- **Layout.** Switch between **Grid** and **Row**, and drag **Card size** to
+  set how wide a card is, or in the grid how narrow one may get. tmux decides
+  how many columns a terminal has, so a wider card means bigger text, up to your
+  terminal font size. A card too narrow to read scrolls sideways.
+- **Fold or widen a card.** Click a card's header to fold it, and the button on
+  its right to give it the full width. Folding only hides the terminal. The
+  teammate keeps working.
+- **Beside the lead.** Drag the tab over the content area to see the team next
+  to the agent tab. See [Two tabs at once](terminals.md#two-tabs-at-once).
+- **Scrolled back in tmux.** While a tmux window of yours is scrolled back in a
+  teammate's pane, typing in its card does nothing, and the card says so. Press
+  `q` in that window to leave scrollback.
+
+The tab says so when it finds no team, and when the server can't find tmux.
+Teammates that run inside the lead's own terminal have no terminal to show. The
+tab can't find a team whose lead you started inside your own tmux, since its
+panes are in your session, or one whose lead started before the workspace had
+the hooks from [Sending an instruction to a running
+session](#sending-an-instruction-to-a-running-session). The Mac and Android apps
+don't show teammates yet.
 
 ### Remote Control
 

@@ -8,12 +8,14 @@ import {
   attachPty,
   killPty,
   onPtyExit,
+  onPtyGrid,
   onPtyOutput,
   type PtyOutput,
   resizePty,
   writePty,
 } from "../lib/pty";
 import {
+  fontSizeToFit,
   getTerminalFontSize,
   onTerminalFontSize,
   resolveFontSizeKey,
@@ -30,6 +32,10 @@ export interface TerminalPanelHandle {
 
 /** Coalesce ResizeObserver bursts (a window/panel drag fires at frame rate). */
 const RESIZE_DEBOUNCE_MS = 80;
+
+/** `ESC c`. Also ends an escape sequence that a dropped connection cut in half,
+ * which `Terminal.reset()` leaves open. */
+const FULL_RESET = new Uint8Array([0x1b, 0x63]);
 
 /**
  * A live shell rendered with xterm.js, backed by a persistent PTY in the Rust
@@ -49,6 +55,7 @@ export default function TerminalPanel({
   cwd,
   initialCommand,
   embedded,
+  serverSized = false,
   onFocusRequested,
   onExit,
   takesFocus = true,
@@ -62,6 +69,9 @@ export default function TerminalPanel({
   /** When true, omit the per-instance chrome (restart button, exit badge) so a
    * parent surface like TerminalTabs can own the controls. */
   embedded?: boolean;
+  /** The server decides this session's columns and rows, so the text scales to
+   * the space there is and the panel is as tall as its rows. */
+  serverSized?: boolean;
   /** Fires when the terminal gains keyboard focus (via click or programmatic
    * focus) — used by TerminalTabs to track which pane the user is in. */
   onFocusRequested?: () => void;
@@ -116,7 +126,18 @@ export default function TerminalPanel({
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const fitToContainer = () => {
+      if (!serverSized) fit.fit();
+      // Zero while the container is hidden or not laid out yet.
+      else if (container.clientWidth > 0) {
+        term.options.fontSize = fontSizeToFit(container.clientWidth, term.cols);
+      }
+    };
     term.open(container);
+    // xterm turns scrolling and mouse movement into input for some programs. A
+    // server-sized panel sits in a page the user scrolls past, so only one with
+    // keyboard focus may send any.
+    const passedOver = () => serverSized && document.activeElement !== term.textarea;
     term.attachCustomKeyEventHandler((e) => {
       const step = resolveFontSizeKey(e, currentChordStyle());
       if (step) {
@@ -142,7 +163,7 @@ export default function TerminalPanel({
       : null;
     if (focusSub) cleanups.push(focusSub);
     try {
-      fit.fit();
+      fitToContainer();
     } catch {
       // The container can be zero-sized on first paint; the ResizeObserver
       // below fits it once it has dimensions.
@@ -152,10 +173,17 @@ export default function TerminalPanel({
       // While replaying captured scrollback, xterm answers the app's original
       // terminal queries (see the reattach path below). Those replies are stale
       // and must not reach the PTY, so drop everything for the replay's duration.
-      if (replayingScrollback) return;
+      if (replayingScrollback || passedOver()) return;
       void writePty(id, data);
     });
     cleanups.push(() => dataSub.dispose());
+    const leaveWheelToPage = (e: WheelEvent) => {
+      if (passedOver()) e.stopPropagation();
+    };
+    container.addEventListener("wheel", leaveWheelToPage, { capture: true });
+    cleanups.push(() =>
+      container.removeEventListener("wheel", leaveWheelToPage, { capture: true }),
+    );
 
     void (async () => {
       try {
@@ -181,6 +209,20 @@ export default function TerminalPanel({
           term.write(bytes.subarray(Math.max(writtenEndOffset - offset, 0)));
           writtenEndOffset = end;
         };
+        if (serverSized) {
+          cleanups.push(
+            onPtyGrid(id, ({ cols, rows, repaint }) => {
+              if (repaint) writtenEndOffset = 0;
+              // Through the write queue, so output already in it is drawn first,
+              // at its own size.
+              term.write(repaint ? FULL_RESET : "", () => {
+                if (disposed) return;
+                term.resize(cols, rows);
+                fitToContainer();
+              });
+            }),
+          );
+        }
         const unOutput = await onPtyOutput(id, (chunk) => {
           if (ready) writeNewBytes(chunk);
           else pending.push(chunk);
@@ -197,7 +239,13 @@ export default function TerminalPanel({
         }
         cleanups.push(unOutput, unExit);
 
-        const { scrollback, endOffset } = await attachPty(id, term.cols, term.rows, cwdRef.current);
+        const { scrollback, endOffset } = await attachPty(
+          id,
+          term.cols,
+          term.rows,
+          cwdRef.current,
+          serverSized ? setError : undefined,
+        );
         if (disposed) return;
         // Synchronous from here, so no buffered event can interleave. A shell
         // that has produced nothing is one this attach just spawned. `endOffset`
@@ -220,7 +268,7 @@ export default function TerminalPanel({
         for (const chunk of pending) writeNewBytes(chunk);
         pending.length = 0;
         ready = true;
-        void resizePty(id, term.cols, term.rows);
+        if (!serverSized) void resizePty(id, term.cols, term.rows);
         // Run the one-shot command only on a fresh spawn so a tab switch
         // (reattach) doesn't re-run it.
         const initialCommand = initialCommandRef.current;
@@ -235,7 +283,8 @@ export default function TerminalPanel({
     let lastRows = term.rows;
     const refit = () => {
       try {
-        fit.fit();
+        fitToContainer();
+        if (serverSized) return;
         // Only notify the PTY when the grid actually changed.
         if (term.cols !== lastCols || term.rows !== lastRows) {
           lastCols = term.cols;
@@ -261,7 +310,8 @@ export default function TerminalPanel({
       }),
     );
     // A new size changes how many cells fit, so the PTY is told the new grid
-    // the same way a container resize would.
+    // the same way a container resize would. A server-sized panel only scales its
+    // text again, with the new size as its limit.
     cleanups.push(
       onTerminalFontSize((size) => {
         term.options.fontSize = size;
@@ -279,7 +329,7 @@ export default function TerminalPanel({
       // The PTY session is intentionally left running so it survives unmount;
       // it is ended only by the restart control or app exit.
     };
-  }, [id, generation]);
+  }, [id, generation, serverSized]);
 
   const restart = () => {
     void killPty(id).finally(() => {
@@ -306,7 +356,10 @@ export default function TerminalPanel({
       )}
       {error && <p className="px-2 pb-1 text-xs text-red-400">{error}</p>}
       {embedded && exited && <p className="px-2 py-0.5 text-xs text-zinc-500">[process exited]</p>}
-      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden px-2 pb-2" />
+      <div
+        ref={containerRef}
+        className={serverSized ? "overflow-x-auto" : "min-h-0 flex-1 overflow-hidden px-2 pb-2"}
+      />
     </div>
   );
 }
