@@ -118,7 +118,7 @@ Open chat tabs, the model pick, terminal layouts, the selected
 workspace and the quick switcher's recent places are saved on this Mac
 per server, since they hold that server's ids; signing in to another
 server shows that server's own. The last page and display choices (the
-Chats sidebar, Thinking, Show archived) are shared.
+Chats sidebar, Thinking, Show archived, Group by) are shared.
 
 Native:
 
@@ -196,7 +196,8 @@ Native:
   Below, Close Tab and the text size, tabs and panes have context menus, and
   files dropped on a pane paste their paths, shell-quoted. Shell titles and
   tab rename are not on the web.
-- **Workspaces.** The list grouped by repo, with status, PR glyphs and the
+- **Workspaces.** The list grouped by repo or by factory run, whose heading
+  opens the run's page, with status, PR glyphs and the
   attention dot. Right-clicking a row offers Open, Open PR, Copy path and
   Archive (there is no unarchive, as on the web). A workspace's page has
   rename, repos, linked PRs (link, unlink, detect, with their review state),
@@ -434,17 +435,22 @@ Native:
 - **Factory.** The factory's Pause and time limit, how many runs are
   building on each line, the form that queues a GitHub issue or a
   description, the requests waiting on you, the board of runs by line and
-  stage, and the issues feeders passed over. A run opens its page: its
+  stage, and the issues feeders passed over. Work through what's on me shows
+  the requests one at a time, with Skip and Show all. A card says when its run
+  is slower than usual, and Where time goes lists how long each line's stages
+  take. A run opens its page: its
   status, criteria, steps, reviews, metrics and timeline, a section per
   ticket for a run with several, Move up / Move down, Pause / Resume, Cancel,
-  Build it again, and a note for the run. The board's runs and requests, and
+  Build it again, a note for the run, and Report a problem once something has
+  merged. The board's runs and requests, and
   a run's page, are read again every 10 seconds. Request buttons ignore clicks for a moment after anything the
   cards show or sit under changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
   Shape an idea starts a shaping run and lists them. Its page has the
   session's terminal beside the requirements doc (Copy markdown, Edit),
   and Finish, which ends the session and deletes its workspace but keeps
-  the doc. Its builds link to their runs. Build it opens the plan to edit
+  the doc. An unsaved edit of the doc or the plan is still there after you
+  leave the page and come back, until the app quits or you sign out. Its builds link to their runs. Build it opens the plan to edit
   before Accept and build: its title, its line, each repo's criteria, Drop
   to leave a repo out, and for a repo new to Yarvis its clone URL and how to
   build and test it. The review shows the plan and the doc as raw text, with
@@ -514,8 +520,8 @@ Native:
     warning and pause thresholds, the shared Cargo build folder, and
     cleaning the build folders of archived or merged workspaces). Lines are
     saved as a whole list, so the app refuses to save them while it can't
-    read one or when they changed elsewhere. Exporting and importing the
-    factory's settings as a file is still only in the web UI.
+    read one or when they changed elsewhere. Move this setup exports and
+    imports the factory's settings as a file, under the web's rules.
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
@@ -591,10 +597,8 @@ the app or its web view. Use Open in Browser and approve it on the Factory
 page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
-Stack tab, Link work, the Run pane, the inline repo creator and grouping by
-factory run; on Factory, working through requests one at a time,
-the slower-than-usual notes and stage times, Report a problem, and the
-warnings about hidden text in requests; voice in chat.
+Stack tab, Link work, the Run pane and the inline repo creator; voice in
+chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
