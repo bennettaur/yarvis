@@ -174,7 +174,7 @@ To set them:
   For several at once, tick the tools and press **Confirm suggested ratings**,
   which leaves the ones you already rated as they are, or use **Rate as…**.
 - **On an approval prompt** in the app, whether in the chat, floating over another page, or for
-  heads-down mode. The prompt shows the tool's risk, whether that is suggested
+  heads-down mode, and in the Android app. The prompt shows the tool's risk, whether that is suggested
   or confirmed, and whether the server is trusted. What you set there is
   saved as confirmed, and is for later calls: the one waiting still needs
   **Approve** or **Deny**.

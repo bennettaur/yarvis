@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.api.WorkspacesApi
+import dev.yarvis.android.data.WorkspaceListPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,13 +22,18 @@ data class WorkspaceListState(
     val refreshing: Boolean = false,
     val error: String? = null,
     val showArchived: Boolean = false,
+    val groupByRun: Boolean = false,
 ) {
-    val groups: List<WorkspaceGroup> get() = shownGroups(workspaces, showArchived)
+    private val shown: List<WorkspaceSummary> get() = shownWorkspaces(workspaces, showArchived)
+    val groups: List<WorkspaceGroup> get() = if (groupByRun) groupWorkspacesByRun(shown, workspaces) else groupWorkspaces(shown)
+
+    /** Without a factory run's workspace on the list, both groupings look the same. */
+    val canGroupByRun: Boolean get() = shown.any { it.factoryRun != null }
     val archivedCount: Int get() = workspaces.count { it.status == "archived" }
 }
 
 /** The workspace list. It polls only while the screen is resumed, as the other clients poll only while visible. */
-class WorkspaceListViewModel(private val api: WorkspacesApi) : ViewModel() {
+class WorkspaceListViewModel(private val api: WorkspacesApi, private val prefs: WorkspaceListPrefs) : ViewModel() {
     private val _state = MutableStateFlow(WorkspaceListState())
     val state: StateFlow<WorkspaceListState> = _state.asStateFlow()
 
@@ -35,6 +41,13 @@ class WorkspaceListViewModel(private val api: WorkspacesApi) : ViewModel() {
 
     /** Bumped per load, so an older answer that lands last is dropped. */
     private var generation = 0
+
+    init {
+        viewModelScope.launch {
+            val byRun = prefs.groupByRun()
+            _state.update { it.copy(groupByRun = byRun) }
+        }
+    }
 
     fun resume() {
         poll?.cancel()
@@ -60,6 +73,11 @@ class WorkspaceListViewModel(private val api: WorkspacesApi) : ViewModel() {
 
     fun toggleArchived() {
         _state.update { it.copy(showArchived = !it.showArchived) }
+    }
+
+    fun setGroupByRun(byRun: Boolean) {
+        _state.update { it.copy(groupByRun = byRun) }
+        viewModelScope.launch { prefs.saveGroupByRun(byRun) }
     }
 
     /** A background poll that fails keeps the last list and says nothing, unless nothing has loaded. */

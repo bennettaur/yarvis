@@ -88,7 +88,7 @@ class HeadsDownSettingsViewModel(
     private val signingOut: StateFlow<Boolean>,
     private val writes: CoroutineScope,
     private val providers: suspend () -> List<ProviderInfo>,
-    /** The page's header and routine list depend on these settings. */
+    /** The page's header and routine line depend on these settings. */
     private val onSaved: () -> Unit,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownSettingsState())

@@ -115,6 +115,14 @@ class NavStateTest {
     }
 
     @Test
+    fun `the heads-down page opens Automations over the More list`() {
+        val nav = NavState().select(Tab.HeadsDown).openAutomations()
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More, Route.Automations), nav.stack)
+    }
+
+    @Test
     fun `a page left open on More is still there after a visit to another tab`() {
         val nav = NavState().select(Tab.More).push(Route.Tasks).select(Tab.Chat).select(Tab.More)
 
@@ -143,6 +151,7 @@ class NavStateTest {
         assertEquals(listOf(Route.More, Route.Tasks), nav.open(AppPlace.Tasks).stack)
         assertEquals(listOf(Route.More, Route.TerminalSessions), nav.open(AppPlace.Terminal).stack)
         assertEquals(listOf(Route.More, Route.Factory), nav.open(AppPlace.Factory).stack)
+        assertEquals(listOf(Route.More, Route.Automations), nav.open(AppPlace.Automations).stack)
     }
 
     @Test

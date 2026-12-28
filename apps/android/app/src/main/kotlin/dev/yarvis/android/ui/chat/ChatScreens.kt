@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -86,6 +89,9 @@ import dev.yarvis.android.ui.artifacts.artifactOf
 import dev.yarvis.android.ui.factory.showInvisible
 import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
 import dev.yarvis.android.ui.headsdown.rememberArmed
+import dev.yarvis.android.ui.tools.PromptTool
+import dev.yarvis.android.ui.tools.PromptToolTags
+import dev.yarvis.android.ui.tools.ToolRisk
 import dev.yarvis.android.ui.voice.VoiceControls
 import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
@@ -209,6 +215,7 @@ fun ChatThreadScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val promptTools by viewModel.promptTools.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
     val pending = state.pendingMessage
@@ -285,7 +292,12 @@ fun ChatThreadScreen(
                 ToolApprovalBar(
                     approval = approval,
                     waiting = state.approvals.size - 1,
+                    prompt = approval.mcpTool?.let { promptTools[it] ?: PromptTool() },
+                    enabled = state.allowing != approval.id,
                     onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
+                    onAlwaysAllow = { headsDownToo -> viewModel.alwaysAllow(approval, headsDownToo) },
+                    onRisk = { risk -> approval.mcpTool?.let { viewModel.promptTools.setRisk(it, risk) } },
+                    onTrust = { trusted -> approval.mcpTool?.let { viewModel.promptTools.setTrusted(it, trusted) } },
                 )
             }
         }
@@ -461,21 +473,50 @@ internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String
     }
 }
 
+/**
+ * Whether what a waiting call will do can't be read: some of it is [hidden] below the scroll, and what shows is less
+ * than one [line] of text. A short window with the keyboard up can leave that little. All in pixels.
+ */
+internal fun isOutOfSight(hidden: Int, visible: Int, line: Int): Boolean = hidden > 0 && visible < line
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
+private fun ToolApprovalBar(
+    approval: PendingApproval,
+    waiting: Int,
+    /** Null for a call that has no rating, such as a built-in's. */
+    prompt: PromptTool?,
+    enabled: Boolean,
+    onAnswer: (Boolean) -> Unit,
+    onAlwaysAllow: (headsDownToo: Boolean) -> Unit,
+    onRisk: (ToolRisk) -> Unit,
+    onTrust: (Boolean) -> Unit,
+) {
+    // The next approval takes this one's place, and reading its tool adds and moves controls,
+    // so a second tap could answer a call nobody has read.
+    val armed = rememberArmed(approval.id to prompt?.copy(busy = false), QUESTION_ARMING_MS)
     // Approving a new specialist approves its whole file, so none of it starts hidden.
     var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
-    // The next approval takes this one's place, so a second tap could answer a call nobody has read.
-    val armed = rememberArmed(approval.id, QUESTION_ARMING_MS)
     val scroll = key(approval.id) { rememberScrollState() }
-    // A very short window can leave no room for what the call will do.
-    val outOfSight = scroll.maxValue > 0 && scroll.viewportSize == 0
+    val line = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.roundToPx() }
+    val canApprove = armed && enabled && !isOutOfSight(hidden = scroll.maxValue, visible = scroll.viewportSize, line = line)
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
+            // An MCP server picks the tool's name. It comes last and is cut when long, so it can't push the server
+            // or the answers off screen, or name another server in its place.
+            if (approval.server.isNotEmpty()) {
+                Text(
+                    "Server: ${showInvisible(approval.server)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                "Allow ${approval.name}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
+                (if (waiting > 0) "(+$waiting waiting) " else "") + "Allow ${showInvisible(approval.name).replace('\n', ' ')}?",
                 style = MaterialTheme.typography.titleSmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
             if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
                 Text(
@@ -490,8 +531,8 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                     Modifier.weight(1f, fill = false).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
-                    // Above the reason, which is only the model's claim and could be long enough to push them out of view.
+                    // First, so the line that has to show before approving is of the call. The review and the reason
+                    // are a model's claims, and could be long enough to push it out of view.
                     approval.args?.toString()?.let(::showInvisible)?.let { args ->
                         val long = args.length > ARGS_PREVIEW_CHARS
                         Text(
@@ -501,7 +542,18 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                         )
                         if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
                     }
+                    approval.decisionReview?.let { Text(showInvisible(it.label), style = MaterialTheme.typography.bodySmall) }
                     approval.reason?.let { Text("The assistant says: ${showInvisible(it)}", style = MaterialTheme.typography.bodySmall) }
+                    if (prompt != null) PromptToolTags(prompt, armed, onRisk, onTrust)
+                    if (prompt?.canRemember == true) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(false) }) { Text("Always allow in chat") }
+                            // Heads-down mode asks about a high-risk tool whatever is allowed.
+                            if (prompt.tool?.risk != ToolRisk.High.value) {
+                                OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(true) }) { Text("Always allow in chat and heads-down") }
+                            }
+                        }
+                    }
                 }
                 if (scroll.maxValue != Int.MAX_VALUE && scroll.canScrollForward) {
                     Text(
@@ -512,8 +564,8 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OutlinedButton(enabled = armed, onClick = { onAnswer(false) }) { Text("Deny") }
-                Button(enabled = armed && !outOfSight, onClick = { onAnswer(true) }) { Text("Approve") }
+                OutlinedButton(enabled = armed && enabled, onClick = { onAnswer(false) }) { Text("Deny") }
+                Button(enabled = canApprove, onClick = { onAnswer(true) }) { Text("Approve") }
             }
         }
     }

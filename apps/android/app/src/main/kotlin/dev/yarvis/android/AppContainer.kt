@@ -17,12 +17,14 @@ import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.CodePromptState
 import dev.yarvis.android.data.SavedSession
 import dev.yarvis.android.data.SessionStore
+import dev.yarvis.android.data.WorkspaceListPrefs
 import dev.yarvis.android.lock.AppLock
 import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockPrefs
 import dev.yarvis.android.notify.AttentionNotifier
 import dev.yarvis.android.ui.signin.SignInGateway
 import dev.yarvis.android.ui.voice.phoneVoiceDevices
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +36,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.UUID
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -119,6 +120,11 @@ class AppContainer(private val context: Context) {
     val chatModelPrefs = object : ChatModelPrefs {
         override suspend fun load() = store.chatModel()
         override suspend fun save(provider: String, model: String) = store.saveChatModel(provider, model)
+    }
+
+    val workspaceListPrefs = object : WorkspaceListPrefs {
+        override suspend fun groupByRun() = store.groupWorkspacesByRun()
+        override suspend fun saveGroupByRun(byRun: Boolean) = store.saveGroupWorkspacesByRun(byRun)
     }
 
     val signInGateway = object : SignInGateway {

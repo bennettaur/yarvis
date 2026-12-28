@@ -47,6 +47,7 @@ import dev.yarvis.android.api.FactoryTicket
 import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
 import dev.yarvis.android.ui.chat.relativeTime
+import dev.yarvis.android.ui.headsdown.Foldable
 import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.headsdown.shipStageLabel
 import dev.yarvis.android.ui.workspaces.openUrl
@@ -139,6 +140,7 @@ private fun LazyListScope.runPage(
         }
     }
     if (isLive(run)) item(key = "note") { TellRun(state, viewModel) }
+    state.problemTicket?.let { ticket -> item(key = "problem") { ReportProblem(run, ticket, state, viewModel) } }
     if (hasCriteriaToShow(run)) item(key = "criteria") { Criteria(run) }
     steps("run", run.steps.filter { isForWholeRun(run, it.ticketId) })
     items(run.criteriaReviews, key = { "criteria-review:${it.id}" }) { CriteriaReviewRow(it) }
@@ -262,6 +264,34 @@ private fun TellRun(state: FactoryRunState, viewModel: FactoryRunViewModel) {
     }
 }
 
+/** Reports a problem with merged work, which queues a new run to fix it. */
+@Composable
+private fun ReportProblem(run: FactoryRun, ticket: FactoryTicket, state: FactoryRunState, viewModel: FactoryRunViewModel) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Report a problem", style = MaterialTheme.typography.titleSmall)
+        if (hasManyTickets(run)) {
+            Choice("Ticket with the problem", mergedTickets(run), ticket, ::ticketName, viewModel::chooseProblemTicket)
+        }
+        OutlinedTextField(
+            value = state.problem.title,
+            onValueChange = { text -> viewModel.editProblem { it.copy(title = text) } },
+            label = { Text("What's wrong, in a line") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = state.problem.details,
+            onValueChange = { text -> viewModel.editProblem { it.copy(details = text) } },
+            label = { Text("How to see it, and what should happen instead") },
+            minLines = 3,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = viewModel::reportProblem, enabled = !state.busy && state.problem.title.isNotBlank()) { Text("Queue a fix") }
+        state.problemResult?.let { Muted(it) }
+    }
+}
+
 @Composable
 private fun Criteria(run: FactoryRun) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -331,17 +361,27 @@ private fun PrReviewRow(review: FactoryPrReview, offset: Int) {
     Column(RowPadding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ReviewTitle(
             "PR review of #${review.prNumber}, round ${review.round}",
-            outcome(review),
+            outcome(review) + reviewCost(review),
             "Diff cut short".takeIf { review.diffTruncated == true },
         )
         review.appFlag?.let { Caution(it) }
+        for (note in review.ledgerNotes.orEmpty()) Caution(note)
         if (review.needsHuman == true) NeedsHuman("reviewer", review.needsHumanReason)
         if (!review.criteriaResults.isNullOrEmpty()) {
             Muted("The reviewer's evidence, criterion by criterion:")
             for (item in review.criteriaResults) Bullet(criterionLine(item.n + offset, item.met, item.evidence))
         }
         for (finding in review.findings.orEmpty()) SpokenText(findingLead(finding, offset), finding.detail)
+        FoldedList(minorExtras(review), ::minorExtrasLabel, key = "minor:${review.id}")
+        FoldedList(askedFor(review, offset), ::askedForLabel, key = "asked:${review.id}")
+        review.commentsNote?.let { Muted(it) }
     }
+}
+
+@Composable
+private fun FoldedList(items: List<String>, label: (count: Int) -> String, key: String) {
+    if (items.isEmpty()) return
+    Foldable(label(items.size), key = key) { Column { for (item in items) Bullet(item) } }
 }
 
 @Composable

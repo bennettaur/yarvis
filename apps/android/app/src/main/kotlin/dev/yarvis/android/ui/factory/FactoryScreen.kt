@@ -49,6 +49,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -58,9 +59,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
+import dev.yarvis.android.api.SlowStay
+import dev.yarvis.android.api.StageTime
 import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
+import dev.yarvis.android.ui.headsdown.Foldable
 import dev.yarvis.android.ui.headsdown.rememberArmed
+import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,11 +87,11 @@ fun FactoryScreen(
     LaunchedEffect(viewModel, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.startedShaping.collect { openShaping(it) } }
     }
-    val shown = state.requests.map { request -> shownRequest(request, state.runs?.find { it.id == request.runId }) }
+    val shown = state.shownRequests.map { request -> shownRequest(request, state.runs?.find { it.id == request.runId }) }
     val pageErrors = state.loadErrorLines + listOfNotNull(state.actionError)
     // An approval banner above the page moves every card when it comes or goes.
     var pageTop by remember { mutableFloatStateOf(0f) }
-    val armed = rememberArmed(armingKey(shown, pageErrors, inputs) to pageTop, APPROVAL_ARMING_MS)
+    val armed = rememberArmed(listOf(armingKey(shown, pageErrors, inputs), state.walk, state.requests.size > 1, pageTop), APPROVAL_ARMING_MS)
     Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(state.loadErrorLines, state.actionError, onDismiss = viewModel::dismissActionError)
         PullToRefreshBox(
@@ -95,7 +100,7 @@ fun FactoryScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                requestCards("board", shown, armed, inputs, viewModel.answerer, serverUrl)
+                requestCards("board", shown, armed, inputs, viewModel.answerer, serverUrl, state.requests.size) { WalkControls(state, viewModel) }
                 item(key = "header") { FactoryHeader(state, viewModel) }
                 item(key = "form") { QueueFormFields(state, viewModel) }
                 if (state.loading) {
@@ -104,6 +109,7 @@ fun FactoryScreen(
                     item(key = "empty") { Muted("Nothing queued yet.", Modifier.padding(16.dp)) }
                 }
                 board(state, viewModel, onOpenRun)
+                if (state.timing.stages.isNotEmpty()) item(key = "times") { StageTimes(state.timing.stages) }
                 if (state.skips.isNotEmpty()) item(key = "skips") { FeedSkips(state) }
                 shaping(state, viewModel, onOpenShaping)
             }
@@ -219,6 +225,7 @@ private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel
                 RunCard(
                     run = run,
                     open = state.requests.filter { it.runId == run.id },
+                    slow = state.timing.slow.filter { it.runId == run.id },
                     moves = queueMoves(run, runs),
                     busy = state.busy,
                     onOpen = { onOpenRun(run.id) },
@@ -233,6 +240,8 @@ private fun LazyListScope.board(state: FactoryState, viewModel: FactoryViewModel
 private fun RunCard(
     run: FactoryRun,
     open: List<FactoryRequest>,
+    /** Where the run, or a ticket of it, is taking longer than usual. */
+    slow: List<SlowStay>,
     moves: QueueMoves?,
     busy: Boolean,
     onOpen: () -> Unit,
@@ -254,6 +263,9 @@ private fun RunCard(
                 color = if (needsYou) Amber else toneColor(tone(run)),
                 fontWeight = if (needsYou) FontWeight.Medium else null,
             )
+            for (stay in slow) {
+                Text("Slower than usual: ${slowNote(stay)}", style = MaterialTheme.typography.bodySmall, color = Amber)
+            }
             if (many) {
                 for (ticket in currentTickets(run)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,6 +290,65 @@ private fun RunCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Going through the requests one at a time, or back to all of them. */
+@Composable
+private fun WalkControls(state: FactoryState, viewModel: FactoryViewModel) {
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.walk != null) {
+            OutlinedButton(onClick = viewModel::skipRequest) { Text("Skip") }
+            OutlinedButton(onClick = viewModel::endWalk) { Text("Show all") }
+        } else if (state.requests.size > 1) {
+            OutlinedButton(onClick = viewModel::startWalk) { Text("Work through what's on me") }
+        }
+    }
+}
+
+/** How long each line's work took in each stage lately. */
+@Composable
+private fun StageTimes(stages: List<StageTime>) {
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Foldable("Where time goes", key = "stage-times") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Muted("The last 30 days. Waiting for your answer overlaps the stages it happened in.")
+                for (line in timesByLine(stages)) {
+                    Column {
+                        TimesRow(line.name, "Half take under", "Longest", "Times", heading = true)
+                        for (row in line.stages) {
+                            TimesRow(
+                                timedStageLabel(row.stage),
+                                formatDuration(row.medianSeconds.roundToLong()),
+                                formatDuration(row.longestSeconds.roundToLong()),
+                                "${row.stays}",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimesRow(stage: String, median: String, longest: String, stays: String, heading: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stage,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (heading) FontWeight.Medium else null,
+            modifier = Modifier.weight(2f),
+        )
+        for (value in listOf(median, longest, stays)) {
+            Text(
+                value,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (heading) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

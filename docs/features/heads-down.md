@@ -975,9 +975,7 @@ page instead.
 
 In the Android app nothing opens on its own. Questions, approvals, held merges
 and merge alerts are cards at the top of its **Heads down** tab, and opening one
-from the bell goes there. An approval there can allow a tool in heads-down mode,
-but not in chat, and doesn't show the tool's risk or whether you trust its
-server.
+from the bell goes there.
 
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same
@@ -1154,7 +1152,7 @@ stopped, not failed.
 
 Each pass, and the header's **Passes today** line, shows the tokens it used
 and roughly what they cost. Hover for input, cached input, output, the model
-and its steps. The cost is an estimate from list prices, shown only when Yarvis
+and its steps, or open **What it used** in the Android app. The cost is an estimate from list prices, shown only when Yarvis
 knows the price of every model used. The counts are only for you to see:
 nothing slows, warns or stops because of them. They leave out specialist runs a
 pass delegates to, a model call cut off part way, passes from before Yarvis kept

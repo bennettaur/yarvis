@@ -77,6 +77,20 @@ data class PrFinding(
 @Serializable
 data class CriterionResult(val n: Int, val met: Boolean, val evidence: String)
 
+/** Something a change does, as the reviewer's readers saw it in the code. */
+@Serializable
+data class SeenBehaviour(val behaviour: String, val path: String, val line: Int? = null, val minor: Boolean = false)
+
+/** Something a change does, with the numbers of the criteria it belongs to, or the user's sentence that asks for it. */
+@Serializable
+data class CoveredBehaviour(
+    val behaviour: String,
+    val path: String,
+    val line: Int? = null,
+    val criteria: List<Int> = emptyList(),
+    val quote: String? = null,
+)
+
 /** One attempt by the PR reviewer at reviewing a PR. */
 @Serializable
 data class FactoryPrReview(
@@ -89,6 +103,15 @@ data class FactoryPrReview(
     val verdict: String? = null,
     val findings: List<PrFinding>? = null,
     val criteriaResults: List<CriterionResult>? = null,
+    /** What the change does that nobody asked for. Any that isn't minor is a finding too. */
+    val uncovered: List<SeenBehaviour>? = null,
+    /** The rest of what it does, with what asks for each. */
+    val covered: List<CoveredBehaviour>? = null,
+    /** App-written notes on what that check left out. */
+    val ledgerNotes: List<String>? = null,
+    /** App-written: the files whose comments that check couldn't leave out. */
+    val commentsNote: String? = null,
+    val costUsd: Double? = null,
     val needsHuman: Boolean? = null,
     val needsHumanReason: String? = null,
     /** The diff the reviewer saw was cut short; null if unknown. */
@@ -372,3 +395,32 @@ internal class FactoryNoteText(val text: String)
 
 @Serializable
 internal class FactoryNoteSent(val delivered: Boolean)
+
+/** A problem with what a merged ticket delivered. */
+@Serializable
+data class FactoryProblem(val title: String, val details: String)
+
+/** How long one line's work took in one stage, over the last 30 days. */
+@Serializable
+data class StageTime(
+    val lineId: String,
+    val lineName: String? = null,
+    val stage: String,
+    /** How many times work left the stage. */
+    val stays: Int,
+    val medianSeconds: Double,
+    val longestSeconds: Double,
+)
+
+/** Live work that has been in its stage longer than any before it. */
+@Serializable
+data class SlowStay(
+    val runId: String,
+    val ticketId: String? = null,
+    val stage: String,
+    val since: String,
+    val longestSeconds: Double,
+)
+
+@Serializable
+data class FactoryTiming(val stages: List<StageTime> = emptyList(), val slow: List<SlowStay> = emptyList())

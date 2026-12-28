@@ -1599,11 +1599,9 @@ list, so the numbers can change then.
 
 The Android app has the page under **More → Factory**, with these differences:
 
-- The requests waiting on you come first, all at once: there is no **Work
-  through what's on me**. Shaping is at the bottom.
+- The requests waiting on you come first. Shaping is at the bottom.
 - The board lists each line's runs under their stage, and leaves out the
-  stages with no runs. It doesn't flag slow runs or show **Where time goes**.
-- A run's page has no **Report a problem**.
+  stages with no runs.
 - A shaping run's session opens full screen with **Open session**, rather than
   beside the requirements.
 - The answer buttons, a run's own buttons such as **Cancel** and **Pause**, and

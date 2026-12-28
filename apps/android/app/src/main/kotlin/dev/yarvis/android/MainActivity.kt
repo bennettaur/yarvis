@@ -14,8 +14,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,11 +26,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,12 +59,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.yarvis.android.api.PtyIds
@@ -83,6 +83,8 @@ import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
+import dev.yarvis.android.ui.automations.AutomationsScreen
+import dev.yarvis.android.ui.automations.AutomationsViewModel
 import dev.yarvis.android.ui.chat.ChatListScreen
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import dev.yarvis.android.ui.chat.ChatThreadScreen
@@ -192,6 +194,7 @@ internal enum class MorePage(val route: Route) {
     Terminal(Route.TerminalSessions),
     Tasks(Route.Tasks),
     Artifacts(Route.Artifacts),
+    Automations(Route.Automations),
     Factory(Route.Factory),
 }
 
@@ -242,6 +245,9 @@ internal sealed interface Route {
 
     @Serializable
     data class Artifact(val id: String) : Route
+
+    @Serializable
+    data object Automations : Route
 
     @Serializable
     data object Factory : Route
@@ -322,6 +328,9 @@ internal data class NavState(
         AttentionDestination.HeadsDown -> show(Tab.HeadsDown, listOf(Route.HeadsDown))
     }
 
+    /** Opens the Automations page over the More list. */
+    fun openAutomations(): NavState = show(Tab.More, listOf(Route.More, Route.Automations))
+
     /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
     fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
         val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
@@ -335,6 +344,7 @@ internal data class NavState(
         AppPlace.HeadsDown -> select(Tab.HeadsDown)
         AppPlace.Terminal -> show(Tab.More, listOf(Route.More, Route.TerminalSessions))
         AppPlace.Tasks -> show(Tab.More, listOf(Route.More, Route.Tasks))
+        AppPlace.Automations -> openAutomations()
         AppPlace.Factory -> show(Tab.More, listOf(Route.More, Route.Factory))
     }
 
@@ -518,6 +528,7 @@ private fun RouteContent(
             val vm = viewModel(key = "thread:${session.id}:${top.key}") {
                 ChatThreadViewModel(
                     session.client,
+                    session.client,
                     container.chatModelPrefs,
                     session.chatTurns,
                     session.writes,
@@ -542,11 +553,12 @@ private fun RouteContent(
             ChatThreadScreen(vm, voice.session, session.client, onOpenPlace = { place -> navigate { it.open(place) } })
         }
         Route.WorkspaceList -> {
-            val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
+            val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client, container.workspaceListPrefs) }
             WorkspaceListScreen(
                 vm,
                 onOpen = { ws -> navigate { it.push(Route.Workspace(ws.id, ws.name)) } },
                 onNew = { navigate { it.push(Route.NewWorkspace()) } },
+                onOpenRun = { id -> navigate { it.push(Route.FactoryRun(id)) } },
             )
         }
         is Route.Workspace -> {
@@ -608,6 +620,17 @@ private fun RouteContent(
                 onOpenPlace = { place -> navigate { it.open(place) } },
                 onOpenBesideChat = { navigate { it.openBesideChat(top.id) } },
             )
+        Route.Automations -> {
+            val vm = viewModel(key = "automations:${session.id}") {
+                AutomationsViewModel(session.client, session.client, session.writes, workspaces = { session.client.workspaces(badges = false) })
+            }
+            AutomationsScreen(
+                vm,
+                onOpenHeadsDown = { navigate { it.open(AttentionDestination.HeadsDown) } },
+                onOpenWorkspace = { id, name -> navigate { it.open(AttentionDestination.Workspace(id, name, terminal = null)) } },
+                onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } },
+            )
+        }
         Route.Factory -> {
             val vm = viewModel(key = "factory:${session.id}") {
                 FactoryViewModel(session.client, session.client, session.client, session.writes)
@@ -668,7 +691,7 @@ private fun RouteContent(
         }
         Route.HeadsDown -> {
             val vm = viewModel(key = "heads-down:${session.id}") {
-                HeadsDownViewModel(session.client, session.attention, session.signingOut, session.writes, workspaces = { session.client.workspaces(badges = false) })
+                HeadsDownViewModel(session.client, session.client, session.attention, session.signingOut, session.writes, workspaces = { session.client.workspaces(badges = false) })
             }
             val settings = viewModel(key = "heads-down-settings:${session.id}") {
                 HeadsDownSettingsViewModel(session.client, session.signingOut, session.writes, session.client::providers, onSaved = vm::refresh)
@@ -678,6 +701,7 @@ private fun RouteContent(
                 settings,
                 onOpenWorkspace = { id, name -> navigate { it.open(AttentionDestination.Workspace(id, name, terminal = null)) } },
                 onOpenArtifact = { id -> navigate { it.open(AttentionDestination.Artifact(id)) } },
+                onOpenAutomations = { navigate { it.openAutomations() } },
             )
         }
         Route.Attention -> {
@@ -700,6 +724,7 @@ internal fun title(route: Route): String = when (route) {
     Route.Tasks -> "Tasks"
     Route.Artifacts -> "Artifacts"
     is Route.Artifact -> "Artifact"
+    Route.Automations -> "Automations"
     Route.Factory -> "Factory"
     is Route.FactoryRun -> "Factory run"
     is Route.ShapingRun -> "Shaping"

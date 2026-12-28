@@ -7,18 +7,20 @@ import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownControl
 import dev.yarvis.android.api.HeadsDownMessage
-import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReauthCancelledException
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
+import dev.yarvis.android.api.WeekScore
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
 import dev.yarvis.android.testWrites
+import dev.yarvis.android.ui.tools.ToolRisk
 import dev.yarvis.android.ui.workspaces.summary
 import java.io.IOException
 import java.time.Instant
@@ -56,7 +58,7 @@ class HeadsDownViewModelTest {
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, signingOut, writes, workspaces)
+        return HeadsDownViewModel(api, api, repository, signingOut, writes, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -102,7 +104,7 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `routines that fail to load say so in their own tab, not over the page`() = runTest {
+    fun `routines that fail to load say so on their own line, not over the page`() = runTest {
         api.sideError = IOException("timeout")
         val vm = loaded()
 
@@ -270,7 +272,7 @@ class HeadsDownViewModelTest {
         attentionApi.pending += item("a2", 2, sessionKey = "heads-down:q2")
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
         repository.reloadAttention()
-        val vm = loaded(HeadsDownViewModel(api, repository, signingOut, testWrites()) { emptyList() })
+        val vm = loaded(HeadsDownViewModel(api, api, repository, signingOut, testWrites()) { emptyList() })
 
         vm.answer(question("q2"), HeadsDownAnswer(answer = "Yes"))
         advanceUntilIdle()
@@ -327,8 +329,31 @@ class HeadsDownViewModelTest {
         vm.allowTool(question("q2", kind = "approval", action = "merge_pr"))
         advanceUntilIdle()
 
-        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1"), api.calls)
+        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1:heads-down"), api.calls)
         assertTrue(vm.state.value.actionErrors.isEmpty())
+    }
+
+    @Test
+    fun `always allow in chat too covers both places`() = runTest {
+        val vm = loaded()
+        vm.allowTool(toolApproval("q1"), inChatToo = true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1:chat+heads-down"), api.calls)
+    }
+
+    @Test
+    fun `setting a tool's risk from its card leaves the approval waiting`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+
+        vm.setToolRisk(toolApproval("q1"), ToolRisk.High)
+        advanceUntilIdle()
+
+        assertEquals(listOf("rate:mcp:slack:send@h1:write->high"), api.calls)
+        assertEquals(listOf("q1"), vm.state.value.questions.map { it.id })
+        assertEquals("high", vm.state.value.promptTools.values.single().tool!!.risk)
+        assertEquals(setOf(SeenTool("mcp:slack:send", "h1")), vm.state.value.alwaysAsking)
     }
 
     @Test
@@ -543,44 +568,6 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `a routine list read before a toggle doesn't undo it`() = runTest {
-        api.routines = HeadsDownRoutines(listOf(routine("triage")), maxRoutinesPerPass = 2)
-        val vm = loaded()
-        api.routinesGate = CompletableDeferred()
-        vm.refresh()
-
-        vm.toggleRoutine(vm.state.value.routines!!.routines.single())
-        assertFalse(vm.state.value.routines!!.routines.single().enabled)
-        api.routinesGate!!.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(listOf("routine:triage:false"), api.calls)
-        assertFalse(vm.state.value.routines!!.routines.single().enabled)
-    }
-
-    @Test
-    fun `the routine form closes once saved and stays with its error when refused`() = runTest {
-        val vm = loaded()
-        vm.setRoutineForm(RoutineForm(name = "check-release"))
-        vm.saveRoutine()
-        assertTrue(api.calls.isEmpty())
-
-        val form = RoutineForm("check-release", "Checks it", body = "Look")
-        vm.setRoutineForm(form)
-        api.actionError = IOException("already exists")
-        vm.saveRoutine()
-        advanceUntilIdle()
-        assertEquals(form, vm.state.value.routineForm)
-        assertEquals("already exists", vm.state.value.actionErrors[ActionKey.ROUTINE_FORM])
-
-        api.actionError = null
-        vm.saveRoutine()
-        advanceUntilIdle()
-        assertNull(vm.state.value.routineForm)
-        assertEquals(listOf("check-release"), vm.state.value.routines!!.routines.map { it.name })
-    }
-
-    @Test
     fun `the conversation loads only while its tab is open`() = runTest {
         val vm = loaded()
         assertEquals(0, api.conversationLoads)
@@ -694,5 +681,22 @@ class HeadsDownViewModelTest {
 
         assertTrue(following.isCompleted)
         assertEquals(1, api.connections.size)
+    }
+
+    @Test
+    fun `the scorecard loads when opened, and one that fails to reload stays up`() = runTest {
+        api.scorecard = Scorecard(listOf(WeekScore("2026-12-21", passes = 4)))
+        val vm = loaded()
+        assertNull(vm.state.value.scorecard)
+
+        vm.loadScorecard()
+        advanceUntilIdle()
+        assertEquals(4, vm.state.value.scorecard!!.weeks.single().passes)
+
+        api.sideError = IOException("timeout")
+        vm.loadScorecard()
+        advanceUntilIdle()
+        assertEquals("Couldn't load the weekly scorecard: timeout", vm.state.value.scorecardError)
+        assertEquals(4, vm.state.value.scorecard!!.weeks.single().passes)
     }
 }

@@ -16,6 +16,9 @@ import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
+import dev.yarvis.android.ui.tools.ToolRisk
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +39,7 @@ class ChatThreadViewModelTest {
     val main = MainDispatcherRule()
 
     private val api = FakeChatApi()
+    private val tools = FakeHeadsDownApi()
     private val prefs = FakePrefs()
     private val writes by lazy { testWrites() }
     private var turns: ChatTurns? = null
@@ -54,7 +58,7 @@ class ChatThreadViewModelTest {
         val shared = turns ?: ChatTurns(api, CoroutineScope(scope.coroutineContext + main.dispatcher)).also { turns = it }
         return ViewModelProvider.create(
             store,
-            viewModelFactory { initializer { ChatThreadViewModel(api, prefs, shared, writes, sessionId, threadKey) } },
+            viewModelFactory { initializer { ChatThreadViewModel(api, tools, prefs, shared, writes, sessionId, threadKey) } },
         )[threadKey, ChatThreadViewModel::class]
     }
 
@@ -290,6 +294,117 @@ class ChatThreadViewModelTest {
         vm.send("two")
         advanceUntilIdle()
         assertEquals(listOf("one"), api.requests.map { it.message })
+    }
+
+    private suspend fun TestScope.askingAbout(toolId: String?): ChatThreadViewModel {
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        vm.send("post it")
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", toolId = toolId, contentHash = "h1", name = "send", server = "slack"))
+        advanceUntilIdle()
+        return vm
+    }
+
+    @Test
+    fun `an approval shows its tool's rating, and always allow saves consent for that definition before answering`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        assertEquals("write", vm.promptTools.state.value.values.single().tool!!.risk)
+
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("allow:mcp:slack:send@h1:chat+heads-down"), tools.calls)
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+        assertTrue(vm.state.value.approvals.isEmpty())
+        assertTrue(vm.promptTools.state.value.isEmpty())
+        assertNull(vm.state.value.allowing)
+    }
+
+    @Test
+    fun `a second tap on always allow does nothing while the first saves`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        val gate = CompletableDeferred<Unit>().also { tools.actionGate = it }
+        val approval = vm.state.value.approvals.single()
+        vm.alwaysAllow(approval, headsDownToo = false)
+        vm.alwaysAllow(approval, headsDownToo = false)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, tools.calls.size)
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+    }
+
+    @Test
+    fun `always allow for a tool that changed leaves its call waiting`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        tools.toolChanged = true
+
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        advanceUntilIdle()
+
+        assertTrue(api.approvalAnswers.isEmpty())
+        assertEquals("c1", vm.state.value.approvals.single().id)
+        assertTrue(vm.state.value.error!!.startsWith("Nothing was saved: send"))
+    }
+
+    @Test
+    fun `always allow that couldn't be saved still approves the call and says so`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        tools.allowToolError = IOException("timeout")
+
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        advanceUntilIdle()
+
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+        assertEquals("Approved this call, but \"always allow\" wasn't saved: timeout", vm.state.value.error)
+    }
+
+    @Test
+    fun `closing the code prompt during always allow approves nothing`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        tools.allowToolError = ReauthCancelledException()
+
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        advanceUntilIdle()
+
+        assertTrue(api.approvalAnswers.isEmpty())
+        assertNull(vm.state.value.error)
+        assertNull(vm.state.value.allowing)
+    }
+
+    @Test
+    fun `always allow finishes after its thread is left`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        api.approvalGate = CompletableDeferred()
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        vm.viewModelScope.cancel()
+        api.approvalGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("allow:mcp:slack:send@h1:chat"), tools.calls)
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+    }
+
+    @Test
+    fun `signing out during always allow leaves the call unanswered, and nothing starts after it`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        val gate = CompletableDeferred<Unit>().also { tools.actionGate = it }
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        advanceUntilIdle()
+        writes.cancel()
+        gate.complete(Unit)
+        vm.promptTools.setRisk(vm.state.value.approvals.single().mcpTool!!, ToolRisk.Read)
+        advanceUntilIdle()
+
+        assertTrue(api.approvalAnswers.isEmpty())
+        assertTrue(tools.calls.none { it.startsWith("rate") })
+    }
+
+    @Test
+    fun `a built-in's approval has no rating to read`() = runTest {
+        val vm = askingAbout("delete_task")
+        assertNull(vm.state.value.approvals.single().mcpTool)
+        assertTrue(vm.promptTools.state.value.isEmpty())
     }
 
     @Test

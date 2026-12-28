@@ -615,7 +615,7 @@ group of their own. Once the list has a workspace a
 run** to put each run's planning and build workspaces under one heading, newest
 run first. The heading is the ticket's title and its issue number, and clicking
 it opens the run's page. Workspaces that belong to no run stay grouped by repo
-below. This browser remembers the choice.
+below. This browser remembers the choice, and so does the Android app.
 
 A workspace with a linked pull request shows its number after the name, such as
 `#123`, both in the list and in the open workspace's header. With several, a PR

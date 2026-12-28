@@ -46,6 +46,7 @@ enum class AppPlace(val id: String) {
     HeadsDown("heads-down"),
     Terminal("terminal"),
     Tasks("tasks"),
+    Automations("jobs"),
     Factory("factory"),
 }
 

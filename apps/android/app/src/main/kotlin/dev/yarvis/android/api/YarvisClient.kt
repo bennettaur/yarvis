@@ -13,12 +13,14 @@ import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -83,15 +85,22 @@ class YarvisClient(
     private val baseUrl: HttpUrl,
     private val token: String,
     http: OkHttpClient,
-    /** For the SSE streams and terminal sockets, which need no read timeout. */
+    /** For the SSE streams, terminal sockets and job runs, which can stay quiet for minutes. */
     private val streamHttp: OkHttpClient = http,
     /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
     voiceHttp: OkHttpClient = http,
     private val detectorTimeout: Duration = 10.seconds,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi, FactoryApi, ShapingApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, AutomationsApi, McpToolsApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
     private val speech = Rest(baseUrl, voiceHttp, token)
+
+    /** Runs last for minutes and a dispatcher allows only a few calls to one host, so they don't share one with approvals. */
+    private val jobRuns = Rest(
+        baseUrl,
+        streamHttp.newBuilder().dispatcher(Dispatcher().apply { maxRequestsPerHost = maxRequests }).build(),
+        token,
+    )
 
     /**
      * Revokes this device on the server, so the token stops working everywhere.
@@ -416,6 +425,8 @@ class YarvisClient(
     override suspend fun headsDownPassMessages(passId: String): List<PassMessage> =
         rest.get("$HEADS_DOWN/passes/${encode(passId)}", PassDetail.serializer()).messages
 
+    override suspend fun headsDownScorecard(): Scorecard = rest.get("$HEADS_DOWN/scorecard", Scorecard.serializer())
+
     override suspend fun headsDownConversation(): HeadsDownConversation =
         rest.get("$HEADS_DOWN/conversation", HeadsDownConversation.serializer())
 
@@ -453,6 +464,61 @@ class YarvisClient(
     override suspend fun deleteHeadsDownRoutine(name: String): HeadsDownRoutines =
         rest.delete("$HEADS_DOWN/routines/${encode(name)}", HeadsDownRoutines.serializer())
 
+    // ---- automations ----
+
+    override suspend fun scheduledJobs(): List<ScheduledJobStatus> = rest.get(AGENT_JOBS, ScheduledJobList.serializer()).jobs
+
+    override suspend fun createScheduledJob(job: ScheduledJobInput): ScheduledJob =
+        rest.post(AGENT_JOBS, job, ScheduledJobInput.serializer(), SavedJob.serializer()).job
+
+    override suspend fun updateScheduledJob(id: String, job: ScheduledJobInput): ScheduledJob =
+        rest.put("$AGENT_JOBS/${encode(id)}", job, ScheduledJobInput.serializer(), SavedJob.serializer()).job
+
+    override suspend fun setScheduledJobEnabled(id: String, enabled: Boolean) = rest.put(
+        "$AGENT_JOBS/${encode(id)}/enabled",
+        buildJsonObject { put("enabled", enabled) },
+        JsonObject.serializer(),
+        Unit.serializer(),
+    )
+
+    override suspend fun deleteScheduledJob(id: String) = rest.delete("$AGENT_JOBS/${encode(id)}")
+
+    override suspend fun scheduledJobRuns(id: String): List<ScheduledJobRun> =
+        rest.get("$AGENT_JOBS/${encode(id)}/runs", ScheduledJobRunList.serializer()).runs
+
+    override suspend fun runScheduledJob(id: String): JobRunOutcome = runJob("$AGENT_JOBS/${encode(id)}/run")
+
+    override suspend fun builtInJobs(): List<BuiltInJob> = rest.get("$SIDECAR/jobs", BuiltInJobList.serializer()).jobs
+
+    override suspend fun runBuiltInJob(name: String): JobRunOutcome = runJob("$SIDECAR/jobs/${encode(name)}/run")
+
+    private suspend fun runJob(path: String): JobRunOutcome = try {
+        jobRuns.post(path, JsonObject(emptyMap()), JsonObject.serializer(), JobRunOutcome.serializer())
+    } catch (e: ApiException) {
+        // How the server says the job is already running.
+        if (e.status == 409) JobRunOutcome("busy") else throw e
+    }
+
+    override suspend fun jobSpecialists(): List<Specialist> =
+        rest.get("$SIDECAR/specialists", SpecialistList.serializer()).specialists.filter { it.enabled && it.kind != "decision" }
+
+    override suspend fun chatTasks(): List<ChatTask> = rest.get("$SIDECAR/scheduled-tasks", ChatTaskList.serializer()).tasks
+
+    override suspend fun cancelChatTask(id: String) = rest.delete("$SIDECAR/scheduled-tasks/${encode(id)}")
+
+    override suspend fun createWatch(title: String, condition: String) {
+        val watch = buildJsonObject {
+            put("kind", "watch")
+            put("title", title)
+            put("focus", condition)
+            put("priority", "medium")
+            put("links", JsonArray(emptyList()))
+        }
+        rest.post("$SIDECAR/work-streams/quick-task", watch, JsonObject.serializer(), Unit.serializer())
+    }
+
+    // ---- the review stream and heads-down settings ----
+
     override suspend fun reviewStream(): ReviewStream = rest.get("$SIDECAR/review-prep/stream", ReviewStream.serializer())
 
     override suspend fun headsDownConfig(): HeadsDownConfig = rest.get("$HEADS_DOWN/config", HeadsDownConfig.serializer())
@@ -479,9 +545,21 @@ class YarvisClient(
         if (e.status == 404) null else throw e
     }
 
-    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean = withFreshAuth {
-        val body = ToolConsent(listOf(tool), headsDown = true)
-        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolConsentOutcome.serializer()).updated.isNotEmpty()
+    override suspend fun rateTool(tool: SeenTool, suggestedRisk: String?, risk: String): Boolean = withFreshAuth {
+        val body = ToolRatings(listOf(ToolRating(tool.id, tool.contentHash, suggestedRisk, risk)))
+        rest.put("$SIDECAR/mcp/tools/risk", body, ToolRatings.serializer(), ToolChangeOutcome.serializer()).updated.isNotEmpty()
+    }
+
+    override suspend fun trustMcpServer(server: McpServer, trusted: Boolean) {
+        val body = ServerTrust(trusted, server.endpointHash)
+        withFreshAuth {
+            rest.put("$SIDECAR/mcp/servers/${encode(server.id)}/trust", body, ServerTrust.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun allowTool(tool: SeenTool, chat: Boolean, headsDown: Boolean): Boolean = withFreshAuth {
+        val body = ToolConsent(listOf(tool), chat = if (chat) "auto" else null, headsDown = if (headsDown) true else null)
+        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolChangeOutcome.serializer()).updated.isNotEmpty()
     }
 
     override suspend fun keepAwakeConfig(): KeepAwakeConfig = rest.get("$SIDECAR/keep-awake/config", KeepAwakeConfig.serializer())
@@ -533,6 +611,15 @@ class YarvisClient(
         rest.postEmpty("${factoryRunPath(runId)}/tickets/${encode(ticketId)}/retry")
     }
 
+    override suspend fun reportFactoryProblem(runId: String, ticketId: String, problem: FactoryProblem) {
+        rest.post(
+            "${factoryRunPath(runId)}/tickets/${encode(ticketId)}/problem",
+            problem,
+            FactoryProblem.serializer(),
+            Unit.serializer(),
+        )
+    }
+
     override suspend fun moveFactoryRun(id: String, up: Boolean) {
         rest.post("${factoryRunPath(id)}/move", FactoryMove(if (up) "up" else "down"), FactoryMove.serializer(), Unit.serializer())
     }
@@ -563,6 +650,8 @@ class YarvisClient(
         rest.put("$FACTORY/config", config, FactoryConfig.serializer(), FactoryConfig.serializer())
 
     override suspend fun factorySettings(): FactorySettings = core("get_settings", FactorySettings.serializer())
+
+    override suspend fun factoryTiming(): FactoryTiming = rest.get("$FACTORY/timing", FactoryTiming.serializer())
 
     override suspend fun factoryFeedSkips(): List<FactoryFeedSkip> =
         rest.get("$FACTORY/feed-skips", FactoryFeedSkipList.serializer()).skips
@@ -657,6 +746,7 @@ class YarvisClient(
     private companion object {
         const val SIDECAR = "api/sidecar/api"
         const val HEADS_DOWN = "$SIDECAR/heads-down"
+        const val AGENT_JOBS = "$SIDECAR/jobs/agent-jobs"
         const val FACTORY = "$SIDECAR/factory"
         const val SHAPING = "$FACTORY/shaping"
         const val MAX_CODE_ATTEMPTS = 3
@@ -738,6 +828,24 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
         val JSON = "application/json".toMediaType()
     }
 }
+
+@Serializable
+private class ScheduledJobList(val jobs: List<ScheduledJobStatus>)
+
+@Serializable
+private class SavedJob(val job: ScheduledJob)
+
+@Serializable
+private class ScheduledJobRunList(val runs: List<ScheduledJobRun>)
+
+@Serializable
+private class BuiltInJobList(val jobs: List<BuiltInJob>)
+
+@Serializable
+private class SpecialistList(val specialists: List<Specialist>)
+
+@Serializable
+private class ChatTaskList(val tasks: List<ChatTask>)
 
 @Serializable
 private class PtySessionList(val sessions: List<PtySession>)

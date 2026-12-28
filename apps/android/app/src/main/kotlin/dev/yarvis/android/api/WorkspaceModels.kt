@@ -58,6 +58,18 @@ data class WorkspaceSummary(
     val mainPrNumber: Int? = null,
     /** When the workspace was last opened or its agent last did something; null once archived. */
     val lastActiveAt: String? = null,
+    /** Null for a workspace no factory run made. */
+    val factoryRun: WorkspaceFactoryRun? = null,
+)
+
+/** The factory run a workspace belongs to. */
+@Serializable
+data class WorkspaceFactoryRun(
+    val id: String,
+    /** The ticket's title. An issue's is text from outside Yarvis. */
+    val title: String,
+    /** The issue's number; null for a ticket written in Yarvis. */
+    val sourceNumber: Long? = null,
 )
 
 @Serializable
