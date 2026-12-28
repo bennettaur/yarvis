@@ -373,16 +373,6 @@ import Testing
         #expect(bodyJSON(recorded[1].1)?["effort"] == nil)
     }
 
-    @Test func alwaysAllowPatchesTheEncodedToolId() async throws {
-        let (session, id) = StubProtocol.session { _, _ in (200, json("{}")) }
-        let client = YarvisClient(baseURL: base, token: "t", session: session)
-        try await client.alwaysAllowMcpTool("mcp:gh/1:merge")
-        let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.httpMethod == "PATCH")
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:gh%2F1:merge") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
-    }
-
     @Test func providersDecodeCustomAndCompactionFields() throws {
         let p = try JSONDecoder().decode([ProviderInfo].self, from: json(#"""
             [{"id":"custom:x","label":"X","available":false,"custom":true,

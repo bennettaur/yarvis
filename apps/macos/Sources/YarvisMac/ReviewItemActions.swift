@@ -30,6 +30,9 @@ struct ReviewItemActions: View {
     @State private var error: String?
     @State private var saving = false
     @State private var asking = false
+    /// A key opened the form, so it takes the keyboard.
+    @State private var openedByKey = false
+    @FocusState private var typing: Bool
 
     private var model: ReviewVerificationModel { ctx.model }
     private var runId: String? { target.runId ?? ctx.runId(for: target.section) }
@@ -62,7 +65,24 @@ struct ReviewItemActions: View {
                 }
                 if let error { ReviewErrorText(error) }
             }
+            .preference(key: ReviewItemControls.self, value: controls(shown))
         }
+    }
+
+    /// Whether the buttons that say if it was right show, rather than what was said.
+    private func canJudge(_ shown: ReportFeedback?) -> Bool {
+        runId != nil && shown?.verdict == nil && rejectedBefore?.folds != true
+    }
+
+    /// The enabled buttons a shortcut may press. A rating beside a score isn't an item, so it has none.
+    private func controls(_ shown: ReportFeedback?) -> [ReviewItemControl: () -> Void] {
+        guard canJudge(shown), !feedbackOnly else { return [:] }
+        var controls: [ReviewItemControl: () -> Void] = [:]
+        if !saving { controls[.accept] = { submit(.verdict(.accepted)) } }
+        if folded { return controls }
+        controls[.drop] = { toggle(.reject, byKey: true) }
+        if !target.ratings.isEmpty { controls[.edit] = { toggle(.rerate, byKey: true) } }
+        return controls
     }
 
     // MARK: Posting
@@ -125,7 +145,7 @@ struct ReviewItemActions: View {
                     .disabled(saving)
             }
         }
-        if verdict == nil, rejectedBefore?.folds != true {
+        if canJudge(shown) {
             if folded {
                 Button("Bring back") { submit(.verdict(.accepted)) }
                     .help("The second opinion is wrong: this is right. \(feedbackPurpose)")
@@ -166,7 +186,8 @@ struct ReviewItemActions: View {
         }
     }
 
-    private func toggle(_ next: Form) {
+    private func toggle(_ next: Form, byKey: Bool = false) {
+        openedByKey = byKey
         show(form == next ? nil : next)
     }
 
@@ -215,6 +236,8 @@ struct ReviewItemActions: View {
                 TextField("Why is this wrong or not useful?", text: $reason, axis: .vertical)
                     .lineLimit(2...6)
                     .accessibilityLabel("Why this is wrong")
+                    .focused($typing)
+                    .onAppear { typing = openedByKey }
                 Button(saving ? "Saving…" : "Save rejection") { submit(.verdict(.rejected, reason: typed)) }
                     .disabled(saving || typed.isEmpty)
                 Button("Cancel") { show(nil) }
@@ -232,6 +255,8 @@ struct ReviewItemActions: View {
                 .labelsHidden()
                 .fixedSize()
                 TextField("Why? (optional)", text: $reason).accessibilityLabel("Why the rating is off")
+                    .focused($typing)
+                    .onAppear { typing = openedByKey }
                 Button(saving ? "Saving…" : "Save rating") {
                     if let rating { submit(.verdict(.rerated, rating: rating, reason: typed)) }
                 }

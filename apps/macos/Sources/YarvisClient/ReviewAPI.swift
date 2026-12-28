@@ -263,27 +263,31 @@ extension YarvisClient {
         try await get(ReviewDrafts.self, Self.reviewPrPath(workspaceId, prId, "/drafts"))
     }
 
-    public func answerReviewDraft(workspaceId: String, prId: String, draftId: String,
+    /// `draft` is the one the user saw: an accept is refused if it has changed since.
+    public func answerReviewDraft(workspaceId: String, prId: String, draft: ReviewDraft,
                                   _ answer: DraftAnswer) async throws -> ReviewDraft {
         var body: [String: JSONValue] = [:]
         switch answer {
         case .accept(let text):
             body["action"] = .string("accept")
+            body["shown"] = draft.asShown
             if let text { body["body"] = .string(text) }
         case .drop: body["action"] = .string("drop")
         case .reopen: body["action"] = .string("reopen")
         }
         return try Self.decode(ReviewDraft.self, await send(
-            "PATCH", Self.reviewPrPath(workspaceId, prId, "/drafts/\(encodePathSegment(draftId))"),
+            "PATCH", Self.reviewPrPath(workspaceId, prId, "/drafts/\(encodePathSegment(draft.id))"),
             body: .object(body)))
     }
 
     static let postDraftsTimeout: TimeInterval = 10 * 60
 
-    /// Posts every accepted draft: one review on GitHub, one thread each on Azure.
-    public func postReviewDrafts(workspaceId: String, prId: String, summary: String,
+    /// Posts every accepted draft, if they are still the ones `shown`: one
+    /// review on GitHub, one thread each on Azure.
+    public func postReviewDrafts(workspaceId: String, prId: String, shown: [ReviewDraft], summary: String,
                                  seen: SeenCommits) async throws -> PostedDrafts {
         var body = seen.fields
+        body["shown"] = .array(shown.map(\.asShown))
         if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["summary"] = .string(summary) }
         var req = try request("POST", Self.reviewPrPath(workspaceId, prId, "/drafts/post"), body: .object(body))
         // The server answers once every draft is up, one request each on

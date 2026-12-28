@@ -28,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +51,19 @@ class SignedInSession(
 ) {
     /** The user tapped Sign out. The screens stay up until the server has answered the revoke. */
     val signingOut = MutableStateFlow(false)
+
+    /**
+     * Where a page sends the user's changes and answers. One finishes after its page is
+     * left, and none is sent once the user signs out, even one waiting for a fresh code.
+     */
+    val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Ends everything the user had started, so nothing is sent after they tap Sign out. */
+    fun startSigningOut() {
+        signingOut.value = true
+        writes.cancel()
+        chatTurns.stopAll()
+    }
 }
 
 sealed interface AuthState {
@@ -181,7 +195,7 @@ class AppContainer(private val context: Context) {
         val session = (auth.value as? AuthState.SignedIn)?.session ?: return
         if (revoking === session) return
         revoking = session
-        session.signingOut.value = true
+        session.startSigningOut()
         // Close the streams first so they don't reconnect on the 4401. The guard is what
         // keeps that 4401, or a 401, from signing out a second time.
         session.attention.stop()
@@ -218,6 +232,7 @@ class AppContainer(private val context: Context) {
         // Signed out before the first suspension, so a second forget() that was
         // waiting can't pass the identity check above and overwrite the notice.
         _auth.value = AuthState.SignedOut(session.serverUrl.toString(), notice)
+        session.writes.cancel()
         session.attention.stop()
         session.chatTurns.stopAll()
         notifier.stopFollowing()

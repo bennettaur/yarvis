@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.factory
 
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.FactoryRunDetail
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -22,7 +23,7 @@ class FactoryRunViewModelTest {
 
     private val api = FakeFactoryApi().apply { details = mapOf("f1" to FactoryRunDetail(run())) }
 
-    private fun loaded() = FactoryRunViewModel(api, FakeWorkspacesApi(), "f1").also { it.refresh() }
+    private fun loaded() = FactoryRunViewModel(api, FakeWorkspacesApi(), "f1", testWrites()).also { it.refresh() }
 
     private val FactoryRunViewModel.now get() = state.value
 
@@ -30,7 +31,7 @@ class FactoryRunViewModelTest {
 
     @Test
     fun `it loads the run and re-reads it every ten seconds until the page is left`() = runTest {
-        val vm = FactoryRunViewModel(api, FakeWorkspacesApi(), "f1")
+        val vm = FactoryRunViewModel(api, FakeWorkspacesApi(), "f1", testWrites())
         assertTrue(vm.now.loading)
         vm.resume()
         assertEquals("f1", vm.now.detail?.run?.id)

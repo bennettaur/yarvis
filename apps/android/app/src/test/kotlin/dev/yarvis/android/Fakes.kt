@@ -16,6 +16,10 @@ import dev.yarvis.android.api.QuestionAnswer
 import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatModelPrefs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -26,6 +30,9 @@ fun item(id: String, seq: Long, status: String = "pending", kind: String = "info
         id = id, seq = seq, source = source, sessionKey = sessionKey, kind = kind, title = "Item $id",
         status = status, createdAt = "2026-11-20T10:00:00.000Z", updatedAt = "2026-11-20T10:00:00.000Z",
     )
+
+/** A signed-in session's scope for changes. Cancel it to sign out. */
+fun testWrites() = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 fun approval(id: String) = ServerApproval(id, "git.sign", "Sign a commit ($id)", null, 1, 2)
 
@@ -65,7 +72,11 @@ class FakeChatApi : ChatApi {
         requests += request
         return turnEvents.receiveAsFlow()
     }
+    /** While set, an answer waits on it before it is sent, as one waiting for a code does. */
+    var approvalGate: CompletableDeferred<Unit>? = null
+
     override suspend fun answerToolApproval(toolCallId: String, approved: Boolean) {
+        approvalGate?.await()
         approvalError?.let { throw it }
         approvalAnswers += toolCallId to approved
     }

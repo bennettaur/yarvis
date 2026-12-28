@@ -24,7 +24,7 @@ import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import java.time.LocalTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -119,6 +119,7 @@ class HeadsDownViewModel(
     private val attention: AttentionRepository,
     /** True once the user taps Sign out. The page stays up until the server answers, but must not act. */
     private val signingOut: StateFlow<Boolean>,
+    private val writes: CoroutineScope,
     private val workspaces: suspend () -> List<WorkspaceSummary>,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownPage())
@@ -137,8 +138,17 @@ class HeadsDownViewModel(
     /** The bell's items, which carry held merges and merge alerts. */
     val attentionState = attention.state
 
-    private var loading: Job? = null
-    private var loadAgain = false
+    private val lists = RepeatingRead(viewModelScope, ::loadLists)
+
+    // Each apart from the lists, so a stuck one doesn't hold back new questions.
+    private val workspaceNames = RepeatingRead(viewModelScope) {
+        load(workspaces) { list -> copy(workspaceNames = list.associate { it.id.lowercase() to it.name }) }
+    }
+    private val autoApprovals = RepeatingRead(viewModelScope) { load(api::headsDownAutoApprovals) { copy(autoApprovals = it) } }
+    private val reviewStream = RepeatingRead(viewModelScope) { load(api::reviewStream) { copy(reviewStream = it) } }
+    private val routines = RepeatingRead(viewModelScope, ::loadRoutines)
+    private val conversation = RepeatingRead(viewModelScope, ::loadConversation)
+    private val toolRatings = RepeatingRead(viewModelScope, ::loadToolRatings)
 
     /** Questions answered here. A list read before the answer landed must not offer them again. */
     private val settled = mutableSetOf<String>()
@@ -175,34 +185,25 @@ class HeadsDownViewModel(
         }
     }
 
-    /** Reads the lists again. One read runs at a time, so an older answer can't land after a newer one. */
+    /** Reads the lists again. */
     fun refresh() {
-        if (loading?.isActive == true) {
-            loadAgain = true
-            return
-        }
-        loading = viewModelScope.launch {
-            do {
-                loadAgain = false
-                loadAll()
-            } while (loadAgain)
-        }
+        lists.request()
+        workspaceNames.request()
+        autoApprovals.request()
+        reviewStream.request()
+        routines.request()
+        if (_state.value.tab == HeadsDownTab.Conversation) conversation.request()
     }
 
-    private suspend fun loadAll() = coroutineScope {
-        val scope = this
-        val passAtStart = _live.value?.passId
-        val routinesAtStart = routinesVersion
-        _state.update { it.copy(refreshing = true) }
+    private suspend fun loadRoutines() {
+        val versionAtStart = routinesVersion
+        val error = load(api::headsDownRoutines) { if (routinesVersion == versionAtStart) copy(routines = it) else this }
+        _state.update { it.copy(routinesError = error) }
+    }
 
-        launch { load(workspaces) { list -> copy(workspaceNames = list.associate { it.id.lowercase() to it.name }) } }
-        launch { load(api::headsDownAutoApprovals) { copy(autoApprovals = it) } }
-        launch { load(api::reviewStream) { copy(reviewStream = it) } }
-        launch {
-            val error = load(api::headsDownRoutines) { if (routinesVersion == routinesAtStart) copy(routines = it) else this }
-            _state.update { it.copy(routinesError = error) }
-        }
-        if (_state.value.tab == HeadsDownTab.Conversation) launch { loadConversation() }
+    private suspend fun loadLists() = coroutineScope {
+        val passAtStart = _live.value?.passId
+        _state.update { it.copy(refreshing = true) }
 
         val statusRead = async { load(api::headsDownStatus) { copy(status = it) } }
         val passesRead = async { load(api::headsDownPasses) { copy(passes = it) } }
@@ -211,8 +212,7 @@ class HeadsDownViewModel(
             passesRead,
             async {
                 load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) }
-                    // Apart from this read, so a slow rating doesn't hold up the page.
-                    .also { scope.launch { loadToolRatings() } }
+                    .also { toolRatings.request() }
             },
             async { load(api::workStreams) { copy(streams = it) } },
             async { load(api::headsDownMessages) { copy(messages = it) } },
@@ -446,7 +446,7 @@ class HeadsDownViewModel(
     private fun act(key: String, action: suspend () -> Unit) {
         if (signingOut.value || key in _state.value.busy) return
         _state.update { it.copy(busy = it.busy + key, actionErrors = it.actionErrors - key) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
             } catch (e: CancellationException) {

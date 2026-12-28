@@ -16,7 +16,7 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
+Issues, Memory, Calendar, Alarms, Automations, Sessions, Heads down, Factory,
 Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
 bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
@@ -68,7 +68,8 @@ Native:
   Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
   surface in the web's shape.
-- Workspaces: the list, the detail page with its agent and terminals,
+- Workspaces: the list, by repo or by factory run
+  (`groupWorkspacesByRun`), the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
   Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
@@ -153,9 +154,14 @@ Native:
   (`GET …/prs/{prId}/drafts`) again when the tab shows, on ↻, and when the
   head or a verification result changes (`draftsKey`), answers one with `PATCH …/drafts/{id}`, and posts
   the accepted ones with `POST …/drafts/post`, whose 502 still says how
-  many went up. An accept that lands on a draft that changed since it was
-  shown is reopened, and posting reads the drafts first and stops if the
-  accepted ones changed. What the Verification tab shows where is decided in
+  many went up. An accept and a post send the drafts as they were `shown`,
+  and the server refuses them with a 409 if they changed; the drafts are then
+  read again. Edits in progress are in `ReviewDraftEdits`, by draft id, so
+  they last until you sign out or the app quits. A posted draft's `sourceKey` is how Request
+  changes leaves out its finding (`postedAsDraft`). The shortcuts for drafts
+  and findings go through `ReviewItems`: a view marked `.reviewItem` or
+  `.reviewFinding` is a stop, and hands over the buttons a key may press. What
+  the Verification tab shows where is decided in
   `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests
   (all but suggestions for stopping a recurring problem and which results
   were reused), so a rule changed there is changed here. "Was this right?" and what was done
@@ -211,18 +217,24 @@ Native:
   is a non-activating panel on every screen. A failed list read is kept
   for the page (`alarmListState`), so an empty list it couldn't read
   isn't shown as "No alarms set.".
-- Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
-  the editor, Run now and each job's run history. Run now answers only
-  when the run ends, so its request waits up to 16 minutes, and the 409
-  the server sends for a job already running is read as the `busy`
-  outcome and shown as "Already running.", as on the web. The specialist
-  picker reads `/api/specialists` and offers only enabled task
+- Automations: jobs (`/api/jobs/agent-jobs`), routines
+  (`/api/heads-down/routines`), watches (`/api/work-streams`) and chat tasks
+  (`/api/scheduled-tasks`) in one list. `buildAutomations` works out each
+  row's next run, wording and what holds it back, as the web's
+  `automations.ts` does. The lists are read again when a time in them passes
+  (`DueRefresh`), and a write's answer beats an older read (`LoadedList`).
+  Every routine route answers with the whole list. Turning a routine on or
+  off is a switch in the heads-down settings, not a file write. Run now on a
+  job answers only when the run ends, so its request waits up to 16 minutes,
+  and the 409 the server sends for a job already running is read as the
+  `busy` outcome and shown as "Already running.", as on the web. The
+  specialist picker reads `/api/specialists` and offers only enabled task
   specialists. Run now is off while the job's status says it is running
   or a Run now from this app is still waiting (`canRunJobNow`), and
   switching away from an edited draft asks first (`jobDraftIsDirty`,
   against what the editor opened with). Edits typed while a save runs
-  stay as unsaved edits (`keepJobEdits`). The list's search
-  (`filterJobs`) is client-side.
+  stay as unsaved edits (`keepJobEdits`). The built-in jobs under the list
+  come from `/api/jobs`.
 - Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
   while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
@@ -231,7 +243,7 @@ Native:
   and plans each keep their own read error, so a failed one hides only its
   own empty state.
 - Heads-down mode: the run and the model it uses, questions and
-  approvals, then the web's Overview, Conversation, Routines, History and
+  approvals, then the web's Overview, Conversation, History and
   Settings tabs, and the merge pop-ups. The Conversation tab reads
   `/api/heads-down/conversation`, only while it is open; a reply's tool
   calls come from `/passes/:id` when it is opened. The live pass comes from
@@ -239,19 +251,15 @@ Native:
   connects, so the lists are read again on each connect. A drop keeps
   the live pass; the read after the reconnect drops it once the pass
   list shows it finished or the run is gone (`HeadsDownLive.reconcile`).
-  Reconnects back off from 1 to 30 seconds (`Backoff`). Every routine
-  route (`GET`, `POST /routines`, `POST /routines/reload`,
-  `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
-  the whole list, which replaces the one shown. A routine's status
-  label (`routineStatus`), cadence and the summary line are in
-  `YarvisClient`; the web shows routines on its Automations page instead. Turning one on or off is a
-  switch in the heads-down settings, not a file write, and the settings
-  form doesn't send those switches. The form does send night shift
+  Reconnects back off from 1 to 30 seconds (`Backoff`). The settings form
+  doesn't send the routine switches. It does send night shift
   and the pass limit as `null` to clear them, and `alwaysOn` only
   when it differs from the config the form opened with, since Stop
   turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
-  `maxPassesPerDay` come from the state. The Overview's review stream
+  `maxPassesPerDay` come from the state, as does `usageToday`. A pass has its
+  own `usage` (`TokenUsage`), and History's week by week tables come from
+  `/api/heads-down/scorecard` (`HeadsDownScorecard`). The Overview's review stream
   reads `/api/review-prep/stream` with the lists. A ship stream's stages
   and review gate come from `ship` on its work stream. Mark safe to ship
   reads the PR's head with `GET /api/work-streams/:id/safe-to-ship`, asks
@@ -265,6 +273,12 @@ Native:
   Always allow answers the question first, then sends
   `PUT /api/mcp/tools/consent` with the hash of the tool as it was asked about
   (`approveAndAlwaysAllow`).
+- Tool consent (`ToolConsent.swift`): the tool manager, the approval bar and
+  the heads-down cards say what a tool may do without asking. Consent
+  (`PUT /api/mcp/tools/consent`) and ratings (`PUT /api/mcp/tools/risk`) name
+  each tool with the content hash that was on screen, and trusting a server
+  (`PUT /api/mcp/servers/:id/trust`) sends its endpoint hash. The server
+  refuses one that changed since, and the app says which it skipped.
 - Factory: the web's Factory page over `/api/factory`. What a run waits
   on, its column and its timeline are worked out in `FactoryBoard.swift` and
   `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and
@@ -275,7 +289,11 @@ Native:
   changes (`FactoryCardsShown`). A shaping run
   (`ShapingRunModel`) attaches to its workspace's agent session only while
   `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
-  the hash of the version loaded. `HiddenText.swift` finds what a rendered
+  the hash of the version loaded. `FactoryModel` keeps each shaping page's
+  model, so unsaved edits outlive the view; the web keeps them in
+  `lib/shapingEdits.ts`. When to attach a session's terminal is decided in
+  `SessionAttach`, which the review workspace's Ask Claude tab uses too.
+  `HiddenText.swift` finds what a rendered
   page would hide in it, and in a request.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
@@ -323,7 +341,10 @@ Native:
   builders in `FactoryContainers.swift`. `set_factory_lines` replaces every
   line, so a save keeps the fields this app doesn't know, and is refused
   while there is a line it can't read or the server's list isn't the one the
-  form opened. The PR review, Voice, Embeddings, Telegram,
+  form opened. Exporting and importing the factory's setup is in
+  `FactoryConfigFile.swift`, after the web's `lib/factoryConfigFile.ts`. It
+  handles lines as raw JSON, so a setting the app doesn't know is still moved,
+  compared and shown. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
   save the same feature routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode
@@ -461,8 +482,8 @@ deltas itself. Saved layouts are `GET`, `POST`,
 `GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
 without a database, so a failed list leaves the dropdown empty.
 
-**Factory.** `FactoryAPI.swift` covers the runs, requests, config and feed
-skips under `/api/factory`, and `FactoryShaping.swift` covers shaping runs. The lines and the in-flight warning come with the
+**Factory.** `FactoryAPI.swift` covers the runs, requests, config, stage
+times, problem reports and feed skips under `/api/factory`, and `FactoryShaping.swift` covers shaping runs. The lines and the in-flight warning come with the
 core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
 the app doesn't know reads as `unknown`, so a newer server doesn't fail the
 whole list. The board's and a run page's rules are in `FactoryBoard.swift` and

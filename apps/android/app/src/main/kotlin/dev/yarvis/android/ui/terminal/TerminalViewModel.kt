@@ -73,6 +73,11 @@ private const val GONE = 1000
  * An agent id is checked with `ptyExists` before each attach, but the agent can
  * still exit between the check and the attach. The server then spawns a plain
  * shell under `ws-claude:`, since unlike `review-claude:` it doesn't refuse that.
+ *
+ * A teammate's terminal differs: tmux decides its size, so this shows the size
+ * the server sends and never sends one, and the server refuses an id that's
+ * gone, so there is nothing to check first. Until it is tapped it is sent
+ * nothing, since scrolling it can make xterm type.
  */
 class TerminalViewModel(
     private val pty: PtyApi,
@@ -83,6 +88,9 @@ class TerminalViewModel(
     private val backgroundGraceMs: Long = BACKGROUND_GRACE_MS,
 ) : ViewModel() {
     private val isAgent = PtyIds.isAgentOrReview(sessionId)
+    private val isTeammate = PtyIds.isTeammate(sessionId)
+    private var tapped = false
+    private var serverSize: Pair<Int, Int>? = null
     private val _state = MutableStateFlow(TerminalState())
     val state: StateFlow<TerminalState> = _state.asStateFlow()
 
@@ -125,6 +133,7 @@ class TerminalViewModel(
         // A fresh page starts in normal cursor mode and reports only changes from it.
         appCursor = false
         sink.reset()
+        serverSize?.let { (cols, rows) -> sink.resize(cols, rows) }
         if (replay.size > 0) sink.write(replay.snapshot())
     }
 
@@ -137,19 +146,21 @@ class TerminalViewModel(
         viewport = cols to rows
         val conn = connection
         when {
-            conn != null -> conn.resize(cols, rows)
+            conn != null -> if (!isTeammate) conn.resize(cols, rows)
             // Only the first viewport attaches; after a failure, Retry does.
             collector == null && !closedInBackground -> connect(checkFirst = isAgent)
         }
     }
 
     fun onTap() {
+        tapped = true
         claimed = true
-        connection?.focus()
+        if (!isTeammate) connection?.focus()
     }
 
     /** Text from the keyboard, as xterm reports it. */
     fun onInput(text: String) {
+        if (isTeammate && !tapped) return
         // Replies the terminal sends on its own start with ESC; they must not use up Ctrl.
         if (text.firstOrNull() == ESC) return send(text)
         send(if (consumeCtrl()) TerminalKeys.withCtrl(text) else text)
@@ -157,6 +168,7 @@ class TerminalViewModel(
 
     /** xterm's binary data: one char per byte, used for some mouse reports. */
     fun onBinary(data: String) {
+        if (isTeammate && !tapped) return
         val conn = connection ?: return
         conn.send(ByteArray(data.length) { data[it].code.toByte() })
     }
@@ -176,7 +188,7 @@ class TerminalViewModel(
 
     /** Attaching to an exited shell's id starts a new shell there. */
     fun startNewShell() {
-        if (isAgent || _state.value.status !is TerminalStatus.Exited || viewport == null) return
+        if (isAgent || isTeammate || _state.value.status !is TerminalStatus.Exited || viewport == null) return
         closeConnection()
         clearScreen()
         connect(checkFirst = false)
@@ -209,7 +221,7 @@ class TerminalViewModel(
         if (!closedInBackground) return
         closedInBackground = false
         // A shell that exited while we were away would be respawned by a blind attach.
-        if (viewport != null) connect(checkFirst = true)
+        if (viewport != null) connect(checkFirst = !isTeammate)
     }
 
     private fun consumeCtrl(): Boolean {
@@ -236,7 +248,8 @@ class TerminalViewModel(
                 val (cols, rows) = viewport ?: return@launch
                 val offset = resumeOffset
                 resumeOffset = null
-                val conn = pty.attachPty(sessionId, cols, rows, cwd, offset = offset, mayReconnect = { pty.ptyExists(sessionId) })
+                val stillRuns: (suspend () -> Boolean)? = if (isTeammate) null else suspend { pty.ptyExists(sessionId) }
+                val conn = pty.attachPty(sessionId, cols, rows, cwd, offset = offset, mayReconnect = stillRuns)
                 connection = conn
                 // Undispatched so the collector is subscribed before start() sends the first catch-up.
                 val updates = launch(start = CoroutineStart.UNDISPATCHED) { conn.updates.collect(::handle) }
@@ -262,7 +275,13 @@ class TerminalViewModel(
                 sink?.write(update.bytes)
                 live()
             }
-            is PtyUpdate.Size -> live()
+            is PtyUpdate.Size -> {
+                if (isTeammate && update.cols > 0 && update.rows > 0) {
+                    serverSize = update.cols to update.rows
+                    sink?.resize(update.cols, update.rows)
+                }
+                live()
+            }
             PtyUpdate.Reconnecting -> {
                 refocusPending = claimed && inForeground
                 setStatus(TerminalStatus.Reconnecting)
@@ -279,13 +298,13 @@ class TerminalViewModel(
     private fun live() {
         if (refocusPending) {
             refocusPending = false
-            connection?.focus()
+            if (!isTeammate) connection?.focus()
         }
         setStatus(TerminalStatus.Live)
     }
 
     private fun exited(code: Int?) =
-        _state.update { it.copy(status = TerminalStatus.Exited(code), canStartNewShell = !isAgent) }
+        _state.update { it.copy(status = TerminalStatus.Exited(code), canStartNewShell = !isAgent && !isTeammate) }
 
     /** The session ended without us seeing its exit. A shell can be started again; an agent can't. */
     private fun gone() = if (isAgent) setStatus(TerminalStatus.Failed(refusedMessage(GONE))) else exited(null)

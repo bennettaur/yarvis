@@ -289,6 +289,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                                   current: page.currentSections.contains("claims"))
             }
             .viewedDimmed(ctx.isViewed(u.path))
+            .reviewFinding(ctx)
         }
     }
 
@@ -322,6 +323,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                     ReviewThemeDetail(theme: t, ctx: ctx)
                     ReviewItemActions(ctx: ctx, target: themeTarget(t), current: page.currentSections.contains("changeMap"))
                 }
+                .reviewFinding(ctx)
             }
             if !unmapped.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -539,28 +541,31 @@ private struct ReviewProblem: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Chip(text: item.badge.uppercased(),
-                     color: item.severity == "high" ? .red : item.severity == "medium" ? .orange : .secondary)
-                Text(verbatim: item.title).font(.callout.weight(.medium)).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ReviewLocation(ctx: ctx, path: item.path, line: item.line)
-            ForEach(Array(item.details.enumerated()), id: \.offset) { _, d in
-                if let label = d.label {
-                    Labelled(label: label, text: d.text)
-                } else {
-                    Text(verbatim: d.text).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Chip(text: item.badge.uppercased(),
+                         color: item.severity == "high" ? .red : item.severity == "medium" ? .orange : .secondary)
+                    Text(verbatim: item.title).font(.callout.weight(.medium)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                ReviewLocation(ctx: ctx, path: item.path, line: item.line)
+                ForEach(Array(item.details.enumerated()), id: \.offset) { _, d in
+                    if let label = d.label {
+                        Labelled(label: label, text: d.text)
+                    } else {
+                        Text(verbatim: d.text).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                ForEach(Array(item.claims.enumerated()), id: \.offset) { _, c in
+                    Text(verbatim: "Claim \((claimStatusLabels[c.status] ?? c.status).lowercased()): \(c.claim)")
+                        .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                }
+                notes
+                if showsReason, let opinion = item.opinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
+                more
+                actions
             }
-            ForEach(Array(item.claims.enumerated()), id: \.offset) { _, c in
-                Text(verbatim: "Claim \((claimStatusLabels[c.status] ?? c.status).lowercased()): \(c.claim)")
-                    .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
-            }
-            notes
-            if showsReason, let opinion = item.opinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
-            more
-            actions
+            .reviewFinding(ctx)
             attention
         }
         .viewedDimmed(ctx.isViewed(item.path))
@@ -678,6 +683,7 @@ private struct ReviewClaimRow: View {
         }
         .textSelection(.enabled)
         .viewedDimmed(ctx.isViewed(claim.path))
+        .reviewFinding(ctx)
     }
 
     private func claimColor(_ status: String) -> Color {
@@ -702,12 +708,15 @@ private struct ReviewMustRead: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: entry.reason).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if raisedAbove { Text("A problem above is about these lines.").font(.caption).foregroundStyle(.secondary) }
-            ReviewLocation(ctx: ctx, path: entry.path, line: entry.lines?.start, suffix: rangeSuffix(entry.lines))
-            // The diff is read at the current head, so it matches only current must-reads.
-            if isCurrent { ReviewDiffSnippet(path: entry.path, lines: entry.lines, ctx: ctx) }
-            ReviewItemActions(ctx: ctx, target: mustReadTarget(entry), current: isCurrent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: entry.reason).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if raisedAbove { Text("A problem above is about these lines.").font(.caption).foregroundStyle(.secondary) }
+                ReviewLocation(ctx: ctx, path: entry.path, line: entry.lines?.start, suffix: rangeSuffix(entry.lines))
+                // The diff is read at the current head, so it matches only current must-reads.
+                if isCurrent { ReviewDiffSnippet(path: entry.path, lines: entry.lines, ctx: ctx) }
+                ReviewItemActions(ctx: ctx, target: mustReadTarget(entry), current: isCurrent)
+            }
+            .reviewFinding(ctx)
             ForEach(keyed(entry.flags ?? []) { "\($0.note):\($0.line ?? 0)" }) { row in
                 let flag = row.item
                 VStack(alignment: .leading, spacing: 3) {
@@ -720,6 +729,7 @@ private struct ReviewMustRead: View {
                     ReviewItemActions(ctx: ctx, target: mustReadFlagTarget(flag, in: entry),
                                       current: isCurrent)
                 }
+                .reviewFinding(ctx)
                 .padding(.leading, 8)
                 .overlay(alignment: .leading) { Rectangle().fill(Color.orange.opacity(0.4)).frame(width: 1) }
             }
@@ -915,6 +925,7 @@ private struct ReviewAttentionChange: View {
             ReviewItemActions(ctx: ctx, target: changeTarget(change), current: isCurrent)
         }
         .viewedDimmed(ctx.isViewed(change.path))
+        .reviewFinding(ctx)
     }
 }
 
@@ -931,6 +942,7 @@ private struct ReviewScores: View {
                 Labelled(label: "\(approachLabels[approach.rating] ?? approach.rating):", text: approach.reason)
                 ReviewItemActions(ctx: ctx, target: approachTarget(approach), current: page.currentSections.contains("approach"))
             }
+            .reviewFinding(ctx)
         }
         if let claims = report.claims { tickets(claims) }
         if let second = report.secondOpinion {

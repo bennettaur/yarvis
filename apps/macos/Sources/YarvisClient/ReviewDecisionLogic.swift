@@ -167,6 +167,8 @@ public struct DraftComment: Sendable, Equatable, Identifiable {
     public var line: Int?
     /// Ticked at first: the ones a reviewer would almost always raise.
     public var pickedByDefault: Bool
+    /// The `sourceKey` of the draft the server makes from the same item, when it makes one.
+    public var draftKey: String?
     /// The report item it came from, so posting it is kept as feedback on that item. Nil for CI.
     public var about: About?
     /// What it is about is out of view: disproved, or with `rejectedBefore`, rejected.
@@ -193,9 +195,10 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                           changedPaths: Set<String>? = nil) -> [DraftComment] {
     var drafts: [DraftComment] = []
     var ids = Set<String>()
+    var foldedIds = Set<String>()
     func add(section: String, source: String, title: String, detail: String, severity: String,
-             path: String? = nil, line: Int? = nil, pickedByDefault: Bool, about: DraftComment.About? = nil,
-             folded: Bool? = nil, rejectedBefore: RejectedBefore? = nil) {
+             path: String? = nil, line: Int? = nil, pickedByDefault: Bool, draftKey: String? = nil,
+             about: DraftComment.About? = nil, folded: Bool? = nil, rejectedBefore: RejectedBefore? = nil) {
         let located = currentSections.contains(section) && path?.isEmpty == false && (line ?? 0) != 0
             && (changedPaths == nil || changedPaths?.contains(path ?? "") == true)
         let base = "\(section):\(path ?? ""):\(line.map(String.init) ?? ""):\(title)"
@@ -207,17 +210,29 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             n += 1
         }
         ids.insert(id)
+        if folded == true { foldedIds.insert(id) }
         drafts.append(DraftComment(
             id: id, source: source, title: title,
             body: findingCommentBody(title: title, detail: detail, severity: severity, section: source),
             severity: severity, path: located ? path : nil, line: located ? line : nil,
-            pickedByDefault: pickedByDefault, about: about, folded: folded == true,
+            pickedByDefault: pickedByDefault, draftKey: draftKey, about: about, folded: folded == true,
             rejectedBefore: folded == true ? rejectedBefore : nil))
     }
     func about(_ section: String, _ kind: FeedbackKind, title: String, detail: String, rating: String?,
                path: String?, line: Int?) -> DraftComment.About {
         DraftComment.About(section: section, kind: kind,
                            item: FeedbackItem(title: title, detail: detail, rating: rating, path: path, line: line))
+    }
+    // As the server's `verification_drafts` has it: a draft needs a line, and
+    // the first item with a key keeps it, a low one included. A folded item gets
+    // no new draft, but one posted before it folded has its key.
+    var keys = Set<String>()
+    func takeDraftKey(_ kind: String, _ title: String, path: String?, line: Int?, folded: Bool? = nil) -> String? {
+        guard let path, !path.isEmpty, let line, line != 0 else { return nil }
+        let words = title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let key = "\(kind):\(path):\(words)"
+        if folded == true { return key }
+        return keys.insert(key).inserted ? key : nil
     }
 
     if let report {
@@ -229,6 +244,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             let unsureLine = c.status == "contradicted" && c.support == "unverified"
             add(section: "claims", source: "\(c.sourceLabel): \(c.status)", title: c.claim, detail: c.evidence,
                 severity: severity, path: c.path, line: c.line, pickedByDefault: severity == "high" && !unsureLine,
+                draftKey: takeDraftKey("claim", c.claim, path: c.path, line: c.line),
                 about: about("claims", .claim, title: c.claim, detail: c.evidence, rating: c.status, path: c.path, line: c.line))
         }
         for t in report.changeMap?.themes ?? [] {
@@ -238,17 +254,21 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                 about: about("changeMap", .theme, title: t.title, detail: t.question, rating: t.risk, path: first.path,
                              line: first.lines?.start ?? 1))
         }
-        for g in report.claims?.gaps ?? [] where g.severity != "low" {
+        for g in report.claims?.gaps ?? [] {
+            let draftKey = takeDraftKey("gap", g.title, path: g.path, line: g.line, folded: g.folded)
+            if g.severity == "low" { continue }
             add(section: "claims", source: "Unfinished work", title: g.title, detail: g.commentDetail, severity: g.severity,
-                path: g.path, line: g.line, pickedByDefault: g.severity == "high",
+                path: g.path, line: g.line, pickedByDefault: g.severity == "high", draftKey: draftKey,
                 about: about("claims", .gap, title: g.title, detail: g.detailWithFix, rating: g.severity, path: g.path, line: g.line),
                 folded: g.folded, rejectedBefore: g.rejectedBefore)
         }
         for key in VerificationSections.checks {
-            for f in report.check(key)?.findings ?? [] where f.severity != "low" {
+            for f in report.check(key)?.findings ?? [] {
+                let draftKey = takeDraftKey(key, f.title, path: f.path, line: f.line, folded: f.folded)
+                if f.severity == "low" { continue }
                 add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.commentDetail,
                     severity: f.severity, path: f.path, line: f.line,
-                    pickedByDefault: f.severity == "high" && !followUpChecks.contains(key),
+                    pickedByDefault: f.severity == "high" && !followUpChecks.contains(key), draftKey: draftKey,
                     about: about(key, .finding, title: f.title, detail: f.detailWithFix, rating: f.severity, path: f.path, line: f.line),
                     folded: f.folded, rejectedBefore: f.rejectedBefore)
             }
@@ -258,6 +278,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             let severity = c.severity ?? "medium"
             add(section: "risk", source: "Risk", title: c.title, detail: c.commentDetail, severity: severity,
                 path: c.path, line: c.line, pickedByDefault: severity == "high",
+                draftKey: takeDraftKey("risk", c.title, path: c.path, line: c.line, folded: c.folded),
                 about: about("risk", .concern, title: c.title, detail: c.detailWithFix, rating: c.severity, path: c.path, line: c.line),
                 folded: c.folded, rejectedBefore: c.rejectedBefore)
         }
@@ -267,6 +288,9 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
     // already show on the PR's lines, where the check put them.
     for e in evidence?.first(where: { $0.id == "ci-checks" })?.entries ?? [] where e.severity == "high" && e.path == nil {
         add(section: "evidence", source: "CI", title: e.title, detail: e.detail, severity: "high", pickedByDefault: true)
+    }
+    for i in drafts.indices where foldedIds.contains(drafts[i].id) && drafts[i].draftKey.map(keys.contains) == true {
+        drafts[i].draftKey = nil
     }
     return drafts
 }

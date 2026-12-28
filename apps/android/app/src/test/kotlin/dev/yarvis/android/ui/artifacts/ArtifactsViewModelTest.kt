@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui.artifacts
 
 import dev.yarvis.android.MainDispatcherRule
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import java.time.ZoneOffset
 import java.util.Locale
@@ -18,7 +19,7 @@ class ArtifactsViewModelTest {
     val main = MainDispatcherRule()
 
     private val api = FakeArtifactsApi().apply { list = listOf(summary("a"), summary("b"), summary("c")) }
-    private val vm = ArtifactsViewModel(api)
+    private val vm = ArtifactsViewModel(api, testWrites())
     private val state get() = vm.state.value
     private val shown get() = state.artifacts?.map { it.id }
 

@@ -460,15 +460,6 @@ public struct ClaimProof: Codable, Sendable, Equatable, Hashable {
     ]
 }
 
-/// Something the code does, from an agent that hasn't seen what the PR says.
-public struct SeenBehaviour: Codable, Sendable, Equatable, Hashable {
-    public var behaviour: String
-    public var path: String
-    public var line: Int?
-    /// A reviewer wouldn't need to be told.
-    public var minor: Bool?
-}
-
 public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     public var claim: String
     /// "title", "description", or a ticket's key.

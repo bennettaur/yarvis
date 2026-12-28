@@ -31,6 +31,7 @@ const KEY = "test:drafts";
 const draft = (over: Partial<ReviewDraft>): ReviewDraft => ({
   id: "d1",
   source: "verification",
+  sourceKey: "tests:a.ts:t",
   label: "Test quality",
   path: "src/a.ts",
   line: 4,

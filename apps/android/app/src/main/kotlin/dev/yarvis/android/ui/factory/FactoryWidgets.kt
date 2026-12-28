@@ -141,7 +141,6 @@ private fun RequestCard(
 ) {
     val request = shown.request
     val context = LocalContext.current
-    val ready = armed && !input.busy
     Card(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request.title, style = MaterialTheme.typography.titleSmall)
@@ -158,7 +157,7 @@ private fun RequestCard(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (option in request.options) {
                     val label = showInvisible(option.label) + if (option.recommended) " (recommended)" else ""
-                    val enabled = ready && canSend(request, option.label, input.text)
+                    val enabled = takesTap(request, option.label, input, armed)
                     if (option.recommended) {
                         Button(enabled = enabled, onClick = { onAnswer(option.label) }) { Text(label) }
                     } else {
@@ -175,7 +174,7 @@ private fun RequestCard(
                 modifier = Modifier.fillMaxWidth(),
             )
             if (isQuestion(request)) {
-                Button(enabled = ready && canSend(request, null, input.text), onClick = { onAnswer(null) }) { Text("Send") }
+                Button(enabled = takesTap(request, null, input, armed), onClick = { onAnswer(null) }) { Text("Send") }
             }
             if (input.needsSignature) {
                 Text(NEEDS_SIGNATURE, style = MaterialTheme.typography.bodySmall)

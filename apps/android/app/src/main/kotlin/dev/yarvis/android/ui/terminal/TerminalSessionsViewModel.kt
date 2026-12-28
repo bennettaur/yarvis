@@ -6,6 +6,7 @@ import dev.yarvis.android.api.PtyApi
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.PtySession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,7 +25,7 @@ data class TerminalSessionsState(
  * Agent sessions and workspace shells belong to their workspace's page, as on
  * the web. The screen refreshes it on resume, so nothing loads until it's shown.
  */
-class TerminalSessionsViewModel(private val pty: PtyApi) : ViewModel() {
+class TerminalSessionsViewModel(private val pty: PtyApi, private val writes: CoroutineScope) : ViewModel() {
     private val _state = MutableStateFlow(TerminalSessionsState())
     val state: StateFlow<TerminalSessionsState> = _state.asStateFlow()
 
@@ -47,7 +48,7 @@ class TerminalSessionsViewModel(private val pty: PtyApi) : ViewModel() {
     }
 
     fun kill(id: String) {
-        viewModelScope.launch {
+        writes.launch {
             try {
                 pty.ptyKill(id)
                 _state.update { state -> state.copy(sessions = state.sessions.filterNot { it.id == id }) }

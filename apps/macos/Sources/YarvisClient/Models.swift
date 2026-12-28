@@ -224,6 +224,9 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     /// `mcp:<serverId>:<tool>` for an MCP tool, the bare name for a built-in.
     public var toolId: String?
+    /// The tool's definition when the call was made, sent back to allow only
+    /// that one. Nil for a built-in.
+    public var contentHash: String?
     public var name: String
     /// The MCP server's name, empty for a built-in.
     public var server: String?
@@ -232,6 +235,11 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var reason: String?
     /// Nil when the decision model wasn't asked.
     public var decisionReview: DecisionReview?
+
+    /// The MCP tool it would call, which the user can allow for good.
+    public var mcpTool: String? {
+        toolId.flatMap { $0.hasPrefix("mcp:") ? $0 : nil }
+    }
 
     /// A delegated run that asks to read the user's signed-in browser.
     public var readsBrowser: Bool {
@@ -467,6 +475,17 @@ public func isServerStartedSession(_ id: String) -> Bool {
     id.hasPrefix(agentSessionPrefix) || id.hasPrefix(reviewSessionPrefix)
 }
 
+/// The factory run a workspace was made for.
+public struct WorkspaceFactoryRun: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    /// The ticket's title. An issue's is text from outside Yarvis.
+    public var title: String
+    /// The issue's number; nil for a ticket written in Yarvis.
+    public var sourceNumber: Int?
+
+    public var label: String { sourceNumber.map { "\(title) #\($0)" } ?? title }
+}
+
 public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var name: String
@@ -488,6 +507,8 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     /// When the workspace was last opened or its agent last did something;
     /// null once archived.
     public var lastActiveAt: String?
+    /// The factory run it was made for; nil when no run made it.
+    public var factoryRun: WorkspaceFactoryRun?
 
     /// The PTY id of a workspace's agent session.
     public static func agentSessionId(workspaceId: String) -> String { "\(agentSessionPrefix)\(workspaceId)" }

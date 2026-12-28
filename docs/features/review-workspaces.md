@@ -138,7 +138,8 @@ thread, and is labelled with where it came from: the check's name, **Risk**
 or **Looks off**. Its text is written the way **Post to PR**
 writes a finding: the title, then what the report said, quoted, with `@`
 mentions turned into plain text so nobody is notified. It renders as
-markdown, the same way comments do.
+markdown, the same way comments do. The native Mac app shows the raw text
+instead.
 
 For each draft:
 
@@ -352,7 +353,9 @@ The verdict is a summary, not a gate. Both buttons work whatever it says:
   current commit are posted on that line. The rest go into the review's
   summary in full, which you can edit too. Mentions in text the report or a
   check wrote are defused, so nothing it says pings anyone. The line comments go first. If one
-  fails, nothing else is sent, and a retry skips the ones already posted.
+  fails, nothing else is sent, and a retry skips the ones already posted. A
+  finding you already posted as a [draft comment](#draft-comments) shows as
+  posted and is left out of the review.
 
 Nothing is posted until you submit.
 
@@ -1813,6 +1816,9 @@ through it. Stale drafts
 are left out: they have no line, so drop them from the **Draft comments** bar.
 No shortcut posts a comment or submits a review. Option+O puts you at the
 Decision, where Tab reaches **Approve** and **Request changes**.
+
+In the native Mac app, Option+O shows the Decision without moving the keyboard
+there.
 
 In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
 cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See

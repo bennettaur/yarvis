@@ -3,6 +3,7 @@ import Observation
 import YarvisClient
 
 /// A shaping run's page: its session, and the requirements doc it is writing.
+/// The factory's model keeps it while the user is elsewhere in the app.
 @MainActor @Observable
 final class ShapingRunModel {
     let runId: String
@@ -23,12 +24,15 @@ final class ShapingRunModel {
     private(set) var saving = false
     private(set) var saveError: String?
 
-    /// The plan being reviewed, nil while the session shows.
+    /// The plan under review. Going back to the session keeps it only once the user has edited it.
     private(set) var review: PlanReviewModel?
+    private(set) var reviewing = false
     private(set) var finishing = false
     private(set) var finishError: String?
 
     private var generation = 0
+    /// Which `follow` is current, so one that ends late can't stop the next one's terminal.
+    private var currentFollow = 0
 
     init(runId: String, factory: FactoryModel) {
         self.runId = runId
@@ -37,13 +41,23 @@ final class ShapingRunModel {
 
     /// Keeps the run and its session up to date until the page leaves the screen.
     func follow() async {
+        currentFollow += 1
+        let thisFollow = currentFollow
+        // A finished run no longer changes, but its builds may have since it was last open.
+        await refresh()
         while !Task.isCancelled {
-            if detail?.run.isActive != false { await refresh() }
             await checkSession()
             do { try await Task.sleep(for: Self.pollInterval) } catch { break }
+            if detail?.run.isActive != false || loadError != nil { await refresh() }
         }
+        guard thisFollow == currentFollow else { return }
         terminal?.stop()
         terminal = nil
+        closeReview()
+        // A plan kept for its edits is what the page opens on next time.
+        reviewing = review != nil
+        finishError = nil
+        if edit == nil { saveError = nil }
     }
 
     func refresh() async {
@@ -54,7 +68,10 @@ final class ShapingRunModel {
             guard generation == self.generation else { return }
             detail = loaded
             loadError = nil
-            if !loaded.run.isActive { review = nil }
+            if !loaded.run.isActive {
+                dropReview()
+                finishError = nil
+            }
         } catch {
             guard generation == self.generation else { return }
             if !Task.isCancelled { loadError = error.localizedDescription }
@@ -67,17 +84,20 @@ final class ShapingRunModel {
             return
         }
         let sessionId = WorkspaceSummary.agentSessionId(workspaceId: workspaceId)
-        // A failed check says nothing about the session, so keep what's shown.
-        guard let exists = try? await client.ptyExists(sessionId), !Task.isCancelled else { return }
-        showTerminal(exists ? sessionId : nil)
+        let client = client
+        let running = await asyncResult { try await client.ptyExists(sessionId) }
+        guard !Task.isCancelled else { return }
+        switch SessionAttach(sessionId: sessionId, running: running,
+                             shown: terminal.map { ($0.sessionId, $0.ended) }) {
+        case .keep: break
+        case .detach: showTerminal(nil)
+        case .attach: showTerminal(TerminalController(app: app, client: client, sessionId: sessionId))
+        }
     }
 
-    private func showTerminal(_ sessionId: String?) {
-        // A controller whose session ended never attaches again, so a session
-        // started since needs its own.
-        if let sessionId, let terminal, terminal.sessionId == sessionId, !terminal.ended { return }
+    private func showTerminal(_ next: TerminalController?) {
         terminal?.stop()
-        terminal = sessionId.map { TerminalController(app: app, client: client, sessionId: $0) }
+        terminal = next
     }
 
     func saveEdit() async {
@@ -99,18 +119,32 @@ final class ShapingRunModel {
         edit = detail.flatMap { ShapingDocEdit($0.doc) }
     }
 
+    func cancelEdit() {
+        saveError = nil
+        edit = nil
+    }
+
     func startReview() {
-        review = PlanReviewModel(runId: runId, client: client)
+        if review == nil { review = PlanReviewModel(runId: runId, client: client) }
+        reviewing = true
     }
 
     func closeReview() {
+        reviewing = false
+        // Kept only for the user's edits, or while an accept is on its way. Any other plan is read again.
+        let keeps = review.map { $0.accepting || $0.draft?.isEdited == true } ?? false
+        if !keeps { review = nil }
+    }
+
+    private func dropReview() {
         review = nil
+        reviewing = false
     }
 
     func accept() async {
         guard let review, await review.accept() else { return }
         // Closed before the read, so it can't be accepted twice.
-        self.review = nil
+        dropReview()
         await refresh()
     }
 
@@ -138,11 +172,17 @@ final class PlanReviewModel {
 
     var draft: PlanDraft?
     private(set) var busy = false
+    private(set) var accepting = false
     private(set) var error: String?
 
     init(runId: String, client: YarvisClient) {
         self.runId = runId
         self.client = client
+    }
+
+    /// Reads the plan, unless an edited one was kept from before.
+    func open() async {
+        if draft == nil { await load() }
     }
 
     func load() async {
@@ -161,8 +201,12 @@ final class PlanReviewModel {
     func accept() async -> Bool {
         guard let draft, draft.canAccept, !busy else { return false }
         busy = true
+        accepting = true
         error = nil
-        defer { busy = false }
+        defer {
+            busy = false
+            accepting = false
+        }
         do {
             try await client.acceptShapingPlan(id: runId, draft)
             return true

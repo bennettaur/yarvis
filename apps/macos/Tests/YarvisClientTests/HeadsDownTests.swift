@@ -377,47 +377,11 @@ private var utc: Calendar {
 }
 
 @Suite struct HeadsDownRoutineTests {
-    private let relative: (Date) -> String = { _ in "in 2 hours" }
-    private let soon = "2026-11-24T12:00:00.000Z"
-
-    private func status(_ r: HeadsDownRoutine) -> HeadsDownRoutineStatus {
-        routineStatus(r, relative: relative)
-    }
-
-    @Test func eachStatusLabelInTheWebOrder() {
-        #expect(status(.init(name: "a", enabled: false, switchedTo: false, source: "user")) == .init("Turned off", .off))
-        #expect(status(.init(name: "a", enabled: false, source: "builtin")) == .init("Off: ships turned off", .off))
-        #expect(status(.init(name: "a", enabled: false, source: "user")) == .init("Off in your file", .off))
-        // Off wins over anything the schedule says.
-        #expect(status(.init(name: "a", enabled: false, switchedTo: nil, nextPass: true)).label == "Off: ships turned off")
-        #expect(status(.init(name: "a", nextPass: true, queued: true)) == .init("Runs on the next pass", .next))
-        #expect(status(.init(name: "a", queued: true, heldBy: "retry")) == .init("Due, waiting for a free slot", .due))
-        #expect(status(.init(name: "a", dueAt: soon, heldBy: "working-hours")) == .init("Waits for working hours", .waiting))
-        #expect(status(.init(name: "a", dueAt: soon, heldBy: "night-shift")) == .init("Skipped during night shift", .waiting))
-        #expect(status(.init(name: "a", dueAt: soon, heldBy: "retry"))
-            == .init("Didn't finish last time; tries again in 2 hours", .due))
-        #expect(status(.init(name: "a", dueAt: soon)) == .init("Due in 2 hours", .waiting))
-        #expect(status(.init(name: "a")) == .init("Done", .off))
-    }
-
     @Test func cadenceNamesWhenItMayRun() {
         #expect(describeCadence(.init(name: "a", everyMinutes: 180)) == "every 3h")
         #expect(describeCadence(.init(name: "a", everyMinutes: 180, workingHoursOnly: true, nightShift: "skip"))
             == "every 3h, working hours, skip at night")
         #expect(describeCadence(.init(name: "a", everyMinutes: 60, nightShift: "slow", once: true)) == "once, slow at night")
-    }
-
-    @Test func theSummaryNamesTheNextPassOrWhyNoneRun() {
-        let routines: [HeadsDownRoutine] = [.init(name: "a", nextPass: true), .init(name: "b"), .init(name: "c", nextPass: true)]
-        #expect(HeadsDownRoutineSummary(HeadsDownRoutines(routines: routines, maxRoutinesPerPass: 2))
-            == .next(line: "Next pass runs: a, c.", limit: "Up to 2 per pass, most overdue first."))
-        #expect(HeadsDownRoutineSummary(HeadsDownRoutines(routines: [.init(name: "b")], maxRoutinesPerPass: 3))
-            == .next(line: "Nothing is due for the next pass.", limit: "Up to 3 per pass, most overdue first."))
-        #expect(HeadsDownRoutineSummary(HeadsDownRoutines(routines: routines, maxRoutinesPerPass: 0)) == .noneRun)
-        // Before the state loads there is no warning to flash.
-        #expect(routinesOffWarning(running: nil) == nil)
-        #expect(routinesOffWarning(running: true) == nil)
-        #expect(routinesOffWarning(running: false)?.hasPrefix("Heads-down mode is off") == true)
     }
 
     @Test func theModelLine() {
@@ -634,6 +598,13 @@ private var utc: Calendar {
         ]))
     }
 
+    @Test func alwaysAllowCanCoverChatToo() async throws {
+        let (c, id) = answering([:])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q", inChatToo: true) == nil)
+        #expect(recorded(id)[1].body?["chat"] == .string("auto"))
+        #expect(recorded(id)[1].body?["headsDown"] == .bool(true))
+    }
+
     @Test func aToolThatChangedSinceIsNotAllowedAndSaysSo() async throws {
         let (c, _) = answering([:], allowed: "[]")
         let error = try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")
@@ -835,7 +806,7 @@ private var utc: Calendar {
 
     @Test func anMcpApprovalNamesItsTool() {
         let q = HeadsDownQuestion(id: "q", kind: "approval", question: "", action: "mcp:github:merge_pr", createdAt: "")
-        #expect(q.mcpToolName == "merge_pr")
+        #expect(q.mcpTool == "mcp:github:merge_pr")
     }
 }
 

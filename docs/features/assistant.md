@@ -322,7 +322,12 @@ than inside Yarvis.
 
 In the Android app, the artifact opens over the chat's messages, and you can keep
 typing below it. ✕ or Back closes it. Tap a tool call that wrote or read an
-artifact and **Open artifact** opens it too.
+artifact and **Open artifact** opens it too. **Open beside chat** on an artifact
+opened from **More → Artifacts** shows it with the chat open on the Chat tab, or
+with a new one. A web link in an untrusted artifact shows its full address and
+asks before it opens. In a reply or a trusted artifact, a link to one of Yarvis's
+pages works for the pages the app has, and does nothing for the others, such as
+Settings.
 
 Ask for a diagram ("sketch how the checkout services talk to each other") and
 the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,

@@ -64,6 +64,17 @@ extension YarvisClient {
                               body: .object(["text": .string(text)])).delivered
     }
 
+    /// Queues a run to fix a problem with what a merged ticket delivered.
+    public func reportFactoryProblem(runId: String, ticketId: String, _ form: FactoryProblemForm) async throws {
+        try await send("POST", Self.factoryRunPath(runId, "/tickets/\(encodePathSegment(ticketId))/problem"),
+                       body: .object(["title": .string(form.title), "details": .string(form.details)]))
+    }
+
+    /// How long each line's stages take, and what is taking longer than usual.
+    public func factoryTiming() async throws -> FactoryTiming {
+        try await get(FactoryTiming.self, Self.factoryPath("/timing"))
+    }
+
     // MARK: Requests
 
     /// The open requests from every run, in the order to answer them.

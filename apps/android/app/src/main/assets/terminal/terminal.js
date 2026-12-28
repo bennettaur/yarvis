@@ -4,11 +4,15 @@
 (() => {
   const bridge = window.YarvisBridge;
   const params = new URLSearchParams(location.search);
-  const clampFont = (n) => Math.min(32, Math.max(6, Number(n) || 12));
+  const DEFAULT_FONT = 12;
+  const clampFont = (n) => Math.min(32, Math.max(6, Number(n) || DEFAULT_FONT));
+  // The server decides the columns and rows, so the text scales to fit them.
+  const serverSized = params.get("serverSized") === "1";
+  let chosenFont = clampFont(params.get("fontSize"));
 
   const term = new Terminal({
     fontFamily: "monospace",
-    fontSize: clampFont(params.get("fontSize")),
+    fontSize: chosenFont,
     cursorBlink: true,
     scrollback: 5000,
     theme: { background: "#1e1e1e" },
@@ -46,8 +50,29 @@
     }
   };
 
+  // How wide a cell is at size 1.
+  const cellWidth = (() => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return 0.6;
+    ctx.font = "100px monospace";
+    return ctx.measureText("W").width / 100;
+  })();
+
+  // Fits the columns to the width, then adds what the user chose over the default. Larger
+  // text than fits is dragged sideways.
+  const scaleText = () => {
+    const fitted = Math.floor((container.clientWidth / (term.cols * cellWidth)) * 10) / 10;
+    term.options.fontSize = clampFont(
+      clampFont(Math.min(DEFAULT_FONT, fitted)) + chosenFont - DEFAULT_FONT,
+    );
+    // The prompt is at the bottom, and the keyboard can leave too little room for every row.
+    container.scrollTop = container.scrollHeight;
+  };
+
   const refit = () => {
-    if (container.clientWidth > 0 && container.clientHeight > 0) fit.fit();
+    if (container.clientWidth === 0 || container.clientHeight === 0) return;
+    if (serverSized) scaleText();
+    else fit.fit();
   };
   new ResizeObserver(refit).observe(container);
   window.addEventListener("resize", refit);
@@ -78,6 +103,7 @@
     }
   };
 
+  let touchX = 0;
   let touchY = null;
   let moved = false;
   let leftover = 0; // Pixels dragged that don't yet make a whole line.
@@ -91,6 +117,12 @@
   };
 
   const scrollPixels = (dy) => {
+    if (serverSized) {
+      // Rows cut off by the screen come into view first, then the scrollback.
+      const before = container.scrollTop;
+      container.scrollTop += dy;
+      dy -= container.scrollTop - before;
+    }
     leftover += dy;
     const lines = Math.trunc(leftover / cellHeight());
     if (lines !== 0) {
@@ -112,6 +144,7 @@
   listen("touchstart", (e) => {
     stopFling();
     if (e.touches.length !== 1) return;
+    touchX = e.touches[0].clientX;
     touchY = e.touches[0].clientY;
     moved = false;
     leftover = 0;
@@ -123,8 +156,11 @@
     if (touchY === null || e.touches.length !== 1) return;
     const y = e.touches[0].clientY;
     const dy = touchY - y;
-    if (!moved && Math.abs(dy) < 8) return; // A tap that wobbled.
+    const dx = serverSized ? touchX - e.touches[0].clientX : 0;
+    if (!moved && Math.abs(dy) < 8 && Math.abs(dx) < 8) return; // A tap that wobbled.
     moved = true;
+    touchX = e.touches[0].clientX;
+    container.scrollLeft += dx;
     const dt = Math.max(1, e.timeStamp - lastMove);
     velocity = 0.8 * (dy / dt) + 0.2 * velocity;
     lastMove = e.timeStamp;
@@ -164,12 +200,21 @@
     write(b64) {
       term.write(decode(b64), reportModes);
     },
+    // `ESC c` through the write queue: output already in it is drawn first, and an escape
+    // sequence that a dropped connection cut in half ends here rather than eating what follows.
     reset() {
-      term.reset();
-      reportModes();
+      term.write("\x1bc", reportModes);
+    },
+    // Through the write queue, so output already in it is drawn first, at its own size.
+    resize(cols, rows) {
+      term.write("", () => {
+        term.resize(cols, rows);
+        refit();
+      });
     },
     setFontSize(size) {
-      term.options.fontSize = clampFont(size);
+      chosenFont = clampFont(size);
+      if (!serverSized) term.options.fontSize = chosenFont;
       refit();
     },
     focus() {

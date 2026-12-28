@@ -13,6 +13,7 @@ import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.data.AttentionState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +44,7 @@ data class OpenItem(val item: AttentionItem, val detail: ItemDetail)
 class AttentionViewModel(
     private val api: AttentionApi,
     private val repository: AttentionRepository,
+    private val writes: CoroutineScope,
 ) : ViewModel() {
     val attention: StateFlow<AttentionState> = repository.state
 
@@ -104,7 +106,7 @@ class AttentionViewModel(
         }
         if (staysUntilAnswered(item)) return destination
         repository.forgetItem(item.id)
-        viewModelScope.launch { reportingFailure("Couldn't mark it read") { api.setAttentionStatus(item.id, "read") } }
+        writes.launch { reportingFailure("Couldn't mark it read") { api.setAttentionStatus(item.id, "read") } }
         return destination
     }
 
@@ -178,7 +180,7 @@ class AttentionViewModel(
     private fun runExclusive(block: suspend () -> Unit) {
         if (_busy.value) return
         _busy.value = true
-        viewModelScope.launch {
+        writes.launch {
             try {
                 reportingFailure("Couldn't send that", block)
             } finally {
