@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use super::answer::*;
 use super::second_opinion::is_judged;
 use super::{CHECK_SECTIONS, ReportSection};
+use crate::features::pr::graph::{CodeGraph, GraphEdge, GraphNode, GraphSnapshot, LineRange};
 use crate::features::review_workspaces::agent_context::{clip_words, repo_path};
 use crate::features::verify::impact::{
     ATTENTION_BAND, ClassifiedChange, Evidence, ImpactBand, Scored, score_impact,
@@ -1015,6 +1016,63 @@ fn must_read_report(
     to_value(kept)
 }
 
+/// The flow as the report keeps it, its `graph` not yet checked against the diff (see
+/// [`mark_changed_steps`]) and left out when there was no flow to draw. An arrow to or from a step
+/// the answer doesn't list is dropped, since the graph would add a step of that name.
+fn flow_report(answer: FlowAnswer, limits: &ReportLimits) -> Value {
+    let line = |n: Option<u64>| n.and_then(|n| i64::try_from(n).ok());
+    let nodes: Vec<GraphNode> = answer
+        .nodes
+        .into_iter()
+        .filter(|step| !step.id.is_empty())
+        .map(|step| GraphNode {
+            file: step.file.map(|file| limits.repo_path(&file)),
+            line: line(step.line),
+            end_line: line(step.end_line),
+            ..GraphNode::new(step.id, step.kind)
+        })
+        .collect();
+    let listed = |id: &String| nodes.iter().any(|node| node.id == *id);
+    let edges = answer
+        .edges
+        .into_iter()
+        .filter(|link| listed(&link.from) && listed(&link.to))
+        .map(|link| GraphEdge::new(link.from, link.to, link.kind))
+        .collect();
+    // Older reports hold a Mermaid drawing in `mermaid`, and the Mac app needs the field to be there.
+    let mut flow =
+        json!({ "title": answer.title, "explanation": answer.explanation, "mermaid": "" });
+    if !nodes.is_empty() {
+        flow["graph"] = to_value(GraphSnapshot { nodes, edges });
+    }
+    flow
+}
+
+/// Marks the steps of a report's flow that the diff changes, from the lines it changes by path.
+/// A step in one of `partial_diffs`, the files whose diff is missing or cut short, is left
+/// unmarked unless it is on a line known to change, so it doesn't read as unchanged.
+pub fn mark_changed_steps(
+    flow: &mut Value,
+    changed_lines: &HashMap<String, Vec<LineRange>>,
+    partial_diffs: &HashSet<String>,
+) -> Result<(), String> {
+    if let Some(graph) = flow.get("graph") {
+        let graph: GraphSnapshot = parse("flow", graph)?;
+        let mut graph = CodeGraph::from(graph).snapshot(changed_lines);
+        for step in &mut graph.nodes {
+            let partial = step
+                .file
+                .as_ref()
+                .is_some_and(|f| partial_diffs.contains(f));
+            if partial && step.changed == Some(false) {
+                step.changed = None;
+            }
+        }
+        flow["graph"] = to_value(graph);
+    }
+    Ok(())
+}
+
 /// One section's field (or, for the summary, the summary and its must-reads)
 /// as the report keeps it.
 fn section_fields(
@@ -1048,7 +1106,7 @@ fn section_fields(
         S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
         S::SecondOpinion => to_value(parse::<SecondOpinionAnswer>(name, value)?),
         S::Approach => to_value(parse::<Approach>(name, value)?),
-        S::Flow => to_value(parse::<Flow>(name, value)?),
+        S::Flow => flow_report(parse(name, value)?, limits),
         S::Malice
         | S::Security
         | S::Bugs
@@ -1170,7 +1228,7 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
         S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
         S::SecondOpinion => parse::<SecondOpinionAnswer>(name, answer).map(drop),
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
-        S::Flow => parse::<Flow>(name, answer).map(drop),
+        S::Flow => parse::<FlowAnswer>(name, answer).map(drop),
         S::Malice
         | S::Security
         | S::Bugs
@@ -1266,7 +1324,7 @@ fn plain_field_schema(section: ReportSection) -> Value {
         S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
         S::SecondOpinion => schema_of::<SecondOpinionAnswer>(),
         S::Approach => schema_of::<Approach>(),
-        S::Flow => schema_of::<Flow>(),
+        S::Flow => answer_schema::<FlowAnswer>(),
         _ => schema_of::<CheckAnswer>(),
     }
 }

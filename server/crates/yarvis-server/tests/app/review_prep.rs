@@ -86,7 +86,7 @@ fn report() -> Value {
         "improvements": pass,
         "approach": { "rating": "no-simpler", "reason": "Fits.", "alternative": "" },
         "secondOpinion": { "status": "pass", "findings": [], "verdicts": [] },
-        "flow": { "title": "Flow", "explanation": "How it runs.", "mermaid": "flowchart TD\n  a --> b" },
+        "flow": { "title": "Flow", "explanation": "How it runs.", "nodes": [], "edges": [] },
     })
 }
 

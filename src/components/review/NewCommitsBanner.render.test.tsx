@@ -16,6 +16,21 @@ afterEach(() => {
   resetReviewApi();
 });
 
+const props = {
+  workspaceId: "ws",
+  pr,
+  readOnly: false,
+  onRefreshed: () => {},
+  onSeeChanges: () => {},
+};
+
+/** The banner on a provider head that the setter it hands out moves. */
+function HeadHost({ onSetter }: { onSetter: (set: (head: string) => void) => void }) {
+  const [head, set] = useState(sha("b"));
+  onSetter(set);
+  return createElement(NewCommitsBanner, { ...props, providerHead: head });
+}
+
 describe("hasNewCommits", () => {
   it("only when the checkout is ready and the provider's head is another commit", () => {
     expect(hasNewCommits(pr, sha("b"))).toBe(true);
@@ -26,14 +41,6 @@ describe("hasNewCommits", () => {
 });
 
 describe("NewCommitsBanner", () => {
-  const props = {
-    workspaceId: "ws",
-    pr,
-    readOnly: false,
-    onRefreshed: () => {},
-    onSeeChanges: () => {},
-  };
-
   it("stays out of the way while the checkout is current", async () => {
     const html = await renderToHtml(
       createElement(NewCommitsBanner, { ...props, providerHead: sha("a") }),
@@ -88,12 +95,13 @@ describe("NewCommitsBanner", () => {
       },
     });
     let setHead: (head: string) => void = () => {};
-    function Harness() {
-      const [head, set] = useState(sha("b"));
-      setHead = set;
-      return createElement(NewCommitsBanner, { ...props, providerHead: head });
-    }
-    const mounted = await mountForInteraction(createElement(Harness));
+    const mounted = await mountForInteraction(
+      createElement(HeadHost, {
+        onSetter: (set) => {
+          setHead = set;
+        },
+      }),
+    );
     unmount = mounted.unmount;
     const button = (label: string) =>
       [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === label);

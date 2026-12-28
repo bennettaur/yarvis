@@ -157,7 +157,7 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
         return ReportChip("No claims", .muted)
     case "flow":
         guard let flow = report.flow else { return nil }
-        return ReportChip(flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
+        return ReportChip(flow.graph == nil && flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
     case "secondOpinion":
         guard let second = report.secondOpinion else { return nil }
         var parts: [String] = []

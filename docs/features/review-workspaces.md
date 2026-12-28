@@ -1152,14 +1152,69 @@ network or credentials, posting a report) isn't done: the check lists it under
 **steps left for you**. Playbook verification only reads, and lists any step
 that needs more the same way.
 
+### Decision checks (experimental)
+
+Decision checks are yes/no questions you write for a repo, such as "Does this
+change write an access token or password to a log?". The
+[decision model](assistant.md#decision-specialists) answers them. They are on
+trial, so they are kept apart from the report: an answer never changes a
+section, a finding or the verdict.
+
+Write them under **Settings → Repositories → Decision checks**. Each has a
+name, a question where "yes" means the change breaks the rule, and optional
+path patterns such as `src/**/*.ts`. With no patterns it covers every changed
+file. Checks are read only from these settings, never from the PR.
+
+A repo with checks has a **Decision checks** card below the report on the
+**Verification** tab. Nothing runs until you click **Run**: not a report run,
+and not review prep. Yarvis asks each question about one changed file at a
+time. A check takes the worst answer any file got:
+
+- **Failed**: the model says the rule is broken in at least one file.
+- **Not judged**: a call failed or timed out, a change was too big to send, git
+  reads the file as binary, or no changed file could be judged. It is never
+  counted as a pass.
+- **Unsure**: the model couldn't tell. For a model that gives a probability,
+  that is anything between 20% and 80%.
+- **Passed**: the model says no for every file it was asked about.
+
+Some models give a probability of "yes", shown beside the file. Others give a
+short reason instead. Images, fonts, archives and media are skipped, and the
+card says how many. A check you change shows **Not run** until you run it
+again. Answers from an earlier commit are marked **older head**. Answers from
+before the PR's merge base changed, after a retarget for example, are marked
+**older base**.
+
+The model never sees the whole PR. A big change to one file is sent in parts,
+so a rule that only two distant edits break together can be missed. The parts
+are smaller for a custom provider, unless it is a System One one. Submodule
+changes aren't judged, and the card doesn't say when there are any.
+
+For a local model on Ollama, add the provider as the Ollama kind. Yarvis can
+then ask for a context window its requests fit in. Through an
+OpenAI-compatible address it can't, and a server with a small window may cut
+off the start of a request without an error.
+
+With no decision model set up, the card says so and **Run** is off. A cloud
+decision model is sent the changed code; a local one keeps it on your machine.
+
 ### Flow diagram
 
 The verification checklist's **Flow diagram** check traces the whole flow the
 change sits in, not just the diff. An agent (Claude Code, on the PR's
 checkout) follows the changed code up to what starts the flow (a route, a job,
-a UI action) and down to where it ends. It draws the flow as a Mermaid
-flowchart with the changed steps highlighted, plus a short explanation. Like
-any check, it runs from its row on the checklist, but it starts unticked.
+a UI action) and down to where it ends. It answers with the flow's steps, the
+arrows between them, and a short explanation, and Yarvis draws them. Like any
+check, it runs from its row on the checklist, but it starts unticked.
+
+Solid blue steps are ones the PR changes. Yarvis works that out itself, by
+comparing the file and lines given for each step with the PR's diff, so the
+agent can't mark a step as changed. The names, lines and arrows are still the
+agent's, and can be wrong, so each step shows its file and lines for you to
+check. A changed step can still be left unhighlighted when it has no lines, or
+spans over 200 (then only its first line counts). When the diff of a step's
+file is missing or cut short, as for a file git calls binary, Yarvis can't tell
+whether the step changed, and lists it above the diagram as not checked.
 
 The diagram isn't drawn in the report. It has its own tab: **Open** on the
 check's row, or **Flow diagram** in the PR's nav, opens it. The tab follows a
@@ -1167,14 +1222,17 @@ running check and says when the last run failed, was cancelled or gave no
 diagram. Through all of these it keeps the last diagram shown, marked when it
 was made for an older head. **Open checklist** takes you back to run it again.
 
-Its Mermaid source is under the diagram. A diagram that isn't a flowchart, or
-is too long, isn't drawn, and the tab says so. The diagram is model-written
-from the PR's code, so it is drawn in Mermaid's strict mode and shown as an
-image, where it can't run anything.
+Older reports hold a Mermaid flowchart instead, in which the agent marked the
+changed steps. It is drawn in Mermaid's strict mode and shown as an image,
+where it can't run anything, with its source under it. One that isn't a
+flowchart, or was too long, isn't drawn, and the tab says so. Run the check
+again for a diagram checked against the diff.
 
-This is a different diagram from the one that comes with a guided review,
-shown in the PRs tab and the **Guided review** tab (see
-[See the flow diagram](pr-review.md#see-the-flow-diagram)).
+A report copied as Markdown has the diagram as Mermaid.
+
+This is a different diagram from the guided review's, which shows the pieces of
+code the change touches. That one is in the PRs tab and the **Guided review**
+tab (see [See the flow diagram](pr-review.md#see-the-flow-diagram)).
 
 ### Mutation testing
 

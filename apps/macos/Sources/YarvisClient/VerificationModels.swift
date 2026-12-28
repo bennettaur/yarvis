@@ -274,13 +274,17 @@ public struct ReportCoverage: Codable, Sendable, Equatable {
     public var isKnown: Bool { unknown != true && examined != nil }
 }
 
-/// A Mermaid flowchart of the flow the change sits in; `mermaid` is empty
-/// when there was none to draw.
+/// The flow the change sits in. It has no `graph` and an empty `mermaid` when
+/// there was none to draw.
 public struct VerificationFlow: Codable, Sendable, Equatable {
     public var title: String
     public var explanation: String
+    /// An older report's drawing, as a Mermaid flowchart.
     public var mermaid: String
+    /// An older report's drawing was over the size limit, so it was dropped.
     public var tooLarge: Bool?
+    /// Its steps, the changed ones marked by the server from the diff.
+    public var graph: PrGuideGraph?
 }
 
 /// `rating` is "no-simpler", "simpler", "much-simpler" or "unrated".

@@ -28,6 +28,7 @@ use yarvis_llm::registry::CustomProviderSecrets;
 use yarvis_llm::url_safety::OutboundUrlOptions;
 
 use crate::custom_providers::validate_header_name;
+use crate::features::custom_providers::scrub_saved_secrets;
 
 /// Largest utterance accepted, matching the Hugging Face Inference API's cap.
 pub const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
@@ -352,19 +353,25 @@ async fn read_capped(
     }
 }
 
-/// The error for a non-2xx answer. Redaction runs before the cut, so a token
-/// straddling it can't leave its prefix unredacted.
+/// The error for a non-2xx answer, without the values in `secrets`. Redaction
+/// runs before the cut, so a token straddling it can't leave its prefix
+/// unredacted.
 async fn speech_error(
     what: &str,
     response: reqwest::Response,
     deadline: Instant,
     timeout: Duration,
+    secrets: Option<&CustomProviderSecrets>,
 ) -> SpeechError {
     let status = response.status().as_u16();
     let body = read_capped(response, MAX_ERROR_BYTES, deadline, what, timeout)
         .await
         .unwrap_or_default();
-    let redacted = redact_secrets(js_trim(&String::from_utf8_lossy(&body)));
+    let mut body = String::from_utf8_lossy(&body).into_owned();
+    if let Some(secrets) = secrets {
+        body = scrub_saved_secrets(secrets, body);
+    }
+    let redacted = redact_secrets(js_trim(&body));
     let detail: String = redacted.chars().take(300).collect();
     let message = if detail.is_empty() {
         format!("{what} failed ({status})")
@@ -409,6 +416,8 @@ struct Call<'a> {
     options: OutboundUrlOptions,
     what: &'static str,
     timeout: Duration,
+    /// A custom provider's saved values, kept out of its errors.
+    secrets: Option<&'a CustomProviderSecrets>,
 }
 
 impl Call<'_> {
@@ -434,7 +443,9 @@ impl Call<'_> {
         .map_err(|_| timed_out(self.what, self.timeout))?
         .map_err(|e| SpeechError::from_llm(&e))?;
         if !response.status().is_success() {
-            return Err(speech_error(self.what, response, deadline, self.timeout).await);
+            return Err(
+                speech_error(self.what, response, deadline, self.timeout, self.secrets).await,
+            );
         }
         Ok((response, deadline))
     }
@@ -510,6 +521,7 @@ impl HuggingFaceSpeech {
             },
             what,
             timeout,
+            secrets: None,
         }
     }
 
@@ -652,6 +664,7 @@ impl GeminiSpeech {
             },
             what,
             timeout,
+            secrets: None,
         }
         .json(&url, &headers, body)
         .await
@@ -887,6 +900,7 @@ impl OpenAiCompatibleSpeech {
             },
             what,
             timeout,
+            secrets: Some(&self.secrets),
         }
     }
 

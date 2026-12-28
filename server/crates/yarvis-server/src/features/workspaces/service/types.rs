@@ -8,6 +8,7 @@ use yarvis_db::Timestamp;
 
 use crate::features::issues::service::IssueLink;
 use crate::features::tasks::Task;
+use crate::features::workspaces::decision_checks::DecisionCheck;
 use crate::features::workspaces::prs::LinkedPr;
 use crate::features::workspaces::tracker::RepoTracker;
 
@@ -112,6 +113,10 @@ pub struct Repo {
     pub env_path: Option<String>,
     /// Minutes until a filled file is removed. `None` keeps it until archive.
     pub env_ttl_minutes: Option<i32>,
+    /// Questions for the decision model to answer about a PR; see
+    /// `decision_checks.rs`.
+    #[sqlx(json)]
+    pub decision_checks: Vec<DecisionCheck>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

@@ -46,10 +46,10 @@ struct ReviewDiagramTab: View {
                     Text("This diagram is for an older head; the pull request has moved to \(reportSha(pr.pr.headSha)).")
                         .font(.callout).foregroundStyle(.orange)
                 }
-                ReviewMermaidView(flow: flow)
+                ReviewFlowView(flow: flow)
             }
         } else {
-            Text("No diagram yet. Run Flow diagram from the verification checklist: an agent finds the flow the change sits in, follows it up to what starts it and down to where it ends, and draws it as a flowchart with the changed steps marked.")
+            Text("No diagram yet. Run Flow diagram from the verification checklist: an agent finds the flow the change sits in, and follows it up to what starts it and down to where it ends. Yarvis draws its steps and marks the ones on lines the pull request changes.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

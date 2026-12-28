@@ -173,6 +173,7 @@ describe("repoPrRef", () => {
     tracker: null,
     playbooks: {},
     verificationChecks: null,
+    decisionChecks: [],
     githubIdentity: "user",
     minBuilderIsolation: null,
     containerBuilds: false,

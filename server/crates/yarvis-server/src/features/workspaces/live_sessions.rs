@@ -2,18 +2,16 @@
 //! the registered sessions, joined with what their hooks last reported and
 //! how full their context is.
 
-use std::collections::HashSet;
-
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::agent_activity::sessions_waiting_on_permission;
 use super::agent_sessions::pid_is_alive;
 use crate::AppState;
 use crate::features::activity::clip_label;
 use crate::features::activity::sessions::{SubagentSnapshot, WorkKind};
-use crate::features::attention::service::{AttentionKind, AttentionSource, AttentionStatus};
 use crate::features::cc::read_context_use;
 
 /// How many transcripts are read at once.
@@ -28,7 +26,8 @@ pub struct LiveSession {
     /// The terminal it runs in.
     pub session_key: String,
     pub claude_session_id: String,
-    /// Waiting on a permission prompt.
+    /// Waiting on a permission prompt. Unlike `AgentActivity::Blocked`, an
+    /// `ask_user` question doesn't count.
     pub blocked: bool,
     pub work: Option<WorkKind>,
     pub last_action: Option<String>,
@@ -70,18 +69,7 @@ pub async fn list_live_sessions(
     if live.is_empty() {
         return Ok(Vec::new());
     }
-    let blocked_keys: HashSet<String> = sqlx::query_scalar(
-        "SELECT DISTINCT session_key FROM attention_items
-         WHERE source = $1 AND kind = $2 AND status = $3 AND session_key IS NOT NULL",
-    )
-    .bind(AttentionSource::ClaudeHook)
-    .bind(AttentionKind::Permission)
-    .bind(AttentionStatus::Pending)
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .collect();
-    let blocked_keys = &blocked_keys;
+    let blocked_keys = &sessions_waiting_on_permission(state, db).await?;
     Ok(stream::iter(live)
         .map(|row| async move {
             let context =

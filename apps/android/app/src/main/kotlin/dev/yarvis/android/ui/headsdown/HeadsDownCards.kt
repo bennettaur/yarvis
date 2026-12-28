@@ -174,7 +174,7 @@ private fun PrFeedbackView(pr: PrFeedback) {
     }
 }
 
-/** A merge a pass made. It doesn't wait on the user; this makes sure they notice it. */
+/** A merge a pass made, or an instruction it sent that mentions merging. It doesn't wait on the user; this makes sure they notice it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MergeAlertCard(
@@ -190,7 +190,7 @@ internal fun MergeAlertCard(
     val context = LocalContext.current
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CardLabel("Heads down is merging a PR")
+            CardLabel(merge.heading)
             Text(merge.label, style = MaterialTheme.typography.titleMedium)
             merge.title?.takeIf { it.isNotEmpty() }?.let { Text("PR title: $it", style = MaterialTheme.typography.bodyMedium) }
             Chip(

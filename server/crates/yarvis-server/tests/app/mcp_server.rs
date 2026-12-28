@@ -896,6 +896,8 @@ mod endpoint {
 
 mod memory {
     use super::*;
+    use yarvis_server::features::memory::embedder::Embedder;
+    use yarvis_server::features::memory::store::{MemoryStore, MemoryWrite};
 
     #[tokio::test]
     async fn stores_a_memory_and_recalls_it_back() {
@@ -934,6 +936,25 @@ mod memory {
         );
         let listed = mcp.ok("list_memories", json!({}), &[]).await;
         assert_eq!(listed["memories"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn recalls_a_memory_by_a_word_its_embedding_misses() {
+        let mcp = Mcp::new().await;
+        MemoryStore::new(mcp.api.db().clone())
+            .add(
+                &Embedder::Hash,
+                "Samantha owns billing",
+                MemoryWrite {
+                    search_text: Some("zebra".into()),
+                    ..MemoryWrite::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Its similarity to the query is 0, so any score comes from the word.
+        let recalled = mcp.ok("recall", json!({ "query": "Samantha" }), &[]).await;
+        assert!(recalled["results"][0]["score"].as_f64().unwrap() > 0.0);
     }
 
     #[tokio::test]
