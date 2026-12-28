@@ -166,8 +166,9 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                           currentSections: Set<String>) -> [DraftComment] {
     var drafts: [DraftComment] = []
     var ids = Set<String>()
+    var foldedIds = Set<String>()
     func add(section: String, source: String, title: String, detail: String, severity: String,
-             path: String? = nil, line: Int? = nil, pickedByDefault: Bool, draftKey: String? = nil) {
+             path: String? = nil, line: Int? = nil, pickedByDefault: Bool, draftKey: String? = nil, folded: Bool? = nil) {
         let located = currentSections.contains(section) && path?.isEmpty == false && (line ?? 0) != 0
         let base = "\(section):\(path ?? ""):\(line.map(String.init) ?? ""):\(title)"
         var id = base
@@ -178,6 +179,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             n += 1
         }
         ids.insert(id)
+        if folded == true { foldedIds.insert(id) }
         drafts.append(DraftComment(
             id: id, source: source, title: title,
             body: findingCommentBody(title: title, detail: detail, severity: severity, section: source),
@@ -186,12 +188,14 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             draftKey: draftKey))
     }
     // As the server's `verification_drafts` has it: a draft needs a line, and
-    // the first item with a key keeps it, a low one included.
+    // the first item with a key keeps it, a low one included. A folded item gets
+    // no new draft, but one posted before it folded has its key.
     var keys = Set<String>()
     func takeDraftKey(_ kind: String, _ title: String, path: String?, line: Int?, folded: Bool? = nil) -> String? {
-        guard folded != true, let path, !path.isEmpty, let line, line != 0 else { return nil }
+        guard let path, !path.isEmpty, let line, line != 0 else { return nil }
         let words = title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let key = "\(kind):\(path):\(words)"
+        if folded == true { return key }
         return keys.insert(key).inserted ? key : nil
     }
 
@@ -213,7 +217,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             let draftKey = takeDraftKey("gap", g.title, path: g.path, line: g.line, folded: g.folded)
             if g.severity == "low" { continue }
             add(section: "claims", source: "Unfinished work", title: g.title, detail: g.commentDetail, severity: g.severity,
-                path: g.path, line: g.line, pickedByDefault: g.severity == "high", draftKey: draftKey)
+                path: g.path, line: g.line, pickedByDefault: g.severity == "high", draftKey: draftKey, folded: g.folded)
         }
         for key in VerificationSections.checks {
             for f in report.check(key)?.findings ?? [] {
@@ -221,13 +225,13 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                 if f.severity == "low" { continue }
                 add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.commentDetail,
                     severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high",
-                    draftKey: draftKey)
+                    draftKey: draftKey, folded: f.folded)
             }
         }
         for c in report.risk?.concerns ?? [] {
             add(section: "risk", source: "Risk", title: c.title, detail: c.detail, severity: "medium",
                 path: c.path, line: c.line, pickedByDefault: false,
-                draftKey: takeDraftKey("risk", c.title, path: c.path, line: c.line, folded: c.folded))
+                draftKey: takeDraftKey("risk", c.title, path: c.path, line: c.line, folded: c.folded), folded: c.folded)
         }
     }
 
@@ -235,6 +239,9 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
     // already show on the PR's lines, where the check put them.
     for e in evidence?.first(where: { $0.id == "ci-checks" })?.entries ?? [] where e.severity == "high" && e.path == nil {
         add(section: "evidence", source: "CI", title: e.title, detail: e.detail, severity: "high", pickedByDefault: true)
+    }
+    for i in drafts.indices where foldedIds.contains(drafts[i].id) && drafts[i].draftKey.map(keys.contains) == true {
+        drafts[i].draftKey = nil
     }
     return drafts
 }

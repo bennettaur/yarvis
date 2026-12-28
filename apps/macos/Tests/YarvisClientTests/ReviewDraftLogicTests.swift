@@ -102,16 +102,22 @@ private let draftJSON = #"""
         }
         var folded = finding("Folded")
         folded.folded = true
+        var foldedLater = finding("Folded later")
+        foldedLater.folded = true
+        var foldedGap = finding("Half done", line: 2)
+        foldedGap.folded = true
+        var foldedConcern = VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 2)
+        foldedConcern.folded = true
         let report = VerificationReport(
             claims: VerificationClaims(
                 items: [VerificationClaim(claim: "Clears it", source: "s", status: "missing", evidence: "", path: "src/a.ts", line: 1)],
-                gaps: [finding("Half done")]),
+                gaps: [foldedGap, finding("Half done")]),
             risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [],
-                                   concerns: [VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 9)]),
+                                   concerns: [foldedConcern, VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 9)]),
             tests: check([finding("No  Test"), finding("no test", line: 8),
                           finding("Low", severity: "low"), finding("Low", line: 9),
                           finding("No line", line: nil), finding("No line", line: 10),
-                          folded, finding("Folded", line: 11)]))
+                          folded, finding("Folded", line: 11), foldedLater]))
         let comments = draftComments(report: report, evidence: nil, currentSections: [])
         func posted(_ key: String, status: String = "posted") -> [String] {
             var d = draft("d", headSha: "older", status: status)
@@ -134,6 +140,8 @@ private let draftJSON = #"""
         // One with no line has no draft, so the next has the key.
         #expect(comments.filter { $0.draftKey == "tests:src/a.ts:no line" }.map(\.id) == ["tests:src/a.ts:10:No line"])
         #expect(comments.filter { $0.draftKey == "tests:src/a.ts:folded" }.map(\.id) == ["tests:src/a.ts:11:Folded"])
+        // Posted before it folded, so it still counts.
+        #expect(posted("tests:src/a.ts:folded later") == ["Folded later"])
         #expect(posted("tests:src/a.ts:no test", status: "accepted").isEmpty)
     }
 

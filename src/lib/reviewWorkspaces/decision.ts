@@ -297,14 +297,16 @@ export function draftComments(
   };
 
   // As the server's `verification_drafts` has it: a draft needs a line, and the
-  // first item with a key keeps it, a low one included.
+  // first item with a key keeps it, a low one included. A folded item gets no
+  // new draft, but one posted before it folded has its key.
   const keys = new Set<string>();
   const takeDraftKey = (
     kind: string,
     { folded, path, line, title }: Pick<DraftInput, "folded" | "path" | "line" | "title">,
   ) => {
-    if (folded || !path || !line) return undefined;
+    if (!path || !line) return undefined;
     const key = `${kind}:${path}:${title.toLowerCase().trim().split(/\s+/).join(" ")}`;
+    if (folded) return key;
     if (keys.has(key)) return undefined;
     keys.add(key);
     return key;
@@ -408,7 +410,9 @@ export function draftComments(
       pickedByDefault: true,
     });
   }
-  return drafts;
+  return drafts.map((d) =>
+    d.folded && d.draftKey && keys.has(d.draftKey) ? { ...d, draftKey: undefined } : d,
+  );
 }
 
 /** The comments whose finding is already on the PR as a posted draft. */

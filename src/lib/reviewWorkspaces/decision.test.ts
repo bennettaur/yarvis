@@ -781,6 +781,7 @@ describe("findings already posted as drafts", () => {
           { ...finding("Folded"), folded: true },
           finding("Folded", 10),
           finding("No line", 11),
+          { ...finding("Folded later"), folded: true },
         ],
       },
     },
@@ -828,6 +829,10 @@ describe("findings already posted as drafts", () => {
   it("skips the findings the server makes no draft from", () => {
     expect(ids("tests:src/a.ts:no line")).toEqual(["tests:src/a.ts:11:No line"]);
     expect(ids("tests:src/a.ts:folded")).toEqual(["tests:src/a.ts:10:Folded"]);
+  });
+
+  it("still counts a finding posted before it folded", () => {
+    expect(titles("tests:src/a.ts:folded later")).toEqual(["Folded later"]);
   });
 
   it("doesn't take a finding for posted when a low one, not offered here, had the draft", () => {
