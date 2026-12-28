@@ -243,17 +243,15 @@ final class ReviewPrModel {
     /// The drafts to step through, in the order the files are listed, once any
     /// read of them or of the files has landed.
     func draftsToStep() async throws -> [ReviewDraft] {
-        loadChangedFiles()
-        loadDrafts()
         while true {
+            // New commits drop the files, and a new head has its own drafts, so both are asked for again.
+            let commits = (pr.headSha, pr.mergeBaseSha)
+            loadChangedFiles()
+            loadDrafts()
             let reads = (changedFilesRead, draftsRead)
             await reads.0?.value
             await reads.1?.value
-            if reads != (changedFilesRead, draftsRead) { continue }
-            // A new head dropped the files while they were read.
-            guard changedFiles.value == nil, changedFiles.error == nil, pr.headSha != nil else { break }
-            loadChangedFiles()
-            loadDrafts()
+            if commits == (pr.headSha, pr.mergeBaseSha), reads == (changedFilesRead, draftsRead) { break }
         }
         if let error = drafts.error ?? changedFiles.error { throw ReadFailed(errorDescription: error) }
         return draftsInFileOrder(drafts.value?.drafts ?? [], paths: fileOrder, headSha: pr.headSha)
