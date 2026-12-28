@@ -1601,14 +1601,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     only an explicit confirmation resets it. Being retrieved does not count,
     since every top-k hit would reinforce itself.
   - The model saving a memory lists what it names (`memory/entities.rs`). A name
-    nothing has yet gets a new entity. Otherwise it links by itself only when
-    exactly one entity of the same type has its key, or has its name and no
-    other key. Anything less certain stays unlinked and comes back as
-    candidates for the model to settle with `link_entity`, which the MCP
-    endpoint doesn't offer. An entity's names and keys are read from the memories linked to it,
-    so forgetting a memory leaves none of its names behind. A key that is a link
-    is never fetched, and is stored without userinfo, query or fragment
-    (`EntityKey`).
+    gets a new entity when nothing has its name or key. Otherwise it links by
+    itself only when exactly one entity of the same type has its key, or none
+    has the key and exactly one has its name and no other key. A link that lost
+    its query or fragment counts only when the name agrees too, and a name with
+    a link in it never links by name. Anything less certain stays unlinked and
+    comes back as candidates for the model to settle with `link_entity`, which
+    the MCP endpoint doesn't offer. An entity's names and keys are read from the
+    memories linked to it, so forgetting a memory leaves none of its names
+    behind. A key that is a link is never fetched, and is stored without
+    userinfo, query or fragment (`EntityKey`).
 - `tasks` holds one list, and `owner` splits it: what the user intends to do,
   and what the assistant has taken on (its todos, which `features/todos.rs`
   reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task

@@ -401,6 +401,20 @@ async fn write_memory(
     Ok(parse_written(&result.text))
 }
 
+/// Whether `text` has `name` as whole words, so "Samantha" doesn't hold "Sam".
+fn holds_name(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    !name.is_empty()
+        && text.match_indices(&name).any(|(start, found)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + found.len()..].chars().next();
+            ![before, after]
+                .into_iter()
+                .flatten()
+                .any(char::is_alphanumeric)
+        })
+}
+
 /// `None` for anything but the lines that were asked for, so a model that
 /// chats back isn't stored as a fact.
 fn parse_written(text: &str) -> Option<Written> {
@@ -430,7 +444,7 @@ fn parse_written(text: &str) -> Option<Written> {
         let name = name.trim();
         // The user never sees these links, so a name the sentence doesn't hold
         // is a guess.
-        let is_named = !name.is_empty() && content.to_lowercase().contains(&name.to_lowercase());
+        let is_named = !name.eq_ignore_ascii_case("none") && holds_name(content, name);
         // A type we don't have, such as "place", isn't worth losing the fact.
         if let Some(kind) = EntityType::parse(&label).filter(|_| is_named) {
             entities.push(EntityInput {
@@ -496,8 +510,9 @@ mod tests {
         assert_eq!(written.content, "The user likes tea.");
         assert!(written.entities.is_empty());
 
-        for none in ["NONE", "(none)", "person: none", "person:", "person: Priya"] {
-            let written = parse_written(&format!("fact: Sam likes tea\n{none}")).unwrap();
+        for none in ["NONE", "(none)", "person: none", "person:", "person: Sam"] {
+            let written = format!("fact: None of Samantha's team drinks tea\n{none}");
+            let written = parse_written(&written).unwrap();
             assert!(written.entities.is_empty(), "{none}");
         }
 

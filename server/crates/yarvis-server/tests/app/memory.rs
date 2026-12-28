@@ -890,21 +890,52 @@ mod entities {
     async fn links_that_lost_their_query_never_join_two_pages() {
         let s = setup().await;
         let doc = |name: &str| named(EntityType::Document, name);
-        let video = new_id(
-            &s.save("A talk on Rust", doc("https://x.co/watch?v=A"))
-                .await,
-        );
-        let other = s.save("A talk on Go", doc("https://x.co/watch?v=B")).await;
-        assert_eq!(candidates(&other), [video]);
+        for page in [
+            "https://x.co/watch",
+            "y.co/watch",
+            "Talk https://z.co/watch",
+        ] {
+            let rust = s.memory("A talk on Rust").await;
+            // Named together, they are still two pages.
+            let both = [doc(&format!("{page}?v=A")), doc(&format!("{page}?v=B"))];
+            let named = s.name(rust, both.to_vec()).await;
+            let video = new_id(&named[0]);
+            assert_eq!(candidates(&named[1]), [video], "{page}");
+            let other = s.save("A talk on Go", doc(&format!("{page}?v=C"))).await;
+            assert_eq!(candidates(&other), [video], "{page}");
+        }
+
+        // A correction can name another page.
+        let talk = s.memory("A talk on C").await;
+        let c = new_id(&s.name(talk, vec![doc("w.co/watch?v=C")]).await[0]);
+        let other = s.name(talk, vec![doc("w.co/watch?v=D")]).await;
+        assert!(!matches!(&other[0].link, EntityLink::Known(e) if e.id == c));
 
         // The stored link is the shortened one, and the new one isn't.
         let page = |name, link| keyed(EntityType::Document, name, link);
-        let roadmap = new_id(
-            &s.save("The roadmap", page("Roadmap", "https://x.co/doc?id=1"))
-                .await,
-        );
-        let budget = page("Budget", "https://x.co/doc");
-        assert_eq!(candidates(&s.save("The budget", budget).await), [roadmap]);
+        let old = s.memory("The roadmap").await;
+        let named_roadmap = vec![page("Roadmap", "https://x.co/doc?id=1")];
+        let roadmap = new_id(&s.name(old, named_roadmap).await[0]);
+        let budget = || page("Budget", "https://x.co/doc");
+        assert_eq!(candidates(&s.save("The budget", budget()).await), [roadmap]);
+
+        // Correcting the memory doesn't lose that its link was shortened.
+        let new = s
+            .memories
+            .supersede(
+                &Embedder::Hash,
+                old,
+                "The new roadmap",
+                MemoryWrite::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        s.name(old, vec![]).await;
+        assert_eq!(candidates(&s.save("The budget", budget()).await), [roadmap]);
+        let relisted = s.name(new.id, vec![doc("Roadmap")]).await;
+        assert_eq!(known_id(&relisted[0]), roadmap);
+        assert_eq!(candidates(&s.save("The budget", budget()).await), [roadmap]);
     }
 
     #[tokio::test]
