@@ -102,7 +102,7 @@ function Harness() {
   const list = drafts.data?.drafts ?? [];
   return createElement(
     "div",
-    null,
+    { "data-loaded": drafts.data !== null && drafts.data !== undefined },
     createElement(DraftsBar, { ctx, drafts: list, actions, onJump: () => {} }),
     ...inlineDrafts(list, "src/a.ts", HEAD).map((d) =>
       createElement(DraftBlock, { key: d.id, draft: d, actions }),
@@ -116,6 +116,10 @@ async function mount() {
   unmount = mounted.unmount;
   return mounted.host;
 }
+
+/** A kept edit shows in the bar before the drafts load too, so its tests wait for them. */
+const draftsLoaded = (host: Element) =>
+  waitFor(() => host.querySelector('[data-loaded="true"]') !== null, "the drafts");
 
 const button = (host: Element, label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === label) as
@@ -347,7 +351,8 @@ describe("review drafts", () => {
     stored = [draft(over)];
     setDraftEdit("d1", { prId: "pr", text: "My own words", shown: draft({}) });
     const host = await mount();
-    await waitFor(() => host.textContent?.includes("My own words") ?? false, "the kept edit");
+    await draftsLoaded(host);
+    expect(host.textContent).toContain("My own words");
     expect(host.querySelector("textarea")).toBeNull();
   });
 
@@ -355,7 +360,8 @@ describe("review drafts", () => {
     stored = [draft({ stale: true, editedBody: "Older words" })];
     setDraftEdit("d1", { prId: "pr", text: "My own words", shown: draft({}) });
     const host = await mount();
-    await waitFor(() => host.textContent?.includes("My own words") ?? false, "the kept edit");
+    await draftsLoaded(host);
+    expect(host.textContent).toContain("My own words");
     button(host, "Drop")?.click();
     await waitFor(() => button(host, "Drop") === undefined, "the stale draft to go");
     expect(host.textContent).toContain("My own words");
