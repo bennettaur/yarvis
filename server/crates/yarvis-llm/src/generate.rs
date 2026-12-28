@@ -334,7 +334,7 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// or has been retried `max_retries` times. Each attempt has to be a fresh,
 /// complete call: nothing from a failed one is kept. A cancelled call is
 /// never retried.
-pub(crate) async fn with_retries<T, F, Fut>(
+pub async fn with_retries<T, F, Fut>(
     max_retries: u32,
     cancel: &CancellationToken,
     mut call: F,

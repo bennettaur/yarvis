@@ -91,5 +91,6 @@ keyring = { version = "3", features = ["apple-native"] }
 [dev-dependencies]
 yarvis-server = { path = ".", features = ["testing"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["test-util"] }
 # Reads back what the server compressed.
 tower-http = { version = "0.6", features = ["decompression-br", "decompression-gzip"] }

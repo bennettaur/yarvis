@@ -199,15 +199,91 @@ async fn a_probability_decides_between_failed_unsure_and_passed() {
 }
 
 #[tokio::test]
-async fn a_call_that_fails_is_not_judged() {
+async fn an_answer_that_isnt_among_the_choices_is_not_judged() {
     let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
-    // No answer at all, then one that isn't among the choices.
-    for answer in [None, Some(json!({ "reason": "r", "answer": "maybe" }))] {
-        checks.model.answering(answer);
-        let result = checks.result().await;
-        assert_eq!(result["status"], "notJudged");
-        assert!(result["files"][0]["note"].is_string(), "{result}");
-    }
+    checks
+        .model
+        .answering(Some(json!({ "reason": "r", "answer": "maybe" })));
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged");
+    assert!(result["files"][0]["note"].is_string(), "{result}");
+}
+
+#[tokio::test]
+async fn a_server_error_is_asked_again() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    checks.model.answering(None);
+    checks.start().await;
+    until("the first call", async || {
+        (!checks.model.calls().is_empty()).then_some(())
+    })
+    .await;
+    checks.says("no");
+    let result = checks.ended().await["checks"][0]["result"].clone();
+    assert_eq!(result["status"], "passed", "{result}");
+}
+
+/// Has the PR add a submodule at `path`.
+fn add_submodule(remote: &TestRemote, path: &str) {
+    let work = &remote.work;
+    sh(work, &["checkout", "-q", "feature"]);
+    let entry = format!("160000,{},{path}", "1".repeat(40));
+    sh(work, &["update-index", "--add", "--cacheinfo", &entry]);
+    sh(work, &["commit", "-q", "-m", "a submodule"]);
+    remote.publish_pr();
+}
+
+#[tokio::test]
+async fn a_moved_submodule_keeps_the_check_from_passing() {
+    let env = Env::new().await;
+    add_submodule(&env.remote, "vendor/lib");
+    let covering = check("Covers it", "Any?", &["src/a.ts", "vendor/**"]);
+    let other = check("Doesn't", "Any?", &["src/a.ts"]);
+    let checks = Checks::on(env, "ollama", json!([covering, other])).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged");
+    assert_eq!(result["passedFiles"], 1);
+    assert_eq!(result["files"][0]["path"], "vendor/lib");
+    let note = result["files"][0]["note"].as_str().unwrap();
+    assert!(note.contains("submodule"), "{note}");
+    let read = checks.read().await;
+    assert_eq!(read["checks"][1]["result"]["status"], "passed");
+
+    checks.says("yes");
+    assert_eq!(checks.result().await["status"], "failed");
+}
+
+#[tokio::test]
+async fn a_lockfile_is_judged_only_when_a_pattern_names_it() {
+    let env = Env::new().await;
+    env.remote.push_to_pr("web/package-lock.json", "{}\n");
+    let checks = Checks::on(
+        env,
+        "ollama",
+        json!([
+            check("Broad", "Any?", &["src/a.ts", "web/*.json"]),
+            check("Named", "Any?", &["**/package-lock.json"]),
+            check("Only locks", "Any?", &["web/**"]),
+        ]),
+    )
+    .await;
+    checks.says("no");
+    checks.result().await;
+    let read = checks.read().await;
+    let result = |i: usize| {
+        let result = &read["checks"][i]["result"];
+        let field = |name: &str| result[name].clone();
+        json!([
+            field("status"),
+            field("passedFiles"),
+            field("skippedLockfiles")
+        ])
+    };
+    assert_eq!(result(0), json!(["passed", 1, 1]));
+    assert_eq!(result(1), json!(["passed", 1, 0]));
+    assert_eq!(result(2), json!(["notJudged", 0, 1]));
+    assert_eq!(checks.model.calls().len(), 2);
 }
 
 #[tokio::test]

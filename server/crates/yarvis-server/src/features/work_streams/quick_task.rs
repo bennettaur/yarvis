@@ -220,6 +220,7 @@ pub fn llm_decider(state: AppState) -> Decider {
                     system_one: None,
                     ollama_max_tokens: call.ollama_max_tokens,
                     max_retries: None,
+                    timeout: None,
                     cancel: CancellationToken::new(),
                 },
             )

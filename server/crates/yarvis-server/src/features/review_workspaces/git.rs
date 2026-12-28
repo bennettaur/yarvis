@@ -769,6 +769,42 @@ pub async fn changed_files_between(
     Ok(files)
 }
 
+/// Where a submodule was added, moved to another commit or removed between
+/// `from` and `to`. [`changed_files_between`] leaves these out.
+pub async fn changed_submodules_between(
+    runner: &dyn GitRunner,
+    clone_path: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<String>, GitError> {
+    const SUBMODULE: &str = "160000";
+    let args = [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        // Unlike in `SAFE_DIFF_FLAGS`, submodules are wanted here. Comparing
+        // two commits never looks inside one.
+        "--ignore-submodules=none",
+        "--no-renames",
+        "--raw",
+        "-z",
+        from,
+        to,
+    ];
+    let out = git(runner, &args, Some(clone_path), None, None).await?;
+    let fields: Vec<&str> = out.split_terminator('\0').collect();
+    Ok(fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[entry, _]| {
+            let mut modes = entry.trim_start_matches(':').split(' ').take(2);
+            modes.any(|mode| mode == SUBMODULE)
+        })
+        .map(|[_, path]| path.to_string())
+        .collect())
+}
+
 /// Orders paths the way `localeCompare` does for the ASCII paths repos hold:
 /// case-insensitively first, so `README.md` sits among the `r`s.
 pub fn compare_paths(a: &str, b: &str) -> std::cmp::Ordering {

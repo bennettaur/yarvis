@@ -307,9 +307,14 @@ fn under(lower: &str, path: &str) -> bool {
     }
 }
 
+pub fn is_lockfile(path: &str) -> bool {
+    let name = file_name(path);
+    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+}
+
 fn is_dependency(lower: &str) -> bool {
     let name = file_name(lower);
-    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+    is_lockfile(lower)
         || MANIFESTS.contains(&name)
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }

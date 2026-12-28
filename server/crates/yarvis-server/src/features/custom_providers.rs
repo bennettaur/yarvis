@@ -1066,6 +1066,7 @@ async fn decision_reply(
             ollama_max_tokens: None,
             // As in `chat_reply`: show the first failure.
             max_retries: Some(0),
+            timeout: None,
             cancel: CancellationToken::new(),
         },
     )

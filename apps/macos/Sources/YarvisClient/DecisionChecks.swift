@@ -61,6 +61,9 @@ public struct DecisionChecksState: Codable, Sendable, Equatable {
         public var files: [File]
         public var passedFiles: Int
         public var skippedBinary: Int
+        /// Lockfiles that none of the check's patterns names. Nil from a
+        /// server that doesn't skip them.
+        public var skippedLockfiles: Int?
     }
 
     public struct Check: Codable, Sendable, Equatable {
@@ -108,13 +111,13 @@ public func decisionCheckChip(_ status: String) -> ReportChip {
 
 /// Which files the answer covers, for what the file list doesn't show.
 public func decisionCheckCoverage(_ result: DecisionChecksState.Result) -> String {
-    if result.files.isEmpty && result.passedFiles == 0 {
-        return result.skippedBinary > 0
-            ? "Files: \(result.skippedBinary) binary skipped, so nothing was judged."
-            : "No changed file matches its paths."
-    }
     var parts: [String] = []
     if result.passedFiles > 0 { parts.append("\(result.passedFiles) passed") }
     if result.skippedBinary > 0 { parts.append("\(result.skippedBinary) binary skipped") }
-    return parts.isEmpty ? "" : "Files: \(parts.joined(separator: ", "))."
+    if let locks = result.skippedLockfiles, locks > 0 {
+        parts.append("\(locks) \(locks == 1 ? "lockfile" : "lockfiles") skipped")
+    }
+    let nothingJudged = result.files.isEmpty && result.passedFiles == 0
+    if parts.isEmpty { return nothingJudged ? "No changed file matches its paths." : "" }
+    return "Files: \(parts.joined(separator: ", "))\(nothingJudged ? ", so nothing was judged" : "")."
 }

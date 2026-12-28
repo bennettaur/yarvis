@@ -5,7 +5,7 @@
 //! They are stored in the repo's settings and nowhere else. The model reads
 //! them as the user's own instructions, so a PR must not be able to write one.
 
-use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,14 +27,49 @@ impl DecisionCheck {
         }
         let mut set = GlobSetBuilder::new();
         for path in &self.paths {
-            let glob = GlobBuilder::new(path)
-                .literal_separator(true)
-                .build()
-                .map_err(|e| format!("\"{path}\" isn't a valid path pattern: {}", e.kind()))?;
-            set.add(glob);
+            set.add(path_glob(path)?);
         }
         set.build().map(Some).map_err(|e| e.to_string())
     }
+
+    /// Whether a pattern covers `path` and spells out its file name, like
+    /// `**/Cargo.lock` or `{Cargo.toml,Cargo.lock}`. A wildcard in the name
+    /// doesn't count.
+    pub fn names_file(&self, path: &str) -> bool {
+        let file_name = path.rsplit('/').next();
+        self.paths.iter().any(|pattern| {
+            let last_part = pattern.rsplit('/').next().unwrap_or_default();
+            last_part
+                .split(['{', ',', '}'])
+                .any(|name| Some(name) == file_name)
+                && matches(pattern, path)
+        })
+    }
+
+    /// Whether a pattern matches the submodule at `path`, or names its folder
+    /// on the way to the files it covers, like `vendor/*/**`. A pattern for a
+    /// kind of file, like `**/*.ts`, names no folder.
+    pub fn covers_submodule(&self, path: &str) -> bool {
+        self.paths.is_empty()
+            || self.paths.iter().any(|pattern| {
+                let mut folders = pattern
+                    .match_indices('/')
+                    .map(|(end, _)| &pattern[..end])
+                    .filter(|folder| !folder.ends_with("**"));
+                matches(pattern, path) || folders.any(|folder| matches(folder, path))
+            })
+    }
+}
+
+fn matches(pattern: &str, path: &str) -> bool {
+    path_glob(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))
+}
+
+fn path_glob(pattern: &str) -> Result<Glob, String> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map_err(|e| format!("\"{pattern}\" isn't a valid path pattern: {}", e.kind()))
 }
 
 /// Trims the checks and drops blank paths, or says what is wrong with them.
@@ -128,5 +163,46 @@ mod tests {
         let two = matcher(&["src/**/*.ts"]).unwrap();
         assert!(two.is_match("src/a.ts") && two.is_match("src/lib/a.ts"));
         assert!(matcher(&[]).is_none());
+    }
+
+    #[test]
+    fn a_pattern_names_a_file_only_by_its_whole_name() {
+        let names =
+            |pattern| check("Locks", "Any?", &[pattern]).names_file("web/package-lock.json");
+        for pattern in [
+            "web/package-lock.json",
+            "**/package-lock.json",
+            "**/{package.json,package-lock.json}",
+        ] {
+            assert!(names(pattern), "{pattern}");
+        }
+        for pattern in ["**", "web/*.json", "web/package-*", "package-lock.json"] {
+            assert!(!names(pattern), "{pattern}");
+        }
+        assert!(!check("Locks", "Any?", &[]).names_file("web/package-lock.json"));
+    }
+
+    #[test]
+    fn covers_a_submodule_by_its_path_or_by_files_inside_it() {
+        let covers = |paths| check("Lib", "Any?", paths).covers_submodule("vendor/lib");
+        for paths in [
+            &[][..],
+            &["vendor/**"],
+            &["vendor/lib"],
+            &["vendor/lib/src/*.ts"],
+            &["vendor/*/**"],
+            &["**/lib/**"],
+            &["{vendor/lib,src}/**"],
+        ] {
+            assert!(covers(paths), "{paths:?}");
+        }
+        for paths in [
+            &["src/**"][..],
+            &["vendor/library/**"],
+            &["**/*.ts"],
+            &["vendor/**/*.ts"],
+        ] {
+            assert!(!covers(paths), "{paths:?}");
+        }
     }
 }
