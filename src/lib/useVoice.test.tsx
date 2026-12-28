@@ -1363,3 +1363,99 @@ describe("useVoice in continuous mode", () => {
     expect(active.sent).toHaveLength(1);
   });
 });
+
+describe("useVoice with auto-stop", () => {
+  const turnAudio = () => new Blob(["pcm"], { type: "audio/wav" });
+  const loud = (samples = 1600) => new Int16Array(samples).fill(8000);
+
+  async function recording(): Promise<Harness> {
+    storedConfig = { ...configured, autoStop: true };
+    const harness = await mountVoice();
+    harness.voice.startListening();
+    await waitFor(() => harness.voice.recording, "the mic to open");
+    return harness;
+  }
+
+  const closed = () => streamClosed && active?.voice.recording === false;
+
+  it("sends the turn when the detector ends it, and closes the mic", async () => {
+    active = await recording();
+    detector?.onSpeechStart();
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1 && closed(), "the turn to be sent");
+    expect(active.sent).toEqual([{ text: "turn the build green", source: "voice" }]);
+  });
+
+  it("sends early on a second click, and ignores a turn that lands after it", async () => {
+    active = await recording();
+    detector?.onSpeechStart();
+    detector?.onAudio?.(loud());
+    active.voice.stopListening();
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1 && closed(), "the recording to be sent");
+    expect(transcribeCalls).toBe(1);
+  });
+
+  it("drops a silent recording and says so", async () => {
+    active = await recording();
+    detector?.onAudio?.(new Int16Array(1600));
+    active.voice.stopListening();
+    await waitFor(() => /Didn't hear anything/.test(active?.voice.error ?? ""), "the notice");
+    expect(transcribeCalls).toBe(0);
+  });
+
+  it("stops at the length cap, sending only a recording with speech in it", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud(60 * 16_000));
+    await waitFor(
+      () => closed() && /Didn't hear anything/.test(active?.voice.error ?? ""),
+      "the recording to be dropped",
+    );
+    expect(transcribeCalls).toBe(0);
+
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open again");
+    detector?.onSpeechStart();
+    detector?.onAudio?.(loud(60 * 16_000));
+    await waitFor(() => active?.sent.length === 1 && closed(), "the recording to be sent");
+  });
+
+  it("drops the recording on cancel and on a change of conversation", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud());
+    active.voice.cancel();
+    await waitFor(closed, "the mic to close");
+
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open again");
+    detector?.onAudio?.(loud());
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    await waitFor(closed, "the mic to close");
+    expect(transcribeCalls).toBe(0);
+    expect(active.sent).toEqual([]);
+  });
+
+  it("speaks the next reply after a failed start", async () => {
+    storedConfig = { ...configured, autoStop: true };
+    detectorStatus = { state: "failed", log: [], error: "no uv" };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => /no uv/.test(active?.voice.error ?? ""), "the failure");
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({
+      streaming: "The build is green and the deploy finished a couple of minutes ago. ",
+      busy: true,
+    });
+    await waitFor(() => spoken.length === 1, "the reply to be spoken");
+  });
+
+  it("leaves turn taking to continuous mode when both are on", async () => {
+    storedConfig = { ...configured, autoStop: true, continuous: true };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open");
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1, "the turn to be sent");
+    expect(active.voice.recording).toBe(true);
+  });
+});

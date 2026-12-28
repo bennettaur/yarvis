@@ -322,9 +322,12 @@ describe("openTurnStream", () => {
 
   it("streams the microphone to the detector as 16 kHz 16-bit audio", async () => {
     const { h, levels } = handlers();
+    const heard: Int16Array[] = [];
+    h.onAudio = (samples) => heard.push(samples);
     const { socket } = await opened(h);
 
     capture?.port.onmessage?.({ data: new Float32Array(1536).fill(0.5) });
+    expect(heard).toEqual(socket.sent);
 
     expect(socket.binaryType).toBe("arraybuffer");
     // 1536 samples at 48 kHz are 512 at 16 kHz, give or take the last one.

@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -38,26 +40,46 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-/** The mic, Speak replies and Continuous, below the composer as on the web. */
+/**
+ * The mic, Speak replies, Auto-stop and Continuous, below the composer as on the web. Hands-free draws them
+ * large, and is part of this composable because leaving it ends voice ([FollowScreen]).
+ */
 @Composable
-fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
+fun VoiceControls(
+    voice: VoiceSession,
+    /** The chat has a turn running. */
+    replying: Boolean,
+    /** Hands-free's Stop, which also stops the turn: its text isn't on screen to carry on in. */
+    onStopAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val state by voice.state.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
     FollowScreen(voice, activity)
     AskForMicrophone(voice, state.permission, activity)
     val view = LocalView.current
-    DisposableEffect(view, state.keepScreenOn) {
-        view.keepScreenOn = state.keepScreenOn
+    val keepScreenOn = state.keepsScreenOn(replying)
+    DisposableEffect(view, keepScreenOn) {
+        view.keepScreenOn = keepScreenOn
         onDispose { view.keepScreenOn = false }
+    }
+
+    if (state.handsFree) {
+        HandsFreeControls(voice, state, canStop = state.canStop || replying, onStopAll, modifier)
+        return
     }
 
     // Always the same controls, disabled when they do nothing. A row that grew or shrank
@@ -69,9 +91,55 @@ fun VoiceControls(voice: VoiceSession, modifier: Modifier = Modifier) {
     ) {
         MicButton(voice, state)
         Toggle("Speak replies", state.config.speakReplies && state.config.canSpeak, state.config.canSpeak, voice::setSpeakReplies)
-        Toggle("Continuous", state.config.continuous, state.config.canTranscribe, voice::setContinuous)
+        ListeningToggles(voice, state)
         TextButton(onClick = voice::cancel, enabled = state.canStop) { Text("Stop") }
     }
+}
+
+/** Continuous already ends each turn by itself, so Auto-stop does nothing beside it. */
+@Composable
+private fun ListeningToggles(voice: VoiceSession, state: VoiceState, large: Boolean = false) {
+    val config = state.config
+    Toggle("Auto-stop", config.autoStop, config.canTranscribe && !config.continuous, voice::setAutoStop, large)
+    Toggle("Continuous", config.continuous, config.canTranscribe, voice::setContinuous, large)
+}
+
+/** Big enough to hit without looking closely. */
+@Composable
+private fun HandsFreeControls(voice: VoiceSession, state: VoiceState, canStop: Boolean, onStop: () -> Unit, modifier: Modifier) {
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    // A phone on its side has no room for the full size above the toggles and below an approval.
+    val micSize = if (windowHeight < 480.dp) 88.dp else 160.dp
+    Column(
+        modifier.fillMaxWidth().padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        MicButton(voice, state, micSize)
+        FilledTonalButton(onClick = onStop, enabled = canStop, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
+            Text("Stop", style = MaterialTheme.typography.titleLarge)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) { ListeningToggles(voice, state, large = true) }
+    }
+}
+
+/** What hands-free shows in place of the messages. */
+internal fun handsFreeLabel(voice: VoiceState, replying: Boolean, approvalWaiting: Boolean): String = when {
+    approvalWaiting -> "Waiting for your approval"
+    voice.status != null -> voice.status!!
+    replying -> "Thinking…"
+    else -> "Tap the microphone to talk"
+}
+
+@Composable
+fun HandsFreeStatus(voice: VoiceSession, replying: Boolean, approvalWaiting: Boolean, modifier: Modifier = Modifier) {
+    val state by voice.state.collectAsStateWithLifecycle()
+    Text(
+        handsFreeLabel(state, replying, approvalWaiting),
+        style = MaterialTheme.typography.headlineMedium,
+        textAlign = TextAlign.Center,
+        modifier = modifier.padding(24.dp),
+    )
 }
 
 /**
@@ -88,7 +156,8 @@ fun VoiceStatus(voice: VoiceSession, modifier: Modifier = Modifier) {
             Note("Set up speech under Settings → Voice in the web UI to talk to this chat.")
         }
         val queued = if (state.queued > 0) "${state.queued} queued" else null
-        listOfNotNull(state.status, queued).takeIf { it.isNotEmpty() }?.let { Note(it.joinToString(" · ")) }
+        // Hands-free already shows the status, large.
+        listOfNotNull(state.status.takeUnless { state.handsFree }, queued).takeIf { it.isNotEmpty() }?.let { Note(it.joinToString(" · ")) }
         state.startingDetail?.let {
             Text(
                 it,
@@ -135,10 +204,11 @@ private fun Activity.openAppSettings() =
     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
 @Composable
-private fun MicButton(voice: VoiceSession, state: VoiceState) {
+private fun MicButton(voice: VoiceSession, state: VoiceState, size: Dp = 40.dp) {
     Box(contentAlignment = Alignment.Center) {
-        if (state.recording) LevelRing(voice)
+        if (state.recording) LevelRing(voice, size)
         FilledTonalIconButton(
+            modifier = Modifier.size(size),
             onClick = { if (state.recording) voice.stopListening() else voice.startListening() },
             enabled = state.recording || state.micEnabled,
             colors = if (state.recording) {
@@ -150,19 +220,23 @@ private fun MicButton(voice: VoiceSession, state: VoiceState) {
                 IconButtonDefaults.filledTonalIconButtonColors()
             },
         ) {
-            Icon(MicIcon, contentDescription = if (state.recording) "Stop listening" else "Start listening")
+            Icon(
+                MicIcon,
+                contentDescription = if (state.recording) "Stop listening" else "Start listening",
+                modifier = Modifier.size(size * 0.6f),
+            )
         }
     }
 }
 
 /** Grows with the user's voice, which tells listening apart from a muted microphone. */
 @Composable
-private fun LevelRing(voice: VoiceSession) {
+private fun LevelRing(voice: VoiceSession, size: Dp) {
     val level = voice.level.collectAsStateWithLifecycle()
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.error,
-        modifier = Modifier.size(40.dp).graphicsLayer {
+        modifier = Modifier.size(size).graphicsLayer {
             // Speech rarely passes about 0.3, so it is scaled up or the ring barely moves.
             val ring = (level.value * 3).coerceAtMost(1f)
             scaleX = 1 + ring * 0.35f
@@ -173,14 +247,15 @@ private fun LevelRing(voice: VoiceSession) {
 }
 
 @Composable
-private fun Toggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+private fun Toggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit, large: Boolean = false) {
     Row(
-        Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange).padding(vertical = 8.dp),
+        Modifier.toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = if (large) 16.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Note(label)
+        if (large) Text(label, style = MaterialTheme.typography.titleMedium) else Note(label)
     }
 }
 

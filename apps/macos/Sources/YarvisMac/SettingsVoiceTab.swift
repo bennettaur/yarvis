@@ -80,6 +80,9 @@ struct SettingsVoiceTab: View {
             HStack(spacing: 16) {
                 Toggle("Speak replies by default", isOn: Binding(
                     get: { config.speakReplies }, set: { on in Task { await save(["speakReplies": .bool(on)]) } }))
+                Toggle("Auto-stop by default", isOn: Binding(
+                    get: { config.autoStop ?? false }, set: { on in Task { await save(["autoStop": .bool(on)]) } }))
+                    .help("Click the mic once: your message is sent when you finish talking, and the mic closes. Continuous takes precedence.")
                 Toggle("Continuous by default", isOn: Binding(
                     get: { config.continuous }, set: { on in Task { await save(["continuous": .bool(on)]) } }))
                     .help("Keeps the mic open and sends each turn when you finish talking. Anything audible in the room can become a turn you never addressed to the assistant.")

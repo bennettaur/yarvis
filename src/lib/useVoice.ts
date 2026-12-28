@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { recordingToSpeechWav } from "./audioEncoding";
+import { recordingToSpeechWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
 import { playAudioBlob } from "./audioPlayback";
 import { looksLikeEcho, wordCount } from "./echoFilter";
 import { createLevelMeter, type LevelMeter } from "./levelMeter";
+import { NO_SPEECH_MESSAGE } from "./microphone";
 import { createSentenceSplitter, type SentenceSplitter } from "./speechChunks";
 import { createSpeechQueue, type SpeechQueue } from "./speechQueue";
-import { openTurnStream } from "./turnStream";
+import { openTurnStream, streamedSpeechWav } from "./turnStream";
 import { type ContinuousIO, useContinuousListening } from "./useContinuousListening";
-import { useVoiceRecorder } from "./useVoiceRecorder";
+import { MAX_UTTERANCE_MS, useVoiceRecorder } from "./useVoiceRecorder";
 import { getTurnDetector, speak, startTurnDetector, transcribe } from "./voice";
 import {
   DEFAULT_VOICE_CONFIG,
@@ -41,6 +42,9 @@ import {
  * In continuous mode the microphone stays open and the server's turn detector
  * decides when each turn ends. A turn that starts over the reply and only
  * repeats its words is the reply leaking past echo cancellation, and is dropped.
+ *
+ * Auto-stop is push-to-talk with the turn detector ending the recording: one
+ * click, one turn, and the microphone closes. A second click still sends early.
  */
 
 /**
@@ -57,6 +61,16 @@ const ECHO_TAIL_MS = 1500;
  * repeats one of its words.
  */
 const ECHO_TAIL_MIN_WORDS = 3;
+
+/** Push-to-talk's length cap, in the turn detector's samples. */
+const MAX_AUTO_STOP_SAMPLES = (MAX_UTTERANCE_MS / 1000) * SPEECH_SAMPLE_RATE;
+
+/** What auto-stop has recorded so far, kept so a second click can send it early. */
+interface AutoStopRecording {
+  chunks: Int16Array[];
+  samples: number;
+  heardSpeech: boolean;
+}
 
 /**
  * Everything the loop reaches outside itself. Collected behind one option so a
@@ -128,11 +142,11 @@ export interface UseVoiceResult {
   opening: boolean;
   /** The microphone is open, push-to-talk or continuous. */
   recording: boolean;
-  /** Continuous mode is waiting on the turn detector or the microphone. */
+  /** Continuous mode or auto-stop is waiting on the turn detector or the microphone. */
   starting: boolean;
   /** The turn detector's latest output line while `starting`, if it printed one. */
   startingDetail: string | null;
-  /** Continuous mode hears the user mid-turn. */
+  /** Continuous mode or auto-stop hears the user mid-turn. */
   hearing: boolean;
   /** Finished turns waiting for the agent's current reply to end. */
   queued: number;
@@ -141,7 +155,7 @@ export interface UseVoiceResult {
   phase: VoicePhase;
   error: string | null;
   startListening: () => void;
-  /** Push-to-talk: ends the recording and sends it. Continuous: closes the mic. */
+  /** Push-to-talk, auto-stop included: ends the recording and sends it. Continuous: closes the mic. */
   stopListening: () => void;
   /**
    * Abandons everything in progress. Drops the recording, any transcription
@@ -203,6 +217,12 @@ export function useVoice({
   const [levelMeter] = useState(createLevelMeter);
   /** The user has started continuous mode's microphone and not stopped it. */
   const [continuousArmed, setContinuousArmed] = useState(false);
+  const continuousArmedRef = useRef(continuousArmed);
+  continuousArmedRef.current = continuousArmed;
+  /** Auto-stop's microphone is open or being opened. */
+  const [autoStopArmed, setAutoStopArmed] = useState(false);
+  /** Null as soon as the recording ends, which is before a render closes the microphone. */
+  const autoStopRef = useRef<AutoStopRecording | null>(null);
 
   // A finished turn goes through three steps:
   //  1. `transcribeInOrderRef` chains transcriptions one at a time, so a quick
@@ -435,8 +455,38 @@ export function useVoice({
     [transcribeTurn, sendTurn, holdTurn, holdRefusedTurn],
   );
 
-  const handleContinuousTurn = useCallback(
+  /** Closes auto-stop's microphone and answers what it had recorded, if it was open. */
+  const closeAutoStop = useCallback(() => {
+    const recording = autoStopRef.current;
+    if (!recording) return null;
+    autoStopRef.current = null;
+    userTalkingRef.current = false;
+    setAutoStopArmed(false);
+    return recording;
+  }, []);
+
+  const handleAudio = useCallback(
+    (samples: Int16Array) => {
+      const recording = autoStopRef.current;
+      if (!recording) return;
+      recording.chunks.push(samples);
+      recording.samples += samples.length;
+      if (recording.samples < MAX_AUTO_STOP_SAMPLES) return;
+      closeAutoStop();
+      if (recording.heardSpeech) transcribeAndSend(async () => streamedSpeechWav(recording.chunks));
+      else setError(NO_SPEECH_MESSAGE);
+    },
+    [closeAutoStop, transcribeAndSend],
+  );
+
+  const handleTurn = useCallback(
     (wav: Blob) => {
+      if (closeAutoStop()) {
+        transcribeAndSend(async () => wav);
+        return;
+      }
+      // Auto-stop's recording was already sent or dropped.
+      if (!continuousArmedRef.current) return;
       userTalkingRef.current = false;
       if (staleTurnRef.current) {
         staleTurnRef.current = false;
@@ -456,7 +506,7 @@ export function useVoice({
         },
       );
     },
-    [transcribeAndSend],
+    [transcribeAndSend, closeAutoStop],
   );
 
   // The user talking over the reply means they want to be heard, and a reply
@@ -471,6 +521,12 @@ export function useVoice({
   }, [endSpeech]);
 
   const handleSpeechStart = useCallback(() => {
+    // Auto-stop silenced the reply when its microphone opened.
+    if (autoStopRef.current) {
+      autoStopRef.current.heardSpeech = true;
+      return;
+    }
+    if (!continuousArmedRef.current) return;
     userTalkingRef.current = true;
     staleTurnRef.current = false;
     const replyQueued = queueRef.current !== null;
@@ -493,10 +549,11 @@ export function useVoice({
   const { start: startRecording, stop: stopRecording } = recorder;
 
   const continuousListening = useContinuousListening({
-    active: continuousArmed && config.continuous,
+    active: autoStopArmed || (continuousArmed && config.continuous),
     onSpeechStart: handleSpeechStart,
-    onTurn: handleContinuousTurn,
+    onTurn: handleTurn,
     onLevel: levelMeter.set,
+    onAudio: handleAudio,
     io,
   });
 
@@ -517,8 +574,9 @@ export function useVoice({
   useEffect(() => {
     if (!continuousListening.error) return;
     setContinuousArmed(false);
+    closeAutoStop();
     setError(null);
-  }, [continuousListening.error]);
+  }, [continuousListening.error, closeAutoStop]);
 
   // A layout effect, so the old conversation's turns are dropped before a
   // transcript can land or held turns are sent. Continuous mode's microphone
@@ -527,10 +585,11 @@ export function useVoice({
   useLayoutEffect(() => {
     if (conversationRef.current === conversation) return;
     conversationRef.current = conversation;
+    closeAutoStop();
     staleTurnRef.current = userTalkingRef.current;
     stopRecording({ discard: true });
     dropUnsentTurns();
-  }, [conversation, stopRecording, dropUnsentTurns]);
+  }, [conversation, stopRecording, dropUnsentTurns, closeAutoStop]);
 
   // Held turns go out together once the surface is free: they were said as one
   // follow-up, split only by pauses. A second refusal drops them.
@@ -581,6 +640,11 @@ export function useVoice({
     setError(null);
     userTalkingRef.current = true;
     silenceReply();
+    if (configRef.current.autoStop) {
+      autoStopRef.current = { chunks: [], samples: 0, heardSpeech: false };
+      setAutoStopArmed(true);
+      return;
+    }
     void startRecording().then((started) => {
       if (!started) userTalkingRef.current = false;
     });
@@ -589,18 +653,21 @@ export function useVoice({
   const stopListening = useCallback(() => {
     setContinuousArmed(false);
     stopRecording();
-  }, [stopRecording]);
+    const recording = closeAutoStop();
+    if (recording?.samples) transcribeAndSend(async () => streamedSpeechWav(recording.chunks));
+  }, [stopRecording, closeAutoStop, transcribeAndSend]);
 
   const cancel = useCallback(() => {
     // Without this, the reply's next token would start a fresh speech queue
     // and speak the whole reply again from the top.
     if (busyRef.current || sendingRef.current) silencedRef.current = true;
     setContinuousArmed(false);
+    closeAutoStop();
     dropUnsentTurns();
     stopRecording({ discard: true });
     endSpeech();
     setPhase("idle");
-  }, [stopRecording, endSpeech, dropUnsentTurns]);
+  }, [stopRecording, endSpeech, dropUnsentTurns, closeAutoStop]);
 
   useEffect(() => {
     if (!visible) cancel();

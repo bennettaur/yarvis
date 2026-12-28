@@ -80,6 +80,23 @@ export default function VoiceControls({
 
       <label
         className="flex items-center gap-1.5 text-xs text-zinc-400"
+        title={
+          config.continuous
+            ? "Continuous already sends each turn when you finish talking."
+            : "Click the mic once: your message is sent when you finish talking, and the mic closes."
+        }
+      >
+        <input
+          type="checkbox"
+          checked={config.autoStop}
+          disabled={!ready.stt || config.continuous}
+          onChange={(e) => void updateConfig({ autoStop: e.target.checked })}
+        />
+        Auto-stop
+      </label>
+
+      <label
+        className="flex items-center gap-1.5 text-xs text-zinc-400"
         title="Keep the mic open and send each turn when you finish talking. Talking over a spoken reply stops it. Anything audible in the room can start a turn."
       >
         <input

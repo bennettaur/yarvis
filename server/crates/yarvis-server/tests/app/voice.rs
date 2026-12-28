@@ -1177,7 +1177,7 @@ mod config {
         json!({
             "sttProvider": "", "sttModel": "", "sttLanguage": "", "ttsProvider": "",
             "ttsModel": "", "ttsVoice": "", "ttsRefAudio": "", "ttsExtras": {},
-            "speakReplies": true, "continuous": false, "activeVoiceId": "",
+            "speakReplies": true, "continuous": false, "autoStop": false, "activeVoiceId": "",
             "translationProvider": "", "translationModel": "",
         })
     }
@@ -1211,6 +1211,7 @@ mod config {
                 tts_model: Some("mlx-community/Soprano-1.1-80M-bf16".into()),
                 tts_extras: Some(extras),
                 continuous: Some(true),
+                auto_stop: Some(true),
                 ..Default::default()
             },
         )
@@ -1222,6 +1223,7 @@ mod config {
                 "sttProvider": "custom:abc", "sttModel": "gemma4:latest", "sttLanguage": "en",
                 "ttsProvider": "custom:abc", "ttsModel": "mlx-community/Soprano-1.1-80M-bf16",
                 "ttsExtras": { "response_format": "wav" }, "continuous": true,
+                "autoStop": true,
             }),
         );
         assert_eq!(serde_json::to_value(&saved).unwrap(), expected);

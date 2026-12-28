@@ -51,6 +51,7 @@ internal class FakeVoiceApi(var stored: VoiceConfig = CONFIGURED) : VoiceApi {
         stored = stored.copy(
             speakReplies = patch.speakReplies ?: stored.speakReplies,
             continuous = patch.continuous ?: stored.continuous,
+            autoStop = patch.autoStop ?: stored.autoStop,
         )
         return stored
     }

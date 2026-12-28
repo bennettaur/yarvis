@@ -1,5 +1,5 @@
-import { encodeWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
-import { openMicrophone } from "./microphone";
+import { encodeWav, isSilent, SPEECH_SAMPLE_RATE } from "./audioEncoding";
+import { NO_SPEECH_MESSAGE, openMicrophone } from "./microphone";
 import { deviceToken, serverSocketUrl } from "./server";
 
 /**
@@ -18,6 +18,8 @@ export interface TurnStreamHandlers {
   onTurn: (audio: Blob) => void;
   /** Microphone loudness, 0..1, about ten times a second. */
   onLevel: (level: number) => void;
+  /** The microphone's sound as it is sent to the detector, at 16 kHz. */
+  onAudio?: (samples: Int16Array) => void;
   /** The stream failed and has closed itself. */
   onError: (message: string) => void;
 }
@@ -61,11 +63,26 @@ export function toInt16(samples: Float32Array): Int16Array<ArrayBuffer> {
   return out;
 }
 
-function int16ToWav(pcm: ArrayBuffer): Blob {
-  const samples = new Int16Array(pcm);
+function toFloats(samples: Int16Array): Float32Array {
   const floats = new Float32Array(samples.length);
   for (let i = 0; i < samples.length; i++) floats[i] = samples[i]! / 0x8000;
-  return encodeWav(floats, SPEECH_SAMPLE_RATE);
+  return floats;
+}
+
+function int16ToWav(pcm: ArrayBuffer): Blob {
+  return encodeWav(toFloats(new Int16Array(pcm)), SPEECH_SAMPLE_RATE);
+}
+
+/** Joins what `onAudio` reported into one WAV. Throws for a silent recording, as `recordingToSpeechWav` does. */
+export function streamedSpeechWav(chunks: Int16Array[]): Blob {
+  const samples = new Float32Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(toFloats(chunk), offset);
+    offset += chunk.length;
+  }
+  if (isSilent(samples, SPEECH_SAMPLE_RATE)) throw new Error(NO_SPEECH_MESSAGE);
+  return encodeWav(samples, SPEECH_SAMPLE_RATE);
 }
 
 /**
@@ -232,7 +249,10 @@ export async function openTurnStream(
       levelCount = 0;
       lastLevelAt = now;
     }
-    if (socket.readyState === WebSocket.OPEN) socket.send(toInt16(resample(samples)));
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const pcm = toInt16(resample(samples));
+    socket.send(pcm);
+    handlers.onAudio?.(pcm);
   };
 
   const onMessage = createTurnMessageHandler(handlers);

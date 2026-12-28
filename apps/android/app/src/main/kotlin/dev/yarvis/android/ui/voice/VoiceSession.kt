@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui.voice
 
 import dev.yarvis.android.api.DetectorMessage
+import dev.yarvis.android.api.TurnDetectorSocket
 import dev.yarvis.android.api.VoiceApi
 import dev.yarvis.android.api.VoiceConfig
 import dev.yarvis.android.api.VoiceConfigPatch
@@ -42,11 +43,11 @@ data class VoiceState(
     val loadError: String? = null,
     /** The microphone is open, push-to-talk or continuous. */
     val recording: Boolean = false,
-    /** Continuous mode is waiting on the turn detector or the microphone. */
+    /** Continuous mode or auto-stop is waiting on the turn detector or the microphone. */
     val starting: Boolean = false,
     /** The turn detector's latest output line while [starting], if it printed one. */
     val startingDetail: String? = null,
-    /** Continuous mode hears the user mid-turn. */
+    /** Continuous mode or auto-stop hears the user mid-turn. */
     val hearing: Boolean = false,
     /** Finished turns waiting for the current reply to end. */
     val queued: Int = 0,
@@ -61,8 +62,15 @@ data class VoiceState(
     val permission: PermissionStep = PermissionStep.None,
     /** Android won't ask for the microphone again, so only its settings can allow it. */
     val permissionBlocked: Boolean = false,
+    /** The chat shows large controls instead of its text, and reads replies aloud whatever Speak replies is set to. */
+    val handsFree: Boolean = false,
 ) {
     val configured: Boolean get() = config.canTranscribe || config.canSpeak
+
+    /** Without both halves there would be no way to talk, or no way to get the answer. */
+    val canGoHandsFree: Boolean get() = config.canTranscribe && config.canSpeak
+
+    val speaksReplies: Boolean get() = config.canSpeak && (config.speakReplies || handsFree)
 
     /** Continuous mode transcribes while the mic stays open, so only push-to-talk waits for a transcription. */
     val micEnabled: Boolean get() = config.canTranscribe && (!transcribing || config.continuous)
@@ -70,8 +78,12 @@ data class VoiceState(
     /** Queued turns count, so the user can take one back before it is sent. */
     val canStop: Boolean get() = recording || starting || transcribing || replyOpen || queued > 0
 
-    /** A screen that times out would stop a hands-free chat, or the rest of a reply being read. */
-    val keepScreenOn: Boolean get() = recording || starting || replyOpen
+    /**
+     * A screen that times out closes voice, which would stop the user mid-turn or the rest of a reply being read.
+     * Hands-free, it would also lose an answer still on its way ([replying]), which only speech delivers.
+     */
+    fun keepsScreenOn(replying: Boolean): Boolean =
+        recording || starting || replyOpen || (handsFree && (transcribing || replying))
 
     /** The microphone is open and nothing the user said is being heard, transcribed, held or answered aloud. */
     val quiet: Boolean get() = recording && !hearing && !transcribing && !speaking && queued == 0
@@ -129,6 +141,9 @@ internal const val PERMISSION_DENIED = "microphone unavailable: Permission denie
  * What the user finishes saying during a reply is held and sent once the reply
  * ends. Starting to talk stops the spoken reply, and a reply that starts while
  * they talk isn't spoken at all.
+ *
+ * With auto-stop on, the server's turn detector also ends a push-to-talk
+ * recording: one tap, one turn, and the microphone closes.
  *
  * In continuous mode the server's turn detector decides when each turn ends. A
  * turn that starts over the reply and only repeats its words is the reply
@@ -229,6 +244,14 @@ class VoiceSession(
 
     fun setContinuous(on: Boolean) = change(VoiceConfigPatch(continuous = on), config.copy(continuous = on))
 
+    fun setAutoStop(on: Boolean) = change(VoiceConfigPatch(autoStop = on), config.copy(autoStop = on))
+
+    /** For this chat on this phone only: Speak replies is shared with every client, so it isn't changed. */
+    fun setHandsFree(on: Boolean) {
+        _state.update { it.copy(handsFree = on) }
+        if (!_state.value.speaksReplies) silenceReply()
+    }
+
     // Applied here first: a toggle that waits for a round trip feels broken.
     private fun change(patch: VoiceConfigPatch, local: VoiceConfig) {
         val edit = ++edits
@@ -308,7 +331,7 @@ class VoiceSession(
         }
     }
 
-    /** Push-to-talk: ends the recording and sends it. Continuous: closes the microphone. */
+    /** Push-to-talk, auto-stop included: ends the recording and sends it. Continuous: closes the microphone. */
     fun stopListening() = if (utterance != null) finishUtterance() else closeMic()
 
     /** Drops the recording, transcriptions and held turns, silences speech and closes the microphone. */
@@ -331,6 +354,7 @@ class VoiceSession(
     private fun openMic() {
         val previous = mic
         val continuous = config.continuous
+        val autoStop = config.autoStop
         continuousMic = continuous
         // Talking over the phone's own loudspeaker would put the reply in the recording.
         if (!continuous) silenceReply()
@@ -338,7 +362,14 @@ class VoiceSession(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             previous?.join()
             try {
-                if (continuous) listenForTurns() else recordUtterance()
+                when {
+                    continuous -> withTurnDetector { socket ->
+                        launch { closeWhenIdle() }
+                        capture(socket::send)
+                    }
+                    autoStop -> withTurnDetector { socket -> recordUtterance(socket::send) }
+                    else -> recordUtterance()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -351,21 +382,23 @@ class VoiceSession(
         job.start()
     }
 
-    private suspend fun recordUtterance() {
+    /** Kept here with auto-stop too, so a second tap can send it early. */
+    private suspend fun recordUtterance(alsoTo: (ShortArray) -> Unit = {}) {
         val recording = Recording()
         utterance = recording
         capture { samples ->
+            alsoTo(samples)
             recording.append(samples)
             if (recording.full) finishUtterance()
         }
     }
 
     /**
-     * Streams the microphone to the turn detector. The detector is a process the
-     * server starts on first use, and that first start downloads its models, so
-     * it can take minutes.
+     * Connects to the turn detector and runs [listen], which streams the
+     * microphone to it. The detector is a process the server starts on first
+     * use, and that first start downloads its models, so it can take minutes.
      */
-    private suspend fun listenForTurns() {
+    private suspend fun withTurnDetector(listen: suspend CoroutineScope.(TurnDetectorSocket) -> Unit) {
         _state.update { it.copy(starting = true) }
         var status = api.startTurnDetector()
         while (status.state == "starting") {
@@ -384,8 +417,7 @@ class VoiceSession(
                     socket.messages.collect(::onDetector)
                     throw IOException(DETECTOR_LOST)
                 }
-                launch { closeWhenIdle() }
-                capture(socket::send)
+                listen(socket)
             }
         } finally {
             socket.close()
@@ -477,6 +509,12 @@ class VoiceSession(
     }
 
     private fun onTurn(pcm: ByteArray) {
+        // Auto-stop: the reply was silenced when the microphone opened, so there is no echo to check for.
+        if (utterance != null) {
+            closeMic()
+            transcribeTurn(wav(pcm), ::sendOrHold)
+            return
+        }
         _state.update { it.copy(hearing = false) }
         // Taken and cleared here, so one speech start's reference never applies to a later turn.
         val reference = echoReference
@@ -557,7 +595,7 @@ class VoiceSession(
     }
 
     private fun speakNew(reply: String) {
-        if (!config.speakReplies || !config.canSpeak || silenced || !visible || reply.length <= spokenThrough) return
+        if (!_state.value.speaksReplies || silenced || !visible || reply.length <= spokenThrough) return
         val splitter = splitter ?: startSpeech() ?: return
         val delta = reply.substring(spokenThrough)
         spokenThrough = reply.length

@@ -321,6 +321,17 @@ export default function VoiceSection() {
         </label>
         <label
           className="flex items-center gap-2 text-sm text-zinc-300"
+          title="Click the mic once: your message is sent when you finish talking, and the mic closes. Continuous takes precedence."
+        >
+          <input
+            type="checkbox"
+            checked={config.autoStop}
+            onChange={(e) => void save({ autoStop: e.target.checked })}
+          />
+          Auto-stop by default
+        </label>
+        <label
+          className="flex items-center gap-2 text-sm text-zinc-300"
           title="Keeps the mic open and sends each turn when you finish talking. Anything audible in the room can become a turn you never addressed to the assistant."
         >
           <input
