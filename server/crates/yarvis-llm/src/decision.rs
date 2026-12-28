@@ -138,9 +138,9 @@ impl DecisionModelConfig {
     }
 }
 
-/// Long enough for a small local model to load and answer, short enough that
-/// a stuck one falls back to the user's prompt before they wonder what
-/// happened.
+/// How long a call may take when its caller names no limit. Long enough for a
+/// small local model to load and answer, short enough that a stuck one falls
+/// back to the user's prompt before they wonder what happened.
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Ollama's context window for a decision call. Its default can be smaller
@@ -192,6 +192,9 @@ pub struct DecisionRequest<'a, T> {
     /// on a passing failure. `None` is the usual number. Ollama, System One
     /// and Gemini Decision calls are never retried.
     pub max_retries: Option<u32>,
+    /// Defaults to [`DECISION_TIMEOUT`]; a caller with nobody waiting on the
+    /// answer can give a slow model longer.
+    pub timeout: Option<Duration>,
     /// Cancels the call along with the turn it serves.
     pub cancel: CancellationToken,
 }
@@ -205,17 +208,18 @@ pub async fn decide<T: DeserializeOwned>(
     request: DecisionRequest<'_, T>,
 ) -> Result<T, LlmError> {
     let cancel = request.cancel.clone();
+    let timeout = request.timeout.unwrap_or(DECISION_TIMEOUT);
     // Dropping the call at the deadline drops its request with it.
     tokio::time::timeout(
-        DECISION_TIMEOUT,
-        decide_inner(ctx, selection, request, &cancel),
+        timeout,
+        decide_inner(ctx, selection, request, timeout, &cancel),
     )
     .await
     .unwrap_or_else(|_| {
         Err(LlmError::Transport {
             message: format!(
                 "the decision model gave no answer within {}s",
-                DECISION_TIMEOUT.as_secs()
+                timeout.as_secs()
             ),
             kind: TransportKind::Timeout,
             url: None,
@@ -227,6 +231,7 @@ async fn decide_inner<T: DeserializeOwned>(
     ctx: &ProviderContext,
     selection: &ModelSelection,
     request: DecisionRequest<'_, T>,
+    timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<T, LlmError> {
     let system_one_target = system_one_target_for(ctx, &selection.provider, &selection.model);
@@ -241,7 +246,7 @@ async fn decide_inner<T: DeserializeOwned>(
             target,
             state: request.prompt,
             questions: &decision.questions,
-            timeout: DECISION_TIMEOUT,
+            timeout,
             cancel,
         };
         let probabilities = if gemini_target.is_some() {
@@ -273,7 +278,7 @@ async fn decide_inner<T: DeserializeOwned>(
                     num_predict: request.ollama_max_tokens.unwrap_or(OLLAMA_NUM_PREDICT),
                     temperature: Some(0.0),
                 },
-                timeout: DECISION_TIMEOUT,
+                timeout,
                 cancel,
             },
         )

@@ -207,6 +207,7 @@ pub async fn comments_object(
             system_one: Some(system_one_check()),
             ollama_max_tokens: None,
             max_retries: None,
+            timeout: None,
             cancel,
         },
     )

@@ -27,16 +27,16 @@ function StatusChip({ status }: { status: DecisionCheckStatus }) {
 
 /** Which files the answer covers, for what the file list doesn't show. */
 function coverage(result: DecisionCheckResult): string {
-  const { files, passedFiles, skippedBinary } = result;
-  if (files.length + passedFiles === 0) {
-    return skippedBinary > 0
-      ? `Files: ${skippedBinary} binary skipped, so nothing was judged.`
-      : "No changed file matches its paths.";
-  }
+  const { files, passedFiles, skippedBinary, skippedLockfiles } = result;
   const parts = [];
   if (passedFiles > 0) parts.push(`${passedFiles} passed`);
   if (skippedBinary > 0) parts.push(`${skippedBinary} binary skipped`);
-  return parts.length > 0 ? `Files: ${parts.join(", ")}.` : "";
+  if (skippedLockfiles > 0) {
+    parts.push(`${skippedLockfiles} ${skippedLockfiles === 1 ? "lockfile" : "lockfiles"} skipped`);
+  }
+  const nothingJudged = files.length + passedFiles === 0;
+  if (parts.length === 0) return nothingJudged ? "No changed file matches its paths." : "";
+  return `Files: ${parts.join(", ")}${nothingJudged ? ", so nothing was judged" : ""}.`;
 }
 
 /**

@@ -821,7 +821,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     for submodules. It is not a general barrier: a repo whose config an
     attacker could write would still get its other settings honoured. Anything
     new that spawns git outside `default_git_runner` owes the same env, and
-    status and diff calls also pass `--ignore-submodules=all`.
+    status and diff calls also pass `--ignore-submodules=all`
+    (`changed_submodules_between` lists submodules, so it can't).
   - A remote-tracking ref is always named in full (`remote_ref`), because a
     short `origin/main` resolves a tag or a local branch of that name first.
   - Yarvis never runs git on a clone or worktree whose git data holds a

@@ -33,8 +33,8 @@ pub use lifecycle::{
     rename_review_workspace, require_active_workspace, resume_if_stalled, touch_review_workspace,
 };
 pub use patches::{
-    BulkClass, DiffFacts, PatchSources, classify_bulk, diff_facts_of, review_diff_facts,
-    review_patch_sources,
+    BulkClass, DiffFacts, PatchSources, classify_bulk, diff_facts_of, review_changed_submodules,
+    review_diff_facts, review_patch_sources,
 };
 pub use paths::{
     assert_worktree_in_workspace, ref_dom_key, review_clone_path, review_session_files_dir,

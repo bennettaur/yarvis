@@ -289,6 +289,7 @@ describe("VerificationTab", () => {
             files: [{ path: "src/a.ts", status: "failed", probability: 0.97, note: null }],
             passedFiles: 0,
             skippedBinary: 0,
+            skippedLockfiles: 0,
           },
         },
       ],

@@ -26,6 +26,7 @@ const result = (over: Partial<DecisionCheckResult> = {}): DecisionCheckResult =>
   files: [],
   passedFiles: 2,
   skippedBinary: 0,
+  skippedLockfiles: 0,
   ...over,
 });
 
@@ -151,6 +152,24 @@ describe("DecisionChecks", () => {
     expect(rows[4]).toContain("No changed file matches its paths.");
     button(host, "src/a.ts")?.click();
     expect(opened).toEqual(["src/a.ts"]);
+  });
+
+  it("says how many lockfiles were skipped, and why a file wasn't judged", async () => {
+    const note = "the decision model stopped answering before this file's turn";
+    const file = { path: "src/a.ts", status: "notJudged" as const, probability: null, note };
+    const host = await mount(
+      state([
+        result({ skippedBinary: 1, skippedLockfiles: 2 }),
+        result({ status: "notJudged", passedFiles: 0, skippedLockfiles: 1 }),
+        result({ status: "notJudged", passedFiles: 0, files: [file] }),
+      ]),
+    );
+    await waitFor(() => host.querySelectorAll("li").length > 0, "the checks");
+    const rows = [...host.querySelectorAll("section > ul > li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("Files: 2 passed, 1 binary skipped, 2 lockfiles skipped.");
+    expect(rows[1]).toContain("Files: 1 lockfile skipped, so nothing was judged.");
+    expect(rows[2]).toContain(note);
+    expect(rows[2]).not.toContain("Files:");
   });
 
   it("marks answers from an older head", async () => {

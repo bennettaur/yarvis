@@ -1172,23 +1172,41 @@ time. A check takes the worst answer any file got:
 
 - **Failed**: the model says the rule is broken in at least one file.
 - **Not judged**: a call failed or timed out, a change was too big to send, git
-  reads the file as binary, or no changed file could be judged. It is never
-  counted as a pass.
+  reads the file as binary, the PR changes a submodule the check covers, or no
+  changed file could be judged. It is never counted as a pass.
 - **Unsure**: the model couldn't tell. For a model that gives a probability,
   that is anything between 20% and 80%.
 - **Passed**: the model says no for every file it was asked about.
 
 Some models give a probability of "yes", shown beside the file. Others give a
-short reason instead. Images, fonts, archives and media are skipped, and the
-card says how many. A check you change shows **Not run** until you run it
-again. Answers from an earlier commit are marked **older head**. Answers from
-before the PR's merge base changed, after a retarget for example, are marked
-**older base**.
+short reason instead. Images, fonts, archives and media are skipped. So are
+lockfiles such as `Cargo.lock`, unless one of the check's patterns names the
+file, like `**/Cargo.lock`. A pattern such as `**` or `*.lock` doesn't count.
+The card says how many files were skipped.
+
+A check you change shows **Not run** until you run it again. Answers from an
+earlier commit are marked **older head**. Answers from before the PR's merge
+base changed, after a retarget for example, are marked **older base**.
 
 The model never sees the whole PR. A big change to one file is sent in parts,
 so a rule that only two distant edits break together can be missed. The parts
-are smaller for a custom provider, unless it is a System One one. Submodule
-changes aren't judged, and the card doesn't say when there are any.
+are smaller for a custom provider, unless it is a System One one.
+
+What changed inside a submodule isn't in the PR's diff, so it can't be judged.
+A check with no patterns covers every submodule. Otherwise a pattern has to
+match the submodule's folder or name it on the way to its files, like
+`vendor/lib/**` or `vendor/*/**`. One for a kind of file, like `**/*.ts`, names
+no folder, so it doesn't cover submodules. Give each folder a pattern of its
+own: `{src/**,vendor/lib/**}` doesn't cover the submodule either.
+
+A run has no time limit, so a slow local model can take as long as it needs.
+Each call gets 10 minutes. A file whose call times out, or that the model is
+too busy for, is tried once more after all the others. If the model's server
+can't be reached, the run waits for it to come back. Two things end a run
+early: three timeouts in a row with no answer between them, or 10 minutes of
+nothing but failed connections. The answers so far are kept, and the files left
+are **Not judged**.
+**Cancel** stops a run at once and leaves the last finished run's answers.
 
 For a local model on Ollama, add the provider as the Ollama kind. Yarvis can
 then ask for a context window its requests fit in. Through an

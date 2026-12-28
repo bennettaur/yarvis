@@ -52,6 +52,7 @@ fn request<'a>(
         system_one,
         ollama_max_tokens: None,
         max_retries: None,
+        timeout: None,
         cancel: CancellationToken::new(),
     }
 }
