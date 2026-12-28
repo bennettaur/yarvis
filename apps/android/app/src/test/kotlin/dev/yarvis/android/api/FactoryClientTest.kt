@@ -308,4 +308,41 @@ class FactoryClientTest {
         assertEquals(accept.text, server.next().text)
         assertEquals(1, codesAsked)
     }
+
+    @Test
+    fun `a review's ledger decodes, nulls included`() = runTest {
+        val review = """{"id":"p1","round":1,"prNumber":4,"uncovered":[{"behaviour":"b","path":"a.kt","minor":true}],
+            "covered":[{"behaviour":"c","path":"a.kt","line":2,"criteria":[1],"quote":null}],"ledgerNotes":["Left out x"],
+            "commentsNote":null,"costUsd":0.5}"""
+        server.enqueue(json(200, runJson.replace("\"prReviews\":[", "\"prReviews\":[$review,").let { """{"runs":[$it]}""" }))
+
+        val (ledger, without) = client.factoryRuns().single().prReviews
+        assertTrue(ledger.uncovered!!.single().minor)
+        assertEquals(listOf(1), ledger.covered!!.single().criteria)
+        assertEquals(0.5, ledger.costUsd!!, 0.0)
+        assertNull(without.covered)
+    }
+
+    @Test
+    fun `a problem posts to its ticket, and stage times decode`() = runTest {
+        server.enqueue(json(200, """{"run":{}}"""))
+        server.enqueue(
+            json(
+                200,
+                """{"stages":[{"lineId":"main","lineName":null,"stage":"build","stays":3,"medianSeconds":61.5,"longestSeconds":90}],
+                   "slow":[{"runId":"f1","ticketId":null,"stage":"build","since":"2026-12-13T10:00:00Z","longestSeconds":90.2}]}""",
+            ),
+        )
+
+        client.reportFactoryProblem("f1", "t1", FactoryProblem("It crashes", ""))
+        val timing = client.factoryTiming()
+
+        val post = server.next()
+        assertEquals("POST", post.method)
+        assertEquals("/api/sidecar/api/factory/runs/f1/tickets/t1/problem", post.url.encodedPath)
+        assertJson("""{"title":"It crashes","details":""}""", post.text)
+        assertEquals("/api/sidecar/api/factory/timing", server.next().url.encodedPath)
+        assertEquals(61.5, timing.stages.single().medianSeconds, 0.0)
+        assertEquals("f1", timing.slow.single().runId)
+    }
 }

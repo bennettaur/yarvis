@@ -182,6 +182,11 @@ async fn ingest_route(
         return Err(ApiError::new(StatusCode::NOT_FOUND, "workspace not found"));
     }
 
+    // Compaction also reports a start, in the middle of a turn, when a
+    // subagent's prompt can still be open.
+    if input.source.as_deref() != Some("compact") {
+        state.attention_permissions.forget_handed_back(session_key);
+    }
     match input.hook_event_name {
         HookEvent::SessionStart => {
             record_agent_session_start(
@@ -191,6 +196,7 @@ async fn ingest_route(
                     session_key: session_key.to_string(),
                     claude_session_id: input.session_id,
                     pid: query.pid,
+                    in_foreground: state.pty.in_foreground(session_key, query.pid),
                     harness: query.harness,
                     source: input.source,
                 },

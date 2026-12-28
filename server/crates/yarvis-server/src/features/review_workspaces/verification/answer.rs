@@ -38,8 +38,11 @@ pub const MAX_MUST_READ_FLAGS_READ: usize = 2 * MAX_MUST_READ_FLAGS;
 pub const MAX_SKIPPED: usize = 5;
 /// Most mitigations a risk answer keeps, across every reading group.
 pub const MAX_MITIGATIONS: usize = 5;
-/// Past this a diagram is dropped rather than cut, since a cut one doesn't render.
-pub const MAX_MERMAID_CHARS: usize = 6000;
+/// Most steps a flow diagram is asked for; past this it is hard to read.
+pub const MAX_FLOW_STEPS: usize = 25;
+/// A flow step's name, and its kind or an arrow's label: the guided review's graph has the same limits.
+pub const FLOW_ID_CHARS: usize = 200;
+pub const FLOW_KIND_CHARS: usize = 60;
 /// Most themes a change map has; past this the themes stop helping a reader.
 pub const MAX_THEMES: usize = 8;
 /// Most files listed under one theme.
@@ -849,52 +852,53 @@ fn flags_schema(generator: &mut SchemaGenerator) -> Schema {
     optional_list_schema::<MustReadFlag, MAX_MUST_READ_FLAGS>(generator)
 }
 
-/// A flow diagram. One too long to render is dropped rather than cut.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(from = "FlowInput", rename_all = "camelCase")]
-#[schemars(with = "FlowInput")]
-pub struct Flow {
-    pub title: String,
-    pub explanation: String,
-    pub mermaid: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub too_large: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct FlowInput {
+/// A flow diagram: its steps, and how one leads to the next. Which steps the PR changes isn't
+/// asked for, since the server works that out from the diff.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct FlowAnswer {
     #[serde(deserialize_with = "bounded_text::<_, TITLE_CHARS>")]
     #[schemars(schema_with = "text_schema::<TITLE_CHARS>")]
-    title: String,
+    pub title: String,
     #[serde(deserialize_with = "bounded_text::<_, 700>")]
     #[schemars(schema_with = "text_schema::<700>")]
-    explanation: String,
-    #[schemars(schema_with = "mermaid_schema")]
-    mermaid: String,
+    pub explanation: String,
+    // Not cut here: the diff check that follows keeps the changed steps first.
+    #[schemars(schema_with = "list_schema::<FlowStep, MAX_FLOW_STEPS>")]
+    pub nodes: Vec<FlowStep>,
+    pub edges: Vec<FlowLink>,
 }
 
-fn mermaid_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({
-        "type": "string",
-        "description": format!("A Mermaid flowchart, at most {MAX_MERMAID_CHARS} characters."),
-    })
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowStep {
+    #[serde(deserialize_with = "bounded_text::<_, FLOW_ID_CHARS>")]
+    #[schemars(schema_with = "text_schema::<FLOW_ID_CHARS>")]
+    pub id: String,
+    #[serde(deserialize_with = "bounded_text::<_, FLOW_KIND_CHARS>")]
+    #[schemars(schema_with = "text_schema::<FLOW_KIND_CHARS>")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "optional_path")]
+    #[schemars(schema_with = "optional_string_schema")]
+    pub file: Option<String>,
+    #[serde(default, deserialize_with = "optional_line")]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub line: Option<u64>,
+    #[serde(default, deserialize_with = "optional_line")]
+    #[schemars(schema_with = "optional_number_schema")]
+    pub end_line: Option<u64>,
 }
 
-impl From<FlowInput> for Flow {
-    fn from(input: FlowInput) -> Self {
-        // Counted in UTF-16 units, as the frontend's limit is.
-        let too_large = input.mermaid.encode_utf16().count() > MAX_MERMAID_CHARS;
-        Self {
-            title: input.title,
-            explanation: input.explanation,
-            mermaid: if too_large {
-                String::new()
-            } else {
-                input.mermaid.trim().to_string()
-            },
-            too_large,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct FlowLink {
+    #[serde(deserialize_with = "bounded_text::<_, FLOW_ID_CHARS>")]
+    #[schemars(schema_with = "text_schema::<FLOW_ID_CHARS>")]
+    pub from: String,
+    #[serde(deserialize_with = "bounded_text::<_, FLOW_ID_CHARS>")]
+    #[schemars(schema_with = "text_schema::<FLOW_ID_CHARS>")]
+    pub to: String,
+    #[serde(deserialize_with = "bounded_text::<_, FLOW_KIND_CHARS>")]
+    #[schemars(schema_with = "text_schema::<FLOW_KIND_CHARS>")]
+    pub kind: String,
 }
 
 /// Whether the PR as a whole has a materially simpler way to its goal.

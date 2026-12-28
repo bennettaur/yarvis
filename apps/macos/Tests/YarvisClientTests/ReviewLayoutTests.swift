@@ -302,6 +302,23 @@ private func open(_ specs: ReviewTabSpec...) -> ReviewTabLayout {
         #expect(ReviewShortcut.key(keyCode: 42, characters: "\\") == .character("\\"))
     }
 
+    @Test func optionWithALetterWorksThroughFindingsAndDrafts() {
+        let keys: [(UInt16, ReviewItemShortcut)] = [
+            (45, .nextItem), (35, .prevItem), (0, .accept), (7, .drop), (15, .edit), (9, .viewedNext), (31, .decision),
+        ]
+        for (code, shortcut) in keys {
+            let key = ReviewShortcut.key(keyCode: code, characters: "x")
+            #expect(ReviewShortcut.resolve(P(key, option: true)) == .item(shortcut))
+            #expect(ReviewShortcut.resolve(P(key)) == nil)
+            // Cmd-A, X, V and the rest stay the system's.
+            #expect(ReviewShortcut.resolve(P(key, command: true)) == nil)
+            #expect(ReviewShortcut.resolve(P(key, option: true, shift: true)) == nil)
+            #expect(ReviewShortcut.item(shortcut).yieldsToTextEntry)
+            #expect(ReviewShortcut.item(shortcut).repeats == (shortcut == .nextItem || shortcut == .prevItem))
+        }
+        #expect(ReviewShortcut.nextFile.repeats)
+    }
+
     @Test func onlyTabCyclingWorksWhileTyping() {
         #expect(ReviewShortcut.closeTab.yieldsToTextEntry)
         #expect(ReviewShortcut.nextFile.yieldsToTextEntry)

@@ -4,7 +4,7 @@ import YarvisClient
 
 /// The Heads down page's tabs.
 enum HeadsDownTab: String, CaseIterable, Identifiable {
-    case overview, conversation, routines, history, settings
+    case overview, conversation, history, settings
 
     var id: Self { self }
 
@@ -12,7 +12,6 @@ enum HeadsDownTab: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "Overview"
         case .conversation: return "Conversation"
-        case .routines: return "Routines"
         case .history: return "History"
         case .settings: return "Settings"
         }
@@ -98,6 +97,9 @@ final class HeadsDownModel {
         if questionFlow != nil { loadDialog() }
     }
 
+    /// The streams the Overview lists. Watches are on the Automations page.
+    var workStreams: [WorkStream]? { streams?.filter { !isWatch($0) } }
+
     var workspaceNames: [String: String] {
         Dictionary((app.workspaces?.workspaces ?? []).map { ($0.id.lowercased(), $0.name) },
                    uniquingKeysWith: { a, _ in a })
@@ -109,7 +111,7 @@ final class HeadsDownModel {
     }
 
     var streamCardsShown: StreamCardsShown {
-        StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: streams ?? [])
+        StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: workStreams ?? [])
     }
 
     func noteCardDetail(_ id: String, _ detail: String?) {
@@ -293,27 +295,7 @@ final class HeadsDownModel {
         try await client.headsDownPassMessages(id: id)
     }
 
-    func reloadRoutines() async throws {
-        try await changeRoutines { try await $0.reloadHeadsDownRoutines() }
-    }
-
-    func createRoutine(_ routine: NewHeadsDownRoutine) async throws {
-        try await changeRoutines { try await $0.createHeadsDownRoutine(routine) }
-    }
-
-    func setRoutineEnabled(_ name: String, enabled: Bool) async throws {
-        try await changeRoutines { try await $0.setHeadsDownRoutineEnabled(name: name, enabled: enabled) }
-    }
-
-    func deleteRoutine(_ name: String) async throws {
-        try await changeRoutines { try await $0.deleteHeadsDownRoutine(name: name) }
-    }
-
-    /// Every routine route answers with the whole list, so it replaces the one shown.
-    private func changeRoutines(_ action: @Sendable (YarvisClient) async throws -> HeadsDownRoutines) async throws {
-        routines = try await action(client)
-        routinesError = nil
-    }
+    func openAutomations() { app.section = .jobs }
 
     func openWorkspace(_ id: String) {
         app.openWorkspace(id: id)

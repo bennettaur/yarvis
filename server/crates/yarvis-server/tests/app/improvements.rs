@@ -346,6 +346,8 @@ mod creating {
             "jira_get_issue",
             "delegate",
             "recall",
+            "remember",
+            "lookup_entity",
             "list_tasks",
             "create_task",
             "complete_tasks",

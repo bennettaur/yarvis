@@ -211,6 +211,20 @@ import Testing
         #expect(toolActivitySummary([ok, ok], thought: true) == "Thought, 2 tool calls")
     }
 
+    @Test func flagsAPageTheDecisionModelWarnedAbout() {
+        func page(_ result: String, server: String? = nil) -> ToolActivity {
+            ToolActivity(id: "p", name: "read_web_page", server: server, status: "ok", result: result)
+        }
+        let injection = page(#"{"check":"injection","checkReason":"<web-pa…"#)
+        let malicious = page(#"{"check":"malicious"}"#)
+        #expect(pageFlag(injection) == "Possible prompt injection")
+        #expect(pageFlag(malicious) == "Possibly malicious page")
+        #expect(pageFlag(page(#"{"check":"clean","content":"{\"check\":\"injection\""}"#)) == nil)
+        #expect(pageFlag(page(#"{"check":"injection"}"#, server: "Fetcher")) == nil)
+        #expect(toolActivitySummary([injection], thought: false) == "Used 1 tool call · 1 page flagged")
+        #expect(toolActivitySummary([injection, malicious], thought: false) == "Used 2 tool calls · 2 pages flagged")
+    }
+
     @Test func durations() {
         #expect(formatToolDuration(4) == "4 ms")
         #expect(formatToolDuration(999) == "999 ms")
@@ -357,16 +371,6 @@ import Testing
         try #require(recorded.count == 2)
         #expect(bodyJSON(recorded[0].1)?["effort"] == .string("xhigh"))
         #expect(bodyJSON(recorded[1].1)?["effort"] == nil)
-    }
-
-    @Test func alwaysAllowPatchesTheEncodedToolId() async throws {
-        let (session, id) = StubProtocol.session { _, _ in (200, json("{}")) }
-        let client = YarvisClient(baseURL: base, token: "t", session: session)
-        try await client.alwaysAllowMcpTool("mcp:gh/1:merge")
-        let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.httpMethod == "PATCH")
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:gh%2F1:merge") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
     }
 
     @Test func providersDecodeCustomAndCompactionFields() throws {

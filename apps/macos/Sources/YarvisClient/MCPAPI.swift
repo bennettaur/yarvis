@@ -15,10 +15,14 @@ public struct McpServer: Codable, Sendable, Identifiable, Equatable {
     public var oauth: Bool
     public var oauthScope: String?
     public var enabled: Bool
+    /// The user trusts it, so tools they confirmed as read run without asking.
+    public var trusted: Bool
+    /// Names the address or command shown here. Sent when trusting it.
+    public var endpointHash: String
 
     public init(id: String, name: String, transport: String = "http", url: String? = nil, command: String? = nil,
                 args: [String]? = nil, headerNames: [String]? = nil, oauth: Bool = false, oauthScope: String? = nil,
-                enabled: Bool = true) {
+                enabled: Bool = true, trusted: Bool = false, endpointHash: String = "") {
         self.id = id
         self.name = name
         self.transport = transport
@@ -29,6 +33,25 @@ public struct McpServer: Codable, Sendable, Identifiable, Equatable {
         self.oauth = oauth
         self.oauthScope = oauthScope
         self.enabled = enabled
+        self.trusted = trusted
+        self.endpointHash = endpointHash
+    }
+
+    // Trust defaults to off, so a server from before it still lists its MCP servers.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        transport = try c.decode(String.self, forKey: .transport)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        command = try c.decodeIfPresent(String.self, forKey: .command)
+        args = try c.decodeIfPresent([String].self, forKey: .args)
+        headerNames = try c.decodeIfPresent([String].self, forKey: .headerNames)
+        oauth = try c.decode(Bool.self, forKey: .oauth)
+        oauthScope = try c.decodeIfPresent(String.self, forKey: .oauthScope)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        trusted = try c.decodeIfPresent(Bool.self, forKey: .trusted) ?? false
+        endpointHash = try c.decodeIfPresent(String.self, forKey: .endpointHash) ?? ""
     }
 }
 
@@ -127,11 +150,5 @@ extension YarvisClient {
 
     public func refreshMcpServer(id: String) async throws -> McpRefreshResult {
         try await post(McpRefreshResult.self, Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))/refresh"))
-    }
-
-    /// Lets one MCP tool run without asking from now on (`mcp:<server>:<tool>`).
-    public func alwaysAllowMcpTool(_ toolId: String) async throws {
-        try await send("PATCH", Self.sidecar("/api/mcp/tools/\(encodePathSegment(toolId))"),
-                       body: .object(["approval": .string("auto")]))
     }
 }

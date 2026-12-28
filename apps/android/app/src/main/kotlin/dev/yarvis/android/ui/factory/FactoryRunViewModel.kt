@@ -3,10 +3,12 @@ package dev.yarvis.android.ui.factory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.FactoryApi
+import dev.yarvis.android.api.FactoryProblem
 import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactoryTicket
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,20 +28,35 @@ data class FactoryRunState(
     val note: String = "",
     /** Where the last note went. */
     val noteResult: String? = null,
+    val problem: FactoryProblem = FactoryProblem("", ""),
+    /** The merged ticket the problem is with; null for the first one. */
+    val problemTicketId: String? = null,
+    val problemResult: String? = null,
 ) {
     /** Nothing to show yet, and no failure to show instead. */
     val loading: Boolean get() = detail == null && loadError == null
+
+    val problemTicket: FactoryTicket?
+        get() {
+            val merged = detail?.let { mergedTickets(it.run) }.orEmpty()
+            return merged.find { it.id == problemTicketId } ?: merged.firstOrNull()
+        }
 }
 
 /** One run's page: what it waits on the user for, its actions, and what it did. */
-class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi, private val runId: String) : ViewModel() {
+class FactoryRunViewModel(
+    private val api: FactoryApi,
+    workspaces: WorkspacesApi,
+    private val runId: String,
+    private val writes: CoroutineScope,
+) : ViewModel() {
     private val _state = MutableStateFlow(FactoryRunState())
     val state: StateFlow<FactoryRunState> = _state.asStateFlow()
 
     val answerer = RequestAnswerer(
         api,
         repos = workspaces::repos,
-        scope = viewModelScope,
+        scope = writes,
         reload = ::reload,
         notify = { message -> _state.update { it.copy(actionError = message) } },
     )
@@ -110,12 +127,35 @@ class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi
         }
     }
 
+    fun editProblem(edit: (FactoryProblem) -> FactoryProblem) = _state.update {
+        val problem = edit(it.problem)
+        it.copy(
+            problem = problem.copy(title = problem.title.take(MAX_PROBLEM_TITLE_CHARS)),
+            // Another ticket merging while the user types must not take the text over.
+            problemTicketId = it.problemTicket?.id,
+        )
+    }
+
+    fun chooseProblemTicket(ticket: FactoryTicket) = _state.update { it.copy(problemTicketId = ticket.id) }
+
+    fun reportProblem() {
+        val problem = _state.value.problem
+        val ticket = _state.value.problemTicket ?: return
+        if (problem.title.isBlank()) return
+        actThenReload("Couldn't queue a fix") {
+            _state.update { it.copy(problemResult = null) }
+            api.reportFactoryProblem(runId, ticket.id, problem)
+            // Leaves anything typed while the request ran.
+            _state.update { it.copy(problem = if (it.problem == problem) FactoryProblem("", "") else it.problem, problemResult = PROBLEM_QUEUED) }
+        }
+    }
+
     fun dismissActionError() = _state.update { it.copy(actionError = null) }
 
     private fun actThenReload(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
                 reload()

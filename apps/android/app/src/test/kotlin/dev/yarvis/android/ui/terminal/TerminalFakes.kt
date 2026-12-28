@@ -105,6 +105,10 @@ class RecordingSink : TerminalSink {
     override fun write(bytes: ByteArray) {
         calls += bytes.toString(Charsets.UTF_8)
     }
+
+    override fun resize(cols: Int, rows: Int) {
+        calls += "${cols}x$rows"
+    }
 }
 
 fun session(id: String, kind: String = "shell", running: Boolean = true, cwd: String? = null, workspaceId: String? = null) =

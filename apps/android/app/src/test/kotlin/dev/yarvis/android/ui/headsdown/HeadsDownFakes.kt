@@ -15,10 +15,13 @@ import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.KeepAwakeConfig
+import dev.yarvis.android.api.McpServer
+import dev.yarvis.android.api.McpToolsApi
 import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
@@ -51,7 +54,7 @@ fun config(alwaysOn: Boolean = false) = HeadsDownConfig(
 )
 
 /** Records every change in [calls], in order, as `name:args`. */
-class FakeHeadsDownApi : HeadsDownApi {
+class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
     val calls = mutableListOf<String>()
 
     /** Thrown by every change until cleared. */
@@ -72,14 +75,15 @@ class FakeHeadsDownApi : HeadsDownApi {
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
 
+    /** While set, the routines read waits on it. */
+    var routinesGate: CompletableDeferred<Unit>? = null
+
     /** While set, reading a tool's rating waits on it. */
     var ratingGate: CompletableDeferred<Unit>? = null
 
     /** While set, the status read waits on it. */
     var statusGate: CompletableDeferred<Unit>? = null
 
-    /** While set, the routines read waits on it, after it has taken its answer. */
-    var routinesGate: CompletableDeferred<Unit>? = null
     var statusLoads = 0
 
     var status = HeadsDownStatus(run = run())
@@ -94,6 +98,7 @@ class FakeHeadsDownApi : HeadsDownApi {
     var routines = HeadsDownRoutines(emptyList(), maxRoutinesPerPass = 2)
     var conversation = HeadsDownConversation()
     var conversationLoads = 0
+    var scorecard = Scorecard(emptyList())
     var transcript = listOf<PassMessage>()
     var readError: Exception? = null
     var sideError: Exception? = null
@@ -154,6 +159,7 @@ class FakeHeadsDownApi : HeadsDownApi {
         transcriptError?.let { throw it }
         return transcript
     }
+    override suspend fun headsDownScorecard() = side(scorecard)
     override suspend fun headsDownConversation(): HeadsDownConversation {
         conversationLoads++
         return side(conversation)
@@ -162,9 +168,8 @@ class FakeHeadsDownApi : HeadsDownApi {
     override suspend fun sendHeadsDownMessage(body: String, streamId: String?) = change("send:$body:$streamId")
     override suspend fun deleteHeadsDownMessage(id: String) = change("delete-message:$id")
     override suspend fun headsDownRoutines(): HeadsDownRoutines {
-        val value = routines
         routinesGate?.await()
-        return side(value)
+        return side(routines)
     }
     override suspend fun reloadHeadsDownRoutines(): HeadsDownRoutines {
         change("reload-routines")
@@ -198,13 +203,24 @@ class FakeHeadsDownApi : HeadsDownApi {
         tools = tools.filterNot { it.id == id }
     }
     override suspend fun mcpTool(id: String): RatedTool? {
+        val value = ratedTools[id]
         ratingGate?.await()
-        return side(ratedTools[id])
+        return side(value)
     }
-    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean {
+    override suspend fun allowTool(tool: SeenTool, chat: Boolean, headsDown: Boolean): Boolean {
         allowToolError?.let { throw it }
-        change("allow:${tool.id}@${tool.contentHash}")
+        val places = listOfNotNull("chat".takeIf { chat }, "heads-down".takeIf { headsDown }).joinToString("+")
+        change("allow:${tool.id}@${tool.contentHash}:$places")
         return !toolChanged
+    }
+    override suspend fun rateTool(tool: SeenTool, suggestedRisk: String?, risk: String): Boolean {
+        change("rate:${tool.id}@${tool.contentHash}:$suggestedRisk->$risk")
+        if (!toolChanged) ratedTools = ratedTools + (tool.id to ratedTools.getValue(tool.id).copy(confirmedRisk = risk))
+        return !toolChanged
+    }
+    override suspend fun trustMcpServer(server: McpServer, trusted: Boolean) {
+        change("trust:${server.id}@${server.endpointHash}:$trusted")
+        ratedTools = ratedTools.mapValues { (_, tool) -> if (tool.server?.id == server.id) tool.copy(server = server.copy(trusted = trusted)) else tool }
     }
     override suspend fun keepAwakeConfig() = side(keepAwake)
     override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig {

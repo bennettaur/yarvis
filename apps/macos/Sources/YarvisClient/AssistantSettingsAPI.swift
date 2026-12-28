@@ -140,13 +140,10 @@ public struct JobStatus: Codable, Sendable, Equatable, Identifiable {
     public var lastError: String?
     public var running: Bool
     public var due: Bool
+    /// When it next comes due, or came due. Nil when it has never run.
+    public var nextRunAt: String?
 
     public var id: String { name }
-
-    public var scheduleLine: String {
-        if schedule.kind == "interval" { return "every \(Int(((schedule.everyMs ?? 0) / 3_600_000).rounded()))h" }
-        return "daily around \(String(format: "%02d", schedule.hour ?? 0)):00"
-    }
 }
 
 public struct JobRunResult: Codable, Sendable, Equatable {
@@ -156,13 +153,15 @@ public struct JobRunResult: Codable, Sendable, Equatable {
     public var detail: String?
 
     public func outcome(job: String) -> String {
-        "\(job): \(status)" + (detail.map { $0.isEmpty ? "" : " — \($0)" } ?? "")
+        "\(job): \(status)" + (detail.map { $0.isEmpty ? "" : ", \($0)" } ?? "")
     }
 }
 
 public struct JobConfig: Codable, Sendable, Equatable {
     public var ccDigestEnabled: Bool
     public var ccDigestProjectDirs: [String]
+    /// Every Yarvis workspace, ones made later included. Nil from a server without the choice.
+    public var ccDigestAllWorkspaces: Bool?
 }
 
 public struct JobConfigResult: Codable, Sendable, Equatable {
@@ -276,9 +275,7 @@ extension YarvisClient {
 
     public func saveJobConfig(_ config: JobConfig) async throws -> JobConfig {
         struct Wrapped: Decodable { var config: JobConfig }
-        return try Self.decode(Wrapped.self, await send("PUT", Self.sidecar("/api/jobs/config"), body: .object([
-            "ccDigestEnabled": .bool(config.ccDigestEnabled),
-            "ccDigestProjectDirs": .array(config.ccDigestProjectDirs.map(JSONValue.string)),
-        ]))).config
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(config))
+        return try Self.decode(Wrapped.self, await send("PUT", Self.sidecar("/api/jobs/config"), body: body)).config
     }
 }

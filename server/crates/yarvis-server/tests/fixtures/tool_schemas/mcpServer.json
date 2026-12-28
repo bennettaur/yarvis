@@ -154,7 +154,7 @@
     }
   },
   "list_memories": {
-    "description": "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning.",
+    "description": "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning, or by a word in it such as a name.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -247,7 +247,7 @@
     }
   },
   "remember": {
-    "description": "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it.",
+    "description": "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. Give an entityId when you know which one is meant, with a name that entity already has; with an entityId, any other name is left unlinked. A name that could mean more than one is left unlinked ('unclear') for the user to settle in Yarvis. If the example of a 'linked' one shows it isn't who you meant, tell the user.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -256,6 +256,48 @@
           "minLength": 1,
           "maxLength": 4000,
           "description": "The fact to remember, in a self-contained sentence"
+        },
+        "entities": {
+          "description": "The people (not the user), organizations, projects, repos, apps, features, tickets and documents the fact names",
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "description": "Its name as the memory gives it, e.g. Samantha",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "type": {
+                "description": "person; organization: a company or team; project: a piece of work; repo: a code repository; app: an app, website or service; feature: a part of an app or project; ticket; document: a spec, page or design",
+                "type": "string",
+                "enum": [
+                  "person",
+                  "organization",
+                  "project",
+                  "repo",
+                  "app",
+                  "feature",
+                  "ticket",
+                  "document"
+                ]
+              },
+              "key": {
+                "description": "What identifies it, if you know it: a ticket key (ABC-123), a repo as owner/name, or its full link",
+                "type": "string",
+                "maxLength": 2000
+              },
+              "entityId": {
+                "description": "The entity's id, when you know which one is meant from lookup_entity or an earlier result",
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": ["name", "type"]
+          }
         },
         "validFrom": {
           "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",

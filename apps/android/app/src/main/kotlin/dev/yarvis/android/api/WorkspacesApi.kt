@@ -31,6 +31,9 @@ interface WorkspacesApi {
 
     /** Tells the server the user ended the agent, so a restart doesn't resume it. */
     suspend fun stopAgent(workspaceId: String)
+
+    /** The workspace's running split-pane agent team. */
+    suspend fun teammates(workspaceId: String): Teammates
 }
 
 /** The server's PTY routes. All need the `terminal` scope. */

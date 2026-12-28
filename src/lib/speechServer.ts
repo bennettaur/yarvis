@@ -5,12 +5,7 @@ import { ensureOk, sidecarFetch } from "./api";
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
 export type SpeechServerState =
-  | "stopped"
-  | "starting"
-  | "running"
-  | "external"
-  | "occupied"
-  | "failed";
+  "stopped" | "starting" | "running" | "external" | "occupied" | "failed";
 
 export interface SpeechServerStatus {
   state: SpeechServerState;

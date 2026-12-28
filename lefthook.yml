@@ -1,9 +1,9 @@
 # Pre-commit hooks orchestrated by lefthook (https://lefthook.dev).
 #
-# Mirrors the CI lint/format checks (`bun run check`, `cargo fmt --check`, and
-# `cargo clippy -D warnings`) so a clean commit is also a clean CI run. Format
-# steps auto-fix and re-stage; lint steps that have no safe autofix (clippy)
-# block the commit and surface their output instead.
+# Runs the quick CI checks (`bun run check` and `cargo fmt --check`) on staged
+# files. Format steps auto-fix and re-stage; a lint problem with no safe autofix
+# blocks the commit. `cargo clippy` is left to CI: it can take minutes, and it
+# holds up every worktree that commits at the same time.
 #
 # `bun install` runs the `prepare` script which invokes `lefthook install` to
 # write `.git/hooks/pre-commit`. Skip with `LEFTHOOK=0 git commit ...` only when
@@ -46,18 +46,8 @@ pre-commit:
       run: cargo fmt --manifest-path src-tauri/Cargo.toml
       stage_fixed: true
 
-    - name: clippy
-      tags: [rust, lint]
-      glob: "src-tauri/**/*.rs"
-      run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
-
     - name: rustfmt-server
       tags: [rust, format]
       glob: "server/**/*.rs"
       run: cargo fmt --manifest-path server/Cargo.toml --all
       stage_fixed: true
-
-    - name: clippy-server
-      tags: [rust, lint]
-      glob: "server/**/*.rs"
-      run: cargo clippy --manifest-path server/Cargo.toml --all-targets --no-deps -- -D warnings

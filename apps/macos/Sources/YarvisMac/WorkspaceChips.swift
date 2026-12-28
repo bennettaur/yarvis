@@ -37,7 +37,7 @@ struct WorkspaceStatusChip: View {
 }
 
 /// A small spinner while a workspace's agent works, or an orange ring while it
-/// waits on a permission prompt. Nothing when it is idle.
+/// waits on the user. Nothing when it is idle.
 struct AgentActivityIndicator: View {
     let activity: WorkspaceAgentActivity?
 

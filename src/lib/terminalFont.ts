@@ -2,7 +2,8 @@
  * The font every terminal renders with, and the one size they all share. The
  * Terminal tab and each workspace's agent session are the same `TerminalPanel`,
  * so a size change applies to every open terminal at once. It is kept in
- * `settings.json`, so it survives a restart.
+ * `settings.json`, so it survives a restart. A terminal whose columns the server
+ * decides scales its text to fit, and the shared size is its upper limit.
  */
 
 import { type ChordStyle, chordKey, holdsAppModifier } from "./chords";
@@ -64,6 +65,27 @@ export function setTerminalFontSize(size: number): void {
 export function onTerminalFontSize(listener: (size: number) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** Below this, text scaled to fit a card can't be read, so the card scrolls instead. */
+const MIN_SCALED_FONT_SIZE = 6;
+
+/** How wide a cell of the terminal font is at size 1. */
+let cellWidth: number | null = null;
+function measureCellWidth(): number {
+  const ctx = document.createElement("canvas").getContext("2d");
+  // About right for most monospace fonts.
+  if (!ctx) return 0.6;
+  ctx.font = `100px ${TERMINAL_FONT_FAMILY}`;
+  return ctx.measureText("W").width / 100;
+}
+
+/** The size at which `cols` columns fill `width`, up to the size the user reads at. */
+export function fontSizeToFit(width: number, cols: number): number {
+  cellWidth ??= measureCellWidth();
+  // Rounded down, so the last column is never cut off.
+  const size = Math.floor((width / (cols * cellWidth)) * 10) / 10;
+  return Math.min(current, Math.max(MIN_SCALED_FONT_SIZE, size));
 }
 
 export type FontSizeStep = "increase" | "decrease" | "reset";

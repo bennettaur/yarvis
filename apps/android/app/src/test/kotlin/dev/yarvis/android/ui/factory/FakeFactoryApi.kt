@@ -4,10 +4,12 @@ import dev.yarvis.android.api.FactoryAnswer
 import dev.yarvis.android.api.FactoryApi
 import dev.yarvis.android.api.FactoryConfig
 import dev.yarvis.android.api.FactoryFeedSkip
+import dev.yarvis.android.api.FactoryProblem
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
 import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactorySettings
+import dev.yarvis.android.api.FactoryTiming
 import dev.yarvis.android.api.NewFactoryRun
 import kotlinx.coroutines.CompletableDeferred
 
@@ -22,6 +24,7 @@ class FakeFactoryApi : FactoryApi {
     var config = FactoryConfig(paused = false, buildTimeoutMinutes = 60)
     var settings = FactorySettings()
     var skips = listOf<FactoryFeedSkip>()
+    var timing = FactoryTiming()
     var noteDelivered = true
 
     /** Reads and writes that throw, by name. */
@@ -48,11 +51,14 @@ class FakeFactoryApi : FactoryApi {
     override suspend fun factoryRequests() = read("requests", requests)
     override suspend fun factoryConfig() = read("config", config)
     override suspend fun factorySettings() = read("settings", settings)
+    override suspend fun factoryTiming() = read("timing", timing)
     override suspend fun factoryFeedSkips() = read("skips", skips)
 
     override suspend fun enqueueFactoryRun(new: NewFactoryRun) = write("queue", "$new")
     override suspend fun cancelFactoryRun(id: String) = write("cancel", id)
     override suspend fun retryFactoryTicket(runId: String, ticketId: String) = write("retry", "$runId/$ticketId")
+    override suspend fun reportFactoryProblem(runId: String, ticketId: String, problem: FactoryProblem) =
+        write("problem", "$runId/$ticketId/${problem.title}/${problem.details}")
     override suspend fun moveFactoryRun(id: String, up: Boolean) = write("move", "$id/$up")
     override suspend fun setFactoryRunPaused(id: String, paused: Boolean) = write("pause", "$id/$paused")
     override suspend fun answerFactoryRequest(id: String, answer: FactoryAnswer) = write("answer", "$id/${answer.choice}/${answer.answer}")

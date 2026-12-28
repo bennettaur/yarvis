@@ -11,6 +11,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +48,7 @@ data class ArtifactsState(
 }
 
 /** Documents the assistant wrote. Read-only apart from delete; the assistant edits them through its tools. */
-class ArtifactsViewModel(private val api: ArtifactsApi) : ViewModel() {
+class ArtifactsViewModel(private val api: ArtifactsApi, private val writes: CoroutineScope) : ViewModel() {
     private val _state = MutableStateFlow(ArtifactsState())
     val state: StateFlow<ArtifactsState> = _state.asStateFlow()
 
@@ -99,7 +100,7 @@ class ArtifactsViewModel(private val api: ArtifactsApi) : ViewModel() {
     fun confirmDelete() {
         val deletion = _state.value.pendingDelete ?: return
         _state.update { it.copy(pendingDelete = null, deleting = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 val gone = when (deletion) {
                     is ArtifactDeletion.One -> setOf(deletion.id).also { api.deleteArtifact(deletion.id) }

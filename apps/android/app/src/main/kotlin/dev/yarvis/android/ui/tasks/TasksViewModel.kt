@@ -7,6 +7,7 @@ import dev.yarvis.android.api.TaskScope
 import dev.yarvis.android.api.TasksApi
 import dev.yarvis.android.api.UserTask
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,7 +41,11 @@ data class TasksState(
 }
 
 /** The Tasks page: open and recently finished tasks, whose to show, and the add form. */
-class TasksViewModel(private val api: TasksApi, private val today: () -> String = { taskToday() }) : ViewModel() {
+class TasksViewModel(
+    private val api: TasksApi,
+    private val writes: CoroutineScope,
+    private val today: () -> String = { taskToday() },
+) : ViewModel() {
     private val _state = MutableStateFlow(TasksState())
     val state: StateFlow<TasksState> = _state.asStateFlow()
 
@@ -86,7 +91,7 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
         if (title.isEmpty() || current.adding) return
         val new = NewTask(title, current.newScope, if (current.newScope == TaskScope.Daily) today() else null)
         _state.update { it.copy(adding = true) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 act("Couldn't add the task") {
                     api.createTask(new)
@@ -127,7 +132,7 @@ class TasksViewModel(private val api: TasksApi, private val today: () -> String 
     private fun change(task: UserTask, failure: String, action: suspend () -> Unit) {
         if (task.id in _state.value.changing) return
         _state.update { it.copy(changing = it.changing + task.id) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 act(failure) {
                     action()

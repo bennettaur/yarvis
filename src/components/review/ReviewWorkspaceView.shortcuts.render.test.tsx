@@ -60,6 +60,7 @@ const checklist = {
 const draft = {
   id: "d1",
   source: "verification",
+  sourceKey: "tests:a.ts:t",
   label: "Test quality",
   path: "b.ts",
   line: 3,

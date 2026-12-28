@@ -82,6 +82,9 @@ pub struct DecisionModelConfig {
     /// Let it save a fact the assistant missed, and replace a stored memory
     /// that a new one makes out of date.
     pub decide_memory: DecisionMode,
+    /// Let it say whether a web page the assistant fetched looks malicious or
+    /// like a prompt injection. Its answer can only add a warning.
+    pub check_web_pages: bool,
 }
 
 /// A partial save. `model: null` clears the selection; a field left out
@@ -99,6 +102,7 @@ pub struct DecisionModelConfigPatch {
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
     pub decide_memory: Option<DecisionMode>,
+    pub check_web_pages: Option<bool>,
 }
 
 impl DecisionModelConfig {
@@ -109,6 +113,7 @@ impl DecisionModelConfig {
         let flags = [
             (&mut self.route_complexity, patch.route_complexity),
             (&mut self.pick_specialists, patch.pick_specialists),
+            (&mut self.check_web_pages, patch.check_web_pages),
         ];
         for (field, value) in flags {
             if let Some(value) = value {
@@ -133,19 +138,19 @@ impl DecisionModelConfig {
     }
 }
 
-/// Long enough for a small local model to load and answer, short enough that
-/// a stuck one falls back to the user's prompt before they wonder what
-/// happened.
+/// How long a call may take when its caller names no limit. Long enough for a
+/// small local model to load and answer, short enough that a stuck one falls
+/// back to the user's prompt before they wonder what happened.
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Ollama's context window for a decision call. Its default can be smaller
 /// than a review prompt, and Ollama drops the overflow from the front without
 /// an error, which is where the instructions sit.
-const OLLAMA_NUM_CTX: u32 = 8192;
+pub const OLLAMA_NUM_CTX: u32 = 8192;
 
 /// A verdict is a few booleans and a sentence; anything longer is a model
 /// looping.
-const OLLAMA_NUM_PREDICT: u32 = 256;
+pub const OLLAMA_NUM_PREDICT: u32 = 256;
 
 /// The saved decision model, or `None` when none is saved or it is no longer
 /// a usable `decision` model: untagged in the catalogue, or its provider lost
@@ -183,6 +188,13 @@ pub struct DecisionRequest<'a, T> {
     /// verdict's worth; a caller whose answer carries free text and URLs
     /// needs more, or the JSON is cut off mid-answer.
     pub ollama_max_tokens: Option<u32>,
+    /// How often a call through a [`crate::model::LanguageModel`] is retried
+    /// on a passing failure. `None` is the usual number. Ollama, System One
+    /// and Gemini Decision calls are never retried.
+    pub max_retries: Option<u32>,
+    /// Defaults to [`DECISION_TIMEOUT`]; a caller with nobody waiting on the
+    /// answer can give a slow model longer.
+    pub timeout: Option<Duration>,
     /// Cancels the call along with the turn it serves.
     pub cancel: CancellationToken,
 }
@@ -196,17 +208,18 @@ pub async fn decide<T: DeserializeOwned>(
     request: DecisionRequest<'_, T>,
 ) -> Result<T, LlmError> {
     let cancel = request.cancel.clone();
+    let timeout = request.timeout.unwrap_or(DECISION_TIMEOUT);
     // Dropping the call at the deadline drops its request with it.
     tokio::time::timeout(
-        DECISION_TIMEOUT,
-        decide_inner(ctx, selection, request, &cancel),
+        timeout,
+        decide_inner(ctx, selection, request, timeout, &cancel),
     )
     .await
     .unwrap_or_else(|_| {
         Err(LlmError::Transport {
             message: format!(
                 "the decision model gave no answer within {}s",
-                DECISION_TIMEOUT.as_secs()
+                timeout.as_secs()
             ),
             kind: TransportKind::Timeout,
             url: None,
@@ -218,6 +231,7 @@ async fn decide_inner<T: DeserializeOwned>(
     ctx: &ProviderContext,
     selection: &ModelSelection,
     request: DecisionRequest<'_, T>,
+    timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<T, LlmError> {
     let system_one_target = system_one_target_for(ctx, &selection.provider, &selection.model);
@@ -232,7 +246,7 @@ async fn decide_inner<T: DeserializeOwned>(
             target,
             state: request.prompt,
             questions: &decision.questions,
-            timeout: DECISION_TIMEOUT,
+            timeout,
             cancel,
         };
         let probabilities = if gemini_target.is_some() {
@@ -264,7 +278,7 @@ async fn decide_inner<T: DeserializeOwned>(
                     num_predict: request.ollama_max_tokens.unwrap_or(OLLAMA_NUM_PREDICT),
                     temperature: Some(0.0),
                 },
-                timeout: DECISION_TIMEOUT,
+                timeout,
                 cancel,
             },
         )
@@ -280,6 +294,9 @@ async fn decide_inner<T: DeserializeOwned>(
         schema: request.schema.clone(),
     });
     options.cancel = cancel.clone();
+    if let Some(max_retries) = request.max_retries {
+        options.max_retries = max_retries;
+    }
     let result = generate_text(options).await?;
     parse_answer(&result.text)
 }

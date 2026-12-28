@@ -165,10 +165,11 @@ private let workspaceJSON = #"""
         {"id":"i1","path":"a.ts","startLine":2,"endLine":3,"headSha":"\(sha)","question":"why?",
          "answer":"because","postedAt":null,"createdAt":"2026-01-01T00:00:00Z"}
         """)
-        let ask = AskAboutLines(path: "a.ts", startLine: 2, endLine: 3, selection: "x", question: "why?", headSha: sha)
+        let ask = AskAboutLines(path: "a.ts", startLine: 2, endLine: 3, selection: "x", question: "why?", headSha: sha, about: "Bugs: Leak")
         #expect(try await c.askAboutLines(gh, ask).id == "i1")
         let (req, body) = try only(id)
         #expect(path(req) == "/api/sidecar/api/pr/insight")
+        #expect(body?["about"] == .string("Bugs: Leak"))
         #expect(body?["headSha"] == .string(sha) && body?["endLine"] == .number(3))
     }
 
@@ -242,6 +243,74 @@ private let workspaceJSON = #"""
             "sections": .array([.string("risk")]), "namedTickets": .array([.string("ABC-1")]),
             "override": .object(["effort": .string("high")]), "harness": .string("h1"),
         ]))
+    }
+
+    @Test func verificationSaysWhetherToRunWhatHasntChanged() async throws {
+        let (c, id) = client(200, #"{"runs":[{"section":"bugs","runId":"r","existing":true,"reused":true}],"failed":[]}"#)
+        let started = try await c.startVerification(workspaceId: "w1", prId: "p1", sections: ["bugs", "risk"], fresh: false)
+        #expect(started.runs.first?.reused == true)
+        #expect(try only(id).1 == .object(["sections": .array([.string("bugs"), .string("risk")]), "fresh": .bool(false)]))
+    }
+
+    @Test func claimTestsStartAtTheHeadShownAndStop() async throws {
+        let (c, id) = client(200, #"{"runId":"r","existing":false}"#)
+        try await c.startClaimProof(workspaceId: "w1", prId: "p1", headSha: "h", claimsRunId: "claims", confirmRunTests: true)
+        let (start, body) = try only(id)
+        #expect(start.httpMethod == "POST" && path(start).hasSuffix("/w1/prs/p1/claim-proofs"))
+        #expect(body == .object(["headSha": .string("h"), "claimsRunId": .string("claims"), "confirmRunTests": .bool(true)]))
+        try await c.cancelClaimProof(workspaceId: "w1", prId: "p1")
+        let stop = try only(id).0
+        #expect(stop.httpMethod == "POST" && path(stop).hasSuffix("/w1/prs/p1/claim-proofs/cancel"))
+    }
+
+    @Test func preventionSuggestionsAreDismissedAndSentToASession() async throws {
+        let (c, id) = client()
+        try await c.dismissPreventionSuggestion(id: "s1")
+        let dismiss = try only(id).0
+        #expect(dismiss.httpMethod == "POST" && path(dismiss).hasSuffix("/api/prevention-suggestions/s1/dismiss"))
+        try await c.startPreventionSession(workspaceId: "w1", prId: "p1", suggestionIds: ["s1", "s2"])
+        let (start, body) = try only(id)
+        #expect(start.httpMethod == "POST" && path(start).hasSuffix("/w1/prs/p1/prevention/start"))
+        #expect(body == .object(["suggestionIds": .array([.string("s1"), .string("s2")])]))
+    }
+
+    @Test func theChecklistCarriesSuggestionsAndTheClaimsTests() async throws {
+        let (c, _) = client(200, #"""
+        {"headSha":"h","themes":[],"namedTickets":[],
+         "items":[{"section":"claims","theme":"t","label":"Claims","description":"","latest":null,
+           "result":{"id":"c1","status":"succeeded","live":false,"headSha":"old","current":true,"error":null,"startedAt":"s",
+                     "reusedFrom":"old"}}],
+         "report":{"claims":{"tickets":[],"gaps":[],"items":[{"claim":"Retries","source":"title","status":"verified","evidence":"e",
+           "proofTest":{"name":"retries","reason":"why","slow":true,"keepsBehaviour":true},
+           "proof":{"outcome":"not-run","reason":"stopped","current":true}}]}},
+         "preventionCostUsd":0.4,"preventionUnlimitedTools":true,
+         "claimProof":{"id":"r","status":"failed","error":"no sandbox","current":true},
+         "prevention":[{"id":"s1","kind":"hook","change":"Block it","createdAt":"c","started":true,"workspaceId":"w9",
+           "findings":[{"section":"bugs","title":"t","path":null,"line":null}],
+           "check":{"name":"lefthook","path":"lefthook.yml","line":3},
+           "pastCases":[{"pr":{"provider":"azure","org":"a","project":"p","repo":"r","prId":7},"title":"t","path":"x","line":1}],
+           "falseAlarms":[{"path":"y","line":2}]}]}
+        """#)
+        let list = try await c.verificationChecklist(workspaceId: "w1", prId: "p1")
+        let s = try #require(list.prevention?.first)
+        #expect(s.workspaceId == "w9" && s.started && s.kindLabel == "a hook" && s.pastCases.first?.pr.number == 7)
+        #expect(list.preventionCostUsd == 0.4 && list.preventionUnlimitedTools == true)
+        #expect(list.claimProof?.error == "no sandbox")
+        #expect(list.items.first?.result?.reusedFrom == "old")
+        let tests = try #require(ClaimTests(list))
+        #expect(tests.claimsRunId == "c1" && tests.unproven == 1)
+        #expect(tests.runnable.first?.proofTest == .init(name: "retries", reason: "why", slow: true, keepsBehaviour: true))
+    }
+
+    @Test func decisionChecksAreReadAndStartedOnThePr() async throws {
+        let (c, id) = client(200, #"{"modelReady":false,"checks":[],"run":null}"#)
+        #expect(try await c.decisionChecks(workspaceId: "w1", prId: "p1").checks.isEmpty)
+        let read = try only(id).0
+        #expect(read.httpMethod == "GET")
+        try await c.startDecisionChecks(workspaceId: "w1", prId: "p1")
+        let start = try only(id).0
+        #expect(start.httpMethod == "POST")
+        #expect(path(read).hasSuffix("/w1/prs/p1/decision-checks") && path(start) == path(read))
     }
 
     @Test func anAzureSummaryAsksWithItsOrgAndReadsItsStatus() async throws {

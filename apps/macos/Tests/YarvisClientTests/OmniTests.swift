@@ -75,14 +75,15 @@ private func spec(_ s: String) -> JSONValue {
         #expect(s == original)
     }
 
-    @Test func arrayIndexesAppendAtTheEndAndAreRefusedPastIt() throws {
+    @Test func arrayIndexesAppendAtTheEndAndAreDroppedPastIt() throws {
         var s = spec(#"{"list":["a"]}"#)
         try s.applyOmniPatch(patch(#"{"op":"replace","path":"/list/1","value":"b"}"#))
         try s.applyOmniPatch(patch(#"{"op":"replace","path":"/list/-","value":"c"}"#))
-        // An add past the end appends, as JavaScript's splice does.
-        try s.applyOmniPatch(patch(#"{"op":"add","path":"/list/99","value":"d"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/list/3","value":"d"}"#))
         #expect(s.value(at: "/list") == spec(#"["a","b","c","d"]"#))
-        for bad in [#"{"op":"replace","path":"/list/9","value":"x"}"#,
+        for bad in [#"{"op":"add","path":"/list/5","value":"x"}"#,
+                    #"{"op":"add","path":"/list/-/name","value":"x"}"#,
+                    #"{"op":"replace","path":"/list/9","value":"x"}"#,
                     #"{"op":"replace","path":"/list/999999999999","value":"x"}"#,
                     #"{"op":"replace","path":"/list/99999999999999999999999","value":"x"}"#,
                     #"{"op":"add","path":"/list/abc","value":"x"}"#,
@@ -113,11 +114,11 @@ private func spec(_ s: String) -> JSONValue {
         #expect(s["x"] == .null)
     }
 
-    @Test func aNullOnThePathIsRefused() {
-        var s = spec(#"{"elements":{"a":{"props":null}}}"#)
-        #expect(throws: OmniPatchError.notAContainer("/elements/a/props/title")) {
-            try s.applyOmniPatch(patch(#"{"op":"add","path":"/elements/a/props/title","value":"T"}"#))
-        }
+    @Test func aNullOnThePathIsReplaced() throws {
+        var s = spec(#"{"elements":{"a":{"props":null}},"list":[null]}"#)
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/elements/a/props/title","value":"T"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"replace","path":"/list/0/0","value":1}"#))
+        #expect(s == spec(#"{"elements":{"a":{"props":{"title":"T"}}},"list":[[1]]}"#))
     }
 
     @Test func onlyObjectsWithAnOpAndAPathArePatchLines() {
@@ -140,19 +141,19 @@ private func spec(_ s: String) -> JSONValue {
         }
         pieces += parser.flush()
         #expect(pieces == [
-            .text("Here is a layout."),
+            .text("Here is a layout.\n"),
             .patch(patch(#"{"op":"add","path":"/root","value":"m"}"#)),
-            .text("Done.\r"),
+            .text("Done.\r\n"),
             .patch(patch(#"{"op":"remove","path":"/x"}"#)),
         ])
     }
 
-    @Test func blankLinesAreDropped() {
+    @Test func lineBreaksAndBlankLinesAreKept() {
         var parser = OmniStreamParser()
-        let pushed = parser.push("one\n\n   \ntwo\n")
-        #expect(pushed == [.text("one"), .text("two")])
+        let pushed = parser.push("one\n\n   \ntwo\nthree")
+        #expect(pushed == [.text("one\n"), .text("\n"), .text("   \n"), .text("two\n")])
         let rest = parser.flush()
-        #expect(rest.isEmpty)
+        #expect(rest == [.text("three")])
     }
 
     @Test func aFenceLeftOpenStillYieldsItsLastPatchOnFlush() {
@@ -170,7 +171,7 @@ private func spec(_ s: String) -> JSONValue {
         pieces += parser.push("\nNext")
         pieces += parser.push("\n")
         // The carriage return stays, as json-render passes the raw line on.
-        #expect(pieces == [.text("Done.\r"), .text("Next")])
+        #expect(pieces == [.text("Done.\r\n"), .text("Next\n")])
     }
 }
 
@@ -269,10 +270,50 @@ private func spec(_ s: String) -> JSONValue {
         #expect(omniResolveProp(t, state: state) == .string("Ana (30) true [a,,2]  ${} ${x"))
     }
 
-    @Test func repeatAndConditionExpressionsResolveToNothing() {
+    @Test func repeatAndComputedExpressionsResolveToNothing() {
         for expr in [#"{"$item":"name"}"#, #"{"$index":true}"#, #"{"$bindItem":"x"}"#,
-                     #"{"$computed":"f"}"#, #"{"$cond":{"$state":"/user/admin"},"$then":"a","$else":"b"}"#] {
+                     #"{"$computed":"f"}"#] {
             #expect(omniResolveProp(spec(expr), state: state) == nil)
+        }
+    }
+
+    @Test(arguments: [
+        (#"{"$value":{"$state":"/user/age"},"gte":18}"#, true),
+        (#"{"$value":{"$template":"${/user/name}"},"eq":"Ana"}"#, true),
+        (#"{"$value":0}"#, false),
+        (#"{"$state":"/user/admin"}"#, true),
+        (#"{"$state":"/user/admin","not":true}"#, false),
+        (#"{"$state":"/missing"}"#, false),
+        (#"{"$state":"/n","eq":null}"#, true),
+        (#"{"$state":"/missing","eq":null}"#, false),
+        (#"{"$state":"/user/name","neq":"Ana"}"#, false),
+        (#"{"$state":"/user/age","eq":{"$state":"/user/age"}}"#, true),
+        (#"{"$state":"/user/tags","eq":["a",null,2]}"#, false),
+        (#"{"$state":"/user/age","gt":30}"#, false),
+        (#"{"$state":"/user/age","lt":31}"#, true),
+        (#"{"$state":"/user/age","lte":29}"#, false),
+        (#"{"$state":"/user/name","neq":"Bob"}"#, true),
+        (#"{"$state":"/user/age","gt":29}"#, true),
+        (#"{"$state":"/user/age","gte":30}"#, true),
+        (#"{"$state":"/user/age","gte":31}"#, false),
+        (#"{"$state":"/user/age","lt":30}"#, false),
+        (#"{"$state":"/user/age","lte":30}"#, true),
+        (#"{"$state":"/user/name","gt":1}"#, false),
+        (#"{"$index":true,"eq":0}"#, false),
+        (#"[{"$state":"/user/admin"},{"$state":"/n"}]"#, false),
+        (#"{"$and":[true,{"$or":[false,{"$state":"/user/admin"}]}]}"#, true),
+        (#"{"$or":[]}"#, false),
+        ("{}", true),
+        ("false", false),
+    ])
+    func aConditionPicksThenOrElse(_ condition: String, _ holds: Bool) {
+        let prop = spec(#"{"$cond":\#(condition),"$then":{"$state":"/user/name"},"$else":"no"}"#)
+        #expect(omniResolveProp(prop, state: state) == .string(holds ? "Ana" : "no"))
+    }
+
+    @Test func aConditionJsonRenderCantReadResolvesToNothing() {
+        for condition in ["null", #""yes""#, #"{"$and":true}"#, #"{"$or":[null]}"#, #"{"$state":1}"#, "[true]"] {
+            #expect(omniResolveProp(spec(#"{"$cond":\#(condition),"$then":"a","$else":"b"}"#), state: state) == nil)
         }
     }
 
@@ -393,6 +434,13 @@ private func spec(_ s: String) -> JSONValue {
         build.handle(OmniEvent(type: "delta", text: "\n\n"))
         build.finish()
         #expect(build.error == OmniBuild.noOutputMessage)
+    }
+
+    @Test func theReplyKeepsItsLineBreaks() {
+        var build = OmniBuild(current: nil)
+        build.handle(OmniEvent(type: "delta", text: "First line\nsecond\n\nThird"))
+        build.finish()
+        #expect(build.reply == "First line\nsecond\n\nThird")
     }
 
     @Test func anErrorEventOrAThrownStreamIsTheError() {

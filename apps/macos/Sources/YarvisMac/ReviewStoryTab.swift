@@ -208,7 +208,7 @@ private struct ReviewStoryChapter: View {
                     Chip(text: cohesion.capitalized, color: cohesion == "outlier" ? .orange : cohesion == "core" ? .blue : .secondary)
                 }
                 if let risk = chapter.risk {
-                    Chip(text: "\(risk) risk", color: risk == "high" ? .red : risk == "medium" ? .orange : .green)
+                    Chip(text: themeRiskLabel(risk), color: reportRiskColor(risk))
                 }
             }
             Text(chapter.title).font(.title3.weight(.semibold)).textSelection(.enabled)

@@ -56,6 +56,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.yarvis.android.api.HeadsDownControl
 import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
+import dev.yarvis.android.ui.automations.alsoRunsLine
 import dev.yarvis.android.ui.workspaces.openUrl
 import java.time.LocalTime
 import kotlinx.coroutines.launch
@@ -68,6 +69,7 @@ fun HeadsDownScreen(
     settings: HeadsDownSettingsViewModel,
     onOpenWorkspace: (id: String, name: String) -> Unit,
     onOpenArtifact: (id: String) -> Unit,
+    onOpenAutomations: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val page by viewModel.state.collectAsStateWithLifecycle()
@@ -148,9 +150,8 @@ fun HeadsDownScreen(
                 }
                 stickyHeader(key = "tabs") { TabBar(page, viewModel::selectTab) }
                 when (page.tab) {
-                    HeadsDownTab.Overview -> overview(page, live, streamsArmed, links, viewModel)
+                    HeadsDownTab.Overview -> overview(page, live, streamsArmed, links, viewModel, onOpenAutomations)
                     HeadsDownTab.Conversation -> conversation(page, live, links, viewModel)
-                    HeadsDownTab.Routines -> routines(page, viewModel)
                     HeadsDownTab.History -> passes(page, live, links, viewModel, limit = null)
                     HeadsDownTab.Settings -> {
                         sectionItem("settings", "Pace, working hours and model")
@@ -170,6 +171,7 @@ private fun LazyListScope.overview(
     streamsArmed: Boolean,
     links: WorkspaceLinks,
     viewModel: HeadsDownViewModel,
+    onOpenAutomations: () -> Unit,
 ) {
     if (page.autoApprovals.isNotEmpty()) {
         sectionItem("approved", "Approved on its own")
@@ -189,6 +191,11 @@ private fun LazyListScope.overview(
         }
     } else {
         items(streams, key = { "stream:${it.id}" }) { PageBox { StreamCard(it, page, streamsArmed, links, viewModel) } }
+    }
+    pageItem("also-runs") {
+        page.routines?.let { Note(alsoRunsLine(it.routines, page.streams.orEmpty())) }
+        ErrorText(page.routinesError?.let { "Couldn't load the routines: $it" })
+        TextButton(onClick = onOpenAutomations) { Text("See them in Automations") }
     }
     passes(page, live, links, viewModel, limit = RECENT_PASSES)
     sectionItem("message", "Tell it something")
@@ -222,7 +229,6 @@ internal fun PageBox(content: @Composable ColumnScope.() -> Unit) =
 @Composable
 private fun TabBar(page: HeadsDownPage, onSelect: (HeadsDownTab) -> Unit) {
     fun count(tab: HeadsDownTab): Int? = when (tab) {
-        HeadsDownTab.Routines -> page.routines?.routines?.count { it.enabled }
         HeadsDownTab.History -> page.passes?.let { finishedPasses(it).size }
         else -> null
     }
@@ -273,6 +279,9 @@ private fun RunningHeader(status: HeadsDownStatus, run: HeadsDownRun, page: Head
     run.focus?.takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     Note(nextPassLine(status, run, working), color = if (working && !paused) MaterialTheme.colorScheme.primary else muted)
     Note(passesTodayLine(status))
+    status.usageToday?.let { usage ->
+        Foldable("What they used", key = "usage:today") { Column { usageDetail(usage).forEach { Note(it) } } }
+    }
     Note(modelLine(status.model))
     StopTime(run.stopAt, busy, viewModel::setStopTime)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

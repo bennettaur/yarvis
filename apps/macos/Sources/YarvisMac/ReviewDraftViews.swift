@@ -2,90 +2,82 @@ import Observation
 import SwiftUI
 import YarvisClient
 
+/// Edits in progress, by draft id. Every diff tab can post every draft of the
+/// PR, so each has to know what another has open, and an edit outlives its
+/// review workspace being closed for another.
+@MainActor @Observable
+final class ReviewDraftEdits {
+    static let shared = ReviewDraftEdits()
+
+    var byId: [String: DraftEdit] = [:]
+}
+
 /// Answers and posting for one PR's drafts, with how the last one went and
-/// what is being written.
+/// the summary being written.
 @MainActor @Observable
 final class ReviewDraftActions {
     private(set) var busy = false
     private(set) var error: String?
     private(set) var notice: String?
-    /// Text being edited, per draft id.
-    var edits: [String: String] = [:]
     /// The review summary being written, for GitHub.
     var summary = ""
-    /// Drafts that may be accepted with text the reviewer hasn't seen (`unseenAccepts`).
-    private var unseen: Set<String> = []
 
-    /// Why `accepted` can't post yet, if they can't.
-    func postBlock(_ accepted: [ReviewDraft]) -> String? {
-        draftPostBlock(accepted, edits: edits, unseen: unseen)
+    var edits: [String: DraftEdit] {
+        get { ReviewDraftEdits.shared.byId }
+        set { ReviewDraftEdits.shared.byId = newValue }
     }
 
-    /// Accepts the text in `draft`'s editor, and closes it unless more was typed since.
-    func saveEdit(_ pr: ReviewPrModel, _ draft: ReviewDraft, text: String) async {
-        if await answer(pr, draft, .accept(body: text)), edits[draft.id] == text { edits[draft.id] = nil }
+    /// Accepts the text in a draft's editor, and closes it unless more was typed since.
+    func saveEdit(_ pr: ReviewPrModel, _ edit: DraftEdit) async {
+        let id = edit.shown.id
+        guard let saved = await answer(pr, edit.shown, .accept(body: edit.text)) else { return }
+        edits[id] = edits[id]?.afterSaving(edit.text, saved: saved)
     }
 
-    /// True when the answer was saved on the draft as shown.
+    /// The saved draft, or nil when it was refused or failed.
     @discardableResult
-    func answer(_ pr: ReviewPrModel, _ draft: ReviewDraft, _ answer: DraftAnswer) async -> Bool {
+    func answer(_ pr: ReviewPrModel, _ draft: ReviewDraft, _ answer: DraftAnswer) async -> ReviewDraft? {
+        guard !busy else { return nil }
         begin()
         defer { busy = false }
         do {
-            let outcome = try await pr.client.answerShownDraft(workspaceId: pr.workspaceId, prId: pr.prId,
-                                                               shown: draft, answer)
-            unseen = unseenAccepts(unseen, id: draft.id, after: outcome)
-            switch outcome {
-            case .saved(let saved):
-                pr.draftAnswered(saved)
-                return true
-            case .reopened(let reopened):
-                pr.draftAnswered(reopened)
-                error = "This draft changed since it was shown, so it wasn't accepted. Read it again."
-            case .undoFailed(let saved, let failure):
-                pr.draftAnswered(saved)
-                error = "This draft changed since it was shown, and undoing the accept failed: \(failure)"
-            case .unconfirmed(let failure):
-                pr.loadDrafts(force: true)
-                error = "The accept may not have been saved: \(failure)"
-            }
+            let saved = try await pr.client.answerReviewDraft(workspaceId: pr.workspaceId, prId: pr.prId,
+                                                              draft: draft, answer)
+            pr.draftAnswered(saved)
+            return saved
         } catch {
             self.error = error.localizedDescription
+            // It may have been refused because the draft on screen is out of date.
+            await readAgain(pr)
+            return nil
         }
-        return false
     }
 
     /// Posts the accepted drafts if they are still the ones `shown`.
     func post(_ pr: ReviewPrModel, shown: [ReviewDraft]) async {
+        guard !busy else { return }
         begin()
         defer { busy = false }
         do {
-            switch try await pr.client.postShownDrafts(workspaceId: pr.workspaceId, prId: pr.prId, shown: shown,
-                                                       summary: summary, seen: pr.seen) {
-            case .readFailed(let failure):
-                error = "The drafts couldn't be read again, so nothing was posted: \(failure)"
-                return
-            case .changed(let latest):
-                pr.setDrafts(latest)
-                error = "The accepted drafts changed since they were shown, so nothing was posted. Check them, then post again."
-                return
-            case .posted(let result):
-                if let failure = result.error {
-                    error = partlyPostedMessage(result.posted, error: failure)
-                } else {
-                    notice = postedDraftsNotice(result.posted)
-                    summary = ""
-                }
-            case .unconfirmed(let failure):
-                error = "The comments may have been posted. Check the pull request before posting again: \(failure)"
+            let result = try await pr.client.postReviewDrafts(workspaceId: pr.workspaceId, prId: pr.prId, shown: shown,
+                                                              summary: summary, seen: pr.seen)
+            if let failure = result.error {
+                error = partlyPostedMessage(result.posted, error: failure)
+            } else {
+                notice = postedDraftsNotice(result.posted)
+                summary = ""
             }
         } catch {
-            self.error = error.localizedDescription
+            self.error = draftPostFailure(error)
         }
         // Whatever went up shows on the PR, even when the rest didn't.
         pr.loadDetail(force: true)
         pr.invalidateLastReview()
         // Waited for, so the posted drafts are gone before Post is offered again.
+        await readAgain(pr)
+    }
+
+    private func readAgain(_ pr: ReviewPrModel) async {
         if let latest = try? await pr.client.reviewDrafts(workspaceId: pr.workspaceId, prId: pr.prId) {
             pr.setDrafts(latest)
         } else {
@@ -104,19 +96,36 @@ final class ReviewDraftActions {
     }
 }
 
+/// A draft's text exactly as it would post. Rendered markdown would hide a
+/// link's address, an HTML comment or the language of a code fence.
+private struct ReviewDraftText: View {
+    let draft: ReviewDraft
+
+    var body: some View {
+        Text(verbatim: draft.text)
+            .font(.callout)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// A line's drafts as one row that opens to the full cards. Closed, it is a
 /// fixed height, so only the reviewer's own click moves the code.
 struct ReviewDraftLine: View {
-    let pr: ReviewPrModel
+    let context: ReviewTabContext
     let path: String
     let line: Int
     let actions: ReviewDraftActions
     @State private var open = false
 
     var body: some View {
+        let pr = context.pr
         let drafts = inlineDrafts(pr.drafts.value?.drafts ?? [], path: path, headSha: pr.pr.headSha)
             .filter { $0.line == line }
         let accepted = drafts.filter(\.isAccepted).count
+        let editing = drafts.map(\.id).filter { actions.edits[$0] != nil }
+        let stepped = drafts.contains { .draft($0.id) == context.workspace.items.focused }
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
                 HStack(spacing: 8) {
@@ -140,20 +149,27 @@ struct ReviewDraftLine: View {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open {
-                ForEach(drafts) { ReviewDraftCard(pr: pr, draft: $0, actions: actions) }
+                ForEach(drafts) { ReviewDraftCard(context: context, draft: $0, actions: actions) }
             }
         }
+        // A draft that changes line moves to another row, which would hide its editor.
+        .onChange(of: editing, initial: true) { if !editing.isEmpty { open = true } }
+        .onChange(of: stepped, initial: true) { if stepped { open = true } }
     }
 }
 
 /// One draft: dashed, so it can't be taken for a posted thread, and labelled
 /// with what proposed it.
 private struct ReviewDraftCard: View {
-    let pr: ReviewPrModel
+    let context: ReviewTabContext
     let draft: ReviewDraft
     let actions: ReviewDraftActions
+    @FocusState private var typing: Bool
+
+    private var pr: ReviewPrModel { context.pr }
 
     var body: some View {
+        let items = context.workspace.items
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Chip(text: "Draft", color: .purple)
@@ -161,27 +177,34 @@ private struct ReviewDraftCard: View {
                 if draft.isAccepted { Text(acceptedDraftNote(draft)).foregroundStyle(.green) }
             }
             .font(.caption)
-            if let text = actions.edits[draft.id] {
-                GrowingTextEditor(text: Binding(get: { actions.edits[draft.id] ?? "" },
-                                                set: { actions.edits[draft.id] = $0 }),
+            if let edit = actions.edits[draft.id] {
+                let changed = !draft.isAsShown(edit.shown)
+                if changed { changedNote }
+                GrowingTextEditor(text: Binding(get: { actions.edits[draft.id]?.text ?? "" },
+                                                set: { actions.edits[draft.id]?.text = $0 }),
                                   font: .callout, minHeight: 90, label: "Draft comment")
-                HStack(spacing: 8) {
-                    Button("Save and accept") {
-                        Task { await actions.saveEdit(pr, draft, text: text) }
+                    .focused($typing)
+                    .onAppear {
+                        guard items.typeInto == .draft(draft.id) else { return }
+                        items.typeInto = nil
+                        typing = true
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(actions.busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HStack(spacing: 8) {
+                    Button("Save and accept") { Task { await actions.saveEdit(pr, edit) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(actions.busy || changed
+                            || edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") { actions.edits[draft.id] = nil }.disabled(actions.busy)
                 }
             } else {
-                MarkdownText(draft.text)
+                ReviewDraftText(draft: draft)
                 HStack(spacing: 8) {
                     if draft.isAccepted {
                         Button("Undo") { answer(.reopen) }
                     } else {
                         Button("Accept") { answer(.accept()) }
                     }
-                    Button("Edit") { actions.edits[draft.id] = draft.text }
+                    Button("Edit", action: startEdit)
                     Button("Drop") { answer(.drop) }
                 }
                 .disabled(actions.busy)
@@ -193,6 +216,31 @@ private struct ReviewDraftCard: View {
         .background(Color.purple.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(Color.purple.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        .reviewItem(.draft(draft.id), in: items, tab: ReviewTabSpec.diff(prId: pr.prId, path: draft.path).id,
+                    controls: controls)
+    }
+
+    /// The buttons above that a shortcut may press, while they can be clicked.
+    private var controls: [ReviewItemControl: () -> Void] {
+        guard !actions.busy, actions.edits[draft.id] == nil else { return [:] }
+        var controls: [ReviewItemControl: () -> Void] = [.drop: { answer(.drop) }, .edit: startEdit]
+        if !draft.isAccepted { controls[.accept] = { answer(.accept()) } }
+        return controls
+    }
+
+    private var changedNote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("This draft or the code changed since you started editing. It is now on \(draft.place) and reads:")
+                .font(.caption).foregroundStyle(.orange)
+            ReviewDraftText(draft: draft)
+            Button("Keep my edit") { actions.edits[draft.id]?.shown = draft }.disabled(actions.busy)
+        }
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.6)))
+    }
+
+    private func startEdit() {
+        actions.edits[draft.id] = DraftEdit(refKey: pr.pr.refKey, draft: draft)
     }
 
     private func answer(_ answer: DraftAnswer) {
@@ -210,7 +258,10 @@ struct ReviewDraftsBar: View {
     var body: some View {
         let pr = context.pr
         let counts = ReviewDraftSummary(pr.drafts.value?.drafts ?? [], headSha: pr.pr.headSha)
-        if !counts.isEmpty || pr.drafts.error != nil || actions.notice != nil || actions.error != nil {
+        let homeless = pr.drafts.value.map {
+            homelessEdits(actions.edits, drafts: $0.drafts, refKey: pr.pr.refKey, headSha: pr.pr.headSha)
+        } ?? []
+        if !counts.isEmpty || !homeless.isEmpty || pr.drafts.error != nil || actions.notice != nil || actions.error != nil {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("Draft comments").fontWeight(.medium).foregroundStyle(.purple)
@@ -224,6 +275,9 @@ struct ReviewDraftsBar: View {
                         ReviewErrorText("Couldn't read the draft comments: \(error)")
                         Button("Retry") { pr.loadDrafts(force: true) }
                     }
+                }
+                ForEach(homeless, id: \.shown.id) { edit in
+                    ReviewHomelessEdit(edit: edit) { actions.edits[edit.shown.id] = nil }
                 }
                 ForEach(counts.stale) { ReviewStaleDraft(context: context, draft: $0, actions: actions) }
                 if actions.error != nil || actions.notice != nil {
@@ -248,7 +302,7 @@ struct ReviewDraftsBar: View {
 
     @ViewBuilder
     private func postControls(_ accepted: [ReviewDraft]) -> some View {
-        let block = actions.postBlock(accepted)
+        let block = draftPostBlock(accepted, edits: actions.edits)
         let github = context.pr.ref.prProvider == .github
         if github {
             TextField("Review summary (optional)", text: $actions.summary)
@@ -298,11 +352,35 @@ private struct ReviewStaleDraft: View {
             if open {
                 // Capped so a long finding doesn't push the diff off screen.
                 ScrollView {
-                    MarkdownText(draft.text).frame(maxWidth: .infinity, alignment: .leading)
+                    ReviewDraftText(draft: draft)
                 }
                 .frame(maxHeight: 320)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// An edit whose draft has no card to edit it in. The typed text is kept here to copy.
+private struct ReviewHomelessEdit: View {
+    let edit: DraftEdit
+    let discard: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("The draft you were editing on \(edit.shown.place) is gone or changed. Your text is kept here to copy.")
+                    .foregroundStyle(.orange)
+                Button("Discard edit", action: discard)
+            }
+            // Capped so a long edit doesn't push the diff off screen.
+            ScrollView {
+                Text(verbatim: edit.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.6)))
     }
 }

@@ -65,28 +65,25 @@ final class ReviewSessionModel: ReviewTabModel {
     func check() async {
         latestCheck += 1
         let thisCheck = latestCheck
-        var running: Bool?
-        do {
-            running = try await client.ptyExists(sessionId)
-            if running == true {
-                guard thisCheck == latestCheck else { return }
-                // A controller whose session ended never attaches again, so a
-                // session started since needs its own.
-                if case .live(let controller) = phase, !controller.ended { return }
-                detach()
-                phase = .live(TerminalController(app: app, client: client, sessionId: sessionId))
-            } else {
-                let workspace = try await client.workspace(id: workspaceId, viewing: false)
-                guard thisCheck == latestCheck else { return }
-                detach()
-                phase = .stopped(workspace)
-            }
-        } catch {
-            guard thisCheck == latestCheck else { return }
-            // Not knowing whether it runs says nothing about a session already on screen.
-            if running == nil, case .live = phase { return }
+        let (client, sessionId, workspaceId) = (client, sessionId, workspaceId)
+        let running = await asyncResult { try await client.ptyExists(sessionId) }
+        guard thisCheck == latestCheck else { return }
+        var shown: TerminalController?
+        if case .live(let controller) = phase { shown = controller }
+        switch SessionAttach(sessionId: sessionId, running: running, shown: shown.map { ($0.sessionId, $0.ended) }) {
+        case .keep:
+            if shown == nil, case .failure(let error) = running { phase = .failed(error.localizedDescription) }
+        case .attach:
             detach()
-            phase = .failed(error.localizedDescription)
+            phase = .live(TerminalController(app: app, client: client, sessionId: sessionId))
+        case .detach:
+            let workspace = await asyncResult { try await client.workspace(id: workspaceId, viewing: false) }
+            guard thisCheck == latestCheck else { return }
+            detach()
+            switch workspace {
+            case .success(let workspace): phase = .stopped(workspace)
+            case .failure(let error): phase = .failed(error.localizedDescription)
+            }
         }
     }
 

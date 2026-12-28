@@ -15,6 +15,8 @@ export interface ReviewDraft {
   id: string;
   /** What wrote it: `verification`, or another reviewer. */
   source: string;
+  /** The problem's key within the source, the same on every run. */
+  sourceKey: string;
   /** Where in the source it came from: a check's name, "Risk", "Looks off". */
   label: string;
   path: string;

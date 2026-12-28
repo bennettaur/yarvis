@@ -7,7 +7,7 @@ import YarvisClient
 /// Settings sit in their own group at the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, omni, terminal, workspaces, tasks, prs, review, issues, memory, calendar, alarms, jobs, sessions
+    case chat, omni, terminal, workspaces, tasks, prs, review, reflect, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
     case factory, voice, field, dashboard, settings
 
@@ -19,6 +19,7 @@ enum Section: String, Hashable, CaseIterable {
         .tasks,
         .prs,
         .review,
+        .reflect,
         .issues,
         .memory,
         .calendar,
@@ -46,12 +47,13 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "Tasks"
         case .prs: return "PRs"
         case .review: return "Review"
+        case .reflect: return "Reflect"
         case .issues: return "Issues"
         case .memory: return "Memory"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
-        case .jobs: return "Jobs"
+        case .jobs: return "Automations"
         case .headsDown: return "Heads down"
         case .factory: return "Factory"
         case .dashboard: return "Dashboard"
@@ -70,6 +72,7 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "checkmark.circle"
         case .prs: return "arrow.triangle.pull"
         case .review: return "checklist"
+        case .reflect: return "chart.bar.xaxis"
         case .issues: return "smallcircle.filled.circle"
         case .memory: return "brain"
         case .calendar: return "calendar"
@@ -113,6 +116,7 @@ final class AppModel {
     private(set) var terminals: TerminalsModel?
     private(set) var workspaces: WorkspacesModel?
     private(set) var review: ReviewModel?
+    private(set) var reflect: ReflectModel?
     private(set) var issues: IssuesModel?
     private(set) var prs: PrsModel?
     private(set) var mergeQueue: MergeQueueModel?
@@ -120,7 +124,7 @@ final class AppModel {
     private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
-    private(set) var jobs: JobsModel?
+    private(set) var automations: AutomationsModel?
     private(set) var headsDown: HeadsDownModel?
     private(set) var factory: FactoryModel?
     private(set) var tasks: TasksModel?
@@ -194,6 +198,7 @@ final class AppModel {
         terminals = TerminalsModel(app: self, client: client)
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
+        reflect = ReflectModel(app: self, client: client)
         issues = IssuesModel(app: self, client: client)
         let mergeQueue = MergeQueueModel(client: client)
         self.mergeQueue = mergeQueue
@@ -202,7 +207,7 @@ final class AppModel {
         memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
-        jobs = JobsModel(client: client)
+        automations = AutomationsModel(app: self, client: client)
         headsDown = HeadsDownModel(app: self, client: client)
         factory = FactoryModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
@@ -264,6 +269,7 @@ final class AppModel {
         terminals?.resync()
         workspaces?.resync()
         review?.resync()
+        reflect?.resync()
         issues?.resync()
         prs?.resync()
         mergeQueue?.resync()
@@ -271,7 +277,7 @@ final class AppModel {
         memory?.resync()
         calendar?.resync()
         alarms?.resync()
-        jobs?.resync()
+        automations?.resync()
         headsDown?.resync()
         factory?.resync()
         tasks?.resync()
@@ -324,13 +330,14 @@ final class AppModel {
         terminals?.stop()
         workspaces?.stop()
         review?.stop()
+        reflect?.stop()
         issues?.stop()
         prs?.stop()
         settings?.stop()
         memory?.stop()
         calendar?.stop()
         alarms?.stop()
-        jobs?.stop()
+        automations?.stop()
         headsDown?.stop()
         factory?.stop()
         tasks?.stop()
@@ -355,6 +362,8 @@ final class AppModel {
         terminals = nil
         workspaces = nil
         review = nil
+        reflect = nil
+        ReviewDraftEdits.shared.byId = [:]
         issues = nil
         prs = nil
         mergeQueue = nil
@@ -362,7 +371,7 @@ final class AppModel {
         memory = nil
         calendar = nil
         alarms = nil
-        jobs = nil
+        automations = nil
         headsDown = nil
         factory = nil
         tasks = nil
@@ -548,6 +557,11 @@ final class AppModel {
     func openReview(_ request: OpenReviewRequest) {
         section = .review
         review?.open(request)
+    }
+
+    func openReflect(reportId: String) {
+        section = .reflect
+        reflect?.open(reportId)
     }
 
     func openSettings(tab: String? = nil) {

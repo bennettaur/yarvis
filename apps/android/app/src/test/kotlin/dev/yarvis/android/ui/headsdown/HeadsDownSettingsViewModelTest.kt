@@ -6,6 +6,7 @@ import dev.yarvis.android.api.KeepAwakeConfig
 import dev.yarvis.android.api.ModelInfo
 import dev.yarvis.android.api.ProviderInfo
 import dev.yarvis.android.api.WorkingHours
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,7 +33,7 @@ class HeadsDownSettingsViewModelTest {
     )
     private var saved = 0
     private val signingOut = MutableStateFlow(false)
-    private val vm = HeadsDownSettingsViewModel(api, signingOut, { catalog }) { saved++ }
+    private val vm = HeadsDownSettingsViewModel(api, signingOut, testWrites(), { catalog }) { saved++ }
 
     @Test
     fun `nothing saves once the user signs out`() = runTest {

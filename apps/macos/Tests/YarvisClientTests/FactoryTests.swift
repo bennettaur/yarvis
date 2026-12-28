@@ -486,6 +486,117 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
     }
 }
 
+@Suite struct FactoryRequestWalkTests {
+    private let all = [request(.gate, id: "a"), request(.question, id: "b"), request(.blocked, id: "c")]
+
+    @Test func showsOneAtATimeAndSkipsTheOnesLeftForLater() throws {
+        var walk = try #require(FactoryRequestWalk().following(all))
+        #expect(walk.current(in: all)?.id == "a")
+        walk = try #require(walk.skipping(all[0], in: all))
+        #expect(walk.current(in: all)?.id == "b")
+        walk = try #require(walk.skipping(all[1], in: all))
+        #expect(walk.current(in: all)?.id == "c")
+        #expect(walk.skipping(all[2], in: all) == nil)
+    }
+
+    @Test func holdsItsRequestWhenARereadPutsAnotherFirst() throws {
+        var walk = try #require(FactoryRequestWalk().following(all))
+        let reordered = [all[2], all[0], all[1]]
+        walk = try #require(walk.following(reordered))
+        #expect(walk.current(in: reordered)?.id == "a")
+        // Answered: the next in the server's order comes up.
+        walk = try #require(walk.following([all[2], all[1]]))
+        #expect(walk.current(in: [all[2], all[1]])?.id == "c")
+        #expect(walk.following([]) == nil)
+    }
+}
+
+@Suite struct FactoryTimingTests {
+    @Test func readsTheTimesAndGroupsThemByLine() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"""
+        {"stages":[
+          {"lineId":"main","lineName":"Main","stage":"shipping","stays":6,"medianSeconds":7500.4,"longestSeconds":90000},
+          {"lineId":"gone","lineName":null,"stage":"your_answer","stays":5,"medianSeconds":42,"longestSeconds":600},
+          {"lineId":"main","lineName":"Main","stage":"a_new_stage","stays":7,"medianSeconds":600,"longestSeconds":1800}],
+         "slow":[{"runId":"f1","ticketId":null,"stage":"build","since":"2026-12-13T10:00:00Z","longestSeconds":1800}]}
+        """#)) }
+        let timing = try await YarvisClient(baseURL: base, token: "t", session: session).factoryTiming()
+        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/factory/timing")
+        #expect(timing.lines.map(\.name) == ["Main", "gone"])
+        #expect(timing.lines[0].stages.map { [$0.label, $0.median, $0.longest] } == [
+            ["Shipping", "2h 5m", "25h 0m"], ["a new stage", "10m", "30m"],
+        ])
+        #expect(timing.lines[1].stages[0].label == "Waiting for your answer")
+        let now = try #require(parseISODate("2026-12-13T12:00:00Z"))
+        #expect(timing.slow[0].note(now: now) == "Building for 2h 0m, longest before was 30m")
+    }
+}
+
+@Suite struct FactoryProblemTests {
+    @Test func reportsOnTheTicketPickedAmongTheMerged() async throws {
+        let split = run(.building) { $0.tickets = [ticket("t1", .merged), ticket("t2"), ticket("t/3", .merged)] }
+        #expect(split.mergedTickets.map(\.id) == ["t1", "t/3"])
+        var form = FactoryProblemForm()
+        #expect(form.ticket(split.mergedTickets)?.id == "t1")
+        form.ticketId = "t2"
+        #expect(form.ticket(split.mergedTickets)?.id == "t1")
+        // The later ticket merged first, so the report is about that one.
+        var early = FactoryProblemForm()
+        early.settle(on: [])
+        early.settle(on: Array(split.mergedTickets.suffix(1)))
+        early.settle(on: split.mergedTickets)
+        #expect(early.ticket(split.mergedTickets)?.id == "t/3")
+        form.ticketId = "t/3"
+        form.title = " \n"
+        #expect(!form.isReady)
+        form.title = String(repeating: "x", count: 300)
+        #expect(form.isReady && form.title.count == FactoryProblemForm.maxTitle)
+        form.title = "Totals are wrong"
+        form.details = "Open a refund"
+
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"run":{}}"#)) }
+        let picked = try #require(form.ticket(split.mergedTickets))
+        try await YarvisClient(baseURL: base, token: "t", session: session)
+            .reportFactoryProblem(runId: "f1", ticketId: picked.id, form)
+        let (sent, body) = try #require(StubProtocol.recorded(id).first)
+        #expect(sent.httpMethod == "POST")
+        #expect(sent.url?.absoluteString.hasSuffix("/api/factory/runs/f1/tickets/t%2F3/problem") == true)
+        #expect(bodyJSON(body) == .object(["title": .string("Totals are wrong"), "details": .string("Open a refund")]))
+        form.clear()
+        #expect(form.title.isEmpty && form.details.isEmpty && form.ticketId == "t/3")
+    }
+}
+
+@Suite struct FactoryReviewLedgerTests {
+    private func review(_ fields: String) throws -> FactoryPrReview {
+        try JSONDecoder().decode(FactoryPrReview.self, from: json(
+            #"{"id":"r1","round":1,"prNumber":9,"verdict":"pass","#
+                + #""requestedAt":"2026-12-13T10:00:00Z","createdAt":"2026-12-13T10:00:00Z"\#(fields)}"#))
+    }
+
+    @Test func listsTheSmallExtrasAndWhatAskedForTheRest() throws {
+        let r = try review(#"""
+        ,"uncovered":[{"behaviour":"Logs the id","path":"a.ts","line":3,"minor":true},
+                      {"behaviour":"Deletes rows","path":"b.ts","line":9,"minor":false}],
+         "covered":[{"behaviour":"Retries","path":"c.ts","line":1,"criteria":[1,2],"quote":null},
+                    {"behaviour":"Shows an error","path":"d.ts","line":null,"criteria":[],"quote":"show an error"}],
+         "ledgerNotes":["One reader failed."],"commentsNote":"A comment disagrees.","costUsd":1.234
+        """#)
+        #expect(r.minorExtrasTitle == "1 minor change nobody asked for")
+        #expect(r.minorExtras == ["Logs the id (a.ts:3)"])
+        #expect(r.askedForTitle == "2 changes matched to what asked for them")
+        #expect(r.askedFor(offset: 2) == ["Retries (c.ts:1): criterion 3, 4", "Shows an error (d.ts): “show an error”"])
+        #expect(r.ledgerNotes == ["One reader failed."] && r.commentsNote == "A comment disagrees.")
+        #expect(r.costText == "$1.23")
+    }
+
+    @Test func aReviewWithoutThemShowsNone() throws {
+        for r in [try review(""), try review(#","uncovered":null,"covered":null,"ledgerNotes":null,"costUsd":null"#)] {
+            #expect(r.minorExtras.isEmpty && r.askedFor(offset: 0).isEmpty && r.costText == nil)
+        }
+    }
+}
+
 @Suite struct FactoryRunPageTests {
     @Test func eachOpenRequestShowsOnce() {
         let requests = [

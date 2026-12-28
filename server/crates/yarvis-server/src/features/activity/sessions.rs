@@ -314,9 +314,7 @@ impl Session {
             // `StopFailure` is a turn that an API error ended.
             "Stop" | "StopFailure" => self.working = Some(false),
             // An interrupted turn fires no Stop, so this is what ends it here.
-            "Notification" if hook.notification_type.as_deref() == Some("idle_prompt") => {
-                self.working = Some(false);
-            }
+            "Notification" if hook.is_idle_prompt() => self.working = Some(false),
             _ => {}
         }
     }

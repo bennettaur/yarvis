@@ -48,6 +48,7 @@ import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
+import DecisionChecks from "./DecisionChecks";
 import DecisionPanel from "./DecisionPanel";
 import {
   type FeedbackController,
@@ -56,10 +57,12 @@ import {
   type ReportActions,
 } from "./ReportItemActions";
 import {
+  draftsKey,
   draftsPrefix,
   reportOf,
   useMutationTesting,
   useReviewChangedFiles,
+  useReviewDrafts,
   useReviewTree,
   useReviewViewed,
   useVerificationChecklist,
@@ -193,7 +196,7 @@ export function resultVerdict(
     }
     case "flow":
       if (!report.flow) return null;
-      return report.flow.mermaid
+      return report.flow.graph || report.flow.mermaid
         ? { text: "Drawn", tone: "muted" }
         : { text: "Not drawn", tone: "muted" };
     case "secondOpinion": {
@@ -567,6 +570,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const { workspaceId, pr } = ctx;
   const checklist = useVerificationChecklist(workspaceId, pr.id);
   const items = checklist.data?.items ?? NO_ITEMS;
+  const reviewDrafts = useReviewDrafts(
+    workspaceId,
+    pr.id,
+    draftsKey(pr.id, pr.headSha, checklist.data),
+  );
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
@@ -1062,6 +1070,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               claimProof={claimProof || undefined}
             />
           )}
+          <DecisionChecks workspaceId={workspaceId} pr={pr} onOpen={open} />
         </div>
       </div>
       {/* Capped by the pane, not the window, so an open form never covers the whole report. */}
@@ -1074,6 +1083,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           evidence={currentEvidence}
           currentSections={currentSections}
           changedPaths={changedPaths}
+          reviewDrafts={reviewDrafts}
           feedback={reportActions.feedback}
         />
       </div>

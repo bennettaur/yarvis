@@ -126,6 +126,16 @@ impl ClaudeHook {
             .filter(|size| (1..=MAX_CONTEXT_TOKENS).contains(size))
     }
 
+    pub fn is_idle_prompt(&self) -> bool {
+        self.hook_event_name == "Notification"
+            && self.notification_type.as_deref() == Some("idle_prompt")
+    }
+
+    /// The main agent's turn ended in an API error, which fires no Stop.
+    pub fn is_failed_turn_end(&self) -> bool {
+        self.hook_event_name == "StopFailure" && self.agent_id.as_deref().is_none_or(str::is_empty)
+    }
+
     /// Compaction also reports a SessionStart, in the middle of a turn.
     pub fn is_compaction_start(&self) -> bool {
         self.source.as_deref() == Some("compact")

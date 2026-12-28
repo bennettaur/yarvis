@@ -166,12 +166,6 @@ struct ReviewMutationTab: View {
         }
     }
 
-    /// A new consent, setup run or head can unblock or stale the pass.
-    private var setupKey: String {
-        let p = context.pr.pr
-        return "\(p.setupConsent ?? ""):\(p.setupStatus ?? ""):\(p.setupHeadSha ?? ""):\(p.headSha ?? "")"
-    }
-
     var body: some View {
         let model = model
         ScrollView {
@@ -192,7 +186,7 @@ struct ReviewMutationTab: View {
         }
         .task(id: context.isActive) { context.isActive ? model.attach() : model.detach() }
         .onDisappear { model.detach() }
-        .task(id: setupKey) { model.load() }
+        .task(id: context.setupKey) { model.load() }
     }
 
     @ViewBuilder private func content(_ model: ReviewMutationModel) -> some View {

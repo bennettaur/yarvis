@@ -70,6 +70,7 @@ import WorkspacePrBadges from "./workspaces/WorkspacePrBadges";
 import WorkspacePrStatus, { DetectPrsButton } from "./workspaces/WorkspacePrStatus";
 import WorkspaceSessions from "./workspaces/WorkspaceSessions";
 import WorkspaceSetupLog from "./workspaces/WorkspaceSetupLog";
+import WorkspaceTeammates from "./workspaces/WorkspaceTeammates";
 import WorkspaceViewRecorder from "./workspaces/WorkspaceViewRecorder";
 
 // The editor tab pulls CodeMirror in with it — a few hundred kilobytes that a
@@ -1075,6 +1076,8 @@ function WorkspaceDetailView({
   // A failed repo's setup log to open in a tab (same request/consume shape as
   // diffRequest). Set by the auto-open effect below and the per-repo button.
   const [setupLogRequest, setSetupLogRequest] = useState<OpenSetupLog | null>(null);
+  // Set by the header's Teammates button, consumed the same way.
+  const [teammatesRequest, setTeammatesRequest] = useState(false);
   // Guards the one-shot auto-open of a failed repo's setup log. Per-mount, and
   // the view is keyed by workspace id, so it re-arms when you switch workspaces.
   const setupAutoOpenedRef = useRef(false);
@@ -1434,6 +1437,15 @@ function WorkspaceDetailView({
               Start {startButtonHarnessName} session
             </button>
           )}
+          {provisioned && !detail.codeInContainer && (
+            <button
+              type="button"
+              onClick={() => setTeammatesRequest(true)}
+              className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800"
+            >
+              Teammates
+            </button>
+          )}
           {detail.status !== "archived" && (
             <button
               type="button"
@@ -1722,6 +1734,9 @@ function WorkspaceDetailView({
                       </p>
                     );
                   }}
+                  openTeammates={teammatesRequest}
+                  onTeammatesOpened={() => setTeammatesRequest(false)}
+                  renderTeammates={() => <WorkspaceTeammates workspaceId={detail.id} />}
                   pinnedTabs={agentTab ? [agentTab] : []}
                   onClosePinned={dismissAgent}
                   focusSessionKey={focusSession ?? null}

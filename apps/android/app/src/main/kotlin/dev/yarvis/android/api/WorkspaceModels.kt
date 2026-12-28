@@ -58,6 +58,18 @@ data class WorkspaceSummary(
     val mainPrNumber: Int? = null,
     /** When the workspace was last opened or its agent last did something; null once archived. */
     val lastActiveAt: String? = null,
+    /** Null for a workspace no factory run made. */
+    val factoryRun: WorkspaceFactoryRun? = null,
+)
+
+/** The factory run a workspace belongs to. */
+@Serializable
+data class WorkspaceFactoryRun(
+    val id: String,
+    /** The ticket's title. An issue's is text from outside Yarvis. */
+    val title: String,
+    /** The issue's number; null for a ticket written in Yarvis. */
+    val sourceNumber: Long? = null,
 )
 
 @Serializable
@@ -210,6 +222,27 @@ data class PtySession(
     val attached: Int = 0,
 )
 
+/** An agent team's teammate in a tmux pane. A null field is one nothing has reported. */
+@Serializable
+data class Teammate(
+    /** Its terminal's session id. */
+    val id: String,
+    val name: String? = null,
+    /** Someone has it scrolled back in tmux, where typing here does nothing. */
+    val scrolledInTmux: Boolean = false,
+    /** What it's doing, such as `coding`. */
+    val work: String? = null,
+    val lastAction: String? = null,
+    val model: String? = null,
+)
+
+@Serializable
+data class Teammates(
+    val teammates: List<Teammate> = emptyList(),
+    /** A team is running, but the server has no tmux to show it with. */
+    val tmuxMissing: Boolean = false,
+)
+
 /**
  * PTY session ids, in the web's shapes (`src/components/shell/terminalTabs/sessionIds.ts`).
  * Attention items and the other clients name sessions by these, so they must not change.
@@ -217,6 +250,7 @@ data class PtySession(
 object PtyIds {
     const val AGENT_PREFIX = "ws-claude:"
     const val REVIEW_PREFIX = "review-claude:"
+    private const val TEAMMATE_PREFIX = "ws-teammate:"
 
     /** The Terminal page's surface. Its panes are `tab:terminal/<tab>/<pane>`. */
     const val TERMINAL_SURFACE = "tab:terminal"
@@ -231,6 +265,9 @@ object PtyIds {
 
     /** True for ids only the server may start; attaching to a dead one must not spawn a shell. */
     fun isAgentOrReview(id: String) = id.startsWith(AGENT_PREFIX) || id.startsWith(REVIEW_PREFIX)
+
+    /** A teammate's tmux pane. tmux decides its size, and attaching to one that's gone is refused. */
+    fun isTeammate(id: String) = id.startsWith(TEAMMATE_PREFIX)
 
     /**
      * A fresh pane id on [surface], in its own tab. Uids are the web's: `t` or `p`,

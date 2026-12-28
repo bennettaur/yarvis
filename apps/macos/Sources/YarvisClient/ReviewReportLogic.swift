@@ -42,7 +42,9 @@ func unmention(_ text: String) -> String {
 /// title kept to one line, where a `/approve` or `@bot` would carry their authority.
 public func findingCommentBody(title: String, detail: String, severity: String?, section: String) -> String {
     let tag = severity.map { "\(section), \($0)" } ?? section
-    let quoted = unmention(detail).components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
+    // Every line break a renderer honours, or a lone CR could end the quote early.
+    let detail = unmention(detail).replacingOccurrences(of: "\r\n?|[\u{2028}\u{2029}]", with: "\n", options: .regularExpression)
+    let quoted = detail.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
     return "**\(oneLine(unmention(title)))** (verification report: \(tag))\n\n\(quoted)"
 }
 
@@ -78,11 +80,8 @@ public let impactLabels: [Int: String] = [1: "minimal", 2: "low", 3: "moderate",
 /// The risk level an impact band implies, mirroring the server's; the level
 /// shows beside the band only when the agent judged it differently.
 public func riskLevel(forBand band: Int) -> String {
-    band >= 4 ? "high" : band == 3 ? "medium" : "low"
+    band >= highImpactBand ? "high" : band == 3 ? "medium" : "low"
 }
-
-/// From this band up, a change is listed under "Needs attention".
-public let attentionBand = 4
 
 public let tripwireLabels: [String: String] = [
     "build": "Runs code or sets rules",
@@ -109,13 +108,9 @@ public func impactCountsText(_ counts: [String: Int]) -> String {
     }.joined(separator: ", ")
 }
 
-private let evidenceText = ["proven": "proven by tests", "partial": "partly tested", "unproven": "untested"]
-
-public func describeChange(_ change: VerificationChange) -> String {
-    var parts = [change.kind, change.reach, evidenceText[change.evidence] ?? change.evidence]
-    if change.sensitive { parts.append("sensitive") } else if change.internal == true { parts.append("internal only") }
-    if change.count > 1 { parts.append("\(change.count) like it") }
-    return parts.joined(separator: " · ")
+/// How far tests back a scored change: "proven", "partial" or "unproven".
+public func evidenceLabel(_ evidence: String) -> String {
+    ["proven": "proven by tests", "partial": "partly tested", "unproven": "untested"][evidence] ?? evidence
 }
 
 /// The chip a checklist row shows for its section's newest result.
@@ -148,16 +143,24 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
             : ReportChip(themes, .muted)
     case "claims":
         guard let claims = report.claims else { return nil }
+        let gaps = claims.gaps.filter { $0.folded != true }
+        let unclaimed = claims.unclaimed ?? []
         let verified = claims.items.filter { $0.status == "verified" }.count
         let unmet = claims.items.contains { $0.status == "missing" || $0.status == "contradicted" }
-        let attention = claims.items.contains { $0.status == "partial" } || !claims.gaps.isEmpty
-        let tone: ReportTone = unmet ? .bad : attention ? .warn : .good
-        if !claims.items.isEmpty { return ReportChip("\(verified) of \(claims.items.count) verified", tone) }
-        if !claims.gaps.isEmpty { return ReportChip(reportPlural(claims.gaps.count, "gap", "gaps"), tone) }
-        return ReportChip("No claims", .muted)
+        let attention = claims.items.contains { $0.status == "partial" || $0.wrongProof != nil } || !gaps.isEmpty
+        // Only a test behind every claim, and nothing else going on, is a clean result.
+        let clean = unclaimed.isEmpty && claims.items.allSatisfy { ($0.support ?? "").isEmpty || $0.support == "tested" }
+        let tone: ReportTone = unmet ? .bad : attention ? .warn : clean ? .good : .muted
+        let uncovered = unclaimed.isEmpty ? "" : ", \(unclaimed.count) not covered by a claim"
+        if !claims.items.isEmpty {
+            let counts = claims.unclaimed != nil ? claimCounts(claims.items) : "\(verified) of \(claims.items.count) verified"
+            return ReportChip(counts + uncovered, tone)
+        }
+        if !gaps.isEmpty { return ReportChip(reportPlural(gaps.count, "gap", "gaps") + uncovered, tone) }
+        return ReportChip("No claims\(uncovered)", .muted)
     case "flow":
         guard let flow = report.flow else { return nil }
-        return ReportChip(flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
+        return ReportChip(flow.graph == nil && flow.mermaid.isEmpty ? "Not drawn" : "Drawn", .muted)
     case "secondOpinion":
         guard let second = report.secondOpinion else { return nil }
         var parts: [String] = []
@@ -172,17 +175,24 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
     default:
         guard let check = report.check(section) else { return nil }
         if check.status == "incomplete" { return ReportChip("Incomplete", .warn) }
-        if check.findings.isEmpty { return ReportChip("Pass", .good) }
-        let high = check.findings.contains { $0.severity == "high" }
-        return ReportChip(reportPlural(check.findings.count, "finding", "findings"), high ? .bad : .warn)
+        let inView = check.findings.filter { $0.folded != true }
+        if inView.isEmpty {
+            let rejected = check.findings.filter { $0.rejectedBefore?.folds == true }.count
+            let disproved = check.findings.count - rejected
+            let folded = [(disproved, "disproved"), (rejected, "rejected")].filter { $0.0 > 0 }
+            return ReportChip(folded.isEmpty ? "Pass" : folded.map { "\($0.0) \($0.1)" }.joined(separator: ", "), .good)
+        }
+        let high = inView.contains { $0.severity == "high" }
+        return ReportChip(reportPlural(inView.count, "finding", "findings"), high ? .bad : .warn)
     }
 }
 
-/// The sections ticked until the reviewer chooses: every default section with
-/// no result for the PR's head and no run going.
-public func suggestedSections(_ items: [ChecklistItem]) -> [String] {
-    items.filter {
-        VerificationSections.defaults.contains($0.section) && $0.result?.current != true && $0.latest?.status != "running"
+/// The sections ticked until the reviewer chooses: every section the repo runs
+/// by default (`defaults`, nil from an older server) with no result for the PR's head and no run going.
+public func suggestedSections(_ items: [ChecklistItem], defaults: [String]? = nil) -> [String] {
+    let defaults = defaults ?? VerificationSections.defaults
+    return items.filter {
+        defaults.contains($0.section) && $0.result?.current != true && $0.latest?.status != "running"
     }.map(\.section)
 }
 
@@ -429,22 +439,46 @@ public func guideMove(_ guide: PrGuide, from step: Int, _ move: GuideMove) -> Gu
 
 // MARK: Verification inputs
 
-/// What the decision panel and export judge by. CI results or a stack read
+/// What the page, decision panel and export judge by. CI results or a stack read
 /// at another commit than the checklist's would point at different lines, so
 /// they are left out.
 public struct DecisionInputs: Sendable, Equatable {
     public var evidence: [EvidenceItem]?
     public var upstack: VerificationUpstack?
-    /// Sections whose result is for the PR's head.
-    public var currentSections: Set<String>
 }
 
 public func decisionInputs(checklist: VerificationChecklist, evidence: VerificationEvidence?,
                            upstack: VerificationUpstack?) -> DecisionInputs {
     DecisionInputs(
         evidence: evidence.flatMap { $0.headSha == checklist.headSha ? $0.items : nil },
-        upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil },
-        currentSections: Set(checklist.items.filter { $0.result?.current == true }.map(\.section)))
+        upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil })
+}
+
+/// Why CI results are missing from the report, when that needs saying.
+public func evidenceNote(_ evidence: VerificationEvidence?, error: String?, headSha: String?) -> String? {
+    if let error { return "Couldn't read CI results: \(error)" }
+    guard let evidence, let headSha, evidence.headSha != headSha else { return nil }
+    return "CI results are for \(reportSha(evidence.headSha)); the checkout is at \(reportSha(headSha))."
+}
+
+/// The picked checks a start didn't run, since nothing they read has changed.
+public struct KeptChecks: Sendable, Equatable {
+    var headSha: String?
+    var sections: [String] = []
+
+    public init() {}
+
+    public init(headSha: String?, started: [StartedCheck]) {
+        self.headSha = headSha
+        sections = started.filter { $0.reused == true }.map(\.section)
+    }
+
+    /// Empty once the PR has moved, when what they read may have changed.
+    public func sections(at headSha: String?) -> [String] { self.headSha == headSha ? sections : [] }
+
+    public static func text(_ count: Int) -> String {
+        "\(reportPlural(count, "check", "checks")) not run: nothing \(count == 1 ? "it" : "they") read has changed."
+    }
 }
 
 /// What a "Run" sends beyond its sections. Empty picks mean the Settings choice.

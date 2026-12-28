@@ -9,11 +9,8 @@ import dev.yarvis.android.api.HeadsDownMessage
 import dev.yarvis.android.api.HeadsDownPass
 import dev.yarvis.android.api.HeadsDownPassModel
 import dev.yarvis.android.api.HeadsDownQuestion
-import dev.yarvis.android.api.HeadsDownRoutine
-import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
-import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewStream
 import dev.yarvis.android.api.SeenTool
@@ -31,10 +28,7 @@ import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /** The server's limit on an answer, in `heads_down/routes.rs`. */
 const val MAX_ANSWER_CHARS = 4000
@@ -47,7 +41,7 @@ const val RECENT_MESSAGES = 10
 
 // ---- times ----
 
-private fun parseInstant(iso: String): Instant? = try {
+internal fun parseInstant(iso: String): Instant? = try {
     Instant.parse(iso)
 } catch (_: DateTimeParseException) {
     null
@@ -118,7 +112,8 @@ fun parseHhmm(value: String): LocalTime? = runCatching { LocalTime.parse(value, 
 val HeadsDownStatus.dailyLimitReached: Boolean get() = maxPassesPerDay != null && passesToday >= maxPassesPerDay
 
 fun passesTodayLine(status: HeadsDownStatus): String =
-    "Passes today: ${status.passesToday}" + (status.maxPassesPerDay?.let { " of $it" } ?: "")
+    "Passes today: ${status.passesToday}" + (status.maxPassesPerDay?.let { " of $it" } ?: "") +
+        (status.usageToday?.let { " · ${describeUsage(it)}" } ?: "")
 
 /** What happens next: paused, working, or when it looks again. */
 fun nextPassLine(status: HeadsDownStatus, run: HeadsDownRun, working: Boolean, time: (String) -> String = ::timeOfDay): String = when {
@@ -154,10 +149,7 @@ fun alwaysAsks(tool: SeenTool, listed: RatedTool?): Boolean =
  * The tool an approval could allow from now on. Only an MCP tool can be
  * allowed, and only when it is known which definition the user is asked about.
  */
-fun allowableTool(question: HeadsDownQuestion): SeenTool? {
-    val id = question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") } ?: return null
-    return question.toolHash?.let { SeenTool(id, it) }
-}
+fun allowableTool(question: HeadsDownQuestion): SeenTool? = questionMcpTool(question)?.takeIf { question.toolHash != null }
 
 private val PrettyJson = Json { prettyPrint = true }
 
@@ -175,6 +167,10 @@ fun argumentsText(args: JsonElement): String =
     PrettyJson.encodeToString(JsonElement.serializer(), args).replace(INVISIBLE) { match ->
         match.value.map { "\\u%04x".format(it.code) }.joinToString("")
     }
+
+/** The MCP tool an approval's call is to, whose rating its card shows. */
+fun questionMcpTool(question: HeadsDownQuestion): SeenTool? =
+    question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") }?.let { SeenTool(it, question.toolHash.orEmpty()) }
 
 /** Whether the card offers to allow its tool. [alwaysAsking] holds the tools that can't be. */
 fun canAlwaysAllow(question: HeadsDownQuestion, alwaysAsking: Set<SeenTool>): Boolean =
@@ -347,75 +343,6 @@ fun linkLabel(link: WorkStreamLink, workspaceNames: Map<String, String>, time: (
         else -> ref.conversation
     }
     return (if (name.isNullOrEmpty()) kind else "$kind: $name") + (link.state?.ifEmpty { null }?.let { " · $it" } ?: "")
-}
-
-// ---- routines ----
-
-/** How often it runs, and when it is allowed to: "every 3h, working hours, skip at night". */
-fun describeCadence(routine: HeadsDownRoutine): String = listOfNotNull(
-    if (routine.once) "once" else "every ${everyLabel(routine.everyMinutes)}",
-    "working hours".takeIf { routine.workingHoursOnly },
-    "${routine.nightShift} at night".takeIf { routine.nightShift != "run" },
-).joinToString(", ")
-
-enum class RoutineTone { Next, Due, Waiting, Off }
-
-data class RoutineStatus(val label: String, val tone: RoutineTone)
-
-/** Where a routine stands, in words: on the next pass, waiting and why, or off and why. */
-fun routineStatus(routine: HeadsDownRoutine, now: Instant = Instant.now()): RoutineStatus = when {
-    !routine.enabled && routine.switchedTo == false -> RoutineStatus("Turned off", RoutineTone.Off)
-    !routine.enabled && routine.source == "builtin" -> RoutineStatus("Off: ships turned off", RoutineTone.Off)
-    !routine.enabled -> RoutineStatus("Off in your file", RoutineTone.Off)
-    routine.nextPass -> RoutineStatus("Runs on the next pass", RoutineTone.Next)
-    routine.queued -> RoutineStatus("Due, waiting for a free slot", RoutineTone.Due)
-    routine.heldBy == "working-hours" -> RoutineStatus("Waits for working hours", RoutineTone.Waiting)
-    routine.heldBy == "night-shift" -> RoutineStatus("Skipped during night shift", RoutineTone.Waiting)
-    routine.heldBy == "retry" ->
-        RoutineStatus("Didn't finish last time; tries again ${relativeToNow(routine.dueAt, now)}".trimEnd(), RoutineTone.Due)
-    routine.dueAt != null -> RoutineStatus("Due ${relativeToNow(routine.dueAt, now)}".trimEnd(), RoutineTone.Waiting)
-    else -> RoutineStatus("Done", RoutineTone.Off)
-}
-
-/** The line over the routine list: what the next pass runs. Null when routines per pass is 0. */
-fun nextRoutinesLine(data: HeadsDownRoutines): String? {
-    if (data.maxRoutinesPerPass == 0) return null
-    val next = data.routines.filter { it.nextPass }.joinToString(", ") { it.name }
-    val runs = if (next.isEmpty()) "Nothing is due for the next pass." else "Next pass runs: $next."
-    return "$runs Up to ${data.maxRoutinesPerPass} per pass, most overdue first."
-}
-
-/** A `config:` value, which is a string or a list of them. */
-fun routineConfigValue(value: JsonElement): String = when (value) {
-    is JsonArray -> value.joinToString(", ", transform = ::routineConfigValue)
-    is JsonPrimitive -> value.contentOrNull.orEmpty()
-    else -> value.toString()
-}
-
-/** What the Add routine form holds while the user fills it in. */
-data class RoutineForm(
-    val name: String = "",
-    val description: String = "",
-    val once: Boolean = false,
-    val every: String = "1d",
-    val workingHours: Boolean = false,
-    val nightShift: String = "run",
-    /** Comma-separated tool names. */
-    val tools: String = "",
-    val body: String = "",
-) {
-    val ready: Boolean get() = name.isNotBlank() && description.isNotBlank() && body.isNotBlank()
-
-    fun toRoutine() = NewHeadsDownRoutine(
-        name = name.trim(),
-        description = description.trim(),
-        every = if (once) null else every.trim(),
-        once = true.takeIf { once },
-        workingHours = true.takeIf { workingHours },
-        nightShift = nightShift.takeIf { it != "run" },
-        tools = tools.split(',').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-        body = body,
-    )
 }
 
 // ---- the review stream ----
