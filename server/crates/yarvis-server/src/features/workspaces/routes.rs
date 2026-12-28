@@ -477,6 +477,7 @@ pub fn router() -> Router<AppState> {
         .route("/agent-activity", get(agent_activity))
         .route("/live-sessions", get(live_sessions))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
+        .route("/{id}/teammates", get(teammates))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
         .route("/{id}/repos/{wr_id}/sync", get(repo_sync))
@@ -530,6 +531,17 @@ async fn live_sessions(
     let sessions =
         super::live_sessions::list_live_sessions(&state, db(&state)?, workspace_id).await?;
     Ok(Json(sessions))
+}
+
+/// The workspace's agent team teammates that run in tmux panes.
+async fn teammates(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<super::teammates::Teammates>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    Ok(Json(
+        super::teammates::list_teammates(&state, db(&state)?, id).await?,
+    ))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link

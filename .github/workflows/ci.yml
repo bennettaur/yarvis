@@ -428,6 +428,17 @@ jobs:
           if [ -n "$BASE" ]; then git fetch --no-tags --depth=1 origin "$BASE"; fi
           bun run scripts/affected-tests.ts server --base "$BASE" \
             --archive "$RUNNER_TEMP/server-tests.tar.zst" --partition "slice:$SHARD"
+      # Ignored by default, since they need a real tmux. They run here whatever
+      # changed, and the job fails when the filter matches none of them.
+      - name: Teammate terminals against a real tmux
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        working-directory: server
+        run: |
+          command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
+          tmux -V
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/server-tests.tar.zst" \
+            --extract-to . --extract-overwrite --run-ignored only --no-tests=fail \
+            -E 'binary(pty_ws) & test(/^tmux::/)'
 
   # One result for the server jobs above, so a required check needs only this
   # name however many jobs the tests are split over.

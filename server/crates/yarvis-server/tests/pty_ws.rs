@@ -3,6 +3,8 @@
 //! them outside it.
 
 mod common;
+#[path = "pty_ws/tmux.rs"]
+mod tmux;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -1407,6 +1409,133 @@ async fn no_agent_starts_when_the_server_cant_tell_if_the_workspace_is_an_app_bu
     let (status, body) = gh_of_started_agent(&server, workspace).await;
     assert_eq!(status, 500, "{body}");
     assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+}
+
+/// Only a lead the workspace is running names a tmux server to attach to, and
+/// nothing under a teammate's id ever becomes a shell.
+#[tokio::test]
+async fn a_teammates_id_opens_only_a_running_leads_team() {
+    let server = serve(PtyOptions::default()).await;
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let workspace = insert_workspace(&server, false).await;
+    let me = std::process::id();
+    let refused = async |id: String| {
+        let mut client = Client::connect(&server, &id, hello(&token, &server)).await;
+        let error = client.wait_for_text("error").await;
+        assert_eq!(client.wait_for_close().await, 4400);
+        assert!(!server.state.pty.exists(&id));
+        error["error"].as_str().unwrap().to_string()
+    };
+    let not_one = "that isn't a teammate's terminal";
+    assert_eq!(refused("ws-teammate:".into()).await, not_one);
+    let traversal = format!("ws-teammate:{workspace}/../0");
+    assert_eq!(refused(traversal).await, not_one);
+
+    let id = format!("ws-teammate:{workspace}/{me}/0");
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    let register = async |session: &str, pid: i64, in_foreground: bool| {
+        sqlx::query(
+            "INSERT INTO workspace_agent_sessions
+                (workspace_id, session_key, claude_session_id, pid, in_foreground)
+             VALUES ($1::uuid, 'ws-claude:' || $1, $2, $3, $4)",
+        )
+        .bind(&workspace)
+        .bind(session)
+        .bind(i32::try_from(pid).unwrap())
+        .bind(in_foreground)
+        .execute(server.state.db.pool().unwrap())
+        .await
+        .unwrap();
+    };
+    // A teammate leads no team of its own.
+    register("s-teammate", me.into(), false).await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    // This lead started no team.
+    register("s-lead", me.into(), true).await;
+    assert_eq!(
+        refused(id.clone()).await,
+        "that teammate's terminal has closed"
+    );
+    // It leads nothing in another workspace, or once it has ended.
+    let other = insert_workspace(&server, false).await;
+    let elsewhere = format!("ws-teammate:{other}/{me}/0");
+    assert_eq!(refused(elsewhere).await, "that team has ended");
+    // A lead that died without saying so.
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    register("s-dead", exited.id().into(), true).await;
+    let dead = format!("ws-teammate:{workspace}/{}/0", exited.id());
+    assert_eq!(refused(dead).await, "that team has ended");
+    // A container's pids mean nothing on this machine.
+    let in_container = async |yes: bool| {
+        sqlx::query("UPDATE workspaces SET code_in_container = $1")
+            .bind(yes)
+            .execute(server.state.db.pool().unwrap())
+            .await
+            .unwrap();
+    };
+    in_container(true).await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    in_container(false).await;
+    // The lead's terminal is running something else, so its pid was reused.
+    let lead_tab = format!("ws-claude:{workspace}");
+    let mut shell = Client::connect(&server, &lead_tab, hello(&token, &server)).await;
+    shell.wait_for_text("attached").await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    server.state.pty.kill(&lead_tab);
+    assert_eq!(
+        refused(id.clone()).await,
+        "that teammate's terminal has closed"
+    );
+    let size = yarvis_server::pty::session::Size { cols: 80, rows: 24 };
+    assert!(server.state.pty.attach_or_spawn(&id, size, None).is_err());
+    sqlx::query("UPDATE workspace_agent_sessions SET ended_at = now()")
+        .execute(server.state.db.pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(refused(id).await, "that team has ended");
+}
+
+#[tokio::test]
+async fn a_running_team_with_no_tmux_to_show_it_says_so() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let uid = std::fs::metadata(dir.path()).unwrap().uid();
+    let sockets = dir.path().join(format!("tmux-{uid}"));
+    std::fs::create_dir(&sockets).unwrap();
+    let me = std::process::id();
+    std::fs::write(sockets.join(format!("claude-swarm-{me}")), "").unwrap();
+    let server = serve(PtyOptions {
+        // Nothing to run here.
+        path: Some(sockets.display().to_string()),
+        tmux_tmpdir: Some(dir.path().into()),
+        ..PtyOptions::default()
+    })
+    .await;
+    let workspace = insert_workspace(&server, false).await;
+    let db = server.state.db.pool().unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_agent_sessions
+            (workspace_id, session_key, claude_session_id, pid, in_foreground)
+         VALUES ($1::uuid, 'ws-claude:' || $1, 's-lead', $2, true)",
+    )
+    .bind(&workspace)
+    .bind(i32::try_from(me).unwrap())
+    .execute(db)
+    .await
+    .unwrap();
+    let found = yarvis_server::features::workspaces::teammates::list_teammates(
+        &server.state,
+        db,
+        workspace.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        found.tmux_missing && found.teammates.is_empty(),
+        "{found:?}"
+    );
 }
 
 /// A plain shell in an app builder's agent tab would have the user's `gh`,
