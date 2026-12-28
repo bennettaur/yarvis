@@ -16,6 +16,7 @@ stubPtyApi({
   isPtyBusy: async () => false,
   onPtyOutput: async () => () => {},
   onPtyExit: async () => () => {},
+  onPtyGrid: () => () => {},
 });
 afterAll(resetPtyApi);
 

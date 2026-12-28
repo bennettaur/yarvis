@@ -8,12 +8,14 @@ import {
   attachPty,
   killPty,
   onPtyExit,
+  onPtyGrid,
   onPtyOutput,
   type PtyOutput,
   resizePty,
   writePty,
 } from "../lib/pty";
 import {
+  fontSizeToFit,
   getTerminalFontSize,
   onTerminalFontSize,
   resolveFontSizeKey,
@@ -49,6 +51,7 @@ export default function TerminalPanel({
   cwd,
   initialCommand,
   embedded,
+  serverSized = false,
   onFocusRequested,
   onExit,
   takesFocus = true,
@@ -62,6 +65,9 @@ export default function TerminalPanel({
   /** When true, omit the per-instance chrome (restart button, exit badge) so a
    * parent surface like TerminalTabs can own the controls. */
   embedded?: boolean;
+  /** The server decides this session's columns and rows, so the text scales to
+   * the space there is and the panel is as tall as its rows. */
+  serverSized?: boolean;
   /** Fires when the terminal gains keyboard focus (via click or programmatic
    * focus) — used by TerminalTabs to track which pane the user is in. */
   onFocusRequested?: () => void;
@@ -116,6 +122,13 @@ export default function TerminalPanel({
     termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
+    const fitToContainer = () => {
+      if (!serverSized) fit.fit();
+      // Zero while the container is hidden or not laid out yet.
+      else if (container.clientWidth > 0) {
+        term.options.fontSize = fontSizeToFit(container.clientWidth, term.cols);
+      }
+    };
     term.open(container);
     term.attachCustomKeyEventHandler((e) => {
       const step = resolveFontSizeKey(e, currentChordStyle());
@@ -142,7 +155,7 @@ export default function TerminalPanel({
       : null;
     if (focusSub) cleanups.push(focusSub);
     try {
-      fit.fit();
+      fitToContainer();
     } catch {
       // The container can be zero-sized on first paint; the ResizeObserver
       // below fits it once it has dimensions.
@@ -181,6 +194,18 @@ export default function TerminalPanel({
           term.write(bytes.subarray(Math.max(writtenEndOffset - offset, 0)));
           writtenEndOffset = end;
         };
+        if (serverSized) {
+          cleanups.push(
+            onPtyGrid(id, ({ cols, rows, repaint }) => {
+              if (repaint) {
+                term.reset();
+                writtenEndOffset = 0;
+              }
+              term.resize(cols, rows);
+              fitToContainer();
+            }),
+          );
+        }
         const unOutput = await onPtyOutput(id, (chunk) => {
           if (ready) writeNewBytes(chunk);
           else pending.push(chunk);
@@ -220,7 +245,7 @@ export default function TerminalPanel({
         for (const chunk of pending) writeNewBytes(chunk);
         pending.length = 0;
         ready = true;
-        void resizePty(id, term.cols, term.rows);
+        if (!serverSized) void resizePty(id, term.cols, term.rows);
         // Run the one-shot command only on a fresh spawn so a tab switch
         // (reattach) doesn't re-run it.
         const initialCommand = initialCommandRef.current;
@@ -235,7 +260,8 @@ export default function TerminalPanel({
     let lastRows = term.rows;
     const refit = () => {
       try {
-        fit.fit();
+        fitToContainer();
+        if (serverSized) return;
         // Only notify the PTY when the grid actually changed.
         if (term.cols !== lastCols || term.rows !== lastRows) {
           lastCols = term.cols;
@@ -279,7 +305,7 @@ export default function TerminalPanel({
       // The PTY session is intentionally left running so it survives unmount;
       // it is ended only by the restart control or app exit.
     };
-  }, [id, generation]);
+  }, [id, generation, serverSized]);
 
   const restart = () => {
     void killPty(id).finally(() => {
@@ -306,7 +332,10 @@ export default function TerminalPanel({
       )}
       {error && <p className="px-2 pb-1 text-xs text-red-400">{error}</p>}
       {embedded && exited && <p className="px-2 py-0.5 text-xs text-zinc-500">[process exited]</p>}
-      <div ref={containerRef} className="min-h-0 flex-1 overflow-hidden px-2 pb-2" />
+      <div
+        ref={containerRef}
+        className={serverSized ? "overflow-x-auto" : "min-h-0 flex-1 overflow-hidden px-2 pb-2"}
+      />
     </div>
   );
 }

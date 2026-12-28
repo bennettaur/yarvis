@@ -1,8 +1,7 @@
-import { useEffect } from "react";
 import { agentSessionId } from "../components/workspaces/agentTab";
 import { sidecarFetch } from "./api";
-import { pollWhileVisible } from "./pollWhileVisible";
-import { primeCache, type Resource, useCachedResource } from "./resourceCache";
+import { usePolledResource } from "./polledResource";
+import type { Resource } from "./resourceCache";
 
 export type WorkKind =
   | "research"
@@ -112,27 +111,11 @@ export async function getLiveSessions(workspaceId?: string): Promise<LiveSession
 
 export const LIVE_SESSIONS_POLL_MS = 5_000;
 
-/**
- * The live sessions of one workspace, or of all of them, kept current while
- * the window is visible. A failed poll keeps the last answer.
- */
+/** The live sessions of one workspace, or of all of them, kept current. */
 export function useLiveSessions(workspaceId?: string): Resource<LiveSession[]> {
-  const key = `workspaces:live-sessions:${workspaceId ?? "all"}`;
-  const resource = useCachedResource(key, () => getLiveSessions(workspaceId));
-  useEffect(
-    () =>
-      pollWhileVisible(
-        async () => {
-          const next = await getLiveSessions(workspaceId);
-          // An unchanged answer keeps the old array, so nothing re-renders.
-          primeCache(key, (current: LiveSession[] | null) =>
-            JSON.stringify(current) === JSON.stringify(next) && current ? current : next,
-          );
-        },
-        LIVE_SESSIONS_POLL_MS,
-        { immediate: false },
-      ),
-    [key, workspaceId],
+  return usePolledResource(
+    `workspaces:live-sessions:${workspaceId ?? "all"}`,
+    () => getLiveSessions(workspaceId),
+    LIVE_SESSIONS_POLL_MS,
   );
-  return resource;
 }

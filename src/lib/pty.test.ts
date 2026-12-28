@@ -7,7 +7,7 @@ import type { core as coreCall } from "./core";
 import type { PtyOutput } from "./pty";
 import { saveDeviceToken, signOut } from "./server";
 
-const { attachPty, onPtyExit, onPtyOutput, resizePty, writePty } = realPty;
+const { attachPty, onPtyExit, onPtyGrid, onPtyOutput, resizePty, writePty } = realPty;
 
 let restore: () => void;
 beforeAll(() => {
@@ -73,6 +73,33 @@ describe("the PTY socket client", () => {
     unOutput();
     unExit();
     expect(socket.readyState).toBe(3);
+  });
+
+  it("reports the server's size, and when the output starts over", async () => {
+    const seen: unknown[] = [];
+    const unGrid = onPtyGrid("ws-teammate:w/1/0", (grid) => seen.push(grid));
+    const unOutput = await onPtyOutput("ws-teammate:w/1/0", (c) => seen.push(text(c)));
+    const before = fakeSockets().length;
+    const attached = attachPty("ws-teammate:w/1/0", 80, 24);
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    const socket = fakeSockets()[before];
+    if (!socket) throw new Error("no socket");
+    socket.open();
+    const header = { mode: "snapshot", startOffset: 0, endOffset: 2, exit: null, rows: 30 };
+    socket.sendJson({ ...header, type: "attached", cols: 99 });
+    socket.sendOutput(0, "hi");
+    await attached;
+    socket.sendJson({ type: "size", cols: 120, rows: 40, owner: null });
+    socket.sendJson({ ...header, type: "resync", startOffset: 50, endOffset: 53, cols: 120 });
+    socket.sendOutput(50, "new");
+    expect(seen).toEqual([
+      { cols: 99, rows: 30, repaint: false },
+      { cols: 120, rows: 40, repaint: false },
+      { cols: 120, rows: 30, repaint: true },
+      "new",
+    ]);
+    unGrid();
+    unOutput();
   });
 
   it("reconnects from the last offset after a drop, at the latest size", async () => {

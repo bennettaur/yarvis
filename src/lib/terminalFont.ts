@@ -66,6 +66,26 @@ export function onTerminalFontSize(listener: (size: number) => void): () => void
   return () => listeners.delete(listener);
 }
 
+/** Below this, text scaled to fit a card can't be read, so the card scrolls instead. */
+const MIN_SCALED_FONT_SIZE = 6;
+
+/** How wide a cell of the terminal font is at size 1. */
+let cellWidth: number | null = null;
+function measureCellWidth(): number {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return 0.6;
+  ctx.font = `100px ${TERMINAL_FONT_FAMILY}`;
+  return ctx.measureText("W").width / 100;
+}
+
+/** The size at which `cols` columns fill `width`, up to the size the user reads at. */
+export function fontSizeToFit(width: number, cols: number): number {
+  cellWidth ??= measureCellWidth();
+  // Rounded down, so the last column is never cut off.
+  const size = Math.floor((width / (cols * cellWidth)) * 10) / 10;
+  return Math.min(current, Math.max(MIN_SCALED_FONT_SIZE, size));
+}
+
 export type FontSizeStep = "increase" | "decrease" | "reset";
 
 /** The parts of a `KeyboardEvent` the decision depends on. */

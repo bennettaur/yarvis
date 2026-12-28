@@ -38,7 +38,18 @@ export interface PtyOutput {
  */
 interface AttachHeader {
   type: "attached" | "resync";
+  mode: "resume" | "snapshot";
   endOffset: number;
+  cols: number;
+  rows: number;
+}
+
+/** The size the server says a session has. */
+export interface PtyGrid {
+  cols: number;
+  rows: number;
+  /** The output after this repaints everything, so what is on screen has to go. */
+  repaint: boolean;
 }
 
 const RECONNECT_MS = 1_000;
@@ -48,6 +59,7 @@ interface Connection {
   socket: WebSocket | null;
   output: Set<(chunk: PtyOutput) => void>;
   exit: Set<() => void>;
+  grid: Set<(grid: PtyGrid) => void>;
   /** Stream offset one past the last byte received, for a reconnect. */
   nextOffset: number | null;
   /** Settles the pending `attachPty` with the first catch-up frame. */
@@ -71,6 +83,7 @@ function connectionFor(id: string): Connection {
       socket: null,
       output: new Set(),
       exit: new Set(),
+      grid: new Set(),
       nextOffset: null,
       pendingAttach: null,
       exited: false,
@@ -92,6 +105,11 @@ function handleText(conn: Connection, text: string): void {
     msg = JSON.parse(text);
   } catch {
     return;
+  }
+  const { cols, rows } = msg;
+  if (cols && rows) {
+    const repaint = msg.mode === "snapshot" && !conn.pendingAttach;
+    for (const cb of conn.grid) cb({ cols, rows, repaint });
   }
   if (msg.type === "attached" || msg.type === "resync") {
     // A resync's bytes go to the output listeners like any others; only the
@@ -288,6 +306,17 @@ export const onPtyOutput = async (
   conn.output.add(cb);
   return () => {
     conn.output.delete(cb);
+    release(id, conn);
+  };
+};
+
+/** Subscribe to the size the server gives a session: on every attach, and
+ * whenever it changes. Each call comes before the output drawn for it. */
+export const onPtyGrid = (id: string, cb: (grid: PtyGrid) => void): UnlistenFn => {
+  const conn = connectionFor(id);
+  conn.grid.add(cb);
+  return () => {
+    conn.grid.delete(cb);
     release(id, conn);
   };
 };

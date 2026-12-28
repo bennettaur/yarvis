@@ -1,9 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import type { PtyOutput } from "../lib/pty";
+import type { PtyGrid, PtyOutput } from "../lib/pty";
 import { resetPtyApi, stubPtyApi } from "../test/ptyApi";
-import { renderToHtml } from "../test/render";
+import { renderToHtml, waitFor } from "../test/render";
 
 const encoder = new TextEncoder();
 // Terminal queries an app emits: a Primary Device Attributes request (`ESC [ c`)
@@ -24,6 +24,7 @@ const sessionCalls: string[] = [];
 let resizeCalls = 0;
 let ptyOutput: ((chunk: PtyOutput) => void) | null = null;
 let ptyExit: (() => void) | null = null;
+let ptyGrid: ((grid: PtyGrid) => void) | null = null;
 /** Runs inside the attachPty stub, standing in for output the reader thread
  * captured after the snapshot was cloned but before the frontend flushed. */
 let emitDuringAttach: (() => void) | null = null;
@@ -48,6 +49,10 @@ stubPtyApi({
   },
   onPtyOutput: async (_id: string, cb: (chunk: PtyOutput) => void) => {
     ptyOutput = cb;
+    return () => {};
+  },
+  onPtyGrid: (_id: string, cb: (grid: PtyGrid) => void) => {
+    ptyGrid = cb;
     return () => {};
   },
   onPtyExit: async (_id: string, cb: () => void) => {
@@ -91,6 +96,7 @@ beforeEach(() => {
   resizeCalls = 0;
   ptyOutput = null;
   ptyExit = null;
+  ptyGrid = null;
   emitDuringAttach = null;
 });
 
@@ -282,6 +288,35 @@ describe("TerminalPanel splices the snapshot and the live stream", () => {
     try {
       expect(screen()).toContain("HALFTAIL");
       expect(screen().match(/HALF/g)).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe("TerminalPanel at the server's size", () => {
+  const rowCount = (host: HTMLElement) => host.querySelectorAll(".xterm-rows > div").length;
+
+  it("takes the server's rows, never sends its own, and replaces the screen on a repaint", async () => {
+    const end = snapshotOf("BEFORE");
+    const { host, screen, unmount } = await mountSettled(
+      createElement(TerminalPanel, {
+        sessionId: "ws-teammate:w/1/0",
+        embedded: true,
+        serverSized: true,
+      }),
+    );
+    try {
+      expect(screen()).toContain("BEFORE");
+      ptyGrid?.({ cols: 60, rows: 12, repaint: false });
+      await waitFor(() => rowCount(host) === 12, "the server's rows");
+
+      // An earlier offset too, which a stream that starts over can have.
+      ptyGrid?.({ cols: 60, rows: 12, repaint: true });
+      ptyOutput?.({ offset: end - 6, bytes: encoder.encode("AFTER") });
+      await waitFor(() => screen().includes("AFTER"), "the repaint");
+      expect(screen()).not.toContain("BEFORE");
+      expect(resizeCalls).toBe(0);
     } finally {
       unmount();
     }

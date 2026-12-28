@@ -545,11 +545,39 @@ that tab. No shell tab opens with it. Press `+` or Cmd+T when you want one.
 
 Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
-editor, setup logs, and the **Run** pane for a repo's run script.
+editor, setup logs, its agent team, and the **Run** pane for a repo's run script.
 
 To keep a file or diff open beside the agent, drag its tab over the content
 area. See [Two tabs at once](terminals.md#two-tabs-at-once). Each workspace
 remembers its own split.
+
+### Agent teams
+
+When Claude Code runs an [agent team](https://code.claude.com/docs/en/agent-teams)
+with teammates in split panes, it keeps their terminals in a tmux server of its
+own. Press **Teammates** in the workspace's header to see them in a tab, one
+card each, with the teammate's name, what it is doing and its model. The
+terminals are the real ones: click into one and type, and the teammate gets it.
+Nothing about how the teammates run changes, and the `tmux attach` command
+Claude Code prints still works beside the tab.
+
+- **Layout.** Switch between **Grid** and **Row**, and drag **Card size** to
+  make every card wider or narrower. tmux decides how many columns a terminal
+  has, so a wider card means bigger text, up to your terminal font size. A card
+  too narrow to read scrolls sideways.
+- **Fold or widen a card.** Click a card's header to fold it, and the button on
+  its right to give it the full width. Folding only hides the terminal. The
+  teammate keeps working.
+- **Beside the lead.** Drag the tab over the content area to see the team next
+  to the agent tab. See [Two tabs at once](terminals.md#two-tabs-at-once).
+- **Scrolled back in tmux.** While a tmux window of yours is scrolled back in a
+  teammate's pane, typing in its card does nothing, and the card says so. Press
+  `q` in that window to leave scrollback.
+
+The tab says so when no team is running, and when the server can't find tmux.
+Teammates that run inside the lead's own terminal have no terminal to show.
+Neither does the tab find a team whose lead you started inside your own tmux,
+since its panes are in your session.
 
 ### Remote Control
 
