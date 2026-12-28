@@ -270,12 +270,12 @@ async fn cuts_a_patch_past_the_cap_to_its_first_part_and_says_so_in_the_file() {
     assert_eq!(
         index
             .iter()
-            .map(|e| (e.path.as_str(), e.truncated))
+            .map(|e| (e.path.as_str(), e.truncated, e.hides_changes()))
             .collect::<Vec<_>>(),
         vec![
-            ("dist/bundle.js", true),
-            ("package-lock.json", true),
-            ("small.ts", false)
+            ("dist/bundle.js", true, true),
+            ("package-lock.json", true, true),
+            ("small.ts", false, false)
         ]
     );
     let lock = fs::read_to_string(d.path().join("patches/package-lock.json.diff")).unwrap();
@@ -293,9 +293,11 @@ async fn says_why_a_file_without_a_patch_has_none() {
     let d = dir();
     let mut huge = source("huge.json", "");
     huge.unavailable = Some("a version is over 2 MB, too large to compare".into());
+    let mut slow = source("slow.json", "");
+    slow.read = reading(String::new(), false);
     let index = write_patch_files(
         d.path(),
-        vec![huge, source("renamed.ts", "")],
+        vec![huge, slow, source("renamed.ts", "")],
         WriteOptions::new("interdiff"),
     )
     .await
@@ -303,11 +305,12 @@ async fn says_why_a_file_without_a_patch_has_none() {
     assert_eq!(
         index
             .iter()
-            .map(|e| e.no_patch.as_deref().unwrap())
+            .map(|e| (e.no_patch.as_deref().unwrap(), e.hides_changes()))
             .collect::<Vec<_>>(),
         vec![
-            "a version is over 2 MB, too large to compare",
-            "no line changes"
+            ("a version is over 2 MB, too large to compare", true),
+            ("the diff took too long to read", true),
+            ("no line changes", false)
         ]
     );
 }

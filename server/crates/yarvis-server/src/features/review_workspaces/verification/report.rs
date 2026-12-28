@@ -1017,7 +1017,8 @@ fn must_read_report(
 }
 
 /// The flow as the report keeps it, its `graph` not yet checked against the diff (see
-/// [`mark_changed_steps`]) and left out when there was no flow to draw.
+/// [`mark_changed_steps`]) and left out when there was no flow to draw. An arrow to or from a step
+/// the answer doesn't list is dropped, since the graph would add a step of that name.
 fn flow_report(answer: FlowAnswer, limits: &ReportLimits) -> Value {
     let line = |n: Option<u64>| n.and_then(|n| i64::try_from(n).ok());
     let nodes: Vec<GraphNode> = answer
@@ -1031,10 +1032,11 @@ fn flow_report(answer: FlowAnswer, limits: &ReportLimits) -> Value {
             ..GraphNode::new(step.id, step.kind)
         })
         .collect();
+    let listed = |id: &String| nodes.iter().any(|node| node.id == *id);
     let edges = answer
         .edges
         .into_iter()
-        .filter(|link| !link.from.is_empty() && !link.to.is_empty())
+        .filter(|link| listed(&link.from) && listed(&link.to))
         .map(|link| GraphEdge::new(link.from, link.to, link.kind))
         .collect();
     // Older reports hold a Mermaid drawing in `mermaid`, and the Mac app needs the field to be there.
@@ -1322,7 +1324,7 @@ fn plain_field_schema(section: ReportSection) -> Value {
         S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
         S::SecondOpinion => schema_of::<SecondOpinionAnswer>(),
         S::Approach => schema_of::<Approach>(),
-        S::Flow => schema_of::<FlowAnswer>(),
+        S::Flow => answer_schema::<FlowAnswer>(),
         _ => schema_of::<CheckAnswer>(),
     }
 }

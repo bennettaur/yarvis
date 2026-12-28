@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import { drawnNodes } from "../../../test/flowGraph";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../../test/render";
@@ -31,7 +31,7 @@ describe("FlowDiagram", () => {
           mermaid: "",
           graph: {
             nodes: [
-              { id: "POST /orders", kind: "endpoint", changed: false },
+              { id: "POST /orders", kind: "endpoint", file: "src/api.ts", changed: false },
               { id: "validateOrder()", kind: "function", changed: true },
               { id: "saveOrder()", kind: "function", file: "src/save.ts", line: 3 },
             ],
@@ -52,6 +52,27 @@ describe("FlowDiagram", () => {
       expect(text).not.toContain("Mermaid source");
     } finally {
       unmount();
+    }
+  });
+
+  it("draws the new graph when a check is run again, also after one that failed", async () => {
+    const flowOf = (id: string) => {
+      const graph = { nodes: [{ id, kind: "function" }], edges: [] };
+      return createElement(FlowDiagram, {
+        flow: { title: "F", explanation: "", mermaid: "", graph },
+      });
+    };
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    const { host, rerender, unmount } = await mountForInteraction(flowOf("first()"));
+    try {
+      await waitFor(() => drawnNodes(host)?.[0] === "first()", "the first graph");
+      rerender(flowOf("throws"));
+      await waitFor(() => textOf(host.innerHTML).includes("could not be drawn"), "the failure");
+      rerender(flowOf("second()"));
+      await waitFor(() => drawnNodes(host)?.[0] === "second()", "the second graph");
+    } finally {
+      unmount();
+      quiet.mockRestore();
     }
   });
 

@@ -63,7 +63,10 @@ export default function FlowDiagram({ flow }: { flow: VerificationFlow }) {
   );
 }
 
-/** A report from before flows were graphs: its Mermaid drawn, with the source to fall back on. */
+/**
+ * A flow without a graph: an older report's Mermaid, drawn with its source to
+ * fall back on, or only the title and explanation when there was no flow to draw.
+ */
 function MermaidFlow({ flow }: { flow: VerificationFlow }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

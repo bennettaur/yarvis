@@ -101,9 +101,19 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(verificationReportMarkdown(input(report: report), nonce: "n").contains("`````mermaid\nflowchart LR"))
     }
 
+    @Test func saysWhenAnOlderReportsDiagramWasTooLargeToKeep() {
+        var report = VerificationReport()
+        report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "", tooLarge: true)
+        #expect(verificationReportMarkdown(input(report: report), nonce: "n").contains("The diagram was too large and was dropped."))
+    }
+
     @Test func writesAFlowsGraphAsMermaid() {
         var report = VerificationReport()
-        let nodes = [PrGraphNode(id: "route", kind: "endpoint"), PrGraphNode(id: "store", kind: "table", file: "src/store.ts")]
+        let nodes = [
+            PrGraphNode(id: "route", kind: "endpoint"),
+            PrGraphNode(id: "store", kind: "table", file: "src/store.ts"),
+            PrGraphNode(id: "cache", kind: "table", file: "src/cache.ts", changed: false),
+        ]
         report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "", graph: PrGuideGraph(nodes: nodes, edges: []))
         let markdown = verificationReportMarkdown(input(report: report), nonce: "n")
         #expect(markdown.contains("```mermaid\nflowchart LR\n  n0[\"route · endpoint\"]"))

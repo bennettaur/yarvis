@@ -56,6 +56,21 @@ private func graph(_ edges: [(String, String)], extra: [String] = []) -> PrGuide
         #expect(layout.height == 160)
     }
 
+    @Test func movesTheGraphRightWhenAnArrowTurnsLeftOfTheFirstColumn() {
+        let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("a", "c"), ("c", "a")]))
+        #expect(layout.boxes.map(\.x) == [30, 410, 790])
+        #expect(layout.arrows[3].points.map { [$0.x, $0.y] }
+            == [[1030, 40], [1060, 40], [1060, 160], [0, 160], [0, 40], [30, 40]])
+        #expect(layout.width == 1060)
+    }
+
+    @Test func checksASlopedArrowAgainstTheBoxesWhereItPassesThem() {
+        // `a` to `e` starts level with `b` but is below it by the time it gets
+        // there; `x` to `c` starts a row below `b` and climbs into it.
+        let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("b", "d"), ("b", "e"), ("a", "e"), ("x", "c")]))
+        #expect(layout.arrows.suffix(2).map(\.points.count) == [2, 6])
+    }
+
     @Test func keepsALongArrowStraightWhenNoBoxIsInItsWay() {
         // Both ends are in the second row, and the box between them in the first.
         let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("b", "d"), ("e", "d")]))

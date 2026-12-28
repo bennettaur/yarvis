@@ -900,10 +900,7 @@ async fn start_section_run(
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
     let partial_diffs: HashSet<String> = index
         .iter()
-        .filter(|file| {
-            let no_patch = file.no_patch.as_deref();
-            file.truncated || no_patch.is_some_and(|why| why != "no line changes")
-        })
+        .filter(|file| file.hides_changes())
         .map(|file| file.path.clone())
         .collect();
     let write_file = |name: &str, text: &str| {

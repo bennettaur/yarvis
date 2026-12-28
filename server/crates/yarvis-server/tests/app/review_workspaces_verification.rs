@@ -139,6 +139,8 @@ fn report() -> Value {
             "nodes": [
                 { "id": "read a", "kind": "function", "file": "src/a.ts", "line": 1, "endLine": 1 },
                 { "id": "caller", "kind": "function", "file": "src/elsewhere.ts", "line": 1, "endLine": 1 },
+                { "id": "end of a", "kind": "function", "file": "src/a.ts", "line": 50, "endLine": 50 },
+                { "id": "image", "kind": "file", "file": "image.bin", "line": 1, "endLine": 1 },
             ],
             "edges": [{ "from": "caller", "to": "read a", "kind": "calls" }],
         },
@@ -4424,13 +4426,20 @@ async fn highlights_the_flow_diagrams_steps_on_lines_the_pr_changes() {
     assert_eq!(status, StatusCode::ACCEPTED);
     v.wait_for_result(&ws, &pr, "flow").await;
     let flow = v.checklist(&ws, &pr).await["report"]["flow"].clone();
-    let changed: Vec<(&str, bool)> = flow["graph"]["nodes"]
+    let changed: Vec<(&str, Option<bool>)> = flow["graph"]["nodes"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|n| (n["id"].as_str().unwrap(), n["changed"].as_bool().unwrap()))
+        .map(|n| (n["id"].as_str().unwrap(), n["changed"].as_bool()))
         .collect();
-    assert_eq!(changed, [("read a", true), ("caller", false)]);
+    // Git gives no lines for a binary file, so whether its step changed isn't known.
+    let expected = [
+        ("read a", Some(true)),
+        ("caller", Some(false)),
+        ("end of a", Some(false)),
+        ("image", None),
+    ];
+    assert_eq!(changed, expected);
     v.finish().await;
 }
 

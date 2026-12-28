@@ -609,6 +609,16 @@ fn marks_a_flows_steps_changed_by_the_diff_never_by_the_agents_word() {
 }
 
 #[test]
+fn asks_a_flows_agent_where_each_steps_code_is() {
+    let picked = limits_for(vec![ReportSection::Flow]);
+    let schema = section_answer_schema(ReportSection::Flow, &picked);
+    let mut required: Vec<String> =
+        serde_json::from_value(schema["properties"]["nodes"]["items"]["required"].clone()).unwrap();
+    required.sort();
+    assert_eq!(required, ["endLine", "file", "id", "kind", "line"]);
+}
+
+#[test]
 fn keeps_the_changed_steps_of_a_flow_with_too_many() {
     let mut nodes: Vec<Value> = (0..MAX_DIAGRAM_NODES)
         .map(|i| json!({ "id": format!("step {i}"), "kind": "function" }))
@@ -625,7 +635,11 @@ fn cuts_a_long_step_name_the_same_way_where_an_arrow_names_it() {
     let long = "x".repeat(FLOW_ID_CHARS + 50);
     let flow = checked_flow(
         json!([{ "id": long, "kind": "function" }, { "id": "b", "kind": "function" }, { "id": " ", "kind": "k" }]),
-        json!([{ "from": long, "to": "b", "kind": "calls" }, { "from": "", "to": "b", "kind": "calls" }]),
+        json!([
+            { "from": long, "to": "b", "kind": "calls" },
+            { "from": "", "to": "b", "kind": "calls" },
+            { "from": "b", "to": "b()", "kind": "calls" },
+        ]),
     );
     let nodes = flow["graph"]["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 2);

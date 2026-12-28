@@ -486,11 +486,18 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("````mermaid\na[```] --> b\n````");
   });
 
+  it("says when an older report's diagram was too large to keep", () => {
+    const flow = { title: "F", explanation: "", mermaid: "", tooLarge: true };
+    const md = verificationReportMarkdown(input({ report: { ...report, flow } }));
+    expect(md).toContain("The diagram was too large and was dropped.");
+  });
+
   it("writes a flow's graph as Mermaid", () => {
     const graph = {
       nodes: [
         { id: "route", kind: "endpoint" },
         { id: "store", kind: "table", file: "src/store.ts" },
+        { id: "cache", kind: "table", file: "src/cache.ts", changed: false },
       ],
       edges: [{ from: "route", to: "store", kind: "writes" }],
     };

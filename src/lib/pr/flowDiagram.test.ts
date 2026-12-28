@@ -198,6 +198,24 @@ describe("toExcalidrawSkeleton", () => {
     expect(elements[elements.length - 1]).toMatchObject({ type: "arrow", width: 520, height: 0 });
   });
 
+  it("checks a sloped arrow against the boxes where it passes them", () => {
+    const elements = toExcalidrawSkeleton(
+      graph([
+        ["a", "b"],
+        ["b", "c"],
+        ["b", "d"],
+        ["b", "e"],
+        // Starts level with `b`, but is below it by the time it gets there.
+        ["a", "e"],
+        // Starts a row below `b`, and climbs into it.
+        ["x", "c"],
+      ]),
+    );
+    const [under, into] = elements.slice(-2) as { points?: unknown[] }[];
+    expect(under.points).toBeUndefined();
+    expect(into.points).toHaveLength(6);
+  });
+
   it("styles the change's own code apart from the code around it", () => {
     const elements = toExcalidrawSkeleton({
       nodes: [

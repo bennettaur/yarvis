@@ -173,6 +173,9 @@ pub struct HeadHunk {
     pub count: u64,
 }
 
+/// Why a file whose whole diff was read has no patch, such as a mode change.
+pub const NO_LINE_CHANGES: &str = "no line changes";
+
 /// One changed file as the index lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +206,17 @@ pub struct PatchIndexEntry {
     /// Lines of the patch file past [`LONG_LINE_CHARS`], which a Read shows
     /// only in part.
     pub long_lines: usize,
+}
+
+impl PatchIndexEntry {
+    /// Whether the file can change lines its patch doesn't show.
+    pub fn hides_changes(&self) -> bool {
+        self.truncated
+            || self
+                .no_patch
+                .as_deref()
+                .is_some_and(|why| why != NO_LINE_CHANGES)
+    }
 }
 
 pub const PATCHES_DIR: &str = "patches";
@@ -394,7 +408,12 @@ pub async fn write_patch_files(
         entry.additions = read.additions.unwrap_or(entry.additions);
         entry.deletions = read.deletions.unwrap_or(entry.deletions);
         if read.patch.is_empty() {
-            entry.no_patch = Some("no line changes".into());
+            let why = if read.complete {
+                NO_LINE_CHANGES
+            } else {
+                "the diff took too long to read"
+            };
+            entry.no_patch = Some(why.into());
             entries.push(entry);
             continue;
         }

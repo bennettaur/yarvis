@@ -35,7 +35,8 @@ export default function FlowGraph({ graph }: { graph: PrGuideGraph }) {
         Drawn by the review agent from what it read in this pull request. It can be incomplete or
         wrong, and its labels come from code the author wrote.
       </p>
-      <DiagramBoundary>
+      {/* Keyed by its content: Excalidraw reads a graph only as it mounts, and a failure sticks. */}
+      <DiagramBoundary key={JSON.stringify(graph)}>
         <Suspense
           fallback={
             <LoadingIndicator label="Loading the diagram…" className="text-xs text-zinc-500" />

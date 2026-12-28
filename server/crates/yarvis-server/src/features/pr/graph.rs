@@ -45,7 +45,7 @@ pub struct GraphNode {
     pub end_line: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// True when this node is part of the pull request's own changes.
+    /// Whether the pull request changes this code. Left out when that couldn't be checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
 }

@@ -105,7 +105,7 @@ public struct FlowGraphLayout: Sendable, Equatable {
         let columns = nodeColumns(graph)
         var rowsUsed: [Int: Int] = [:]
         var byId: [String: Int] = [:]
-        let boxes = graph.nodes.enumerated().map { index, node in
+        var boxes = graph.nodes.enumerated().map { index, node in
             let column = columns[node.id] ?? 0
             let row = rowsUsed[column, default: 0]
             rowsUsed[column] = row + 1
@@ -115,10 +115,9 @@ public struct FlowGraphLayout: Sendable, Equatable {
                                 y: Double(row) * (Self.boxHeight + Self.rowGap), title: label.title,
                                 location: label.location, changed: node.changed == true)
         }
-        self.boxes = boxes
         let bottom = (boxes.map(\.y).max() ?? 0) + Self.boxHeight
         var lanes = 0
-        arrows = graph.edges.compactMap { edge in
+        var arrows = graph.edges.compactMap { edge -> FlowGraphArrow? in
             guard let from = byId[edge.from], let to = byId[edge.to] else { return nil }
             let start = CGPoint(x: boxes[from].x + Self.boxWidth, y: boxes[from].y + Self.boxHeight / 2)
             let end = CGPoint(x: boxes[to].x, y: boxes[to].y + Self.boxHeight / 2)
@@ -134,6 +133,16 @@ public struct FlowGraphLayout: Sendable, Equatable {
             }
             return FlowGraphArrow(from: from, to: to, label: labelText(edge.kind), points: points)
         }
+        // An arrow back to the first column turns left of it, where the view would cut it off.
+        let left = arrows.flatMap(\.points).map(\.x).min() ?? 0
+        if left < 0 {
+            for i in boxes.indices { boxes[i].x -= left }
+            for i in arrows.indices {
+                arrows[i].points = arrows[i].points.map { CGPoint(x: $0.x - left, y: $0.y) }
+            }
+        }
+        self.boxes = boxes
+        self.arrows = arrows
     }
 }
 
