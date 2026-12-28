@@ -35,6 +35,8 @@ let builds: PlanBuild[] = [];
 let openedBuilds: string[] = [];
 let acceptRefusal: string | null = null;
 let saveRefusal: string | null = null;
+/** Holds plan loads and doc saves until it resolves. */
+let held: Promise<void> | null;
 let calls: { method: string; path: string; body: unknown }[] = [];
 let unmount = () => {};
 
@@ -85,6 +87,7 @@ beforeEach(() => {
     problem: null,
   };
   calls = [];
+  held = null;
   stubPtyApi({ ptyExists: async () => false });
   stubSidecarApi({
     sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -95,6 +98,7 @@ beforeEach(() => {
         return Response.json(method === "POST" ? { run } : { runs: [run] });
       }
       if (path.endsWith("/doc")) {
+        await held;
         if (saveRefusal) return Response.json({ error: saveRefusal }, { status: 409 });
         doc = { content: (body as { content: string }).content, hash: "h2", problem: null };
         return Response.json({ hash: "h2" });
@@ -104,7 +108,10 @@ beforeEach(() => {
         doc = { ...doc, hash: null };
         return Response.json({ ok: true });
       }
-      if (path.endsWith("/plan")) return Response.json(plan);
+      if (path.endsWith("/plan")) {
+        await held;
+        return Response.json(plan);
+      }
       if (path.endsWith("/accept")) {
         if (acceptRefusal) return Response.json({ error: acceptRefusal }, { status: 409 });
         builds = [{ id: "f1", repo: "acme/widget", status: "queued" }];
@@ -230,6 +237,10 @@ describe("ShapingRunPage", () => {
     ]);
     button(host, "acme/widget: queued")?.click();
     expect(openedBuilds).toEqual(["f1"]);
+    unmount();
+    const again = await mountPage();
+    await waitFor(() => button(again, "Build it") !== undefined, "the session, not the plan");
+    expect(again.textContent).not.toContain("Review the plan");
   });
 
   it("offers a line only once it builds in every repo of the plan", async () => {
@@ -289,15 +300,55 @@ describe("ShapingRunPage", () => {
     await waitFor(() => title(host) !== null, "the plan again");
     typeInto(title(host) as HTMLInputElement, "Refunds today");
     unmount();
-    plan = { ...plan, title: "The session's new title" };
+    plan = { ...plan, hash: "p2", title: "The session's new title" };
     host = await mountPage();
     expect(title(host)?.value).toBe("Refunds today");
     button(host, "Back to the session")?.click();
     await waitFor(() => title(host) === null, "the session");
     button(host, "Build it")?.click();
     await waitFor(() => title(host)?.value === "Refunds today", "the edited plan");
+    acceptRefusal = "the session changed the plan while you were reviewing it; review it again";
+    button(host, "Accept and build")?.click();
+    await shows(host, "the session changed the plan");
+    // Sent as the version it was made from, and still there once refused.
+    expect(calls[calls.length - 1]?.body).toMatchObject({ hash: "p1", title: "Refunds today" });
+    expect(title(host)?.value).toBe("Refunds today");
     button(host, "Load the latest")?.click();
     await waitFor(() => title(host)?.value === "The session's new title", "the latest plan");
+  });
+
+  it("shows the plan when a load from before the page was left clears the edits", async () => {
+    const title = (host: HTMLElement) =>
+      host.querySelector<HTMLInputElement>('section[aria-label="Review the plan"] input');
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await waitFor(() => title(host) !== null, "the plan");
+    typeInto(title(host) as HTMLInputElement, "Refunds today");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Load the latest")?.click();
+    unmount();
+    host = await mountPage();
+    expect(title(host)?.value).toBe("Refunds today");
+    release();
+    await waitFor(() => title(host)?.value === "Faster refunds", "the plan loaded");
+  });
+
+  it("keeps what is typed in the doc while a save is on its way", async () => {
+    const host = await mountPage();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Save")?.click();
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "typed during the save");
+    release();
+    await shows(host, "The session has changed the doc");
+    expect(host.querySelector("textarea")?.value).toBe("typed during the save");
   });
 
   it("drops an edited plan once its run is over", async () => {

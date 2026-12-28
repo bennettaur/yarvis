@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { acceptShapingPlan, getShapingPlan } from "../../lib/factoryShaping";
 import { showInvisible } from "../../lib/hiddenText";
-import { clearPlanEdit, editPlan, type PlanDraft, type RepoDraft } from "../../lib/shapingEdits";
+import {
+  clearPlanEdit,
+  editPlan,
+  type PlanDraft,
+  planEdit,
+  type RepoDraft,
+} from "../../lib/shapingEdits";
 import { errorText } from "./board";
 import HiddenWarning from "./HiddenWarning";
 
@@ -121,6 +127,7 @@ export default function PlanReviewPanel({
   const load = useCallback(async () => {
     setBusy(true);
     setError(null);
+    const replaced = planEdit(runId);
     try {
       const next = await getShapingPlan(runId);
       setLoaded({
@@ -133,19 +140,22 @@ export default function PlanReviewPanel({
           criteria: repo.criteria.filter((c) => c.trim() !== "").join("\n"),
         })),
       });
-      clearPlanEdit(runId);
+      // Edits made while it loaded stay.
+      if (planEdit(runId) === replaced) clearPlanEdit(runId);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }, [runId]);
-  const kept = useRef(edited !== undefined);
-  useEffect(() => {
-    if (!kept.current) void load();
-  }, [load]);
-
   const draft = edited ?? loaded;
+  // The edits can also go while the panel is open, when a request sent before
+  // the user left the page finishes.
+  const missing = draft === null && !busy && error === null;
+  useEffect(() => {
+    if (missing) void load();
+  }, [missing, load]);
+
   const { plan = null, title = "", lineId = "", repos = [] } = draft ?? {};
   const change = (next: (draft: PlanDraft) => Partial<PlanDraft>) => {
     if (draft) editPlan(runId, draft, next);
@@ -175,6 +185,7 @@ export default function PlanReviewPanel({
           tooling: registered ? "" : tooling,
         })),
       });
+      // The accepted plan stays on screen until the page has read the new build.
       setLoaded(draft);
       clearPlanEdit(runId);
       await onAccepted();

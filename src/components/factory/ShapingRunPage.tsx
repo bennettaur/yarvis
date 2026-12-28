@@ -9,7 +9,13 @@ import {
 } from "../../lib/factoryShaping";
 import { ptyExists } from "../../lib/pty";
 import { useCachedResource } from "../../lib/resourceCache";
-import { clearPlanEdit, type DocEdit, setDocEdit, useShapingEdits } from "../../lib/shapingEdits";
+import {
+  clearPlanEdit,
+  clearSavedDocEdit,
+  type DocEdit,
+  setDocEdit,
+  useShapingEdits,
+} from "../../lib/shapingEdits";
 import Markdown from "../Markdown";
 import ConfirmDialog from "../review/ConfirmDialog";
 import TerminalPanel from "../TerminalPanel";
@@ -89,7 +95,7 @@ function Doc({
   const save = (draft: DocEdit) =>
     act(async () => {
       await saveShapingDoc(run.id, draft.text, draft.hash);
-      setDocEdit(run.id, undefined);
+      clearSavedDocEdit(run.id, draft);
       await onSaved();
     });
 

@@ -49,6 +49,15 @@ export function setDocEdit(runId: string, doc: DocEdit | undefined): void {
   replace(new Map(edits).set(runId, { ...edits.get(runId), doc }));
 }
 
+/** Drops the doc edit once it is saved, unless the user has typed more since. */
+export function clearSavedDocEdit(runId: string, saved: DocEdit): void {
+  if (edits.get(runId)?.doc === saved) setDocEdit(runId, undefined);
+}
+
+export function planEdit(runId: string): PlanDraft | undefined {
+  return edits.get(runId)?.plan;
+}
+
 /**
  * Changes the plan as edited so far, or `loaded` when it has no edits. It
  * reads the latest edit itself, so two changes made before a render both count.
