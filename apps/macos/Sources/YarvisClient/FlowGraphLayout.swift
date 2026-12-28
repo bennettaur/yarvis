@@ -132,35 +132,41 @@ public struct FlowGraphLayout: Sendable, Equatable {
                     CGPoint(x: end.x - turn, y: laneY), CGPoint(x: end.x - turn, y: end.y), end,
                 ]
             }
-            return FlowGraphArrow(from: from, to: to, label: oneLine(edge.kind), points: points)
+            return FlowGraphArrow(from: from, to: to, label: labelText(edge.kind), points: points)
         }
     }
 }
 
 /// Model-written text kept to one line, so a newline in a name can't push the
-/// real path down and put a made-up one in its place. Format characters go
-/// too: a bidi override can make a path read as another one.
+/// real path down and put a made-up one in its place.
 func oneLine(_ text: String) -> String {
-    text.unicodeScalars.filter { $0.properties.generalCategory != .format }.split(whereSeparator: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
+    text.unicodeScalars.split(whereSeparator: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
         .map { String(String.UnicodeScalarView($0)) }.joined(separator: " ")
+}
+
+/// `oneLine` without format characters: a bidi override can make a path read as
+/// another one. Not part of `oneLine`, since a posted review comment relies on a
+/// zero-width space to keep an `@name` from notifying anyone.
+private func labelText(_ text: String) -> String {
+    oneLine(String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format })))
 }
 
 /// A box's name (`id · kind`) and, under it, where the code is, so the reader
 /// can check the model-written name against the path.
 public func flowNodeLabel(_ node: PrGraphNode) -> (title: String, location: String?) {
-    let file = node.file.map(oneLine).flatMap { $0.isEmpty ? nil : $0 }
+    let file = node.file.map(labelText).flatMap { $0.isEmpty ? nil : $0 }
     var lines: String?
     if let line = node.line, line != 0 {
         if let end = node.endLine, end > line { lines = "\(line)-\(end)" } else { lines = String(line) }
     }
     let location = file.map { f in lines.map { "\(f):\($0)" } ?? f }
-    return ("\(oneLine(node.id)) · \(oneLine(node.kind))", location)
+    return ("\(labelText(node.id)) · \(labelText(node.kind))", location)
 }
 
 /// The steps in a file whose diff the server didn't have in full, so they may
 /// have changed unseen.
 public func uncheckedSteps(_ graph: PrGuideGraph) -> [String] {
-    graph.nodes.filter { $0.file != nil && $0.changed == nil }.map { oneLine($0.id) }
+    graph.nodes.filter { $0.file != nil && $0.changed == nil }.map { labelText($0.id) }
 }
 
 /// The graph as a Mermaid flowchart, for a report exported as Markdown. Ids
