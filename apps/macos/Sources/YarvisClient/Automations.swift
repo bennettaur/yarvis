@@ -169,7 +169,7 @@ private struct AutomationBuilder {
         }
         .sorted { a, b in
             let (first, second) = (a.nextAt ?? .distantFuture, b.nextAt ?? .distantFuture)
-            return first == second ? a.title.localizedStandardCompare(b.title) == .orderedAscending : first < second
+            return first == second ? a.title.localizedCompare(b.title) == .orderedAscending : first < second
         }
     }
 

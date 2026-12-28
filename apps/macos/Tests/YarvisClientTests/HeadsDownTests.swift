@@ -806,7 +806,7 @@ private var utc: Calendar {
 
     @Test func anMcpApprovalNamesItsTool() {
         let q = HeadsDownQuestion(id: "q", kind: "approval", question: "", action: "mcp:github:merge_pr", createdAt: "")
-        #expect(q.mcpToolName == "merge_pr")
+        #expect(q.mcpTool == "mcp:github:merge_pr")
     }
 }
 

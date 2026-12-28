@@ -140,7 +140,9 @@ Native:
   menu); a failed turn can be retried. The thread follows a reply until you
   scroll away by any means, and follows again once you're back at the end.
   The approval bar answers with A
-  and D, and offers Always allow for MCP tools. Replies render as markdown
+  and D, and for an MCP tool shows its risk and whether you trust its server,
+  both changeable there, and offers Always allow in chat, or in chat and
+  heads-down. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts
   open in a side pane (Excalidraw ones in the web UI). In an untrusted
@@ -393,7 +395,9 @@ Native:
   warns beside the permission modes that ask for nothing. Opening something
   else with unsaved edits asks before dropping them. A routine shows its
   cadence, tools, settings and instructions, and you can add your own or
-  reload the files. Built-in jobs are below the list.
+  reload the files. A watch shows what it waits for and its last check, takes
+  a comment, and can be marked Done; New adds one. Built-in jobs are below
+  the list, each with Run now.
 - **Sessions.** Live lists the sessions running in the workspaces and what
   each is doing; clicking one opens its terminal. The rest is Claude
   Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
@@ -405,7 +409,8 @@ Native:
   counts today's passes against the limit with the tokens and cost they
   used, and names the model passes run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
-  (approve, deny, or always allow an MCP tool in heads-down mode), above
+  (approve, deny, or always allow an MCP tool in heads-down mode or there and in
+  chat), above
   four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop, comment on one; a stream shipping a PR also shows its

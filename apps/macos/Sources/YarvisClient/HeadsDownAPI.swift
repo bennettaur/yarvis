@@ -239,8 +239,8 @@ public struct HeadsDownLoad: Sendable {
     public var reviewStream: ReviewStream?
     /// Why the first of the main lists (state, questions, streams, passes,
     /// messages) failed. Auto-approvals only add to the page, so a failed read
-    /// of them leaves the last list up without an error; routines show their
-    /// own error in place of the list.
+    /// of them leaves the last list up without an error; routines have
+    /// their own error, shown on the line that counts them.
     public var failure: String?
     public var routinesFailure: String?
 

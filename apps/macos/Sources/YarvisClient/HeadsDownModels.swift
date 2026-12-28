@@ -175,11 +175,6 @@ public struct HeadsDownQuestion: Codable, Sendable, Identifiable, Equatable {
         guard isApproval, let action, action.hasPrefix("mcp:") else { return nil }
         return action
     }
-
-    /// The tool part of `mcpTool`'s `mcp:<server>:<tool>`.
-    public var mcpToolName: String? {
-        mcpTool.map { $0.split(separator: ":", maxSplits: 2).last.map(String.init) ?? $0 }
-    }
 }
 
 public struct HeadsDownMessage: Codable, Sendable, Identifiable, Equatable {

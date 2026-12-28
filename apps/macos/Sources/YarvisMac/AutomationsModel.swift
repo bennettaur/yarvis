@@ -138,8 +138,20 @@ final class AutomationsModel {
     }
 
     func reloadAll() {
-        Task { await jobs.refresh() }
+        Task {
+            await jobs.refresh()
+            showSavedJob()
+        }
         reloadPassLists()
+    }
+
+    /// Fills an editor with no unsaved edits from the list, so a later Save
+    /// can't undo a change made elsewhere while the page was closed.
+    private func showSavedJob() {
+        guard !saving, draft == baseline, let status = status(selectedId) else { return }
+        let input = ScheduledJobInput(status.job)
+        draft = input
+        baseline = input
     }
 
     /// Reads again what a heads-down pass can change.

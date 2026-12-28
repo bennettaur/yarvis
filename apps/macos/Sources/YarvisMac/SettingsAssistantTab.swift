@@ -532,12 +532,16 @@ private struct JobsSection: View {
     @Environment(AppModel.self) private var app
     @State private var configState: JobConfigResult?
     @State private var configError: String?
+    @State private var saving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SettingsSectionHeader(title: "Background jobs", blurb: "Each one's schedule and last result are at the bottom of Automations.")
             Button("Open Automations") { app.section = .jobs }.buttonStyle(.link)
-            if let configState { digestConsent(configState) } else { ErrorLine(text: configError) }
+            if let configState {
+                // Each save sends every choice, so a second one now would put back what the first took away.
+                digestConsent(configState).disabled(saving)
+            } else { ErrorLine(text: configError) }
         }
         .task { await load() }
     }
@@ -616,6 +620,9 @@ private struct JobsSection: View {
     }
 
     private func saveConfig(_ config: JobConfig) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
         do {
             configState?.config = try await client.saveJobConfig(config)
             configError = nil

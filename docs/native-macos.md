@@ -220,7 +220,8 @@ Native:
   or a Run now from this app is still waiting (`canRunJobNow`), and
   switching away from an edited draft asks first (`jobDraftIsDirty`,
   against what the editor opened with). Edits typed while a save runs
-  stay as unsaved edits (`keepJobEdits`).
+  stay as unsaved edits (`keepJobEdits`). The built-in jobs under the list
+  come from `/api/jobs`.
 - Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
   while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
