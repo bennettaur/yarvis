@@ -218,11 +218,8 @@ struct ReviewItemActions: View {
         perform { try await model.saveFeedback([input], ctx.context.pr) }
     }
 
-    /// Takes back this verdict and the earlier rejections, since any one left would match again.
     private func undo(_ hasVerdict: Bool) {
-        var inputs = (rejectedBefore?.answers ?? []).compactMap(FeedbackInput.init(clearing:))
-        if hasVerdict, let own = input(.clearVerdict),
-           !inputs.contains(where: { $0.runId == own.runId && $0.itemKey == own.itemKey }) { inputs.append(own) }
+        let inputs = undoInputs(rejectedBefore?.answers ?? [], own: hasVerdict ? input(.clearVerdict) : nil)
         perform { try await model.saveFeedback(inputs, ctx.context.pr) }
     }
 

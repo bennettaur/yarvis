@@ -454,6 +454,13 @@ public func decisionInputs(checklist: VerificationChecklist, evidence: Verificat
         upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil })
 }
 
+/// Why CI results are missing from the report, when that needs saying.
+public func evidenceNote(_ evidence: VerificationEvidence?, error: String?, headSha: String?) -> String? {
+    if let error { return "Couldn't read CI results: \(error)" }
+    guard let evidence, let headSha, evidence.headSha != headSha else { return nil }
+    return "CI results are for \(reportSha(evidence.headSha)); the checkout is at \(reportSha(headSha))."
+}
+
 /// What a "Run" sends beyond its sections. Empty picks mean the Settings choice.
 public struct VerificationRunRequest: Sendable, Equatable {
     public var namedTickets: [String]

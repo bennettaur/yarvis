@@ -136,14 +136,8 @@ private struct ReviewRequestChangesForm: View {
     @State private var typedSummary: String?
 
     var body: some View {
-        let isPicked = { (d: DraftComment) in !inDrafts.contains(d.id) && (ticks[d.id] ?? d.pickedByDefault) }
-        // One the reviewer ticked or edited stays when its finding leaves the page.
-        let shown = drafts.filter { !$0.folded || ticks[$0.id] == true || edits[$0.id] != nil }
-        let chosen = shown.filter(isPicked).map { d -> DraftComment in
-            var d = d
-            d.body = edits[d.id] ?? d.body
-            return d
-        }
+        let picks = DraftPicks(ticks: ticks, edits: edits, inDrafts: inDrafts)
+        let (shown, chosen) = (picks.shown(drafts), picks.chosen(drafts))
         let summary = typedSummary ?? reviewSummary(chosen)
         VStack(alignment: .leading, spacing: 8) {
             if shown.isEmpty {
@@ -157,7 +151,7 @@ private struct ReviewRequestChangesForm: View {
                 let isPosted = posted.contains(d.id) || inDrafts.contains(d.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Toggle("", isOn: Binding(get: { isPicked(d) }, set: { ticks[d.id] = $0 }))
+                        Toggle("", isOn: Binding(get: { picks.isPicked(d) }, set: { ticks[d.id] = $0 }))
                             .labelsHidden()
                             .disabled(isPosted)
                             .accessibilityLabel(Text(verbatim: "Include \(d.title)"))
@@ -175,7 +169,7 @@ private struct ReviewRequestChangesForm: View {
                         }
                         if isPosted { Text("posted").font(.caption).foregroundStyle(.green) }
                     }
-                    if isPicked(d) && !isPosted {
+                    if picks.isPicked(d) && !isPosted {
                         GrowingTextEditor(
                             text: Binding(get: { edits[d.id] ?? d.body }, set: { edits[d.id] = $0 }),
                             font: .caption.monospaced(), minHeight: 60, label: "Comment on \(d.title)")

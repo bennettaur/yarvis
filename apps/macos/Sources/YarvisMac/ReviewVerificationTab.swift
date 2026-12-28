@@ -28,9 +28,9 @@ final class ReviewVerificationModel: ReviewTabModel {
     private(set) var evidenceLoading = false
     private(set) var evidenceError: String?
     private(set) var upstack: VerificationUpstack?
-    /// Side reads that failed, by what they read, shown under the top bar:
-    /// without them the harness picker, the upstack note or the add-to-workspace
-    /// buttons would just be missing.
+    /// Side reads that failed, by what they read: without them the harness
+    /// picker, the upstack note, the add-to-workspace buttons or the saved
+    /// answers would just be missing.
     private(set) var sideErrors: [SideRead: String] = [:]
 
     enum SideRead: String, CaseIterable {
@@ -368,8 +368,8 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 }
 
-/// The verification checklist: every section of the report, grouped by
-/// theme, each run on its own, with the report its newest results make.
+/// The review page, with the checklist that runs each check folded into it and
+/// the decision bar pinned below.
 struct ReviewVerificationTab: View {
     let context: ReviewTabContext
 
@@ -435,14 +435,10 @@ struct ReviewVerificationTab: View {
 
     private func page(_ model: ReviewVerificationModel, _ checklist: VerificationChecklist,
                       _ inputs: DecisionInputs?) -> ReviewPage {
-        var note: String?
-        if let error = model.evidenceError {
-            note = "Couldn't read CI results: \(error)"
-        } else if let ev = model.evidence, let head = checklist.headSha, ev.headSha != head {
-            note = "CI results are for \(reportSha(ev.headSha)); the checkout is at \(reportSha(head))."
-        }
-        return reviewPage(ReviewPageInput(
-            report: checklist.report, evidence: inputs?.evidence, evidenceNote: note, items: checklist.items,
+        reviewPage(ReviewPageInput(
+            report: checklist.report, evidence: inputs?.evidence,
+            evidenceNote: evidenceNote(model.evidence, error: model.evidenceError, headSha: checklist.headSha),
+            items: checklist.items,
             defaultSections: checklist.defaultSections ?? VerificationSections.defaults, headSha: checklist.headSha,
             mutation: model.mutation?.run, upstack: inputs?.upstack))
     }

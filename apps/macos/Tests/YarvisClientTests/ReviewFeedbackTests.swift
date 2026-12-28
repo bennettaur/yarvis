@@ -73,6 +73,18 @@ import Testing
         #expect(FeedbackInput(clearing: unknown) == nil)
     }
 
+    @Test func undoClearsEveryEarlierRejectionAndItsOwnOnce() {
+        let item = FeedbackItem(title: "Leak", detail: "d")
+        let own = FeedbackInput(runId: "now", section: "bugs", kind: .finding, item: item, change: .clearVerdict)
+        func answer(_ runId: String) -> RejectedBefore.Answer {
+            .init(runId: runId, section: "bugs", kind: "finding", itemKey: own.itemKey, item: item)
+        }
+        #expect(undoInputs([answer("old"), answer("now")], own: own).map(\.runId) == ["old", "now"])
+        #expect(undoInputs([answer("old")], own: own).map(\.runId) == ["old", "now"])
+        #expect(undoInputs([answer("old")], own: nil).map(\.runId) == ["old"])
+        #expect(undoInputs([answer("old")], own: own).allSatisfy { $0.change == .clearVerdict })
+    }
+
     @Test func onlyAVerdictOrAPostChangesWhatFolds() {
         func folds(_ change: FeedbackChange) -> Bool {
             FeedbackInput(runId: "r", section: "bugs", kind: .finding, item: FeedbackItem(title: "t", detail: ""), change: change)

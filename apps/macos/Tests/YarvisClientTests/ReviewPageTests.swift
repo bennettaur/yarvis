@@ -288,6 +288,62 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(verdictTarget(page(), section: "summary").item.title == "Ready")
     }
 
+    @Test func keepsTheVerdictsAnswerWhenAnEarlierCheckFinishes() {
+        let shown = page()
+        let runId: (String) -> String? = { "run-\($0)" }
+        func row(_ section: String, _ verdict: String?) -> ReportFeedback {
+            let t = verdictTarget(shown, section: section)
+            return ReportFeedback(id: section, runId: "run-\(section)", section: section, kind: t.kind.rawValue,
+                                  itemKey: feedbackItemKey(t.kind, t.item), verdict: verdict)
+        }
+        #expect(verdictFeedbackTarget(shown, feedback: [], runId: runId)?.section == "summary")
+        // One taken back is no answer.
+        #expect(verdictFeedbackTarget(shown, feedback: [row("summary", nil), row("tests", "accepted")], runId: runId)?.section
+            == "tests")
+        let none = page(items: items(Dictionary(uniqueKeysWithValues: VerificationSections.defaults.map {
+            ($0, Runs(latest: stale, result: stale))
+        })))
+        #expect(verdictFeedbackTarget(none, feedback: [], runId: runId) == nil)
+    }
+
+    @Test func keysTheRiskLevelAsTheWebDoes() {
+        let target = riskLevelTarget(risk("high"))
+        #expect(feedbackItemKey(target.kind, target.item) == #"["riskLevel","Overall risk level","",""]"#)
+        #expect(target.item.rating == "high" && !target.canPost)
+    }
+
+    @Test func aScoredChangePostsOnlyWhatWouldProveIt() {
+        var scored = change("Retry", band: 4, path: "a.ts", line: 3)
+        scored.check = "It retries once"
+        #expect(changeTarget(scored).item
+            == FeedbackItem(title: "Retry", detail: "It retries once", rating: "4/5", path: "a.ts", line: 3))
+        #expect(!changeTarget(scored).canPost)
+        scored.fix = "Test a second failure"
+        #expect(changeTarget(scored).item.detail == "It retries once\nTo prove it: Test a second failure")
+        #expect(changeTarget(scored).canPost)
+    }
+
+    @Test func aThemePostsItsQuestionOrWhatItsProofsLeaveOut() {
+        var theme = ChangeTheme(title: "Retries", description: "Adds retries", risk: "medium", cohesion: "core", question: "",
+                                files: [.init(path: "http.ts")])
+        #expect(themeTarget(theme).item.detail == "Adds retries")
+        #expect(!themeTarget(theme).canPost)
+        theme.riskWhy = "Every call goes through it"
+        theme.unmitigated = "a timeout"
+        #expect(themeTarget(theme).item.detail == "Every call goes through it\nNot covered: a timeout")
+        #expect(themeTarget(theme).canPost)
+        theme.question = "Why here?"
+        #expect(themeTarget(theme).item.detail == "Why here?")
+    }
+
+    @Test func anApproachIsWorthPostingOnlyWhenASimplerOneExists() {
+        func target(_ rating: String) -> ItemTarget {
+            approachTarget(VerificationApproach(rating: rating, reason: "Two paths.", alternative: "Use one.", path: nil, line: nil))
+        }
+        #expect(target("simpler").canPost && !target("no-simpler").canPost)
+        #expect(target("simpler").item.detail == "Two paths. Use one.")
+    }
+
     @Test func offersAnImpactScoreOnlyTheLevelsItIsntAt() {
         let target = impactTarget(risk(), impact(4))
         #expect(target.item.rating == "4/5")

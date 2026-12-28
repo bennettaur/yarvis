@@ -345,6 +345,18 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(postedFeedback(outcome.landed, items: rerunning).map(\.runId) == ["wrote-it", "wrote-it"])
     }
 
+    @Test func aFoldedDraftIsSentOnlyIfTheReviewerPickedIt() {
+        var folded = draft("a")
+        folded.folded = true
+        folded.pickedByDefault = true
+        #expect(DraftPicks().shown([folded]).isEmpty && DraftPicks().chosen([folded]).isEmpty)
+        #expect(DraftPicks(ticks: ["a": true]).chosen([folded]) == [folded])
+        let unticked = DraftPicks(ticks: ["a": false], edits: ["a": "typed"])
+        #expect(unticked.shown([folded]) == [folded] && unticked.chosen([folded]).isEmpty)
+        #expect(DraftPicks(ticks: ["a": true], edits: ["a": "typed"]).chosen([folded]).map(\.body) == ["typed"])
+        #expect(DraftPicks(ticks: ["a": true], inDrafts: ["a"]).chosen([folded]).isEmpty)
+    }
+
     @Test func requestChangesKeepsWhatWentUpWhenOnlyTheVerdictFails() async {
         let (session, _) = StubProtocol.session { req, _ in
             req.url?.path.hasSuffix("/reviews") == true

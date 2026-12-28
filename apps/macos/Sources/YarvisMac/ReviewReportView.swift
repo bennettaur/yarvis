@@ -18,12 +18,23 @@ struct ReviewReportContext {
     let model: ReviewVerificationModel
     let items: [ChecklistItem]
     let upstack: VerificationUpstack?
+    /// The files the PR has. Kept, since building it walks the repo's whole tree and every link asks.
+    let known: Set<String>
+
+    init(context: ReviewTabContext, model: ReviewVerificationModel, items: [ChecklistItem], upstack: VerificationUpstack?) {
+        self.context = context
+        self.model = model
+        self.items = items
+        self.upstack = upstack
+        let links = ReviewLinks(context: context)
+        known = links.changed.union(links.tree)
+    }
 
     var links: ReviewLinks { ReviewLinks(context: context) }
 
     /// The report may name any file; only one the PR has becomes a link.
     func canOpen(_ path: String) -> Bool {
-        links.changed.contains(path) || links.tree.contains(path)
+        known.contains(path)
     }
 
     func open(_ path: String, _ line: Int?) {
@@ -107,7 +118,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                 Spacer(minLength: 0)
                 tools
             }
-            if let target = verdictFeedbackTarget {
+            if let target = verdictFeedbackTarget(page, feedback: ctx.model.feedback, runId: ctx.runId(for:)) {
                 // Keyed so a rejection being typed about one verdict isn't saved against the next.
                 ReviewItemActions(ctx: ctx, target: target, feedbackOnly: true).id(page.verdict)
             }
@@ -141,17 +152,6 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         case .ready: return .green
         case .unknown: return .orange
         }
-    }
-
-    /// Any check may have settled the verdict, so what is said about it is filed
-    /// under the first one current, or under the one that already has an answer,
-    /// which then doesn't vanish when an earlier check finishes.
-    private var verdictFeedbackTarget: ItemTarget? {
-        let targets = VerificationSections.all.filter(page.currentSections.contains).map { verdictTarget(page, section: $0) }
-        return targets.first { t in
-            feedback(ctx.model.feedback, runId: ctx.runId(for: t.section), section: t.section, kind: t.kind,
-                     item: t.item)?.verdict != nil
-        } ?? targets.first
     }
 
     // MARK: Problems and reads

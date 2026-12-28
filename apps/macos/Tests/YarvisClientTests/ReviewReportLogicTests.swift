@@ -389,6 +389,15 @@ private let notesReport: VerificationReport = {
         #expect(decisionInputs(checklist: checklist, evidence: nil, upstack: nil).evidence == nil)
     }
 
+    @Test func saysWhyCIResultsAreMissing() {
+        let read = VerificationEvidence(headSha: "0123456789", items: [])
+        #expect(evidenceNote(nil, error: "timed out", headSha: "h") == "Couldn't read CI results: timed out")
+        #expect(evidenceNote(read, error: nil, headSha: "abcdef0123")
+            == "CI results are for 0123456; the checkout is at abcdef0.")
+        #expect(evidenceNote(read, error: nil, headSha: "0123456789") == nil)
+        #expect(evidenceNote(nil, error: nil, headSha: "h") == nil)
+    }
+
     @Test func runRequestsUseTheSettingsChoiceWhenNothingIsPicked() {
         let defaults = verificationRunRequest(typedTickets: nil, savedTickets: ["ABC-1", "#2"], model: "", effort: "",
                                               harness: "")

@@ -165,6 +165,14 @@ private func javaScriptJSONString(_ all: [UInt16]) -> String {
     return out + "\""
 }
 
+/// Takes back the earlier rejections and the item's own verdict, once each,
+/// since any one left would match the item again.
+public func undoInputs(_ answers: [RejectedBefore.Answer], own: FeedbackInput?) -> [FeedbackInput] {
+    let inputs = answers.compactMap(FeedbackInput.init(clearing:))
+    guard let own, !inputs.contains(where: { $0.runId == own.runId && $0.itemKey == own.itemKey }) else { return inputs }
+    return inputs + [own]
+}
+
 /// Finds what was said about an item: the feedback on the same run, section and key.
 public func feedback(_ all: [ReportFeedback], runId: String?, section: String, kind: FeedbackKind,
                      item: FeedbackItem) -> ReportFeedback? {

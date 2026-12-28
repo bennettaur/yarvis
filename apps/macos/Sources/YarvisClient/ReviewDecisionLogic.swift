@@ -184,6 +184,38 @@ public struct DraftComment: Sendable, Equatable, Identifiable {
     public var isOnLine: Bool { path != nil && line != nil }
 }
 
+/// What the reviewer did to the drafted comments in the request-changes form.
+public struct DraftPicks: Sendable, Equatable {
+    public var ticks: [String: Bool] = [:]
+    public var edits: [String: String] = [:]
+    /// Posted from the diff as draft comments, so they aren't part of this review.
+    public var inDrafts: Set<String>
+
+    public init(ticks: [String: Bool] = [:], edits: [String: String] = [:], inDrafts: Set<String> = []) {
+        self.ticks = ticks
+        self.edits = edits
+        self.inDrafts = inDrafts
+    }
+
+    public func isPicked(_ d: DraftComment) -> Bool {
+        !inDrafts.contains(d.id) && (ticks[d.id] ?? d.pickedByDefault)
+    }
+
+    /// One the reviewer ticked or edited stays when its finding leaves the page.
+    public func shown(_ drafts: [DraftComment]) -> [DraftComment] {
+        drafts.filter { !$0.folded || ticks[$0.id] == true || edits[$0.id] != nil }
+    }
+
+    /// What goes into the review, as edited.
+    public func chosen(_ drafts: [DraftComment]) -> [DraftComment] {
+        shown(drafts).filter(isPicked).map { d in
+            var d = d
+            d.body = edits[d.id] ?? d.body
+            return d
+        }
+    }
+}
+
 /// Comments for a "request changes" review: unmet claims, outlier questions,
 /// unfinished work, high and medium findings, risk concerns, and failing CI.
 /// Only results for the PR's head go on a line, since an older head's line

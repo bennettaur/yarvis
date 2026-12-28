@@ -162,7 +162,7 @@ public struct PageItem: Sendable, Equatable, Identifiable {
     /// Unmet claims about this same problem.
     public var claims: [VerificationClaim] = []
     public var source: Source
-    /// Nil for what CI, a scanner or mutation testing said.
+    /// Nil for the overall risk, and for what CI, a scanner or mutation testing said.
     public var target: ItemTarget?
 }
 
@@ -359,6 +359,17 @@ public func mutationTarget(_ run: MutationRun?) -> ItemTarget? {
             detail: "Of \(s.valid) mutants scored, \(s.killed) caught and \(s.survived) missed; \(s.uncovered) in code no test runs.",
             rating: s.verdict),
         canPost: false)
+}
+
+/// The suggested verdict, filed under the first section current, since any
+/// check may have settled it, or under the one that already has an answer,
+/// which then doesn't vanish when an earlier check finishes.
+public func verdictFeedbackTarget(_ page: ReviewPage, feedback all: [ReportFeedback],
+                                  runId: (String) -> String?) -> ItemTarget? {
+    let targets = VerificationSections.all.filter(page.currentSections.contains).map { verdictTarget(page, section: $0) }
+    return targets.first { t in
+        feedback(all, runId: runId(t.section), section: t.section, kind: t.kind, item: t.item)?.verdict != nil
+    } ?? targets.first
 }
 
 /// The suggested verdict. The label is in its title, and so its key, so what
