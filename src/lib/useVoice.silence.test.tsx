@@ -22,6 +22,26 @@ afterEach(() => {
 });
 afterAll(resetSidecarApi);
 
+function Probe({
+  onVoice,
+  onSend,
+}: {
+  onVoice: (voice: UseVoiceResult) => void;
+  onSend: (text: string) => void;
+}) {
+  onVoice(
+    useVoice({
+      send: onSend,
+      streaming: "",
+      busy: false,
+      holdSpoken: false,
+      conversation: 0,
+      visible: true,
+    }),
+  );
+  return null;
+}
+
 it("tells the user a silent recording heard nothing, and doesn't transcribe it", async () => {
   const paths: string[] = [];
   stubSidecarApi({
@@ -33,18 +53,15 @@ it("tells the user a silent recording heard nothing, and doesn't transcribe it",
   mic = installFakeMicrophone({ amplitude: 0 });
   const sent: string[] = [];
   let voice = null as UseVoiceResult | null;
-  function Probe() {
-    voice = useVoice({
-      send: (text) => sent.push(text),
-      streaming: "",
-      busy: false,
-      holdSpoken: false,
-      conversation: 0,
-      visible: true,
-    });
-    return null;
-  }
-  unmount = (await mountForInteraction(createElement(Probe))).unmount;
+  const mounted = await mountForInteraction(
+    createElement(Probe, {
+      onVoice: (next) => {
+        voice = next;
+      },
+      onSend: (text) => sent.push(text),
+    }),
+  );
+  unmount = mounted.unmount;
   await waitFor(() => voice?.ready.stt === true, "the config to load");
 
   voice?.startListening();

@@ -40,6 +40,9 @@ On this page:
      PRs run when none are picked, by review prep among others. Untouched, it
      uses Yarvis's defaults. Repo verification runs only when ticked here; see
      [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification).
+   - **Decision checks** (optional, experimental). Your own yes/no questions
+     about its PRs. See
+     [Decision checks](review-workspaces.md#decision-checks-experimental).
 3. Optional: install the GitHub CLI and the stack extension for the
    [Stack tab](#stacked-pull-requests)'s grouping and merge button:
    ```bash
@@ -534,7 +537,11 @@ that tab. No shell tab opens with it. Press `+` or Cmd+T when you want one.
   The relaunched session doesn't have Remote Control on. This needs the
   workspace's registration hooks (see [Sending an instruction to a running session](#sending-an-instruction-to-a-running-session)),
   and a Claude Code harness: another agent isn't relaunched. The session is
-  relaunched with the harness it was started with.
+  relaunched with the harness it was started with. In an agent team it's the
+  lead that comes back, never a teammate from a tmux pane. A session
+  running inside tmux in the agent tab isn't relaunched either, whether you or
+  your shell started tmux. Nor is one Yarvis can't tell was running in the tab
+  itself.
 
 Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
@@ -582,8 +589,8 @@ straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A workspace with more than 8 shows a count for each state instead, such
-as `✗ 2  ◆ 30`. A factory build that runs in a container shows **In
+to it. A workspace with more than 5 shows a count for each state instead, such
+as `✗ 2  ◆ 4`. A factory build that runs in a container shows **In
 container**: its code is in the container, not on this Mac, so the workspace has
 no files, changes or worktrees column, and you can't start a session in it (see
 [Running a build in a container](factory.md#running-a-build-in-a-container)). A
@@ -1297,10 +1304,21 @@ archived to free its disk space.
 
 While a workspace's agent is in the middle of a turn, a small spinner shows
 on its row in the list and beside its name in the header. An amber ring in
-the same place means the agent is waiting on a permission prompt. It shows
-only for a workspace whose agent tab is running. Yarvis infers this from the
-session's hooks and transcript writes, checked every 5 seconds while the
-window is in front, so it can lag a few seconds behind the agent.
+the same place means the agent is waiting on you: at a permission prompt, at a
+question from Claude Code's own question tool, or for the answer to an
+`ask_user` question it can't go on without. It shows only for a workspace whose
+agent tab is running. Yarvis reads this from what the session's hooks report,
+checked every 5 seconds while the window is in front, so it can lag behind the
+agent:
+
+- After you interrupt a turn, the spinner stays until Claude Code says it is
+  waiting at its prompt.
+- After you approve a tool in the terminal rather than in Yarvis, or choose
+  **Answer in terminal** and approve it there, the ring stays until that tool
+  finishes. If the tool fails, or you turned it down there, the ring stays until
+  Claude Code reports the turn finished or you send the next prompt.
+- After Yarvis restarts, a running agent shows no spinner until its next prompt
+  or tool call.
 
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.

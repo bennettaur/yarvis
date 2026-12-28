@@ -158,12 +158,7 @@ export const asMitigation = (m: string | VerificationMitigation): VerificationMi
   typeof m === "string" ? { text: m, addresses: "" } : m;
 
 export type ChangeKind =
-  | "passive"
-  | "reorganization"
-  | "addition"
-  | "removal"
-  | "interface"
-  | "logic";
+  "passive" | "reorganization" | "addition" | "removal" | "interface" | "logic";
 
 export type ImpactBand = 1 | 2 | 3 | 4 | 5;
 
@@ -322,14 +317,7 @@ export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | 
 export type ClaimSupport = "tested" | "argued" | "unverified";
 
 export type ProofOutcome =
-  | "proved"
-  | "weak"
-  | "unchanged"
-  | "not-proved"
-  | "failed"
-  | "flaky"
-  | "couldnt-run"
-  | "not-run";
+  "proved" | "weak" | "unchanged" | "not-proved" | "failed" | "flaky" | "couldnt-run" | "not-run";
 
 export const PROOF_LABEL: Record<ProofOutcome, string> = {
   proved: "Proved",
@@ -789,11 +777,7 @@ export interface EvidenceEntry {
 }
 
 export type EvidenceId =
-  | "ci-checks"
-  | "code-scanning"
-  | "security-bots"
-  | "coverage-bots"
-  | "other-bots";
+  "ci-checks" | "code-scanning" | "security-bots" | "coverage-bots" | "other-bots";
 
 /** What other tools said about the PR, shown on the checklist under its theme. */
 export interface EvidenceItem {

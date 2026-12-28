@@ -40,15 +40,15 @@ describe("claimView", () => {
   });
 });
 
+function Harness({ record }: { record: typeof recordEvent }) {
+  useWorkspaceViewEvents("Login page", record);
+  return null;
+}
+
 describe("useWorkspaceViewEvents", () => {
   let root: Root | null = null;
   let container: HTMLElement;
   const realHasFocus = document.hasFocus.bind(document);
-
-  function Harness({ record }: { record: typeof recordEvent }) {
-    useWorkspaceViewEvents("Login page", record);
-    return null;
-  }
 
   function mount(record: typeof recordEvent) {
     container = document.createElement("div");

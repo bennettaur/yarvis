@@ -46,6 +46,44 @@ afterAll(() => {
   sidecarFetch.mockRestore();
 });
 
+interface DriverProps {
+  run: (controller: GuideController) => void | Promise<void>;
+  startAt: number;
+  onStepRead: (paths: string[]) => void;
+}
+
+function Driver({ run, startAt, onStepRead }: DriverProps) {
+  const guide = usePrGuide(ref, "title", "url", onStepRead);
+  const driven = useRef(false);
+  useEffect(() => {
+    if (driven.current || !guide.guide) return;
+    // Land on the step under test first, and let that render before driving:
+    // the moves read the guide the hook last rendered, so a jump and a move
+    // in one pass would both act on the step the reader started from. `goTo`
+    // never reports, so the trip does not add to what the assertions see.
+    if (guide.guide.currentStep !== startAt) {
+      guide.goTo(startAt);
+      return;
+    }
+    driven.current = true;
+    void run(guide);
+  });
+  return null;
+}
+
+/** Moves the focus once the guide has loaded, reporting it on every render. */
+function FocusDriver({ onFocus }: { onFocus: (focus: GuideController["focus"]) => void }) {
+  const guide = usePrGuide(ref, "title", "url");
+  onFocus(guide.focus);
+  const driven = useRef(false);
+  useEffect(() => {
+    if (driven.current || !guide.guide) return;
+    driven.current = true;
+    guide.focusOn({ path: "src/other.ts", startLine: 3, endLine: 3 });
+  });
+  return null;
+}
+
 /**
  * Mounts the hook, waits for its guide to load, then runs `drive` against the
  * controller. Returns the paths handed to `onStepRead`, in the order they came.
@@ -55,28 +93,10 @@ async function drive(
   startAt = 0,
 ): Promise<string[][]> {
   const read: string[][] = [];
-  function Harness() {
-    const guide = usePrGuide(ref, "title", "url", (paths) => read.push(paths));
-    const driven = useRef(false);
-    useEffect(() => {
-      if (driven.current || !guide.guide) return;
-      // Land on the step under test first, and let that render before driving:
-      // the moves read the guide the hook last rendered, so a jump and a move
-      // in one pass would both act on the step the reader started from. `goTo`
-      // never reports, so the trip does not add to what the assertions see.
-      if (guide.guide.currentStep !== startAt) {
-        guide.goTo(startAt);
-        return;
-      }
-      driven.current = true;
-      void run(guide);
-    });
-    return null;
-  }
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  root.render(createElement(Harness));
+  root.render(createElement(Driver, { run, startAt, onStepRead: (paths) => read.push(paths) }));
   await new Promise((r) => setTimeout(r, 60));
   root.unmount();
   host.remove();
@@ -118,21 +138,13 @@ describe("usePrGuide", () => {
 describe("usePrGuide focus", () => {
   it("follows the current step until sent somewhere else", async () => {
     let seen: GuideController["focus"] = null;
-    function Harness() {
-      const guide = usePrGuide(ref, "title", "url");
-      seen = guide.focus;
-      const driven = useRef(false);
-      useEffect(() => {
-        if (driven.current || !guide.guide) return;
-        driven.current = true;
-        guide.focusOn({ path: "src/other.ts", startLine: 3, endLine: 3 });
-      });
-      return null;
-    }
+    const onFocus = (focus: GuideController["focus"]) => {
+      seen = focus;
+    };
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
-    root.render(createElement(Harness));
+    root.render(createElement(FocusDriver, { onFocus }));
     await new Promise((r) => setTimeout(r, 60));
     expect(seen).toMatchObject({ path: "src/other.ts", startLine: 3, endLine: 3 });
     root.unmount();

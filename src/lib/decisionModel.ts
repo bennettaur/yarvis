@@ -26,6 +26,8 @@ export interface DecisionModelConfig {
   triageAttention: DecisionMode;
   /** Let it save facts from the user's messages and replace outdated memories. */
   decideMemory: DecisionMode;
+  /** Let it flag a web page the assistant fetched as malicious or a prompt injection. */
+  checkWebPages: boolean;
 }
 
 export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
@@ -36,6 +38,7 @@ export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
   pickSpecialists: false,
   triageAttention: "off",
   decideMemory: "off",
+  checkWebPages: false,
 };
 
 export async function getDecisionModelConfig(): Promise<DecisionModelConfig> {

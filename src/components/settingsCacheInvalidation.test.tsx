@@ -71,17 +71,19 @@ const loads = new Map<string, number>();
  */
 function watch(key: string) {
   loads.set(key, 0);
-  return createElement(function Watcher() {
-    const { data } = useCachedResource(
-      key,
-      async () => {
-        loads.set(key, (loads.get(key) ?? 0) + 1);
-        return key;
-      },
-      HELD,
-    );
-    return createElement("span", null, data ?? "-");
-  });
+  return createElement(Watcher, { cacheKey: key });
+}
+
+function Watcher({ cacheKey }: { cacheKey: string }) {
+  const { data } = useCachedResource(
+    cacheKey,
+    async () => {
+      loads.set(cacheKey, (loads.get(cacheKey) ?? 0) + 1);
+      return cacheKey;
+    },
+    HELD,
+  );
+  return createElement("span", null, data ?? "-");
 }
 
 const loadsOf = (key: string) => loads.get(key) ?? 0;

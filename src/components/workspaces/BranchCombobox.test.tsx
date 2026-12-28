@@ -31,6 +31,31 @@ describe("BranchCombobox", () => {
   });
 });
 
+/** Holds its own value, as the form does. */
+function Field({
+  list,
+  onCommit,
+  onSetter,
+}: {
+  list: string[] | "loading";
+  onCommit: (value: string) => void;
+  onSetter: (set: (next: string[]) => void) => void;
+}) {
+  const [value, setValue] = useState("");
+  const [shown, setShown] = useState(list);
+  onSetter(setShown);
+  return (
+    <BranchCombobox
+      branches={shown}
+      value={value}
+      onChange={(next) => {
+        onCommit(next);
+        setValue(next);
+      }}
+    />
+  );
+}
+
 describe("BranchCombobox typing", () => {
   let unmount: (() => void) | null = null;
   afterEach(() => {
@@ -42,22 +67,15 @@ describe("BranchCombobox typing", () => {
   async function mountField(list: string[] | "loading") {
     const committed: string[] = [];
     let arrive: (next: string[]) => void = () => {};
-    function Field() {
-      const [value, setValue] = useState("");
-      const [shown, setShown] = useState(list);
-      arrive = setShown;
-      return (
-        <BranchCombobox
-          branches={shown}
-          value={value}
-          onChange={(next) => {
-            committed.push(next);
-            setValue(next);
-          }}
-        />
-      );
-    }
-    const mounted = await mountForInteraction(<Field />);
+    const mounted = await mountForInteraction(
+      <Field
+        list={list}
+        onCommit={(next) => committed.push(next)}
+        onSetter={(set) => {
+          arrive = set;
+        }}
+      />,
+    );
     unmount = mounted.unmount;
     const input = mounted.host.querySelector("input")!;
     return {

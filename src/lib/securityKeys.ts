@@ -183,9 +183,7 @@ export interface ApprovalSignature {
 
 /** What became of the merge once the bot approved. */
 export type SignedMerge =
-  | { state: "armed" }
-  | { state: "merged" }
-  | { state: "refused"; reason: string };
+  { state: "armed" } | { state: "merged" } | { state: "refused"; reason: string };
 
 export const startSignedApproval = (owner: string, repo: string, number: number) =>
   post<ApprovalToSign>(

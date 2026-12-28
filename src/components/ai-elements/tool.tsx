@@ -5,7 +5,14 @@
  * server's `ToolActivity` status instead of the AI SDK's `ToolUIPart` state,
  * since the frontend never sees the SDK's message parts.
  */
-import { BanIcon, CheckCircleIcon, ClockIcon, type LucideIcon, XCircleIcon } from "lucide-react";
+import {
+  BanIcon,
+  CheckCircleIcon,
+  ClockIcon,
+  type LucideIcon,
+  TriangleAlertIcon,
+  XCircleIcon,
+} from "lucide-react";
 import type { ComponentProps } from "react";
 import type { ToolActivity } from "../../lib/chat";
 import { cn } from "../../lib/cn";
@@ -53,6 +60,8 @@ export type ToolHeaderProps = {
   /** The MCP server the tool came from, if it isn't a built-in. */
   server?: string;
   durationMs?: number;
+  /** A warning about what the call returned, shown beside its outcome. */
+  flag?: string | null;
   /** False when there is nothing to expand, so the header isn't a dead toggle. */
   expandable?: boolean;
   className?: string;
@@ -64,6 +73,7 @@ export const ToolHeader = ({
   status,
   server,
   durationMs,
+  flag,
   expandable = true,
 }: ToolHeaderProps) => {
   const { label, Icon, iconClass, line } = STATUS_DISPLAY[status];
@@ -81,6 +91,12 @@ export const ToolHeader = ({
         </TraceDescription>
       )}
       <span className="shrink-0">{label}</span>
+      {flag && (
+        <span className="flex shrink-0 items-center gap-1">
+          <TriangleAlertIcon className="size-3.5 text-warning" />
+          {flag}
+        </span>
+      )}
       {durationMs !== undefined && (
         <TraceDescription>{formatDuration(durationMs)}</TraceDescription>
       )}

@@ -3,6 +3,32 @@ import { createElement as h, useEffect } from "react";
 import { renderToHtml } from "../test/render";
 import SplitPane, { usePersistedBoolean, usePersistedRatio } from "./SplitPane";
 
+interface ProbeProps<T> {
+  storageKey: string;
+  initial: T;
+  /** Saved once mounted, when given. */
+  next?: T;
+  onValue: (value: T) => void;
+}
+
+function RatioProbe({ storageKey, initial, next, onValue }: ProbeProps<number>) {
+  const [ratio, setRatio] = usePersistedRatio(storageKey, initial);
+  onValue(ratio);
+  useEffect(() => {
+    if (next !== undefined) setRatio(next);
+  }, [next, setRatio]);
+  return null;
+}
+
+function FlagProbe({ storageKey, initial, next, onValue }: ProbeProps<boolean>) {
+  const [flag, setFlag] = usePersistedBoolean(storageKey, initial);
+  onValue(flag);
+  useEffect(() => {
+    if (next !== undefined) setFlag(next);
+  }, [next, setFlag]);
+  return null;
+}
+
 describe("SplitPane", () => {
   it("renders both panes and a draggable divider", async () => {
     const html = await renderToHtml(
@@ -68,27 +94,22 @@ describe("usePersistedRatio", () => {
   it("falls back to the initial value when nothing is stored", async () => {
     localStorage.removeItem("test.ratio.a");
     let seen = -1;
-    function Probe() {
-      const [ratio] = usePersistedRatio("test.ratio.a", 0.42);
+    const onValue = (ratio: number) => {
       seen = ratio;
-      return null;
-    }
-    await renderToHtml(h(Probe));
+    };
+    await renderToHtml(h(RatioProbe, { storageKey: "test.ratio.a", initial: 0.42, onValue }));
     expect(seen).toBe(0.42);
   });
 
   it("reads a previously stored value and persists updates", async () => {
     localStorage.setItem("test.ratio.b", "0.25");
     let seen = -1;
-    function Probe() {
-      const [ratio, setRatio] = usePersistedRatio("test.ratio.b", 0.5);
+    const onValue = (ratio: number) => {
       seen = ratio;
-      useEffect(() => {
-        setRatio(0.75);
-      }, [setRatio]);
-      return null;
-    }
-    await renderToHtml(h(Probe));
+    };
+    await renderToHtml(
+      h(RatioProbe, { storageKey: "test.ratio.b", initial: 0.5, next: 0.75, onValue }),
+    );
     expect(seen).toBe(0.75);
     expect(localStorage.getItem("test.ratio.b")).toBe("0.75");
   });
@@ -98,27 +119,22 @@ describe("usePersistedBoolean", () => {
   it("falls back to the initial value when nothing is stored", async () => {
     localStorage.removeItem("test.flag.a");
     let seen = false;
-    function Probe() {
-      const [flag] = usePersistedBoolean("test.flag.a", true);
+    const onValue = (flag: boolean) => {
       seen = flag;
-      return null;
-    }
-    await renderToHtml(h(Probe));
+    };
+    await renderToHtml(h(FlagProbe, { storageKey: "test.flag.a", initial: true, onValue }));
     expect(seen).toBe(true);
   });
 
   it("reads a stored '1'/'0' and persists updates", async () => {
     localStorage.setItem("test.flag.b", "0");
     let seen = false;
-    function Probe() {
-      const [flag, setFlag] = usePersistedBoolean("test.flag.b", true);
+    const onValue = (flag: boolean) => {
       seen = flag;
-      useEffect(() => {
-        setFlag(true);
-      }, [setFlag]);
-      return null;
-    }
-    await renderToHtml(h(Probe));
+    };
+    await renderToHtml(
+      h(FlagProbe, { storageKey: "test.flag.b", initial: true, next: true, onValue }),
+    );
     expect(seen).toBe(true);
     expect(localStorage.getItem("test.flag.b")).toBe("1");
   });

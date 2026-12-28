@@ -213,8 +213,11 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 
 - `biome check --write`, re-staging what it fixes,
 - a check that `bun.lock` names no private registry (see `AGENTS.md`),
-- `cargo fmt`, re-staging what it fixes,
-- `cargo clippy -D warnings`, which blocks the commit if it fails.
+- `cargo fmt`, re-staging what it fixes.
+
+It doesn't run `cargo clippy`, which can take minutes. CI runs it. To catch lint
+errors before you push, run `cargo clippy --all-targets --no-deps -- -D warnings`
+in `server/` or `src-tauri/`.
 
 CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 (against a `pgvector/pgvector:pg16` container whose role can create
@@ -232,6 +235,10 @@ The server's checks are split over several jobs:
   edit the `shard` list in `ci.yml`.
 - **Server (fmt, clippy, test)** passes only when all of those did. Use this
   one as the required check.
+- **Server lint on macOS** runs `cargo clippy` on the macOS-only code, which
+  Linux skips. It runs on pushes to main and nightly, not on pull requests,
+  because a macOS runner isn't always free. Run clippy yourself on a Mac when
+  you change that code.
 
 The archive is kept for three days. After that, re-run every job rather than
 only the failed ones.
@@ -638,7 +645,7 @@ builds `server/` in release mode (`bun run server:compile`), bundles it as
 `binaries/yarvis-server` with `externalBin`, and ships the built UI (`dist/`)
 as a resource. Those entries stay out of `tauri.conf.json` because `tauri-build`
 checks that an `externalBin` exists on every cargo build, including `cargo
-clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
+clippy`. In local mode the app writes the bundle's paths
 into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
 server with the `PATH` of your login shell (`src-tauri/src/login_path.rs`),
 since an app opened from Finder gets one without Homebrew or mise on it. The
@@ -806,7 +813,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       browser/       the browser tools, the side panel's chat and tab
                      listening, the browsing history, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
-    assets/voice/  the turn detector's Python script, embedded in the binary
+    assets/voice/  the turn detector's Python script and the clip a
+                   speech-to-text model is tested with, embedded in the binary
   crates/yarvis-db/
     migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database
