@@ -124,7 +124,7 @@ private const val LEVEL_WINDOW = SPEECH_SAMPLE_RATE / 10
 internal const val NO_SPEECH = "Didn't hear anything, so the recording was dropped. Check your microphone."
 internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
-internal const val REPLY_NOT_SPOKEN = "couldn't read the reply aloud while a call or another app is using the sound. Exit hands-free to read it."
+internal const val REPLY_NOT_SPOKEN = "the reply wasn't read out in full. Exit hands-free to read it."
 internal const val HANDS_FREE_ENDED = "hands-free turned off: it needs both speech to text and text to speech"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
@@ -628,9 +628,7 @@ class VoiceSession(
             onError = { fail(it.message ?: "audio playback failed") },
         )
         if (!holdFocus()) {
-            silenceReply()
-            // The text isn't on screen, so the reply would go unnoticed.
-            if (_state.value.handsFree) fail(REPLY_NOT_SPOKEN)
+            replyInterrupted(::silenceReply)
             return null
         }
         _state.update { it.copy(replyOpen = true) }
@@ -679,7 +677,7 @@ class VoiceSession(
     // ---- the phone's sound ----
 
     private fun holdFocus(): Boolean {
-        if (!hasFocus) hasFocus = devices.focus.request(onLost = ::onFocusLost, onUnplugged = ::silenceReply)
+        if (!hasFocus) hasFocus = devices.focus.request(onLost = ::onFocusLost, onUnplugged = { replyInterrupted(::silenceReply) })
         return hasFocus
     }
 
@@ -694,8 +692,19 @@ class VoiceSession(
         // Can still arrive just after the focus was given back.
         if (!hasFocus) return
         val listening = mic?.isActive == true
-        cancel()
-        if (listening) fail(MIC_STOPPED)
+        val reported = replyInterrupted(::cancel)
+        if (listening && !reported) fail(MIC_STOPPED)
+    }
+
+    /**
+     * Runs [silence] for something other than the user, and answers whether it said that a reply was lost.
+     * It only does in hands-free, where the text isn't on screen.
+     */
+    private fun replyInterrupted(silence: () -> Unit): Boolean {
+        val lost = _state.value.handsFree && (busy || _state.value.replyOpen)
+        silence()
+        if (lost) fail(REPLY_NOT_SPOKEN)
+        return lost
     }
 
     // Clears [VoiceState.permissionBlocked], so another error isn't shown with a button for the phone's settings.

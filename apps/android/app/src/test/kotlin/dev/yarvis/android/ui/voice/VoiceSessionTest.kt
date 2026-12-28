@@ -1031,7 +1031,6 @@ class VoiceSessionTest {
     fun `a second tap sends an auto-stop recording early, once`() = runTest {
         val voice = autoStopping()
         microphone.hear()
-        detector.speechStart()
         voice.stopListening()
         detector.turn()
         assertEquals(1, api.transcribed.size)
@@ -1142,6 +1141,22 @@ class VoiceSessionTest {
         startTurn("$GREEN ")
         assertTrue(api.spoken.isEmpty())
         assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free says when a call or an unplugged headset cuts a reply off`() = runTest {
+        for (interrupt in listOf(focus::lose, focus::unplug)) {
+            val voice = voice()
+            voice.setHandsFree(true)
+            startTurn("$GREEN ")
+            assertEquals(GREEN, speaker.playing)
+            interrupt()
+            assertNull(speaker.playing)
+            assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+            // Off screen, or it would take the sound for the next session's reply too.
+            voice.setVisible(false)
+            endTurn()
+        }
     }
 
     @Test

@@ -135,7 +135,7 @@ export type VoicePhase = "idle" | "transcribing" | "speaking";
 
 export interface UseVoiceResult {
   config: VoiceConfig;
-  /** Persists a change and applies it locally; used by the two toggles. */
+  /** Persists a change and applies it locally; used by the toggles beside the microphone. */
   updateConfig: (patch: Partial<VoiceConfig>) => Promise<void>;
   ready: { stt: boolean; tts: boolean };
   /** Push-to-talk is waiting for the microphone, usually on the permission prompt. */
@@ -558,8 +558,8 @@ export function useVoice({
     io,
   });
 
-  // Continuous mode feeds the meter through `onLevel`; push-to-talk's level is
-  // recorder state, mirrored in here.
+  // Continuous mode and auto-stop feed the meter through `onLevel`; plain
+  // push-to-talk's level is recorder state, mirrored in here.
   useEffect(() => {
     if (!continuousListening.listening) levelMeter.set(recorder.level);
   }, [levelMeter, recorder.level, continuousListening.listening]);

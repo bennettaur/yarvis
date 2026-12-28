@@ -167,8 +167,8 @@ speech.
   has its **Retry**.
 - **Stop** also stops the reply itself, not only the speech.
 - The screen stays on until the answer has been read out.
-- During a call the reply can't be read aloud. Hands-free says so, and the text is
-  there when you exit.
+- If a call, another app or an unplugged headset cuts a reply off, hands-free says
+  so. The text is there when you exit.
 - **Exit** or Back brings the messages back. Switching tabs or apps closes the
   microphone but leaves hands-free on. It turns off by itself if speech is no
   longer set up.
