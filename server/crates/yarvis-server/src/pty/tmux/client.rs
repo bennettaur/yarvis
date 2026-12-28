@@ -149,6 +149,9 @@ async fn run(
                 }
                 actor.on_line(&line);
                 line.clear();
+                if actor.refused {
+                    break;
+                }
             }
             written = stdin.write(&actor.outbox), if !actor.outbox.is_empty() => {
                 match written {
@@ -165,6 +168,11 @@ async fn run(
         }
     }
     requests.close();
+    // tmux can end before an open it was started for is read, and that viewer
+    // needs to know whether the pane closed too.
+    while let Some(request) = requests.recv().await {
+        actor.on_request(request);
+    }
     // tmux leaves once its input closes and its output is read. Unread output
     // could make the server stop reading its panes.
     drop(stdin);
@@ -232,6 +240,8 @@ struct Actor {
     /// The windows are known and the size was asked for, so a snapshot taken
     /// now is already at that size.
     ready: bool,
+    /// tmux wouldn't give the first list, so nothing can open here.
+    refused: bool,
 }
 
 /// However the client ends, a panic included, no viewer is left waiting. They
@@ -258,6 +268,7 @@ impl Actor {
             layouts: HashMap::new(),
             asked_size: None,
             ready: false,
+            refused: false,
         };
         actor.send(Command::ListPanes);
         actor
@@ -397,8 +408,9 @@ impl Actor {
         };
         match command {
             Command::ListPanes if !failed => self.on_panes(&blocks[0]),
-            // Nothing can open without the list, so whoever waits tries again.
-            Command::ListPanes if !self.ready => self.panes.clear(),
+            // Usually the session ended while this client was attaching. The
+            // listing after the loop tells whether the panes did.
+            Command::ListPanes if !self.ready => self.refused = true,
             Command::Pause(id) => {
                 if let Some(Slot::Opening(opening)) = self.panes.get_mut(&id) {
                     opening.paused = true;
@@ -718,6 +730,51 @@ mod tests {
             pane.subscribe(2, None).rx.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    /// `script` stands in for the attached tmux.
+    fn fake_tmux(script: &str) -> Child {
+        Process::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    /// The answer to opening `%1` on `child`, when tmux then lists `listed`.
+    async fn open_on(child: Child, listed: &str) -> Option<OpenError> {
+        let mut list = Process::new("printf");
+        list.args(["%s\n", listed]);
+        let (requests, rx) = mpsc::channel(REQUEST_QUEUE);
+        let client = TmuxClient { requests };
+        let viewer = async move { client.open(PaneId(1)).await.err() };
+        // In this order, so the open is queued before the client starts.
+        let (error, ()) = tokio::join!(viewer, run(child, list, Fake::new().actor, rx));
+        error
+    }
+
+    #[tokio::test]
+    async fn an_open_tmux_left_too_soon_to_read_hears_whether_the_pane_closed() {
+        for (listed, answer) in [("", OpenError::pane_closed()), (LIST, OpenError::lost())] {
+            let mut child = fake_tmux("exit 1");
+            // Waiting would close it, and the client needs it to start.
+            let stdin = child.stdin.take();
+            child.wait().await.unwrap();
+            child.stdin = stdin;
+            assert_eq!(open_on(child, listed).await, Some(answer));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_refused_its_first_list_hears_whether_the_pane_closed() {
+        let refuse = "read -r list; \
+            printf '%%begin 17 1 1\\ncan'\\''t find session\\n%%error 17 1 1\\n'; \
+            cat > /dev/null";
+        for (listed, answer) in [("", OpenError::pane_closed()), (LIST, OpenError::lost())] {
+            assert_eq!(open_on(fake_tmux(refuse), listed).await, Some(answer));
+        }
     }
 
     #[test]
