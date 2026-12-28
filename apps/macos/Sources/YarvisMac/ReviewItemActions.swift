@@ -74,9 +74,9 @@ struct ReviewItemActions: View {
         runId != nil && shown?.verdict == nil && rejectedBefore?.folds != true
     }
 
-    /// The enabled buttons a shortcut may press. A rating beside a score isn't an item, so it has none.
+    /// The enabled buttons a shortcut may press.
     private func controls(_ shown: ReportFeedback?) -> [ReviewItemControl: () -> Void] {
-        guard canJudge(shown), !feedbackOnly else { return [:] }
+        guard canJudge(shown) else { return [:] }
         var controls: [ReviewItemControl: () -> Void] = [:]
         if !saving { controls[.accept] = { submit(.verdict(.accepted)) } }
         if folded { return controls }
