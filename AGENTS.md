@@ -63,7 +63,9 @@ the design):
   started. That makes a resume something only the sweep may start: it needs a
   `ResumeGrant`, which only `find_resumable`
   (`features/workspaces/agent_sessions.rs`) builds, from a hook-verified
-  session row. Never expose it to an agent tool.
+  session row, and only when the process was seen in the tab's foreground as
+  it registered. That leaves out an agent team's teammate in a tmux pane.
+  Never expose it to an agent tool.
 - **React frontend** (`src/`) — Vite + TypeScript + Tailwind. Served by
   yarvis-server and talks only to it, on its own origin, with a device token
   (`lib/server.ts`): `core()` (`lib/core.ts`) for what the Rust core did
@@ -178,9 +180,10 @@ and `codeql.yml` follow neither convention yet. No workflow merges a PR.
 PR comments, as the default branch's copy, checks out no PR code, and may only
 set a commit status. Keep it that way, since it holds a credential on a public
 repo; see "Signed approvals" in `docs/development.md`. A pre-commit
-hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
-checks on staged files — `cargo clippy` blocks the commit if it fails since it
-has no safe autofix.
+hook (lefthook, installed via the `prepare` script) runs biome and `cargo fmt`
+on staged files. It doesn't run `cargo clippy`; CI does, on Linux. The server's
+macOS-only code is linted on macOS only after a merge and in the nightly run, so
+run clippy yourself when you change that code.
 
 `.github/workflows/nightly.yml` builds and publishes the `nightly` prerelease.
 On macOS it always hands Tauri a signing identity — the `APPLE_SIGNING_IDENTITY`
@@ -241,7 +244,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts, heads-down mode and the factory); a change to
+smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts, automations, heads-down mode and the factory); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -558,7 +561,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
   blocking asks and the offload tools from the terminals of the run's
   workspaces, and on a repo not known to be private `recall`,
-  `list_memories` and `list_tasks` go too, since a ticket can be
+  `list_memories`, `lookup_entity` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -828,7 +831,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     for submodules. It is not a general barrier: a repo whose config an
     attacker could write would still get its other settings honoured. Anything
     new that spawns git outside `default_git_runner` owes the same env, and
-    status and diff calls also pass `--ignore-submodules=all`.
+    status and diff calls also pass `--ignore-submodules=all`
+    (`changed_submodules_between` lists submodules, so it can't).
   - A remote-tracking ref is always named in full (`remote_ref`), because a
     short `origin/main` resolves a tag or a local branch of that name first.
   - Yarvis never runs git on a clone or worktree whose git data holds a
@@ -892,6 +896,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   terminal. Signing with the ingest token instead would let any terminal mint
   any other's. This is not a boundary against a determined process running as
   the same user, which can read another process's environment.
+- An agent team's split-pane teammates run in a tmux server Claude Code
+  started. Yarvis only views it (`src/pty/tmux/`), and must not change how
+  teammates run or what the user's own tmux client shows. So it attaches with
+  `-N`, `-E`, `ignore-size` and an environment of its own, and once attached
+  sends only what `protocol::Command` can build, with pane ids it parsed. Keys
+  come only from a viewer's
+  `/api/pty/{id}` socket: no agent tool, `Core` method or route types into a
+  teammate. The lead's pid in a teammate's id is a client's claim, so
+  `workspaces/teammates.rs` checks it against the workspace's registered
+  sessions first. Claude Code's team files are read, never written.
 - The channel (`features/channel/`) is the other way text reaches a
   session, and `send_to_workspace_agent` tries it first. It is off unless the
   user ticks the experimental `channelMessaging` setting, which the core owns
@@ -951,6 +965,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the *active* tool set for a step is computed from registry policy, so a
   built-in the registry doesn't know about is assembled into the turn and then
   never offered to the model. A new family of tools is added there, not beside it.
+- `run_code` (`features/code_mode.rs`, off unless the user ticks `codeMode`) runs
+  a program the model wrote, in a Monty worker under a Seatbelt profile
+  (`server/crates/yarvis-code-mode`). It is built last in `build_toolset`, over
+  tools that already have their approval wrapper, so each call it makes follows
+  the rules a normal call does and nothing approves a whole program. A refused
+  call stops the program, which can't catch it. `CALLABLE` lists what a program
+  may call: only tools that read the user's own data. A tool that asks, writes,
+  or reads the web or the browser never goes there. Whatever a program returns
+  or prints is fenced again. Only a typed turn is offered it.
 - Who has to approve a tool call is decided in two different places on purpose.
   `agent_tools.approval` is the user's standing consent for one MCP tool, set in
   the Tool Manager, and lets `assemble_agent_toolset` skip the approval wrapper for
@@ -1469,7 +1492,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
     A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
-    every answer in `decision_records`, acted on or not. Attention triage
+    every answer in `decision_records`, acted on or not. The web page check
+    (`web/page_check.rs`) calls it too, to tell a failed answer from a check
+    that is off, but has no trial mode and records nothing. Attention triage
     (`attention/triage.rs`) can only set an item's `quiet` flag, and
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
@@ -1603,11 +1628,27 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     recall, flagged and ranked lower, because the agent can only re-check a
     claim it can see. A correction closes the old claim's window where the
     replacement starts, which is what lets `asOf` answer for the past. Recall
-    ranks by similarity scaled by a strength that decays from the last
-    confirmation (`memory/ranking.rs`). Strength is computed at query time, so
-    nothing rewrites rows on a timer, and only an explicit confirmation resets
-    it. Being retrieved does not count, since every top-k hit would reinforce
-    itself.
+    ranks by similarity, raised when a memory holds the query's words, then
+    scaled by a strength that decays from the last confirmation
+    (`memory/ranking.rs`). Only recall matches words (`match_words`): decision
+    precedents and replacement checks compare similarity with fixed thresholds.
+    Strength is computed at query time, so nothing rewrites rows on a timer, and
+    only an explicit confirmation resets it. Being retrieved does not count,
+    since every top-k hit would reinforce itself.
+  - The model saving a memory lists what it names (`memory/entities.rs`). A name
+    gets a new entity when nothing has its name or key. Otherwise it links by
+    itself only when exactly one entity of the same type has its key, or none
+    has the key and exactly one has its name and no other key. A link that lost
+    its query or fragment counts only when the name agrees too, and a name with
+    a link in it never links by name. Anything less certain stays unlinked and
+    comes back as candidates for the model to settle with `link_entity`, which
+    the MCP endpoint doesn't offer. Over MCP an entity id links only a name the
+    entity already has (`without_new_names_by_id`). A matching key still links
+    any name, and a session can add a key, so this guards against mistakes and
+    isn't a boundary. An entity's names and keys are read from the memories
+    linked to it, so forgetting a memory leaves none of its names behind. A key
+    that is a link is never fetched, and is stored without userinfo, query or
+    fragment (`EntityKey`).
 - `tasks` holds one list, and `owner` splits it: what the user intends to do,
   and what the assistant has taken on (its todos, which `features/todos.rs`
   reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task
@@ -1680,7 +1721,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops
   what a browser wouldn't show and strips invisible Unicode, `detect_injection`
-  flags instruction-like text, and the result is nonce-fenced. Extraction runs
+  flags instruction-like text, and the result is nonce-fenced. With
+  `checkWebPages` on, the decision model judges the page too
+  (`web/page_check.rs`). Its verdict only ever adds a warning, and it is the
+  result's first key (`check`), because the clients read it off the start of
+  the stored result, which is cut short. Extraction runs
   synchronously on up to 5MB, so its patterns must stay linear and nesting is
   tracked with counters rather than stack scans. A page is also a way in and a
   URL a way out, so two approvals hang off it, both decided at call time by

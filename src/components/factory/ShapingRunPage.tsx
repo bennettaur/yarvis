@@ -9,6 +9,13 @@ import {
 } from "../../lib/factoryShaping";
 import { ptyExists } from "../../lib/pty";
 import { useCachedResource } from "../../lib/resourceCache";
+import {
+  clearPlanEdit,
+  type DocEdit,
+  docSaved,
+  setDocEdit,
+  useShapingEdits,
+} from "../../lib/shapingEdits";
 import Markdown from "../Markdown";
 import ConfirmDialog from "../review/ConfirmDialog";
 import TerminalPanel from "../TerminalPanel";
@@ -60,23 +67,18 @@ function Session({ run }: { run: ShapingRun }) {
 function Doc({
   run,
   doc,
-  onEditing,
+  edit,
   onSaved,
 }: {
   run: ShapingRun;
   doc: ShapingDoc;
-  onEditing: (editing: boolean) => void;
+  edit: DocEdit | undefined;
   onSaved: () => Promise<unknown>;
 }) {
-  // The hash is of the version being edited, so a save is refused when the
-  // session has written a newer one since.
-  const [edit, setEdit] = useState<{ text: string; hash: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { content, hash } = doc;
-  const editing = edit !== null;
-  useEffect(() => onEditing(editing), [onEditing, editing]);
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -90,14 +92,15 @@ function Doc({
     }
   };
 
-  const save = (draft: { text: string; hash: string }) =>
+  const save = (draft: DocEdit) =>
     act(async () => {
-      await saveShapingDoc(run.id, draft.text, draft.hash);
-      setEdit(null);
+      const saved = await saveShapingDoc(run.id, draft.text, draft.hash);
+      docSaved(run.id, draft, saved.hash);
       await onSaved();
     });
 
-  const changedSince = edit !== null && hash !== null && hash !== edit.hash;
+  // A save changes the version too, until the page has read it back.
+  const changedSince = !busy && edit !== undefined && hash !== null && hash !== edit.hash;
 
   return (
     <section aria-label="Requirements" className="flex min-h-0 flex-col gap-2 overflow-y-auto p-4">
@@ -121,7 +124,7 @@ function Doc({
               <button
                 type="button"
                 className={BUTTON}
-                onClick={() => setEdit({ text: content, hash })}
+                onClick={() => setDocEdit(run.id, { text: content, hash })}
               >
                 Edit
               </button>
@@ -146,7 +149,7 @@ function Doc({
             aria-label="Requirements doc"
             className="min-h-96 flex-1 resize-none rounded-md border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-100 outline-none focus:border-zinc-600"
             value={edit.text}
-            onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+            onChange={(e) => setDocEdit(run.id, { ...edit, text: e.target.value })}
           />
           <div className="flex gap-2">
             <button
@@ -157,7 +160,12 @@ function Doc({
             >
               {busy ? "Saving…" : "Save"}
             </button>
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => setEdit(null)}>
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={busy}
+              onClick={() => setDocEdit(run.id, undefined)}
+            >
               Cancel
             </button>
           </div>
@@ -190,8 +198,16 @@ export default function ShapingRunPage({
 }) {
   const res = useCachedResource(SHAPING_CACHE_KEYS.run(runId), () => getShapingRun(runId));
   const [finishing, setFinishing] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
+  const edits = useShapingEdits(runId);
+  const editing = edits.doc !== undefined;
+  const [reviewing, setReviewing] = useState(edits.plan !== undefined);
+  // An accept closes the review, even one sent before the page was left.
+  const { accepts } = edits;
+  const [seenAccepts, setSeenAccepts] = useState(accepts);
+  if (accepts !== seenAccepts) {
+    setSeenAccepts(accepts);
+    setReviewing(false);
+  }
   const { refresh } = res;
   const run = res.data?.run;
   const active = run?.status === "active";
@@ -201,6 +217,11 @@ export default function ShapingRunPage({
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
   }, [refresh, run, active]);
+
+  const over = run !== undefined && !active;
+  useEffect(() => {
+    if (over) clearPlanEdit(runId);
+  }, [over, runId]);
 
   const ending = run?.workspaceStatus === "archiving";
   const { workspaceId } = run ?? {};
@@ -267,11 +288,9 @@ export default function ShapingRunPage({
       {active && reviewing ? (
         <PlanReviewPanel
           runId={runId}
+          edited={edits.plan}
           onClose={() => setReviewing(false)}
-          onAccepted={async () => {
-            await refresh();
-            setReviewing(false);
-          }}
+          onAccepted={refresh}
         />
       ) : run && res.data ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-xl border border-zinc-800 lg:grid-cols-2">
@@ -285,7 +304,7 @@ export default function ShapingRunPage({
               <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-300">{run.pitch}</p>
             </section>
           )}
-          <Doc run={run} doc={res.data.doc} onEditing={setEditing} onSaved={refresh} />
+          <Doc run={run} doc={res.data.doc} edit={edits.doc} onSaved={refresh} />
         </div>
       ) : null}
       {finishing ? (

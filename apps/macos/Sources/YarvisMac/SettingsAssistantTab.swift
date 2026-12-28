@@ -1,9 +1,9 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Assistant: the turn budget, the complexity tiers, offloaded
-/// tasks, Yarvis's suggestions, the delegation specialists, the background
-/// jobs, keeping the Mac awake and the recorded browsing history.
+/// Settings → Assistant: the turn budget, code mode, the complexity tiers, offloaded
+/// tasks, Yarvis's suggestions, the delegation specialists, the session
+/// digest, keeping the Mac awake and the recorded browsing history.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
     @State private var specialistsCreated = 0
@@ -11,6 +11,8 @@ struct SettingsAssistantTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             ChatBudgetSection(client: client)
+            Divider()
+            CodeModeSection(client: client)
             Divider()
             ComplexityModelSection(client: client)
             Divider()
@@ -128,6 +130,39 @@ private struct ChatBudgetSection: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Matches `CodeModeSection.tsx`.
+private struct CodeModeSection: View {
+    let client: YarvisClient
+    /// Nil until the setting has loaded.
+    @State private var enabled: Bool?
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Code mode")
+            ErrorLine(text: error)
+            Toggle("Let the assistant run short programs (experimental)",
+                   isOn: Binding(get: { enabled == true }, set: { on in Task { await save(on) } }))
+                .toggleStyle(.checkbox)
+                .disabled(enabled == nil || saving)
+            Text(.init("In a chat you type, the assistant can write a small Python program that reads your tasks, todos, projects and similar lists, and get back only the answer. The program runs in a sandbox with no files and no network. It works only when the server runs on a Mac, and it needs Monty 1.7.0. To install it, run `uv tool install pydantic-monty-runtime==1.7.0` on that Mac."))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task {
+            do { enabled = try await client.coreSettings().codeMode == true } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func save(_ on: Bool) async {
+        saving = true
+        defer { saving = false }
+        error = nil
+        do { enabled = try await client.setCodeMode(on).codeMode == true } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -491,26 +526,22 @@ private struct SpecialistSection: View {
     }
 }
 
+/// The session digest's consent. The jobs themselves are on the Automations page.
 private struct JobsSection: View {
     let client: YarvisClient
-    @State private var jobs: [JobStatus] = []
+    @Environment(AppModel.self) private var app
     @State private var configState: JobConfigResult?
     @State private var configError: String?
-    @State private var busy: String?
-    @State private var outcome: String?
-    @State private var error: String?
+    @State private var saving = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SettingsSectionHeader(title: "Background jobs", blurb: "These fold the activity log and your Claude Code sessions into memory. Running one by hand does exactly what the schedule would.")
-            if let configState { digestConsent(configState) }
-            ForEach(jobs) { job in
-                row(job)
-                Divider()
-            }
-            if jobs.isEmpty { Text("No jobs registered.").foregroundStyle(.tertiary) }
-            if let outcome { Text(outcome).font(.callout).foregroundStyle(.secondary) }
-            ErrorLine(text: error)
+            SettingsSectionHeader(title: "Background jobs", blurb: "Each one's schedule and last result are at the bottom of Automations.")
+            Button("Open Automations") { app.section = .jobs }.buttonStyle(.link)
+            if let configState {
+                // Each save sends every choice, so a second one now would put back what the first took away.
+                digestConsent(configState).disabled(saving)
+            } else { ErrorLine(text: configError) }
         }
         .task { await load() }
     }
@@ -529,12 +560,27 @@ private struct JobsSection: View {
             })) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Summarize my Claude Code sessions each night")
-                    Text("Transcripts are read from ~/.claude and sent to your configured LLM provider. They often contain pasted secrets and other people's data, so this is off until you turn it on and choose which projects it may read.")
+                    Text("Transcripts are read from ~/.claude and sent to your configured LLM provider. They often contain pasted secrets and other people's data, so this is off until you turn it on and choose what it may read.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if config.ccDigestEnabled {
-                Text("PROJECTS IT MAY READ" + (allowed.isEmpty ? " — none chosen, so nothing is digested" : ""))
+                if let all = config.ccDigestAllWorkspaces {
+                    Toggle(isOn: Binding(get: { all }, set: { on in
+                        var next = config
+                        next.ccDigestAllWorkspaces = on
+                        Task { await saveConfig(next) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("All Yarvis workspaces, including new ones")
+                            Text("Also reads every workspace you create from now on, without asking again, including ones started from an issue or on someone else's branch. Left out: reviews, workspaces opened from a pull request, factory plans and builds, revert investigations, offloaded tasks and the assistant's Claude Code tasks.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                let everyWorkspace = config.ccDigestAllWorkspaces == true
+                Text((everyWorkspace ? "OTHER PROJECTS IT MAY READ" : "PROJECTS IT MAY READ")
+                    + (allowed.isEmpty && !everyWorkspace ? " — none chosen, so nothing is digested" : ""))
                     .font(.caption).foregroundStyle(.secondary)
                 if state.availableProjectDirs.isEmpty {
                     Text("No Claude Code projects found on this machine.").foregroundStyle(.tertiary)
@@ -564,54 +610,7 @@ private struct JobsSection: View {
         }
     }
 
-    private func row(_ job: JobStatus) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(job.name).font(.system(.callout, design: .monospaced))
-                Text(job.scheduleLine).font(.caption).foregroundStyle(.tertiary)
-                if job.running {
-                    Text("running").font(.caption).foregroundStyle(.indigo)
-                } else if job.due {
-                    Text("due").font(.caption).foregroundStyle(.orange)
-                }
-                Spacer()
-                Button(busy == job.name ? "Running…" : "Run now") { Task { await trigger(job.name) } }
-                    .controlSize(.small).disabled(busy == job.name || job.running)
-            }
-            Text(job.description).font(.callout).foregroundStyle(.secondary)
-            if let finished = job.lastFinishedAt {
-                (Text("last run \(Self.localTime(finished)) · ")
-                    + Text(job.lastStatus ?? "").foregroundColor(Self.statusColor(job.lastStatus)))
-                    .font(.caption).foregroundStyle(.tertiary)
-            } else {
-                Text("never run").font(.caption).foregroundStyle(.tertiary)
-            }
-            if let lastError = job.lastError { Text(lastError).font(.caption).foregroundStyle(.red) }
-        }
-    }
-
-    private static func localTime(_ iso: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-        return date?.formatted(date: .numeric, time: .standard) ?? iso
-    }
-
-    private static func statusColor(_ status: String?) -> Color {
-        switch status {
-        case "ok": return .green
-        case "error": return .red
-        default: return .secondary
-        }
-    }
-
     private func load() async {
-        do {
-            jobs = try await client.jobs()
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
         do {
             configState = try await client.jobConfig()
             configError = nil
@@ -621,26 +620,14 @@ private struct JobsSection: View {
     }
 
     private func saveConfig(_ config: JobConfig) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
         do {
-            let saved = try await client.saveJobConfig(config)
-            configState?.config = saved
+            configState?.config = try await client.saveJobConfig(config)
             configError = nil
-            // The digest's "due" state depends on the switch, so re-read the list too.
-            jobs = try await client.jobs()
         } catch {
             configError = error.localizedDescription
-        }
-    }
-
-    private func trigger(_ name: String) async {
-        busy = name
-        outcome = nil
-        defer { busy = nil }
-        do {
-            outcome = try await client.runJob(name).outcome(job: name)
-            await load()
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 }

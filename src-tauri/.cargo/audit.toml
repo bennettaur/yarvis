@@ -1,9 +1,8 @@
 [advisories]
-# RUSTSEC-2024-0429 is glib VariantStrIter unsoundness in the Linux GTK3 stack,
-# which Tauri v2 still pins at glib 0.18 — no patched 0.18.x exists, so we can't
-# clear it without a Tauri release that moves off it, and it isn't reachable
-# from our own code.
-#
-# This suppresses noise only: with no `deny` set, cargo audit fails on
-# vulnerabilities and merely warns on informational advisories like this one.
-ignore = ["RUSTSEC-2024-0429"]
+# RUSTSEC-2026-0724 lets another program on the same Linux machine cut the app
+# off from D-Bus, with a message whose header zbus 5 can't read. It exposes no
+# data. Tauri's notification, opener and single-instance plugins need zbus 5,
+# whose first fixed release is 5.19.1 (z-galaxy/zbus#2264). RustSec lists only
+# 6.9 and later as patched. Drop this once Cargo.lock has zbus 5.19.1 or later
+# and RustSec lists it as patched.
+ignore = ["RUSTSEC-2026-0724"]

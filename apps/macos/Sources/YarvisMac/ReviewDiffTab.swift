@@ -67,10 +67,6 @@ private struct ReviewChangedFileDiff: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
-            if mustRead != nil || !notes.isEmpty {
-                ReviewReportNotes(purpose: mustRead?.purpose, reason: mustRead?.reason, notes: notes) { reveal.jump($0) }
-                Divider()
-            }
             if find.shown { ReviewFindBar(state: $find) }
             ReviewDraftsBar(context: context, actions: draftActions)
             ReviewAnnotationBar(annotations: annotations, error: pr.viewedError)
@@ -89,7 +85,11 @@ private struct ReviewChangedFileDiff: View {
             pr.loadDrafts(force: true)
         }
         .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value)) { pr.loadDrafts() }
-        .onChange(of: spec.revealRequest, initial: true) { reveal.follow(line: spec.revealLine) }
+        .onChange(of: spec.revealRequest, initial: true) {
+            // The preview has no lines to show.
+            if spec.revealLine != nil { preview = false }
+            reveal.follow(line: spec.revealLine)
+        }
         .task(id: "\(ReviewCodeReads.loadKey(pr.pr)):\(context.diffMode.rawValue):\(attempt)") { await load() }
     }
 
@@ -141,10 +141,9 @@ private struct ReviewChangedFileDiff: View {
                 .disabled(pr.viewed == nil)
             if let next {
                 Button(isViewed ? "Next unviewed →" : "Viewed, next →") {
-                    if !isViewed { pr.setViewed(path, true) }
-                    context.openTab(.diff(prId: pr.prId, path: next))
+                    context.workspace.viewedAndNext(prId: pr.prId, path: path)
                 }
-                .help("Mark viewed and open \(next)")
+                .help("Mark viewed and open \(next) (⌥V)")
             }
         }
         .controlSize(.small)
@@ -215,39 +214,6 @@ private struct ReviewChangedFileDiff: View {
         } catch {
             loadError = error.localizedDescription
         }
-    }
-}
-
-/// What this file's change does, why the verification report wants it read,
-/// and what its checks found in it, each a click from its line. Model-written, so plain text.
-private struct ReviewReportNotes: View {
-    let purpose: String?
-    let reason: String?
-    let notes: [FileNote]
-    let jump: (Int) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let purpose, !purpose.isEmpty { Text("What it does: \(purpose)") }
-            if let reason { Text(reason) }
-            ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Button(":\(note.line)") { jump(note.line) }
-                        .buttonStyle(.link)
-                        .font(.caption.monospaced())
-                    (Text(note.source).foregroundStyle(.secondary)
-                        + Text(note.severity.map { " · \($0)" } ?? "").foregroundStyle(.secondary)
-                        + Text(" " + note.title))
-                        .help(note.detail ?? "")
-                }
-            }
-        }
-        .font(.caption)
-        .textSelection(.enabled)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.08))
     }
 }
 

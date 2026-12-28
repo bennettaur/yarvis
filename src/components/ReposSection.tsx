@@ -23,12 +23,18 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
-import { setRequireSignedApproval } from "../lib/securityKeys";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
   type BuilderIsolation,
 } from "../lib/settings";
+
+interface DecisionCheckDraft {
+  name: string;
+  question: string;
+  /** One glob per line. */
+  paths: string;
+}
 
 interface Draft {
   id?: string;
@@ -46,6 +52,7 @@ interface Draft {
   playbooks: Record<PlaybookKey, string>;
   /** Null keeps Yarvis's default checks, which change with the app. */
   verificationChecks: ReportSection[] | null;
+  decisionChecks: DecisionCheckDraft[];
   githubIdentity: GithubIdentity;
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
@@ -57,10 +64,14 @@ interface Draft {
   /** As typed; "" keeps the file until archive. */
   envTtlMinutes: string;
   requireSignedApproval: boolean;
-  /** The setting when this form opened, or as this form last saved it. A save
-   *  compares against it, so an old form can't undo a change made elsewhere.
-   *  Null after a failed change, which the server may still have made. */
+  /** The setting when this form opened. A save sends only a change from it, so
+   *  an old form can't undo a change made elsewhere. Null when a change was
+   *  sent and its answer was lost, so the next save sends the setting again. */
   signedApprovalBefore: boolean | null;
+  /** The clone URL when this form opened, or null, as for `signedApprovalBefore`. */
+  cloneUrlBefore: string | null;
+  /** Whether the repo built as the app when this form opened. */
+  openedOnApp: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -74,6 +85,7 @@ function blankDraft(): Draft {
   return {
     name: "",
     cloneUrl: "",
+    cloneUrlBefore: "",
     setupScript: "",
     runScript: "",
     pullIssues: false,
@@ -83,6 +95,7 @@ function blankDraft(): Draft {
     jiraProjectKey: "",
     playbooks: playbookDraft({}),
     verificationChecks: null,
+    decisionChecks: [],
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
@@ -92,6 +105,7 @@ function blankDraft(): Draft {
     envTtlMinutes: "",
     requireSignedApproval: false,
     signedApprovalBefore: false,
+    openedOnApp: false,
   };
 }
 
@@ -101,6 +115,7 @@ function draftFromRepo(r: Repo): Draft {
     id: r.id,
     name: r.name,
     cloneUrl: r.cloneUrl,
+    cloneUrlBefore: r.cloneUrl,
     setupScript: r.setupScript ?? "",
     runScript: r.runScript ?? "",
     pullIssues: r.pullIssues,
@@ -110,6 +125,7 @@ function draftFromRepo(r: Repo): Draft {
     jiraProjectKey: t?.provider === "jira" ? t.projectKey : "",
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
+    decisionChecks: (r.decisionChecks ?? []).map((c) => ({ ...c, paths: c.paths.join("\n") })),
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
@@ -119,6 +135,7 @@ function draftFromRepo(r: Repo): Draft {
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
     signedApprovalBefore: r.requireSignedApproval ?? false,
+    openedOnApp: r.githubIdentity === "app",
   };
 }
 
@@ -166,8 +183,8 @@ export default function ReposSection() {
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
-  // One save at a time, with the form held still. A second one would compare
-  // against a signed approval setting the first is still changing.
+  // One save at a time, with the form held still, so an edit made during a
+  // save isn't lost when the form closes.
   const [saving, setSaving] = useState(false);
   const savingNow = useRef(false);
 
@@ -231,38 +248,43 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
+        decisionChecks: draft.decisionChecks.map((c) => ({ ...c, paths: c.paths.split("\n") })),
         envTemplate: draft.envTemplate.trim() || null,
         envPath: draft.envPath.trim() || null,
         envTtlMinutes: envTtl ? Number(envTtl) : null,
       };
       if (draft.id) {
         const id = draft.id;
+        const urlChanged = draft.cloneUrlBefore !== payload.cloneUrl;
         // Only a repo on the app identity can require signatures.
-        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
-        const saved = repos.find((r) => r.id === id);
-        const signingChanged = draft.signedApprovalBefore !== requireSignedApproval;
-        // The server refuses these two changes while signatures are required.
-        // Otherwise the requirement changes last, so a failed save keeps it.
-        const offFirst =
-          signingChanged &&
-          !requireSignedApproval &&
-          (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        const changeSigning = async () => {
-          const setBefore = (signedApprovalBefore: boolean | null) =>
-            setDraft((d) => (d.id === id ? { ...d, signedApprovalBefore } : d));
-          setBefore(null);
-          await setRequireSignedApproval(id, requireSignedApproval);
-          setBefore(requireSignedApproval);
-        };
-        if (offFirst) await changeSigning();
-        await updateRepo(id, {
-          ...payload,
-          githubIdentity: draft.githubIdentity,
-          minBuilderIsolation: draft.minBuilderIsolation || null,
-          containerBuilds: draft.containerBuilds,
-          protectedPaths: draft.protectedPaths.split("\n"),
-        });
-        if (signingChanged && !offFirst) await changeSigning();
+        const onApp = draft.githubIdentity === "app";
+        const requireSignedApproval = onApp && draft.requireSignedApproval;
+        // The box shows only for a repo on the app, so on one that never was,
+        // the setting isn't this form's to change.
+        const settingShown = onApp || draft.openedOnApp || draft.signedApprovalBefore === null;
+        const signingChanged = settingShown && draft.signedApprovalBefore !== requireSignedApproval;
+        await updateRepo(
+          id,
+          {
+            ...payload,
+            cloneUrl: urlChanged ? payload.cloneUrl : undefined,
+            githubIdentity: draft.githubIdentity,
+            minBuilderIsolation: draft.minBuilderIsolation || null,
+            containerBuilds: draft.containerBuilds,
+            protectedPaths: draft.protectedPaths.split("\n"),
+            ...(signingChanged ? { requireSignedApproval } : {}),
+          },
+          () => {
+            setDraft((d) => {
+              if (d.id !== id) return d;
+              return {
+                ...d,
+                cloneUrlBefore: urlChanged ? null : d.cloneUrlBefore,
+                signedApprovalBefore: signingChanged ? null : d.signedApprovalBefore,
+              };
+            });
+          },
+        );
       } else {
         await createRepo(payload);
       }
@@ -276,15 +298,14 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
-      // Part of the save may have gone through, and the next one compares its
-      // clone URL against this list.
+      // The save may have gone through with its answer lost.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       savingNow.current = false;
       setSaving(false);
     }
-  }, [draft, refresh, repos]);
+  }, [draft, refresh]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -637,6 +658,11 @@ function DraftEditor({
         onChange={(verificationChecks) => setDraft((d) => ({ ...d, verificationChecks }))}
       />
 
+      <DecisionChecksEditor
+        checks={draft.decisionChecks}
+        onChange={(decisionChecks) => setDraft((d) => ({ ...d, decisionChecks }))}
+      />
+
       <div className="mt-4 flex justify-end gap-2">
         <button
           onClick={onCancel}
@@ -773,6 +799,81 @@ function VerificationChecks({
           </label>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** The repo's own yes/no checks, which the decision model answers from the Verification tab. */
+function DecisionChecksEditor({
+  checks,
+  onChange,
+}: {
+  checks: DecisionCheckDraft[];
+  onChange: (checks: DecisionCheckDraft[]) => void;
+}) {
+  const edit = (index: number, change: Partial<DecisionCheckDraft>) =>
+    onChange(checks.map((c, i) => (i === index ? { ...c, ...change } : c)));
+  const inputClass =
+    "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
+  return (
+    <div className="mt-4">
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
+        Decision checks (experimental)
+      </div>
+      <p className="mb-2 text-xs text-zinc-500">
+        Yes/no questions the decision model answers about a PR, one changed file at a time, when you
+        run them from its Verification tab. "Yes" means the change breaks the rule. They don't
+        affect the verification report. A cloud decision model is sent the changed code.
+      </p>
+      <div className="space-y-3">
+        {checks.map((check, i) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
+            key={i}
+            className="space-y-2 rounded-md border border-zinc-800 p-2"
+          >
+            <div className="flex gap-2">
+              <input
+                aria-label="Check name"
+                value={check.name}
+                placeholder="No tokens in logs"
+                onChange={(e) => edit(i, { name: e.target.value })}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={() => onChange(checks.filter((_, other) => other !== i))}
+                className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Remove
+              </button>
+            </div>
+            <textarea
+              aria-label="Question"
+              value={check.question}
+              rows={2}
+              placeholder="Does this change write an access token or password to a log?"
+              onChange={(e) => edit(i, { question: e.target.value })}
+              className={inputClass}
+            />
+            <textarea
+              aria-label="Paths"
+              value={check.paths}
+              rows={2}
+              placeholder={"One pattern per line, e.g. src/**/*.ts. Blank covers every file."}
+              onChange={(e) => edit(i, { paths: e.target.value })}
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={() => onChange([...checks, { name: "", question: "", paths: "" }])}
+        className="mt-2 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+      >
+        Add check
+      </button>
     </div>
   );
 }

@@ -38,6 +38,13 @@ final class ProvidersTabModel {
     /// Secrets with a save or clear running, so a second press can't save twice.
     private(set) var secretBusy: Set<String> = []
     private(set) var customError: String?
+    /// Each tested model's results, keyed by `testKey`, until it is tested
+    /// again or its provider is edited.
+    private(set) var modelTests: [String: [ModelCheckResult]] = [:]
+    private(set) var modelTestsRunning: Set<String> = []
+    /// Each provider's connection test, by id, until it is tested again or edited.
+    private(set) var connectionTests: [String: ConnectionTestResult] = [:]
+    private(set) var connectionTestsRunning: Set<String> = []
     var deleting: CustomProvider?
 
     init(settings: SettingsModel) {
@@ -195,6 +202,11 @@ final class ProvidersTabModel {
                     try await client.createCustomProvider(input)
                 }
                 await load()
+                if let id = d.id {
+                    let edited = Self.testKey(id, "")
+                    modelTests = modelTests.filter { !$0.key.hasPrefix(edited) }
+                    connectionTests[id] = nil
+                }
                 draft = nil
             } catch {
                 customError = error.localizedDescription
@@ -208,6 +220,41 @@ final class ProvidersTabModel {
             try await client.deleteAllCustomProviderSecrets(providerId: p.id)
             settings.secretsChanged()
             await load()
+        } catch {
+            customError = error.localizedDescription
+        }
+    }
+
+    static func testKey(_ providerId: String, _ model: String) -> String { "\(providerId):\(model)" }
+
+    func testModel(_ providerId: String, _ model: String) async {
+        let key = Self.testKey(providerId, model)
+        guard modelTestsRunning.insert(key).inserted else { return }
+        defer { modelTestsRunning.remove(key) }
+        modelTests[key] = nil
+        customError = nil
+        func saved() -> CustomProvider? { customProviders.first { $0.id == providerId } }
+        let tested = saved()
+        do {
+            let checks = try await client.testCustomProviderModel(id: providerId, model: model)
+            // An edit saved while the checks ran makes them about the old settings.
+            if saved() == tested { modelTests[key] = checks }
+        } catch {
+            customError = error.localizedDescription
+        }
+    }
+
+    func testConnection(_ providerId: String) async {
+        guard connectionTestsRunning.insert(providerId).inserted else { return }
+        defer { connectionTestsRunning.remove(providerId) }
+        connectionTests[providerId] = nil
+        customError = nil
+        func saved() -> CustomProvider? { customProviders.first { $0.id == providerId } }
+        let tested = saved()
+        do {
+            let result = try await client.testCustomProvider(id: providerId)
+            // An edit saved while the test ran makes it about the old settings.
+            if saved() == tested { connectionTests[providerId] = result }
         } catch {
             customError = error.localizedDescription
         }

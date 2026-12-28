@@ -10,7 +10,17 @@ import Foundation
 public struct WorkspaceGroup: Sendable, Equatable, Identifiable {
     public var label: String
     public var workspaces: [WorkspaceSummary]
-    public var id: String { label }
+    /// Set on a group of one factory run's workspaces.
+    public var run: WorkspaceFactoryRun?
+    public var id: String { run.map { "run:\($0.id)" } ?? label }
+}
+
+/// What the workspace list is grouped by.
+public enum WorkspaceGrouping: String, Sendable, CaseIterable, Identifiable {
+    case repo, run
+
+    public var id: String { rawValue }
+    public var label: String { self == .repo ? "Repo" : "Factory run" }
 }
 
 /// Groups the list by repo: one group per repo for single-repo workspaces
@@ -35,6 +45,21 @@ public func groupWorkspaces(_ list: [WorkspaceSummary]) -> [WorkspaceGroup] {
             .sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
     }
     return sorted(single) + sorted(multi)
+}
+
+/// Groups the list by factory run, newest first, then the workspaces no run
+/// made by repo. `all` is the whole list, archived rows included, so that
+/// hiding a run's first workspace doesn't move the run.
+public func groupWorkspacesByRun(_ list: [WorkspaceSummary], all: [WorkspaceSummary]) -> [WorkspaceGroup] {
+    let byRun = Dictionary(grouping: list.filter { $0.factoryRun != nil }) { $0.factoryRun?.id }
+    // The server lists workspaces oldest first.
+    var oldestFirst: [String] = []
+    for id in all.compactMap(\.factoryRun?.id) where !oldestFirst.contains(id) { oldestFirst.append(id) }
+    let runs = oldestFirst.reversed().compactMap { id -> WorkspaceGroup? in
+        guard let workspaces = byRun[id], let run = workspaces.first?.factoryRun else { return nil }
+        return WorkspaceGroup(label: run.label, workspaces: workspaces, run: run)
+    }
+    return runs + groupWorkspaces(list.filter { $0.factoryRun == nil })
 }
 
 /// How long an active workspace can sit untouched before the list marks it idle.
@@ -183,8 +208,8 @@ private func countGlances(_ glances: [PrGlance]) -> [PrGlanceCount] {
 }
 
 /// A list row with more PRs than this shows a count per state, since that many
-/// badges would push the workspace's name off the row.
-public let maxPrBadges = 8
+/// badges are hard to read at a glance.
+public let maxPrBadges = 5
 
 /// A repo with more PRs than this shows only its main one until asked for the rest.
 let maxPrsShown = 3

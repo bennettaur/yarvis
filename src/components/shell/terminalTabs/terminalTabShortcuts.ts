@@ -2,11 +2,7 @@ import { type ChordStyle, chordKey, holdsAppModifier } from "../../../lib/chords
 import type { ShortcutEvent } from "../useTabShortcuts";
 
 export type TerminalTabShortcut =
-  | "new-tab"
-  | "close-tab"
-  | "split-right"
-  | "split-below"
-  | "other-side";
+  "new-tab" | "close-tab" | "split-right" | "split-below" | "other-side";
 
 /**
  * Maps a key press in a terminal surface to a tab or pane action. Never plain

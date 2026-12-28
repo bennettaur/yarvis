@@ -555,8 +555,8 @@ Rules for these tools:
 - Identity comes from the session token, never from arguments.
 - Factory sessions get no memory write tools (`remember`, `take_note`,
   `forget`). Heads-down passes don't get them either, for the same reason: a
-  fact planted from ticket text would outlive the run. `recall` is off on lines
-  whose repos are public, so private memories can't end up in a public PR.
+  fact planted from ticket text would outlive the run. `recall` and
+  `lookup_entity` are off on lines whose repos are public, so private memories can't end up in a public PR.
   Shaping sessions are the exception: they are yours, and keep your own
   tools, as in [The shaping session](#the-shaping-session).
 

@@ -11,18 +11,40 @@ struct FactoryRequestList: View {
     let armed: Bool
     /// By request id, and kept by the page, since an outcome moves the cards below it.
     @Binding var outcomes: [String: FactoryCardOutcome]
+    /// Set where the user can go through the requests one at a time, with
+    /// `requests` then holding only the one they have come to.
+    var walk: Binding<FactoryRequestWalk?>?
+    /// How many requests are open, when `requests` holds only one of them.
+    var total: Int?
     let onAnswered: () async -> Void
 
     var body: some View {
         if !requests.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Waiting on you (\(requests.count))").font(.headline)
+                HStack(spacing: 10) {
+                    Text("Waiting on you (\(total ?? requests.count))").font(.headline)
+                    if let walk { walkButtons(walk) }
+                }
                 ForEach(requests) { request in
                     FactoryRequestCard(request: request, factory: factory, armed: armed, outcome: $outcomes[request.id],
                                        onAnswered: onAnswered)
                 }
             }
         }
+    }
+
+    @ViewBuilder private func walkButtons(_ walk: Binding<FactoryRequestWalk?>) -> some View {
+        Group {
+            if let now = walk.wrappedValue, let current = now.current(in: factory.requests) {
+                Button("Skip") { walk.wrappedValue = now.skipping(current, in: factory.requests) }
+                Button("Show all") { walk.wrappedValue = nil }
+            } else if factory.requests.count > 1 {
+                Button("Work through what's on me") {
+                    walk.wrappedValue = FactoryRequestWalk().following(factory.requests)
+                }
+            }
+        }
+        .controlSize(.small)
     }
 }
 

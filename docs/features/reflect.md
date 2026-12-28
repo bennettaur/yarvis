@@ -40,7 +40,7 @@ newest answer.
 | **Real** | You agreed with it, gave it another severity, posted it, or sent it to a workspace |
 | **Rejected** | You rejected it, rated it "none", or dropped its draft comment |
 | **Ignored** | The PR's report was on your screen, and you decided the PR without doing anything about it |
-| **Not opened** | You decided the PR without opening its report in the web UI. The Mac app doesn't record that yet, so a report you only read there counts here unless you answered something in it. |
+| **Not opened** | You decided the PR without opening its report |
 | **Unknown** | From before Yarvis recorded which PRs' reports you opened |
 
 The last two show only when there are any. A finding the review page folds away

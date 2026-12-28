@@ -3,6 +3,7 @@ package dev.yarvis.android.ui.factory
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ShapingDetail
 import dev.yarvis.android.api.ShapingDoc
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.terminal.FakePtyApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -24,13 +25,13 @@ class ShapingRunViewModelTest {
     private val api = FakeShapingApi().apply { detail = ShapingDetail(shapingRun(), ShapingDoc("# One", "h1")) }
     private val pty = FakePtyApi()
 
-    private fun loaded() = ShapingRunViewModel(api, pty, "s1").also { it.refresh() }
+    private fun loaded() = ShapingRunViewModel(api, pty, "s1", testWrites()).also { it.refresh() }
 
     private val ShapingRunViewModel.now get() = state.value
 
     @Test
     fun `it follows the run and its session until the run is done`() = runTest {
-        val vm = ShapingRunViewModel(api, pty, "s1")
+        val vm = ShapingRunViewModel(api, pty, "s1", testWrites())
         vm.resume()
         assertEquals("# One", vm.now.detail?.doc?.content)
         assertTrue(vm.now.sessionLive)

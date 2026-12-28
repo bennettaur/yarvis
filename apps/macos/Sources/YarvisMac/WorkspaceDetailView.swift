@@ -88,6 +88,9 @@ private struct WorkspaceHeader: View {
                     Button(model.startButtonLabel, action: model.startAgent)
                         .disabled(model.startingAgent)
                 }
+                if detail.isActive, !detail.codeInContainer {
+                    Button("Teammates") { model.openTab(.teammates) }
+                }
                 if !detail.isArchived {
                     Button("Link work…") { model.showLinkWork = true }
                     let label = archiveButtonLabel(detail)
@@ -797,6 +800,8 @@ private struct WorkspaceMainTabs: View {
                 }
                 LogPane(text: wr?.setupLog ?? "No setup output.")
             }
+        case .teammates:
+            WorkspaceTeammatesView(model: model)
         case .run(let repo):
             let wr = model.repo(repo)
             VStack(alignment: .leading, spacing: 0) {

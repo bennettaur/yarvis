@@ -1667,12 +1667,10 @@ mod oauth_secret_writes {
             serde_json::from_value(json!({"access_token": "at-new", "token_type": "bearer"}))
                 .unwrap();
         store
-            .save(StoredCredentials::new(
-                "cl_new".into(),
-                Some(token),
-                vec![],
-                Some(42),
-            ))
+            .save(
+                StoredCredentials::new("cl_new".into(), Some(token), vec![], Some(42))
+                    .with_issuer(Some("https://as.example.com".into())),
+            )
             .await
             .unwrap();
 
@@ -1682,6 +1680,7 @@ mod oauth_secret_writes {
         assert_eq!(oauth["clientId"], "cl_new");
         assert_eq!(oauth["tokens"]["access_token"], "at-new");
         assert_eq!(oauth["tokensReceivedAt"], 42);
+        assert_eq!(oauth["issuer"], "https://as.example.com");
         // Everything but srv-a's `oauth` is as it was.
         expected["mcpServers"]["srv-a"]["oauth"] = oauth.clone();
         assert_eq!(root, expected);

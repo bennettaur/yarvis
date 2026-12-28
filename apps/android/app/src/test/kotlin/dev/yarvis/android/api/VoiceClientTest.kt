@@ -3,13 +3,18 @@ package dev.yarvis.android.api
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
@@ -209,5 +214,16 @@ class VoiceClientTest {
         } catch (e: IOException) {
             assertEquals("could not reach the turn detector", e.message)
         }
+    }
+
+    @Test
+    fun `a detector socket the server never answers gives up, though the stream client waits forever`() = runBlocking {
+        val patient = testHttp.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+        val client = YarvisClient(server.url("/"), "tok-123", testHttp, patient, detectorTimeout = 100.milliseconds) { null }
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+
+        val error = withTimeout(5.seconds) { runCatching { client.openTurnDetector() }.exceptionOrNull() }
+
+        assertEquals("could not reach the turn detector", error?.message)
     }
 }

@@ -36,11 +36,8 @@ final class AttentionModel {
     var count: Int { inbox.rowCount }
     var error: String?
 
-    /// The In progress list, read when the bar opens and every few minutes while it stays open, as on the web.
-    private(set) var wip: [WipItem] = []
-    private(set) var wipLoading = false
-    private var wipLoadedAt = ContinuousClock.now
-    private(set) var wipError: String?
+    /// The In progress list. The Tasks page shows it too.
+    let wip: WipModel
     /// The item whose answer sheet is open.
     var answering: AttentionItem?
 
@@ -59,12 +56,10 @@ final class AttentionModel {
     /// How often Telegram unlock attempts are checked, as on the web.
     private static let telegramPollInterval: Duration = .seconds(15)
 
-    /// The In progress list searches GitHub, so it isn't reloaded too often.
-    private static let wipRefreshInterval: Duration = .seconds(300)
-
     init(app: AppModel, client: YarvisClient) {
         self.app = app
         self.client = client
+        wip = WipModel(client: client)
     }
 
     func start() {
@@ -281,26 +276,6 @@ final class AttentionModel {
         }
     }
 
-    // MARK: In progress
-
-    func reloadWipIfStale() {
-        if ContinuousClock.now - wipLoadedAt >= Self.wipRefreshInterval { reloadWip() }
-    }
-
-    func reloadWip() {
-        wipLoadedAt = .now
-        wipLoading = true
-        Task {
-            defer { wipLoading = false }
-            do {
-                wip = try await client.wip()
-                wipError = nil
-            } catch {
-                wipError = error.localizedDescription
-            }
-        }
-    }
-
     func open(_ item: WipItem) {
         navigate(item.navTarget, title: item.title)
     }
@@ -355,7 +330,7 @@ final class AttentionModel {
 
     /// Goes where a nav target points. `title` seeds a PR's or an issue's
     /// header until its detail loads.
-    private func navigate(_ target: JSONValue?, title: String = "") {
+    func navigate(_ target: JSONValue?, title: String = "") {
         switch target?["type"]?.stringValue {
         case "chat":
             if let id = target?["sessionId"]?.stringValue { app.openChat(sessionId: id) } else { app.section = .chat }
@@ -387,6 +362,8 @@ final class AttentionModel {
             app.section = .headsDown
         case "factory":
             if let id = target?["runId"]?.stringValue { app.openFactory(runId: id) } else { app.section = .factory }
+        case "verification-report":
+            if let id = target?["reportId"]?.stringValue { app.openReflect(reportId: id) } else { app.section = .reflect }
         case "pr", "azure-pr":
             guard let ref = prRef(navTarget: target), let prs = app.prs else {
                 app.showWebUI()

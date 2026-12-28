@@ -4,6 +4,7 @@
 //! Answering stores the reply, resolves the attention item once the session
 //! has nothing else waiting, and wakes the tool call blocked on it.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -258,6 +259,25 @@ pub async fn list_pending_questions(
     .bind(session_key)
     .fetch_all(db)
     .await
+}
+
+/// The session keys with a call waiting on one of their questions. A question
+/// asked without waiting doesn't count, since its session carries on.
+pub async fn sessions_waiting_on_answer(
+    db: &PgPool,
+    state: &State,
+) -> sqlx::Result<HashSet<String>> {
+    let pending: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, session_key FROM agent_questions
+         WHERE status = 'pending' AND session_key IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(pending
+        .into_iter()
+        .filter(|(id, _)| state.has_waiter(*id))
+        .map(|(_, key)| key)
+        .collect())
 }
 
 /// A session's most recent questions, whatever their status, newest first.

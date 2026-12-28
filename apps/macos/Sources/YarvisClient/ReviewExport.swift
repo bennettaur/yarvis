@@ -140,6 +140,10 @@ private func entry(_ title: String, _ suffix: String, _ details: [String?]) -> S
     return "- **\(line(title))**\(suffix)\(body.joined())"
 }
 
+private func proofLine(_ p: VerificationProof) -> String {
+    line(p.text) + locationSuffix(p.path, p.line)
+}
+
 private func alsoInSuffix(_ alsoIn: [String]?) -> String {
     let labels = alsoInLabels(alsoIn)
     return labels.isEmpty ? "" : " (also reported by \(labels))"
@@ -149,25 +153,51 @@ private func noLineSuffix(_ noLine: Bool?) -> String {
     noLine == true ? " (No line given)" : ""
 }
 
-private func fixLine(_ fix: String?) -> String? {
-    fix.flatMap { $0.isEmpty ? nil : "Suggested fix: \($0)" }
+private func labelled(_ label: String, _ text: String?) -> String? {
+    text.flatMap { $0.isEmpty ? nil : "\(label) \($0)" }
 }
+
+private func fixLine(_ fix: String?) -> String? { labelled("Suggested fix:", fix) }
 
 private func opinionLine(_ o: FindingOpinion?) -> String? {
     o.map {
         "\($0.label)\($0.sameModel == true ? " (same model as this check)" : "")\(locationSuffix($0.path, $0.line)): \($0.reason)"
+            + ($0.quote.flatMap { $0.isEmpty ? nil : " \(code($0))" } ?? "")
     }
+}
+
+private let disprovedHeading = "Disproved by the second opinion"
+private let rejectedHeading = "You rejected this before"
+
+private func foldedUnder(_ folded: Bool?, _ rejected: RejectedBefore?) -> String? {
+    guard folded == true else { return nil }
+    return rejected?.folds == true ? rejectedHeading : disprovedHeading
+}
+
+/// Under the heading that says it was rejected, only the reason is left to give.
+private func rejectionLine(_ r: RejectedBefore?) -> String? {
+    guard let r else { return nil }
+    let reason = r.reason.flatMap { $0.isEmpty ? nil : $0 }
+    if r.folds == true { return reason.map { "Your reason: \($0)" } }
+    return reason.map { "\(r.note): \($0)" } ?? r.note
 }
 
 private func sessionLine(_ a: SessionAnswer?) -> String? {
     a.map { "\(SessionAnswer.disagreesLabel): \($0.reason)" }
 }
 
-private func findingList(_ findings: [VerificationFinding]) -> String {
-    if findings.isEmpty { return "No findings." }
+/// The findings in view; a folded one is listed under its own heading.
+private func findingList(_ all: [VerificationFinding]) -> String {
+    if all.isEmpty { return "No findings." }
+    let findings = all.filter { $0.folded != true }
+    if findings.isEmpty {
+        let under = all.compactMap { foldedUnder($0.folded, $0.rejectedBefore) }
+        let headings = [disprovedHeading, rejectedHeading].filter(under.contains)
+        return "None left: see \(headings.map { "\"\($0)\"" }.joined(separator: " and "))."
+    }
     return findings.map {
         entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + noLineSuffix($0.noLine) + alsoInSuffix($0.alsoIn),
-              [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer)])
+              [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
     }
     .joined(separator: "\n")
 }
@@ -177,8 +207,8 @@ private func runState(_ item: ChecklistItem) -> String {
     let rerun = item.latest.flatMap { $0.id != result?.id ? $0 : nil }
     if result == nil && rerun?.status == "running" { return "running" }
     var parts = [result.map { r in
-        if r.current { return "current head" }
-        return r.storyOutdated == true ? "older description" : "older head \(reportSha(r.headSha))"
+        guard r.current else { return r.storyOutdated == true ? "older description" : "older head \(reportSha(r.headSha))" }
+        return "current head" + (r.reusedFrom.map { ", reused from \(reportSha($0))" } ?? "")
     } ?? "not run"]
     switch rerun?.status {
     case "running": parts.append("re-running")
@@ -214,7 +244,8 @@ private func summarySection(_ report: VerificationReport) -> String? {
                 "\n  - Looks off\(f.line.flatMap { $0 != 0 ? " (line \($0))" : nil } ?? ""): \(line(f.note))"
             }
             let purpose = m.purpose.flatMap { $0.isEmpty ? nil : "\n  - What it does: \(line($0))" } ?? ""
-            return "- \(code(m.path + rangeSuffix(m.lines))): \(line(m.reason))\(purpose)\(flags.joined())"
+            let why = m.why.flatMap { $0.isEmpty ? nil : " Why: \(line($0))" } ?? ""
+            return "- \(code(m.path + rangeSuffix(m.lines))): \(line(m.reason))\(why)\(purpose)\(flags.joined())"
         }
         parts.append("### Must read\n\n\(list.joined(separator: "\n"))")
     }
@@ -225,8 +256,16 @@ private func changeMapSection(_ map: VerificationChangeMap?) -> String? {
     guard let map else { return nil }
     let themes = map.themes.map { t in
         let files = t.files.map { code($0.path + rangeSuffix($0.lines)) }.joined(separator: ", ")
-        return entry(t.title, " (\(t.cohesion), \(t.risk) risk)", [
-            t.description, "Files: \(files)", t.question.isEmpty ? nil : "Question for the author: \(t.question)",
+        // Older reports have no proof fields, so say nothing about proof rather than "none found".
+        var proofs: String?
+        if let list = t.proofs, !list.isEmpty {
+            proofs = "Proof it's handled:\n" + list.map { "- \(proofLine($0))" }.joined(separator: "\n")
+        } else if t.proofs != nil, t.risk != "none" {
+            proofs = "Proof it's handled: none found."
+        }
+        return entry(t.title, " (\(t.cohesion), \(t.riskLabel))", [
+            t.description, labelled("Risk:", t.riskWhy), proofs, labelled("Not covered:", t.unmitigated),
+            "Files: \(files)", t.question.isEmpty ? nil : "Question for the author: \(t.question)",
         ])
     }
     var parts = ["## Change map", quoted(map.intent), themes.joined(separator: "\n")]
@@ -236,17 +275,26 @@ private func changeMapSection(_ map: VerificationChangeMap?) -> String? {
 
 private func claimsSection(_ claims: VerificationClaims?) -> String? {
     guard let claims else { return nil }
-    let items = claims.items.map {
-        let covered = $0.coveredBy.flatMap(findingListLabel).map { " (see \($0))" } ?? ""
-        return entry("[\($0.status)] \($0.claim)", " (from \(line($0.source)))\(locationSuffix($0.path, $0.line))\(covered)",
-                     [$0.evidence, sessionLine($0.sessionAnswer)])
+    let items = claims.items.map { c in
+        let covered = c.coveredBy.flatMap(findingListLabel).map { " (see \($0))" } ?? ""
+        let status = c.support.flatMap { $0.isEmpty ? nil : "\(c.status), \($0)" } ?? c.status
+        let proof = c.proof.flatMap { $0.current ? "\($0.label): \(line($0.reason))" : nil }
+        return entry("[\(status)] \(c.claim)", " (from \(line(c.source)))\(locationSuffix(c.path, c.line))\(covered)",
+                     [c.evidence, c.test.map { "Test:\(locationSuffix($0.path, $0.line))" }, proof, sessionLine(c.sessionAnswer)]
+                        + (c.behaviours ?? []).map { "Covers: \(line($0.behaviour))\(locationSuffix($0.path, $0.line))" })
     }
-    var parts = ["## Claims", items.isEmpty ? "No claims." : items.joined(separator: "\n")]
+    var parts = ["## \(claims.label)", items.isEmpty ? "No claims." : items.joined(separator: "\n")]
     if !claims.gaps.isEmpty { parts.append("### Unfinished work\n\n\(findingList(claims.gaps))") }
+    if let unclaimed = claims.unclaimed, !unclaimed.isEmpty {
+        parts.append("### \(claims.unclaimedLabel)\n\n" + unclaimed.map {
+            entry(($0.minor == true ? "[minor] " : "") + $0.behaviour, locationSuffix($0.path, $0.line), [])
+        }.joined(separator: "\n"))
+    }
     if let tickets = claims.tickets, !tickets.isEmpty {
         parts.append("Tickets read: \(tickets.map { "\(line($0.key)) (\(line($0.title)))" }.joined(separator: ", "))")
     }
-    if let notes = claims.ticketNotes, !notes.isEmpty { parts.append(bullets(notes)) }
+    let notes = (claims.ticketNotes ?? []) + (claims.blindNotes ?? [])
+    if !notes.isEmpty { parts.append(bullets(notes)) }
     return parts.joined(separator: "\n\n")
 }
 
@@ -256,15 +304,26 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
     if let impact = risk.impact {
         let changes = impact.changes.map { c in
             let traits = " (band \(c.band), \(c.kind), \(c.reach), evidence \(c.evidence)\(c.sensitive ? ", sensitive" : ""))"
-            return entry(c.title, traits + locationSuffix(c.path, c.line), [c.check.isEmpty ? nil : "Check: \(c.check)"])
+            return entry(c.title, traits + locationSuffix(c.path, c.line), [
+                labelled("Check:", c.check), c.proof.map { "Proof: \(proofLine($0))" }, labelled("To prove it:", c.fix),
+            ])
         }
-        parts.append("Impact \(impact.band)/5 (highest single change \(impact.highestChangeBand)/5).\n\n\(changes.joined(separator: "\n"))")
+        let potential = impact.potentialBand.flatMap {
+            $0 != impact.band ? " Potential \($0)/5 if none of it were proven by tests." : nil
+        } ?? ""
+        parts.append("Impact \(impact.band)/5 (highest single change \(impact.highestChangeBand)/5).\(potential)\n\n\(changes.joined(separator: "\n"))")
     }
-    if !risk.mitigations.isEmpty { parts.append("Mitigations:\n\n\(bullets(risk.mitigations))") }
-    if !risk.concerns.isEmpty {
-        parts.append("Concerns:\n\n" + risk.concerns.map {
-            entry($0.title, locationSuffix($0.path, $0.line) + noLineSuffix($0.noLine) + alsoInSuffix($0.alsoIn),
-                  [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer)])
+    if !risk.mitigations.isEmpty {
+        parts.append("Mitigations:\n\n" + risk.mitigations.map {
+            let limits = $0.addresses.isEmpty ? "" : " (limits: \(line($0.addresses)))"
+            return "- \(line($0.text))\(limits)\(locationSuffix($0.path, $0.line))"
+        }.joined(separator: "\n"))
+    }
+    let concerns = risk.concerns.filter { $0.folded != true }
+    if !concerns.isEmpty {
+        parts.append("Concerns:\n\n" + concerns.map {
+            entry(($0.severity.map { "[\($0)] " } ?? "") + $0.title, locationSuffix($0.path, $0.line) + noLineSuffix($0.noLine) + alsoInSuffix($0.alsoIn),
+                  [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
         }
             .joined(separator: "\n"))
     }
@@ -305,10 +364,15 @@ private func approachSection(_ approach: VerificationApproach?) -> String? {
 private func flowSection(_ flow: VerificationFlow?) -> String? {
     guard let flow else { return nil }
     var parts = ["## Flow diagram: \(line(flow.title))", quoted(flow.explanation)]
-    if !flow.mermaid.isEmpty {
-        parts.append(fenced(flow.mermaid, "mermaid"))
+    let mermaid = flow.graph.map(graphMermaid) ?? flow.mermaid
+    if !mermaid.isEmpty {
+        parts.append(fenced(mermaid, "mermaid"))
     } else if flow.tooLarge == true {
         parts.append("The diagram was too large and was dropped.")
+    }
+    let unchecked = flow.graph.map(uncheckedSteps) ?? []
+    if !unchecked.isEmpty {
+        parts.append("Not checked, because the diff of their file is missing or cut short: \(unchecked.map(code).joined(separator: ", ")).")
     }
     return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
 }
@@ -327,6 +391,27 @@ private func coverageSection(_ coverage: ReportCoverage?) -> String {
         parts.append("Not read:\n\n\(notRead.map { "- \(code($0.path)): \(line($0.reason))" }.joined(separator: "\n"))")
     }
     return parts.joined(separator: "\n\n")
+}
+
+/// What is folded under `heading`, each with why.
+private func foldedSection(_ report: VerificationReport, _ heading: String) -> String? {
+    func add(_ label: String, _ title: String, _ severity: String?, _ suffix: String, _ details: [String?]) -> String {
+        entry("[\(severity ?? "unrated")] \(label): \(title)", suffix, details)
+    }
+    func findings(_ label: String, _ list: [VerificationFinding]) -> [String] {
+        list.filter { foldedUnder($0.folded, $0.rejectedBefore) == heading }.map {
+            add(label, $0.title, $0.severity, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+                [$0.detail, opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
+        }
+    }
+    let concerns = (report.risk?.concerns ?? []).filter { foldedUnder($0.folded, $0.rejectedBefore) == heading }.map {
+        add("Risk", $0.title, $0.severity, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
+            [$0.detail, opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
+    }
+    let entries = findings("Unfinished work", report.claims?.gaps ?? []) + concerns
+        + VerificationSections.checks.flatMap { findings(verificationCheckLabels[$0] ?? $0, report.check($0)?.findings ?? []) }
+    if entries.isEmpty { return nil }
+    return "## \(heading)\n\nThese don't count towards the decision.\n\n\(entries.joined(separator: "\n"))"
 }
 
 private func mutationSection(_ run: MutationRun?) -> String? {
@@ -382,6 +467,7 @@ public func verificationReportMarkdown(_ input: ReportExportInput, nonce: String
         body += [summarySection(report), changeMapSection(report.changeMap), claimsSection(report.claims),
                  riskSection(report.risk)]
         body += checkSections(report)
+        body += [foldedSection(report, disprovedHeading), foldedSection(report, rejectedHeading)]
         body += [approachSection(report.approach), flowSection(report.flow), coverageSection(report.coverage)]
     } else {
         body.append("No check has a result yet.")

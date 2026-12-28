@@ -25,28 +25,48 @@ class ArtifactLinksTest {
     }
 
     @Test
-    fun `web links leave the app and artifact links open in it`() {
-        assertEquals(LinkAction.Browse("https://example.com"), linkAction("https://example.com", appLinks = true))
-        assertEquals(LinkAction.Browse("HTTP://example.com"), linkAction("HTTP://example.com", appLinks = false))
-        assertEquals(LinkAction.OpenArtifact(id), linkAction(link, appLinks = true))
+    fun `web links leave the app, and artifact and page links open in it`() {
+        assertEquals(LinkAction.Browse("https://example.com"), linkAction("https://example.com", untrusted = false))
+        assertEquals(LinkAction.Browse("HTTP://example.com"), linkAction("HTTP://example.com", untrusted = false))
+        assertEquals(LinkAction.OpenArtifact(id), linkAction(link, untrusted = false))
+        assertEquals(LinkAction.OpenPlace(AppPlace.Tasks), linkAction("yarvis://tab/tasks", untrusted = false))
     }
 
     @Test
-    fun `an untrusted text's artifact links, and every other scheme, do nothing`() {
-        assertEquals(LinkAction.Ignore, linkAction(link, appLinks = false))
-        for (href in listOf("intent://x#Intent;end", "file:///etc/hosts", "javascript:alert(1)", "tel:1", "yarvis://settings", "relative")) {
-            assertEquals(href, LinkAction.Ignore, linkAction(href, appLinks = true))
+    fun `an untrusted text's web links ask first, and its links into the app do nothing`() {
+        assertEquals(LinkAction.AskToBrowse("https://example.com/a?b=c"), linkAction("https://example.com/a?b=c", untrusted = true))
+        assertEquals(LinkAction.AskToBrowse("http://example.com/"), linkAction("HTTP://example.com", untrusted = true))
+        for (href in listOf(link, "yarvis://tab/tasks", "intent://x#Intent;end")) {
+            assertEquals(href, LinkAction.Ignore, linkAction(href, untrusted = true))
         }
     }
 
     @Test
-    fun `an untrusted artifact's text can't open other artifacts, and a trusted one's can`() {
-        val opened = mutableListOf<String>()
-        val trusted = written("[x]($link)")
+    fun `the site shown is the one the browser goes to`() {
+        assertEquals("evil.example", linkHost("https://google.com%2Fsignin@evil.example/x"))
+        assertEquals("evil.example", linkHost("https://evil.example\\@google.com"))
+        assertEquals(LinkAction.Ignore, linkAction("https://", untrusted = true))
+        assertEquals(LinkAction.AskToBrowse("https://evil.example/@google.com"), linkAction("HTTPS://evil.example\\@google.com", untrusted = true))
+    }
 
-        linkOpenerFor(trusted, opened::add)?.invoke(id)
-        assertEquals(listOf(id), opened)
-        assertNull(linkOpenerFor(trusted.copy(untrusted = true), opened::add))
+    @Test
+    fun `other schemes, and pages this app doesn't have, do nothing`() {
+        val hrefs = listOf(
+            "intent://x#Intent;end", "file:///etc/hosts", "javascript:alert(1)", "tel:1", "relative",
+            "yarvis://settings", "yarvis://settings/voice", "yarvis://setup", "yarvis://tab/prs",
+        )
+        for (href in hrefs) assertEquals(href, LinkAction.Ignore, linkAction(href, untrusted = false))
+    }
+
+    @Test
+    fun `a page link names exactly one page this app has`() {
+        for (place in AppPlace.entries) {
+            assertEquals(place, parseAppPlace("yarvis://tab/${place.id}"))
+            assertEquals(place, parseAppPlace("yarvis://tab/${place.id}/"))
+        }
+        for (href in listOf("yarvis://tab", "yarvis://tab/", "yarvis://tab/Tasks", "yarvis://tab/tasks/x", "yarvis://tasks")) {
+            assertNull(href, parseAppPlace(href))
+        }
     }
 
     private fun call(name: String, result: String?, args: String = "{}", server: String? = null, status: String = "ok") =

@@ -167,7 +167,7 @@ private struct OmniWidget: View {
     var body: some View {
         switch element.type {
         case "Tasks":
-            if let tasks = app.tasks { TasksView(model: tasks) }
+            if let tasks = app.tasks { TasksView(model: tasks, showsInProgress: false) }
         case "Memory":
             if let memory = app.memory { MemoryView(model: memory) }
         case "PullRequests":

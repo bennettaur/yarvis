@@ -47,6 +47,7 @@ import dev.yarvis.android.api.FactoryTicket
 import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.approvals.APPROVAL_ARMING_MS
 import dev.yarvis.android.ui.chat.relativeTime
+import dev.yarvis.android.ui.headsdown.Foldable
 import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.headsdown.shipStageLabel
 import dev.yarvis.android.ui.workspaces.openUrl
@@ -72,8 +73,7 @@ fun FactoryRunScreen(
     val pageErrors = listOfNotNull(state.loadError, state.actionError)
     // An approval banner above the page moves every card when it comes or goes.
     var pageTop by remember { mutableFloatStateOf(0f) }
-    // The run's own rows sit above its cards, so any change to it may move them.
-    val armed = rememberArmed(Triple(armingKey(shown, pageErrors, inputs), detail?.run, pageTop), APPROVAL_ARMING_MS)
+    val armed = rememberArmed(runPageArmingKey(shown, pageErrors, inputs, detail?.run) to pageTop, APPROVAL_ARMING_MS)
     val entries = remember(detail) { detail?.let(::timeline).orEmpty() }
     Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(listOfNotNull(state.loadError), state.actionError, onDismiss = viewModel::dismissActionError)
@@ -116,7 +116,7 @@ private fun LazyListScope.runPage(
         items(steps, key = { "step:${it.id}" }) { StepRow(it, onOpenWorkspace) }
     }
 
-    item(key = "header") { RunHeader(run, state.busy, armed, viewModel, onOpenHeadsDown) }
+    item(key = "header") { RunHeader(run, ready = armed && !state.busy, viewModel, onOpenHeadsDown) }
     requests("run") { isForWholeRun(run, it.ticketId) }
     if (many) {
         for (ticket in run.tickets) {
@@ -127,7 +127,7 @@ private fun LazyListScope.runPage(
                     run.tickets,
                     ticketRequests,
                     canRetry(run, ticket),
-                    state.busy,
+                    ready = armed && !state.busy,
                     onRetry = { viewModel.retry(ticket) },
                     onOpenHeadsDown = onOpenHeadsDown,
                 )
@@ -140,6 +140,7 @@ private fun LazyListScope.runPage(
         }
     }
     if (isLive(run)) item(key = "note") { TellRun(state, viewModel) }
+    state.problemTicket?.let { ticket -> item(key = "problem") { ReportProblem(run, ticket, state, viewModel) } }
     if (hasCriteriaToShow(run)) item(key = "criteria") { Criteria(run) }
     steps("run", run.steps.filter { isForWholeRun(run, it.ticketId) })
     items(run.criteriaReviews, key = { "criteria-review:${it.id}" }) { CriteriaReviewRow(it) }
@@ -153,7 +154,7 @@ private val RowPadding = Modifier.fillMaxWidth().padding(horizontal = 16.dp, ver
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunHeader(run: FactoryRun, busy: Boolean, armed: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
+private fun RunHeader(run: FactoryRun, ready: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
     val context = LocalContext.current
     val many = hasManyTickets(run)
     val paused = isPaused(run)
@@ -185,17 +186,16 @@ private fun RunHeader(run: FactoryRun, busy: Boolean, armed: Boolean, viewModel:
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (run.status == "queued") {
-                OutlinedButton(onClick = { viewModel.move(up = true) }, enabled = !busy) { Text("Move up") }
-                OutlinedButton(onClick = { viewModel.move(up = false) }, enabled = !busy) { Text("Move down") }
+                OutlinedButton(onClick = { viewModel.move(up = true) }, enabled = ready) { Text("Move up") }
+                OutlinedButton(onClick = { viewModel.move(up = false) }, enabled = ready) { Text("Move down") }
             }
             if (canPauseOrResume(run)) {
-                OutlinedButton(onClick = viewModel::togglePaused, enabled = !busy) {
+                OutlinedButton(onClick = viewModel::togglePaused, enabled = ready) {
                     Text(if (paused) "Resume this run" else "Pause this run")
                 }
             }
             if (isLive(run)) {
-                // It slides to where "Move down" was when a queued run starts.
-                OutlinedButton(onClick = viewModel::cancel, enabled = armed && !busy) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
+                OutlinedButton(onClick = viewModel::cancel, enabled = ready) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
             }
         }
         if (!many) run.error?.let { ErrorText(it) }
@@ -215,7 +215,7 @@ private fun TicketHeader(
     tickets: List<FactoryTicket>,
     open: List<FactoryRequest>,
     retryable: Boolean,
-    busy: Boolean,
+    ready: Boolean,
     onRetry: () -> Unit,
     onOpenHeadsDown: () -> Unit,
 ) {
@@ -237,7 +237,7 @@ private fun TicketHeader(
             if (ticket.shipStage != null) {
                 TextButton(onClick = onOpenHeadsDown, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Ship stream") }
             }
-            if (retryable) OutlinedButton(onClick = onRetry, enabled = !busy) { Text("Build it again") }
+            if (retryable) OutlinedButton(onClick = onRetry, enabled = ready) { Text("Build it again") }
         }
         ticket.title?.takeIf { it.isNotEmpty() }?.let { title ->
             SpokenText(ticketTitleLead(title), title)
@@ -261,6 +261,34 @@ private fun TellRun(state: FactoryRunState, viewModel: FactoryRunViewModel) {
         )
         Button(onClick = viewModel::sendNote, enabled = !state.busy && state.note.isNotBlank()) { Text("Send") }
         state.noteResult?.let { Muted(it) }
+    }
+}
+
+/** Reports a problem with merged work, which queues a new run to fix it. */
+@Composable
+private fun ReportProblem(run: FactoryRun, ticket: FactoryTicket, state: FactoryRunState, viewModel: FactoryRunViewModel) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Report a problem", style = MaterialTheme.typography.titleSmall)
+        if (hasManyTickets(run)) {
+            Choice("Ticket with the problem", mergedTickets(run), ticket, ::ticketName, viewModel::chooseProblemTicket)
+        }
+        OutlinedTextField(
+            value = state.problem.title,
+            onValueChange = { text -> viewModel.editProblem { it.copy(title = text) } },
+            label = { Text("What's wrong, in a line") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = state.problem.details,
+            onValueChange = { text -> viewModel.editProblem { it.copy(details = text) } },
+            label = { Text("How to see it, and what should happen instead") },
+            minLines = 3,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = viewModel::reportProblem, enabled = !state.busy && state.problem.title.isNotBlank()) { Text("Queue a fix") }
+        state.problemResult?.let { Muted(it) }
     }
 }
 
@@ -333,17 +361,27 @@ private fun PrReviewRow(review: FactoryPrReview, offset: Int) {
     Column(RowPadding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ReviewTitle(
             "PR review of #${review.prNumber}, round ${review.round}",
-            outcome(review),
+            outcome(review) + reviewCost(review),
             "Diff cut short".takeIf { review.diffTruncated == true },
         )
         review.appFlag?.let { Caution(it) }
+        for (note in review.ledgerNotes.orEmpty()) Caution(note)
         if (review.needsHuman == true) NeedsHuman("reviewer", review.needsHumanReason)
         if (!review.criteriaResults.isNullOrEmpty()) {
             Muted("The reviewer's evidence, criterion by criterion:")
             for (item in review.criteriaResults) Bullet(criterionLine(item.n + offset, item.met, item.evidence))
         }
         for (finding in review.findings.orEmpty()) SpokenText(findingLead(finding, offset), finding.detail)
+        FoldedList(minorExtras(review), ::minorExtrasLabel, key = "minor:${review.id}")
+        FoldedList(askedFor(review, offset), ::askedForLabel, key = "asked:${review.id}")
+        review.commentsNote?.let { Muted(it) }
     }
+}
+
+@Composable
+private fun FoldedList(items: List<String>, label: (count: Int) -> String, key: String) {
+    if (items.isEmpty()) return
+    Foldable(label(items.size), key = key) { Column { for (item in items) Bullet(item) } }
 }
 
 @Composable

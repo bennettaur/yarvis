@@ -13,14 +13,7 @@ import type { BuilderIsolation } from "./settings";
  *  `merged`, `closed` (the PR closed and the user accepted it) and
  *  `handed_off` (the user took the PR over) end a shipped run. */
 export type FactoryRunStatus =
-  | "queued"
-  | "building"
-  | "pr_open"
-  | "merged"
-  | "closed"
-  | "handed_off"
-  | "failed"
-  | "cancelled";
+  "queued" | "building" | "pr_open" | "merged" | "closed" | "handed_off" | "failed" | "cancelled";
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 

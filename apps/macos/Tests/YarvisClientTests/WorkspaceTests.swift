@@ -8,6 +8,41 @@ private func ws(_ id: String, _ name: String, repos: [String]? = nil, status: St
                      lastActiveAt: lastActiveAt)
 }
 
+@Suite struct WorkspaceRunGroupTests {
+    private func ws(_ id: String, _ repos: [String], _ run: WorkspaceFactoryRun? = nil) -> WorkspaceSummary {
+        WorkspaceSummary(id: id, name: id, status: "active", rootPath: "/w/\(id)", repoNames: repos, factoryRun: run)
+    }
+
+    @Test func listsRunsNewestFirstThenTheOthersByRepo() {
+        let older = WorkspaceFactoryRun(id: "r1", title: "Same title", sourceNumber: 7)
+        let newer = WorkspaceFactoryRun(id: "r2", title: "Same title", sourceNumber: nil)
+        let twin = WorkspaceFactoryRun(id: "r3", title: "Same title", sourceNumber: nil)
+        let list = [ws("plan-1", ["api", "web"], older), ws("mine", ["web"]), ws("plan-2", ["web"], newer),
+                    ws("build-1", ["api"], older), ws("plan-3", ["web"], twin)]
+        let groups = groupWorkspacesByRun(list, all: list)
+        #expect(groups.map(\.label) == ["Same title", "Same title", "Same title #7", "web"])
+        #expect(groups.map { $0.workspaces.map(\.id) } == [["plan-3"], ["plan-2"], ["plan-1", "build-1"], ["mine"]])
+        #expect(groups.map { $0.run?.id } == ["r3", "r2", "r1", nil])
+        #expect(Set(groups.map(\.id)).count == 4)
+    }
+
+    @Test func aRunKeepsItsPlaceWhenItsFirstWorkspaceIsHidden() {
+        let older = WorkspaceFactoryRun(id: "r1", title: "Older", sourceNumber: 1)
+        let newer = WorkspaceFactoryRun(id: "r2", title: "Newer", sourceNumber: 2)
+        let all = [ws("plan-1", [], older), ws("plan-2", [], newer), ws("build-2", [], newer), ws("build-1", [], older)]
+        let shown = all.filter { !$0.id.hasPrefix("plan") }
+        #expect(groupWorkspacesByRun(shown, all: all).map(\.label) == ["Newer #2", "Older #1"])
+    }
+
+    @Test func readsTheRunFromTheList() throws {
+        let read = try JSONDecoder().decode([WorkspaceSummary].self, from: json(#"""
+        [{"id":"a","name":"A","status":"active","rootPath":"/a","factoryRun":{"id":"r1","title":"Fix","sourceNumber":null}},
+         {"id":"b","name":"B","status":"active","rootPath":"/b","factoryRun":null}]
+        """#))
+        #expect(read.map { $0.factoryRun?.label } == ["Fix", nil])
+    }
+}
+
 private func repoDetail(_ id: String, name: String = "api", status: String = "ready", error: String? = nil,
                         pr: WorkspaceRepoPr? = nil) -> WorkspaceRepoDetail {
     WorkspaceRepoDetail(id: id, workspaceId: "w", repoId: "r-\(id)", status: status, branch: "feature",

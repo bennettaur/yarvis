@@ -106,9 +106,9 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// A verification flow: title, explanation, the drawing when it can be
-/// drawn, and its source.
-struct ReviewMermaidView: View {
+/// A verification flow: title, explanation and its graph, or an older
+/// report's Mermaid drawing with its source.
+struct ReviewFlowView: View {
     let flow: VerificationFlow
     @Environment(\.colorScheme) private var scheme
     @State private var height: CGFloat = 200
@@ -123,7 +123,17 @@ struct ReviewMermaidView: View {
             if flow.tooLarge == true {
                 Text("The diagram was too large to draw, so it was left out.").font(.callout).foregroundStyle(.orange)
             }
-            if !flow.mermaid.isEmpty {
+            if let graph = flow.graph {
+                let changed = graph.nodes.filter { $0.changed == true }.count
+                Text("\(graph.nodes.count) \(graph.nodes.count == 1 ? "step" : "steps"), \(changed) on lines this pull request changes (solid blue).")
+                    .font(.callout).foregroundStyle(.secondary)
+                let unchecked = uncheckedSteps(graph)
+                if !unchecked.isEmpty {
+                    Text("Not checked, because the diff of their file is missing or cut short: \(unchecked.joined(separator: ", ")).")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+                ReviewFlowGraphFigure(graph: graph)
+            } else if !flow.mermaid.isEmpty {
                 drawing
                 ReviewFold(title: "Mermaid source", initiallyOpen: MermaidScript.source == nil) {
                     Text(flow.mermaid).font(.caption.monospaced()).textSelection(.enabled)

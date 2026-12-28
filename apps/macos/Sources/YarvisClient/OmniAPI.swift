@@ -168,11 +168,10 @@ public struct OmniBuild: Sendable {
         var changed = false
         for piece in pieces {
             switch piece {
-            // Lines arrive without their breaks and are joined as they come, as on the web.
             case .text(let line): prose += line
             case .patch(let patch):
-                // A patch that can't apply (a failed test, a bad array index, a
-                // path through a scalar or null) is dropped; the rest still apply.
+                // A patch that can't apply (a failed test, a bad array index)
+                // is dropped; the rest still apply.
                 if (try? spec.applyOmniPatch(patch)) != nil {
                     appliedCount += 1
                     changed = true

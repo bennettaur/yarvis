@@ -45,6 +45,16 @@ describe("TurnActivity", () => {
     expect(mounted.host.textContent).toContain('{"pages":2}');
   });
 
+  it("offers nothing to open on a call with no arguments or result", async () => {
+    const mounted = await mountForInteraction(
+      <TurnActivity activity={[entry({ args: undefined, result: undefined })]} />,
+    );
+    cleanup = mounted.unmount;
+    expect(mounted.host.textContent).toContain("search_pages");
+    expect(mounted.host.textContent).toContain("Completed");
+    expect(mounted.host.querySelector("button")).toBeNull();
+  });
+
   it("marks a denial as such rather than as a completed call", async () => {
     const html = await renderToHtml(
       <TurnActivity activity={[entry({ status: "denied", result: undefined })]} />,
@@ -135,6 +145,32 @@ describe("TurnActivity", () => {
       />,
     );
     expect(textOf(mixed)).toContain("Thought, 2 tool calls · 1 failed");
+  });
+
+  it("flags a page the decision model warned about, on its row and in the summary", async () => {
+    const page = (result: string, overrides: Partial<ToolActivity> = {}) =>
+      entry({ name: "read_web_page", server: undefined, result, ...overrides });
+    const injection = page('{"check":"injection","checkReason":"<web-pa…');
+    const activity = [injection, page('{"check":"malicious"', { id: "c2" })];
+    const text = textOf(await renderToHtml(<TurnActivity activity={activity} collapsed />));
+    expect(text).toContain("Used 2 tool calls · 2 pages flagged");
+    expect(text).toContain("Possible prompt injection");
+    expect(text).toContain("Possibly malicious page");
+    const one = textOf(await renderToHtml(<TurnActivity activity={[injection]} collapsed />));
+    expect(one).toContain("Used 1 tool call · 1 page flagged");
+
+    const unflagged = [
+      page('{"check":"clean","content":"{\\"check\\":\\"injection\\""}'),
+      page('{"check":"unanswered"'),
+      page('{"content":"x"}'),
+      { ...injection, server: "Fetcher" },
+      { ...injection, name: "web_search" },
+      { ...injection, status: "error" as const },
+      page(`Page: ${injection.result}`),
+    ].map((call, i) => ({ ...call, id: `u${i}` }));
+    const quiet = textOf(await renderToHtml(<TurnActivity activity={unflagged} collapsed />));
+    expect(quiet).not.toContain("flagged");
+    expect(quiet).not.toContain("Possib");
   });
 
   it("folds again on a second click", async () => {

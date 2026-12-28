@@ -33,8 +33,9 @@ assistant use.
 The session keeps the requirements in `docs/requirements.md`. The page shows
 it as it grows. **Edit** changes it there, and the session is told to read it
 again before each change. If the session has written a newer version while you
-were editing, your save is refused and your text stays on screen. **Copy
-markdown** copies the whole doc.
+were editing, your save is refused and your text stays on screen. An edit you
+haven't saved is still there when you leave the page and come back, until you
+close Yarvis or reload it. **Copy markdown** copies the whole doc.
 
 Yarvis checks the session's web fetches:
 
@@ -68,6 +69,10 @@ You review everything the builds will use, and can change it:
   follow as your own instructions;
 - the requirements, as raw text. To change these, go back to the session or
   use **Edit**, then review again.
+
+Your changes to the plan are kept too when you go back to the session or leave
+the page. **Load the latest** replaces them with the plan as the session has it
+now, which you need once the session has changed it.
 
 The page points out what a rendered page would hide: comments, collapsed
 sections, invisible characters, and links that go somewhere other than they
@@ -699,7 +704,7 @@ cut short.
     `.devcontainer/`, `.vscode/tasks.json`, `vite.config.*`,
     `vitest.config.*`, `tsconfig*.json`, `bunfig.toml`, `conftest.py`,
     `justfile`, `Taskfile.yml`, `docker-compose*.yml`, `CMakeLists.txt`,
-    `*.bzl`, and `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`);
+    `*.bzl`, and Tauri's config files and `src-tauri/capabilities/`);
   - dependency manifests, lockfiles and toolchain pins (mise and
     `.tool-versions`, `.nvmrc`, `.python-version` among them);
   - deleted or renamed tests;
@@ -1449,7 +1454,7 @@ from what the session says. Once a step ends, its session loses the factory
 tools. While a step is running or waiting, its session can't write memories or
 tasks, or use `ask_user`: it asks only through the factory, and a ticket can't steer
 what later sessions recall. On a public repo it can't read your memories
-or tasks either (`recall`, `list_memories`, `list_tasks`), since anyone can write the ticket. The
+or tasks either (`recall`, `list_memories`, `lookup_entity`, `list_tasks`), since anyone can write the ticket. The
 factory reads whether the repo is private when you queue the ticket. If it
 can't tell, it treats the repo as public.
 
@@ -1594,15 +1599,13 @@ list, so the numbers can change then.
 
 The Android app has the page under **More → Factory**, with these differences:
 
-- The requests waiting on you come first, all at once: there is no **Work
-  through what's on me**. Shaping is at the bottom.
+- The requests waiting on you come first. Shaping is at the bottom.
 - The board lists each line's runs under their stage, and leaves out the
-  stages with no runs. It doesn't flag slow runs or show **Where time goes**.
-- A run's page has no **Report a problem**.
+  stages with no runs.
 - A shaping run's session opens full screen with **Open session**, rather than
   beside the requirements.
-- The answer buttons, **Cancel** on a run's page and **Accept and build** go
-  grey for a moment whenever something that may have moved them changes, so a
+- The answer buttons, a run's own buttons such as **Cancel** and **Pause**, and
+  **Accept and build** go grey for a moment whenever something that may have moved them changes, so a
   tap can't land on the wrong one.
 - An answer isn't sent if the request changed or was answered elsewhere after
   it was shown. Approving a PR also stops if the commit on the card is no

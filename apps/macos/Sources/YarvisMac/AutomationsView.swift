@@ -1,32 +1,48 @@
 import SwiftUI
 import YarvisClient
 
-/// The Jobs page, as the web's `ScheduledJobsPanel`: the job list on the
-/// left, and the open job's editor and run history on the right.
-struct JobsView: View {
-    @Bindable var model: JobsModel
+/// The Automations page, as the web's `AutomationsPanel`: everything that runs
+/// without the user on the left, and the open one on the right.
+struct AutomationsView: View {
+    @Bindable var model: AutomationsModel
+    @State private var showOff = false
+
+    /// The open job and whether it runs, to see its run end.
+    private struct OpenRun: Equatable {
+        var id: String?
+        var running: Bool
+    }
 
     var body: some View {
+        let rows = model.rows
+        let openRow = rows.first { $0.id == model.openRowId }
+        let paneOpen = model.draft != nil || model.newKind != nil || openRow != nil
         HStack(alignment: .top, spacing: 0) {
-            jobList
-                .frame(width: 300)
-            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if model.draft != nil {
-                        GroupBox { JobEditor(model: model).padding(8) }
-                    } else {
-                        Text("Pick a job to see its runs, or create one.").foregroundStyle(.secondary)
-                    }
-                    if model.selectedId != nil {
-                        GroupBox { runHistory.padding(8) }
-                    }
+                list(rows, compact: paneOpen).padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if paneOpen {
+                Divider()
+                ScrollView {
+                    pane(openRow).padding(20).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Details")
             }
         }
-        .task { await model.appeared() }
+        .environment(\.workspaceNames, model.workspaceNames)
+        // Workspace mentions are links; send them the way the Heads down page does.
+        .environment(\.openURL, OpenURLAction { url in
+            MainActor.assumeIsolated { model.openLink(url) }
+            return .handled
+        })
+        .task { await model.follow() }
+        .task(id: model.anyRunning) { await model.pollWhileRunning() }
+        .task(id: rows.map(\.nextAt)) { await model.refreshWhenDue() }
+        // The open job's history gains its result when a run on the schedule ends.
+        .onChange(of: OpenRun(id: model.selectedId, running: model.openStatus?.running ?? false)) { old, new in
+            if let id = new.id, id == old.id, old.running, !new.running { Task { await model.loadRuns(id) } }
+        }
         .confirmationDialog("Discard unsaved changes?", isPresented: Binding(
             get: { model.pendingSwitch != nil },
             set: { if !$0 { model.pendingSwitch = nil } }
@@ -34,63 +50,149 @@ struct JobsView: View {
             Button("Discard changes", role: .destructive) { model.confirmSwitch() }
             Button("Keep editing", role: .cancel) { model.pendingSwitch = nil }
         } message: {
-            Text("Your edits to this job haven't been saved.")
+            Text("What you typed hasn't been saved.")
         }
         .confirmationDialog(
-            "Delete “\(model.pendingDelete?.job.name ?? "")”?",
-            isPresented: Binding(get: { model.pendingDelete != nil }, set: { if !$0 { model.pendingDelete = nil } }),
-            presenting: model.pendingDelete
-        ) { status in
-            Button("Delete", role: .destructive) { Task { await model.deleteJob(status) } }
-            Button("Cancel", role: .cancel) { model.pendingDelete = nil }
-        } message: { _ in
-            Text("This can't be undone.")
+            "\(model.pendingRemoval?.removal?.label ?? "") “\(model.pendingRemoval?.title ?? "")”?",
+            isPresented: Binding(get: { model.pendingRemoval != nil }, set: { if !$0 { model.pendingRemoval = nil } }),
+            presenting: model.pendingRemoval
+        ) { row in
+            if let removal = row.removal {
+                Button(removal.label, role: .destructive) { Task { await model.remove(row) } }
+                Button(removal.keep, role: .cancel) { model.pendingRemoval = nil }
+            }
+        } message: { row in
+            Text(verbatim: row.removal?.message ?? "")
         }
     }
 
-    private var jobList: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    // MARK: The list
+
+    @ViewBuilder private func list(_ rows: [Automation], compact: Bool) -> some View {
+        let visible = rows.filter { $0.matches(model.searchText) }
+        let on = visible.filter(\.on)
+        let off = visible.filter { !$0.on }
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("JOBS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                if model.loading && model.loaded { ProgressView().controlSize(.mini) }
+                Text("AUTOMATIONS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if model.refreshing && !model.firstLoad { ProgressView().controlSize(.mini) }
                 Spacer()
-                Button("New job") { model.requestNew() }
+                Button("New") { model.requestNew(.job) }
             }
-            TextField("Search jobs", text: $model.searchText)
+            TextField("Search automations", text: $model.searchText)
                 .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search jobs")
-            if let error = model.listError {
-                Text(error).foregroundStyle(.red).font(.callout)
+                .accessibilityLabel("Search automations")
+            ErrorLine(text: model.listError)
+            LoadError(what: "scheduled jobs", list: model.jobs)
+            LoadError(what: "routines", list: model.routines)
+            LoadError(what: "watches", list: model.streams)
+            LoadError(what: "chat tasks", list: model.tasks)
+            LoadError(what: "when heads down runs next", list: model.headsDown)
+            if let state = model.headsDown.value, state.run == nil, on.contains(where: \.needsPass) {
+                HStack(spacing: 4) {
+                    Text("Heads down is off, so routines and watches won't run.").foregroundStyle(.orange)
+                    Button("Open Heads down") { model.openHeadsDown() }.buttonStyle(.link)
+                }
+                .font(.callout)
             }
-            if model.jobs.isEmpty && model.loaded {
-                Text("No scheduled jobs yet. A job is a prompt, a schedule, and the agent that runs it.")
-                    .foregroundStyle(.secondary).font(.callout)
-            } else if model.visibleJobs.isEmpty && !model.jobs.isEmpty {
-                Text("No jobs match your search.").foregroundStyle(.secondary).font(.callout)
+            if model.firstLoad {
+                Text("Loading…").foregroundStyle(.secondary)
+            } else if rows.isEmpty, !model.anyLoadError, model.jobs.value != nil {
+                Text("Nothing is scheduled yet.").foregroundStyle(.secondary)
             }
-            List(model.visibleJobs, selection: Binding(
-                get: { model.selectedId },
-                set: { id in if let status = model.jobs.first(where: { $0.id == id }) { model.requestSelect(status) } }
-            )) { status in
-                JobRow(status: status, running: model.isRunning(status)).tag(status.id)
-                    .contextMenu {
-                        Button("Run now") { Task { await model.runNow(status.id) } }
-                            .disabled(!model.canRunNow(status.id))
-                        Button("Edit") { model.requestSelect(status) }
-                        Divider()
-                        Button("Delete…", role: .destructive) { model.pendingDelete = status }
-                    }
-                    .accessibilityActions {
-                        if model.canRunNow(status.id) {
-                            Button("Run now") { Task { await model.runNow(status.id) } }
+            if !rows.isEmpty, visible.isEmpty {
+                Text("Nothing matches your search.").foregroundStyle(.secondary)
+            }
+            if !on.isEmpty { box(on, compact: compact) }
+            if !off.isEmpty {
+                // A search opens the fold, so what it found is in view.
+                DisclosureGroup("Off (\(off.count))", isExpanded: Binding(
+                    get: { showOff || !model.searchText.isEmpty }, set: { showOff = $0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if off.contains(where: \.shipsOff) {
+                            Text("Most shipped routines start off because they need setup or reach other people. Open one to read what it needs before you turn it on.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Button("Edit") { model.requestSelect(status) }
-                        Button("Delete…", role: .destructive) { model.pendingDelete = status }
+                        box(off, compact: compact)
                     }
+                    .padding(.top, 6)
+                }
             }
-            .listStyle(.sidebar)
+            if let routines = model.routines.value { routineFiles(routines) }
+            BuiltInJobsView(client: model.client)
         }
-        .padding(12)
+    }
+
+    private func box(_ rows: [Automation], compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows) { row in
+                AutomationRowView(model: model, row: row, compact: compact)
+                if row.id != rows.last?.id { Divider() }
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+    }
+
+    @ViewBuilder private func routineFiles(_ routines: HeadsDownRoutines) -> some View {
+        ForEach(routines.problems, id: \.path) { problem in
+            Text(verbatim: "\(problem.path): \(problem.message)").font(.caption).foregroundStyle(.red).textSelection(.enabled)
+        }
+        HStack(spacing: 4) {
+            (Text("Routines are files in ") + Text(verbatim: routines.userDir).monospaced() + Text("."))
+                .foregroundStyle(.secondary).textSelection(.enabled)
+            Button("Reload files") { Task { await model.reloadRoutineFiles() } }
+                .buttonStyle(.link)
+                .disabled(model.reloadingFiles)
+        }
+        .font(.caption)
+    }
+
+    // MARK: The pane
+
+    @ViewBuilder private func pane(_ openRow: Automation?) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let kind = model.newKind {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Kind", selection: Binding(get: { kind }, set: { model.requestNew($0) })) {
+                        ForEach(AutomationsModel.NewKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .horizontalRadioGroupLayout()
+                    .labelsHidden()
+                    Text(kind.hint).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if model.draft != nil {
+                GroupBox { JobEditor(model: model).padding(8) }
+            }
+            if model.selectedId != nil {
+                GroupBox { runHistory.padding(8) }
+            }
+            if model.newKind == .routine {
+                GroupBox { RoutineForm(model: model).padding(8) }
+            } else if model.newKind == .watch {
+                GroupBox { WatchForm(model: model).padding(8) }
+            }
+            if let openRow { GroupBox { details(openRow).padding(8) } }
+        }
+    }
+
+    private func details(_ row: Automation) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Text(verbatim: row.title).font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Close") { model.close() }.buttonStyle(.link)
+            }
+            switch row.source {
+            case .routine(let routine): RoutineDetail(routine: routine)
+            case .watch(let stream): WatchDetail(model: model, row: row, stream: stream).id(row.id)
+            case .task(let task): ChatTaskDetail(task: task)
+            case .job: EmptyView()
+            }
+        }
     }
 
     private var runHistory: some View {
@@ -126,32 +228,117 @@ struct JobsView: View {
     }
 }
 
-private struct JobRow: View {
-    let status: ScheduledJobStatus
-    /// Running on its schedule, or a Run now from here still waiting.
-    let running: Bool
+/// One source's failure, with a way to try only that one again.
+private struct LoadError<Value: Sendable>: View {
+    let what: String
+    let list: LoadedList<Value>
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(status.job.name).lineLimit(1).help(status.job.name)
-                if running {
-                    Text("running").font(.caption).foregroundStyle(.orange)
-                } else if let last = status.lastRun {
-                    Text(last.status).font(.caption)
-                        .foregroundStyle(last.status == "error" ? .red : .green)
-                        .help("Result of the most recent run.")
+        if let error = list.error {
+            HStack(spacing: 4) {
+                Text(verbatim: "Couldn't load \(what): \(error)").foregroundStyle(.red)
+                Button("Retry") { Task { await list.refresh() } }.buttonStyle(.link)
+            }
+            .font(.callout)
+        }
+    }
+}
+
+/// One automation on one line: on or off, what it is, how it last went and when it runs next.
+private struct AutomationRowView: View {
+    @Bindable var model: AutomationsModel
+    let row: Automation
+    /// Beside an open pane there is room only for the name and the next run.
+    let compact: Bool
+
+    private var busy: Bool { model.savingRows.contains(row.id) }
+
+    private var jobId: String? {
+        if case .job(let status) = row.source { return status.id }
+        return nil
+    }
+
+    /// A row the user should read before turning on says what it does.
+    private var note: String? {
+        guard row.shipsOff, case .routine(let r) = row.source else { return nil }
+        return r.description
+    }
+
+    private var resultColor: Color {
+        switch row.result?.tone {
+        case .ok: return .green
+        case .error: return .red
+        case .running: return .orange
+        case .plain, nil: return .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if case .task = row.source {
+                    Color.clear
+                } else {
+                    Toggle("", isOn: Binding(get: { row.on }, set: { _ in Task { await model.toggle(row) } }))
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                        .disabled(busy)
+                        .accessibilityLabel("\(row.title) is on")
                 }
             }
-            HStack(spacing: 6) {
-                Text(status.job.target.kind.title)
-                Text("·")
-                Text(describeNextRun(status)).lineLimit(1)
+            .frame(width: 16, height: 16)
+            Button { model.requestOpen(row) } label: { label }
+                .buttonStyle(.plain)
+            Group {
+                if let removal = row.removal {
+                    Button { model.pendingRemoval = row } label: { Image(systemName: "xmark").font(.caption) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .disabled(busy)
+                        .help(removal.label)
+                        .accessibilityLabel("\(removal.label) \(row.title)")
+                } else {
+                    Color.clear
+                }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .frame(width: 16, height: 16)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 10)
+        .background(model.isOpen(row) ? Color.accentColor.opacity(0.12) : .clear)
+        .contextMenu { if let jobId { jobActions(jobId) } }
+        .accessibilityActions { if let jobId { jobActions(jobId) } }
+    }
+
+    private var label: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: row.title).lineLimit(1).help(Text(verbatim: row.title))
+                if let note {
+                    Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !compact {
+                Text(row.label).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                Text(verbatim: row.result?.text ?? "").foregroundStyle(resultColor)
+                    .lineLimit(1)
+                    .help(Text(verbatim: row.result?.text ?? ""))
+                    .frame(width: 170, alignment: .leading)
+            }
+            Text(row.next).lineLimit(1).truncationMode(.tail).help(row.next)
+                .frame(width: compact ? 150 : 230, alignment: .trailing)
+        }
+        .font(.callout)
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func jobActions(_ id: String) -> some View {
+        Button("Run now") { Task { await model.runNow(id) } }.disabled(!model.canRunNow(id))
+        Button("Edit") { model.requestOpen(row) }
+        Divider()
+        Button("Delete…", role: .destructive) { model.pendingRemoval = row }
     }
 }
 
@@ -188,7 +375,7 @@ private struct JobRunRow: View {
             .buttonStyle(.plain)
             if open {
                 ScrollView {
-                    Text(run.body.isEmpty ? "No output." : run.body)
+                    Text(run.body.isEmpty ? "No output." : showInvisible(run.body))
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,7 +391,7 @@ private struct JobRunRow: View {
 /// The form for one job, as the web's `JobEditor`. The Agent choice swaps
 /// which fields follow: a specialist for Yarvis, a directory for Claude Code.
 private struct JobEditor: View {
-    @Bindable var model: JobsModel
+    @Bindable var model: AutomationsModel
 
     private static let cronHint = "Five fields — minute, hour, day of month, month, day of week — in this machine's "
         + "local time; for example 0 9 * * 1-5 is 09:00 on weekdays."
@@ -279,7 +466,7 @@ private struct JobEditor: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!draft.wrappedValue.canSave || model.saving)
-                    Button("Cancel") { model.cancel() }
+                    Button("Cancel") { model.close() }
                     if model.selectedId != nil {
                         Spacer()
                         Button(model.confirmingDelete ? "Delete for good?" : "Delete", role: .destructive) {

@@ -263,6 +263,11 @@ const OUTSIDE_TOOLS: &[&str] = &[
     "delegate",
     "recall",
     "list_memories",
+    "lookup_entity",
+    // These answer with stored memories about what was named.
+    "remember",
+    "correct_memory",
+    "link_entity",
     "find_finished_tasks",
     "find_similar_tasks",
     "create_task",

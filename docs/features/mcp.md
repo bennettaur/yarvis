@@ -174,7 +174,7 @@ To set them:
   For several at once, tick the tools and press **Confirm suggested ratings**,
   which leaves the ones you already rated as they are, or use **Rate as…**.
 - **On an approval prompt** in the app, whether in the chat, floating over another page, or for
-  heads-down mode. The prompt shows the tool's risk, whether that is suggested
+  heads-down mode, and in the Android app. The prompt shows the tool's risk, whether that is suggested
   or confirmed, and whether the server is trusted. What you set there is
   saved as confirmed, and is for later calls: the one waiting still needs
   **Approve** or **Deny**.
@@ -322,8 +322,9 @@ Memory tools:
 
 | Tool | What it does |
 | --- | --- |
-| `recall` | Searches memory by meaning, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
-| `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`) |
+| `recall` | Searches memory by meaning and by the words in the query, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
+| `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`), with the [people and things it names](assistant.md#people-and-things-memories-name) |
+| `lookup_entity` | Finds a person, project, repo or other thing by name, ticket key or link, with the memories about it. A session can't use an entity's id to give it a new name, or change who a saved name means; both are done in chat |
 | `take_note` | Stores a quick note, which feeds the daily and weekly recaps |
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |
 | `forget` | Deletes a memory |
@@ -654,8 +655,8 @@ doesn't get `remember`,
 Yarvis agent reads memory and every workspace), even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
-when the run was queued, it doesn't get `recall`, `list_memories` or `list_tasks` either,
-since anyone can write the ticket it acts on. It gets them all back once the
+when the run was queued, it doesn't get `recall`, `list_memories`, `lookup_entity` or
+`list_tasks` either, since anyone can write the ticket it acts on. It gets them all back once the
 run ends.
 
 ### Reviewing changes before a pull request
@@ -847,9 +848,11 @@ after a restart.
   answers go back to the asking agent and not to type secrets.
 - It checks the `Host` header. A web page that points a name it controls at
   127.0.0.1 can't reach it.
-- Memory contents are treated as untrusted data on the way out. `recall` and
-  `list_memories` wrap each result in tags that carry a per-request nonce, and
-  name that nonce in the warning that comes with them. Content that writes its
+- Memory contents are treated as untrusted data on the way out. `recall`,
+  `list_memories`, `lookup_entity` and `remember` (which can show a memory about
+  each person or thing a name was linked to or might mean) wrap stored text in
+  tags that carry a per-request nonce, and name that nonce in the warning that
+  comes with them. Content that writes its
   own closing tag can't end the block and give the calling agent instructions.
 - Memories written through this endpoint are stamped `source: "mcp"` and
   reported that way, so a reading agent can tell what it wrote itself from

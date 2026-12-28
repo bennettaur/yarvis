@@ -102,7 +102,9 @@ struct Subscriber {
     lagged: Arc<AtomicBool>,
 }
 
-struct Inner {
+/// A terminal's output and who is following it. A session's PTY fills one, and
+/// so does a teammate's tmux pane (`tmux::client::Pane`).
+pub(super) struct Stream {
     buf: VecDeque<u8>,
     /// Offset one past the last byte ever produced, trimmed bytes included.
     end_offset: u64,
@@ -112,9 +114,102 @@ struct Inner {
     owner: Option<u64>,
     client_sizes: HashMap<u64, Size>,
     exit: Option<u32>,
+    /// No more output will come, whether or not there is an exit code.
+    ended: bool,
 }
 
-impl Inner {
+impl Stream {
+    pub(super) fn new(size: Size, start_offset: u64) -> Self {
+        Self {
+            buf: VecDeque::new(),
+            end_offset: start_offset,
+            subs: HashMap::new(),
+            size,
+            owner: None,
+            client_sizes: HashMap::new(),
+            exit: None,
+            ended: false,
+        }
+    }
+
+    pub(super) fn publish(&mut self, data: &[u8], cap: usize) {
+        let offset = self.append(data, cap);
+        self.broadcast(&Event::Output {
+            offset,
+            bytes: Bytes::copy_from_slice(data),
+        });
+    }
+
+    /// Changes the size from outside, for a terminal whose clients don't set it.
+    pub(super) fn set_size(&mut self, size: Size) {
+        if self.size != size {
+            self.size = size;
+            let ev = Event::Size {
+                size,
+                owner: self.owner,
+            };
+            self.broadcast(&ev);
+        }
+    }
+
+    /// Dropping every sender closes each client's queue once it is drained,
+    /// which is how client tasks learn the terminal ended after its last byte.
+    /// `None` means the output stopped without the terminal ending.
+    pub(super) fn end(&mut self, exit: Option<u32>) {
+        self.exit = exit;
+        self.ended = true;
+        self.subs.clear();
+    }
+
+    pub(super) fn end_offset(&self) -> u64 {
+        self.end_offset
+    }
+
+    pub(super) fn exit(&self) -> Option<u32> {
+        self.exit
+    }
+
+    pub(super) fn unsubscribe(&mut self, client: u64) {
+        self.subs.remove(&client);
+    }
+
+    /// See [`Session::subscribe`].
+    pub(super) fn subscribe(&mut self, client: u64, from: Option<u64>, queue: usize) -> Attach {
+        let buf_start = self.buf_start();
+        let end = self.end_offset;
+        let (start, resumed, lost) = match from {
+            Some(o) if o >= buf_start && o <= end => (o, true, 0),
+            // Older than what's kept: the gap is lost, so send everything kept.
+            Some(o) if o < buf_start => (buf_start, false, buf_start - o),
+            // Past the end, such as an offset from a previous server run.
+            Some(_) | None => (buf_start, false, 0),
+        };
+        let skip = (start - buf_start) as usize;
+        let catchup: Vec<u8> = self.buf.range(skip..).copied().collect();
+        let lagged = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel(queue);
+        if !self.ended {
+            self.subs.insert(
+                client,
+                Subscriber {
+                    tx,
+                    lagged: lagged.clone(),
+                },
+            );
+        }
+        Attach {
+            rx,
+            lagged,
+            start_offset: start,
+            catchup,
+            resumed,
+            lost_bytes: lost,
+            size: self.size,
+            owner: self.owner,
+            exit: self.exit,
+        }
+    }
+
     /// Sends to every subscriber without blocking. A full queue drops that
     /// subscriber and flags it, so its task resyncs from scrollback instead of
     /// holding up the PTY or the other clients.
@@ -158,7 +253,7 @@ struct Input {
 
 pub struct Session {
     limits: Limits,
-    inner: Mutex<Inner>,
+    inner: Mutex<Stream>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
@@ -221,15 +316,7 @@ impl Session {
         let (input_tx, mut input_rx) = mpsc::channel::<Input>(INPUT_QUEUE);
         let session = Arc::new(Session {
             limits: start.limits,
-            inner: Mutex::new(Inner {
-                buf: VecDeque::new(),
-                end_offset: start.start_offset,
-                subs: HashMap::new(),
-                size: start.size,
-                owner: None,
-                client_sizes: HashMap::new(),
-                exit: None,
-            }),
+            inner: Mutex::new(Stream::new(start.size, start.start_offset)),
             master: Mutex::new(pair.master),
             shell_pid: child.process_id(),
             killer: Mutex::new(child.clone_killer()),
@@ -278,12 +365,7 @@ impl Session {
     }
 
     fn publish(&self, data: &[u8]) {
-        let mut g = lock(&self.inner);
-        let offset = g.append(data, self.limits.scrollback_cap);
-        g.broadcast(&Event::Output {
-            offset,
-            bytes: Bytes::copy_from_slice(data),
-        });
+        lock(&self.inner).publish(data, self.limits.scrollback_cap);
     }
 
     /// The shell's exit code. Polled rather than waited on so `is_running`
@@ -299,56 +381,19 @@ impl Session {
         }
     }
 
-    /// Dropping every sender closes each client's queue once it is drained,
-    /// which is how client tasks learn the session ended after its last byte.
     fn mark_exited(&self, code: u32) {
-        let mut g = lock(&self.inner);
-        g.exit = Some(code);
-        g.subs.clear();
+        lock(&self.inner).end(Some(code));
     }
 
     /// Snapshots the scrollback from `from` (or from the oldest kept byte) and
     /// subscribes `client` to everything after it, atomically.
     pub fn subscribe(&self, client: u64, from: Option<u64>) -> Attach {
-        let mut g = lock(&self.inner);
-        let buf_start = g.buf_start();
-        let end = g.end_offset;
-        let (start, resumed, lost) = match from {
-            Some(o) if o >= buf_start && o <= end => (o, true, 0),
-            // Older than what's kept: the gap is lost, so send everything kept.
-            Some(o) if o < buf_start => (buf_start, false, buf_start - o),
-            // Past the end, such as an offset from a previous server run.
-            Some(_) | None => (buf_start, false, 0),
-        };
-        let skip = (start - buf_start) as usize;
-        let catchup: Vec<u8> = g.buf.range(skip..).copied().collect();
-        let lagged = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel(self.limits.client_queue);
-        if g.exit.is_none() {
-            g.subs.insert(
-                client,
-                Subscriber {
-                    tx,
-                    lagged: lagged.clone(),
-                },
-            );
-        }
-        Attach {
-            rx,
-            lagged,
-            start_offset: start,
-            catchup,
-            resumed,
-            lost_bytes: lost,
-            size: g.size,
-            owner: g.owner,
-            exit: g.exit,
-        }
+        lock(&self.inner).subscribe(client, from, self.limits.client_queue)
     }
 
     pub fn detach(&self, client: u64) {
         let mut g = lock(&self.inner);
-        g.subs.remove(&client);
+        g.unsubscribe(client);
         g.client_sizes.remove(&client);
         if g.owner == Some(client) {
             // The PTY keeps its size; the next client to type or focus takes over.
@@ -399,7 +444,7 @@ impl Session {
         Ok(())
     }
 
-    fn apply_size(&self, g: &mut Inner, size: Size) {
+    fn apply_size(&self, g: &mut Stream, size: Size) {
         if size != g.size && lock(&self.master).resize(size.pty()).is_ok() {
             g.size = size;
         }
@@ -501,6 +546,23 @@ impl Session {
         }
     }
 
+    /// Whether process `pid` is in the group holding the PTY's foreground, its
+    /// leader or not. `None` when either group can't be read.
+    pub fn in_foreground(&self, pid: i32) -> Option<bool> {
+        #[cfg(unix)]
+        {
+            let fg = lock(&self.master).process_group_leader()?;
+            // SAFETY: getpgid only looks the process up.
+            let group = unsafe { libc::getpgid(pid) };
+            (fg > 0 && group > 0).then_some(group == fg)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
     /// Whether the session's own child, rather than anything it started,
     /// leads the PTY's foreground process group while still running.
     pub fn child_leads_foreground(&self) -> bool {
@@ -551,19 +613,11 @@ impl Session {
 mod tests {
     use super::*;
 
-    fn inner(end_offset: u64) -> Inner {
-        Inner {
-            buf: VecDeque::new(),
-            end_offset,
-            subs: HashMap::new(),
-            size: Size { cols: 80, rows: 24 },
-            owner: None,
-            client_sizes: HashMap::new(),
-            exit: None,
-        }
+    fn inner(end_offset: u64) -> Stream {
+        Stream::new(Size { cols: 80, rows: 24 }, end_offset)
     }
 
-    fn kept(g: &Inner) -> Vec<u8> {
+    fn kept(g: &Stream) -> Vec<u8> {
         g.buf.iter().copied().collect()
     }
 

@@ -5,6 +5,7 @@ import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.IssueLink
 import dev.yarvis.android.api.ProvisionEvent
 import dev.yarvis.android.api.PtyIds
+import dev.yarvis.android.api.WorkspaceFactoryRun
 import dev.yarvis.android.api.WorkspaceRepoPr
 import dev.yarvis.android.api.WorkspaceSummaryPr
 import dev.yarvis.android.api.WorkspaceTask
@@ -47,8 +48,8 @@ class WorkspaceRulesTest {
     fun `archived workspaces show only when asked for`() {
         val list = listOf(summary("a"), summary("b", status = "archived"))
 
-        assertEquals(listOf("a"), shownGroups(list, showArchived = false).flatMap { g -> g.workspaces.map { it.id } })
-        assertEquals(listOf("a", "b"), shownGroups(list, showArchived = true).flatMap { g -> g.workspaces.map { it.id } })
+        assertEquals(listOf("a"), shownWorkspaces(list, showArchived = false).map { it.id })
+        assertEquals(listOf("a", "b"), shownWorkspaces(list, showArchived = true).map { it.id })
     }
 
     private fun pr(
@@ -255,5 +256,23 @@ class WorkspaceRulesTest {
         assertEquals("acme/api#12", issueLinkLabel(IssueLink("i", "github", "acme/api", "12")))
         assertEquals("#678", issueLinkLabel(IssueLink("i", "azure", "org", "678")))
         assertEquals("PROJ-45", issueLinkLabel(IssueLink("i", "jira", "site", "PROJ-45")))
+    }
+
+    @Test
+    fun `factory runs come first, newest on top, and keep their place when the first workspace is archived`() {
+        val one = WorkspaceFactoryRun("f1", "Ship it", 7)
+        val two = WorkspaceFactoryRun("f2", "Dark mode")
+        val all = listOf(
+            summary("plan1", status = "archived", factoryRun = one),
+            summary("plan2", factoryRun = two),
+            summary("build1", factoryRun = one),
+            summary("mine", repoNames = listOf("api")),
+        )
+
+        val groups = groupWorkspacesByRun(shownWorkspaces(all, showArchived = false), all)
+
+        assertEquals(listOf("Dark mode", "Ship it #7", "api"), groups.map { it.label })
+        assertEquals(listOf("f2", "f1", null), groups.map { it.runId })
+        assertEquals(listOf("build1"), groups[1].workspaces.map { it.id })
     }
 }

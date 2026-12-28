@@ -33,12 +33,24 @@ export interface PtyOutput {
 /**
  * What the server sends just before a binary frame of catch-up bytes: on
  * attach (`attached`), and when this client fell behind and is caught up
- * again (`resync`). Only the end offset matters here, since every frame
- * carries its own start.
+ * again (`resync`). `mode` says whether the bytes repaint the screen or carry
+ * on from it. Only the end offset is here, since every frame carries its own
+ * start.
  */
 interface AttachHeader {
   type: "attached" | "resync";
+  mode: "resume" | "snapshot";
   endOffset: number;
+  cols: number;
+  rows: number;
+}
+
+/** The size the server says a session has. */
+export interface PtyGrid {
+  cols: number;
+  rows: number;
+  /** The output after this repaints everything, so what is on screen has to go. */
+  repaint: boolean;
 }
 
 const RECONNECT_MS = 1_000;
@@ -48,6 +60,7 @@ interface Connection {
   socket: WebSocket | null;
   output: Set<(chunk: PtyOutput) => void>;
   exit: Set<() => void>;
+  grid: Set<(grid: PtyGrid) => void>;
   /** Stream offset one past the last byte received, for a reconnect. */
   nextOffset: number | null;
   /** Settles the pending `attachPty` with the first catch-up frame. */
@@ -56,13 +69,18 @@ interface Connection {
     reject: (e: Error) => void;
     header: AttachHeader | null;
   } | null;
+  onProblem?: (problem: string | null) => void;
   exited: boolean;
+  /** Why the server refused the terminal, sent just before it closes the socket. */
+  refusal?: string;
   retry?: ReturnType<typeof setTimeout>;
   /** The size and folder sent with the auth message, and again on a reconnect. */
   attachArgs: { cols: number; rows: number; cwd?: string };
 }
 
 const connections = new Map<string, Connection>();
+
+const isTeammate = (id: string) => id.startsWith("ws-teammate:");
 
 function connectionFor(id: string): Connection {
   let conn = connections.get(id);
@@ -71,6 +89,7 @@ function connectionFor(id: string): Connection {
       socket: null,
       output: new Set(),
       exit: new Set(),
+      grid: new Set(),
       nextOffset: null,
       pendingAttach: null,
       exited: false,
@@ -87,19 +106,28 @@ function readFrame(data: ArrayBuffer): PtyOutput {
 }
 
 function handleText(conn: Connection, text: string): void {
-  let msg: { type?: string } & Partial<AttachHeader>;
+  let msg: { type?: string; error?: string } & Partial<AttachHeader>;
   try {
     msg = JSON.parse(text);
   } catch {
     return;
   }
+  const { cols, rows } = msg;
+  if (cols && rows) {
+    // The first snapshot goes to a terminal that is still empty.
+    const repaint = msg.mode === "snapshot" && !conn.pendingAttach;
+    for (const cb of conn.grid) cb({ cols, rows, repaint });
+  }
   if (msg.type === "attached" || msg.type === "resync") {
+    conn.onProblem?.(null);
     // A resync's bytes go to the output listeners like any others; only the
     // first header after `attachPty` belongs to the snapshot it returns.
     if (conn.pendingAttach) conn.pendingAttach.header = msg as AttachHeader;
   } else if (msg.type === "exit") {
     conn.exited = true;
     for (const cb of conn.exit) cb();
+  } else if (msg.type === "error") {
+    conn.refusal = msg.error;
   }
 }
 
@@ -128,6 +156,7 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
     return;
   }
   conn.socket = socket;
+  conn.refusal = undefined;
   socket.addEventListener("message", (e) => {
     if (typeof e.data === "string") handleText(conn, e.data);
     else if (e.data instanceof ArrayBuffer) handleBinary(conn, e.data);
@@ -135,16 +164,20 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
   socket.addEventListener("close", (e) => {
     if (conn.socket !== socket) return;
     conn.socket = null;
-    if (conn.pendingAttach) {
-      conn.pendingAttach.reject(new Error(e.reason || "the terminal connection closed"));
+    const refused = refusedByServer(e.code);
+    const reason = conn.refusal || e.reason || "the terminal connection closed";
+    // A teammate's first attach is tried again: tmux can be briefly unreachable,
+    // and an attach never starts a shell under a teammate's id.
+    if (conn.pendingAttach && (refused || !isTeammate(id))) {
+      conn.pendingAttach.reject(new Error(reason));
       conn.pendingAttach = null;
       return;
     }
+    if (conn.exited || conn.output.size === 0) return;
+    conn.onProblem?.(refused ? reason : "Can't reach this terminal. Trying again…");
     // Reconnect while someone is still watching and the shell is alive. The
     // catch-up after a reconnect arrives as ordinary output from `nextOffset`.
-    if (!conn.exited && conn.output.size > 0 && !refusedByServer(e.code)) {
-      conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
-    }
+    if (!refused) conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
   });
 }
 
@@ -180,7 +213,7 @@ function dropSocket(conn: Connection): void {
 }
 
 function release(id: string, conn: Connection): void {
-  if (conn.output.size > 0 || conn.exit.size > 0) return;
+  if (conn.output.size > 0 || conn.exit.size > 0 || conn.grid.size > 0) return;
   dropSocket(conn);
   connections.delete(id);
 }
@@ -192,12 +225,22 @@ onAuthChange((signedIn) => {
 });
 
 /** Attaches to session `id`, which the server spawns a shell for if it does
- * not yet exist. Returns the scrollback to replay and the offset it ends at.
- * `cwd` sets the working directory for a freshly spawned shell (ignored on
- * reattach). Subscribe with `onPtyOutput` first, so nothing after the
- * snapshot is missed. */
-export const attachPty = (id: string, cols: number, rows: number, cwd?: string) => {
+ * not yet exist, except under a teammate's id. Returns the scrollback to replay
+ * and the offset it ends at. `cwd` sets the working directory for a freshly
+ * spawned shell (ignored on reattach). Subscribe with `onPtyOutput` first, so
+ * nothing after the snapshot is missed. Rejects when the first attach fails,
+ * except that a teammate's is tried again unless the server refused it.
+ * `onProblem` gets the reason when the connection is lost while someone is
+ * watching, and null once it is back. */
+export const attachPty = (
+  id: string,
+  cols: number,
+  rows: number,
+  cwd?: string,
+  onProblem?: (problem: string | null) => void,
+) => {
   const conn = connectionFor(id);
+  conn.onProblem = onProblem;
   conn.attachArgs = { cols, rows, cwd };
   conn.nextOffset = null;
   conn.exited = false;
@@ -217,6 +260,8 @@ export const writePty = async (id: string, data: string): Promise<void> => {
     socket.send(JSON.stringify({ type: "input", data }));
     return;
   }
+  // Only a viewer's socket can type into a teammate.
+  if (isTeammate(id)) return;
   await core("pty_write", { id, data });
 };
 
@@ -288,6 +333,17 @@ export const onPtyOutput = async (
   conn.output.add(cb);
   return () => {
     conn.output.delete(cb);
+    release(id, conn);
+  };
+};
+
+/** Subscribe to the size the server gives a session: on every attach, and
+ * whenever it changes. Each call comes before the output drawn for it. */
+export const onPtyGrid = (id: string, cb: (grid: PtyGrid) => void): UnlistenFn => {
+  const conn = connectionFor(id);
+  conn.grid.add(cb);
+  return () => {
+    conn.grid.delete(cb);
     release(id, conn);
   };
 };

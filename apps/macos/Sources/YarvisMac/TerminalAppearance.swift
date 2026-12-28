@@ -19,14 +19,17 @@ final class TerminalAppearance {
     /// leaves the server on the last size rather than whichever write won.
     @ObservationIgnored private var saving: Task<Void, Never>?
 
-    var font: NSFont {
-        NSFont(name: TerminalFontSize.family, size: CGFloat(size))
-            ?? .monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
+    var font: NSFont { font(size: CGFloat(size)) }
+
+    func font(size: CGFloat) -> NSFont {
+        NSFont(name: TerminalFontSize.family, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
     }
+
+    var background: NSColor { nsColor(theme.background) }
 
     func attach(_ view: TerminalView) {
         views.add(view)
-        view.font = font
+        if !(view is ServerSizedTerminalView) { view.font = font }
         paint(view)
     }
 
@@ -86,7 +89,8 @@ final class TerminalAppearance {
     private func apply(_ next: Int) {
         size = next
         let font = self.font
-        for view in views.allObjects { view.font = font }
+        // A server-sized view scales its own text, with this size as its limit.
+        for view in views.allObjects where !(view is ServerSizedTerminalView) { view.font = font }
     }
 }
 

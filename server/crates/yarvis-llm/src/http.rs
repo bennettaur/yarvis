@@ -44,9 +44,10 @@ pub struct HttpClient(reqwest::Client);
 
 /// Installs ring as the process's rustls crypto provider, once.
 ///
-/// reqwest is built without a provider of its own, which keeps aws-lc-rs out
-/// of the build, and building a client before one is installed fails. Test
-/// binaries never run `main`, so every client constructor calls this too.
+/// reqwest is built without a provider of its own, so building a client before
+/// one is installed panics. rustls can't pick a default either, because
+/// `monty-pool` compiles in aws-lc-rs beside ring. Test binaries never run
+/// `main`, so every client constructor calls this too.
 pub fn ensure_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
@@ -104,7 +105,8 @@ pub(crate) fn header_map<'a>(
     for (name, value) in pairs {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| LlmError::Config(format!("invalid header name: {name}")))?;
-        let mut value = HeaderValue::from_str(value)
+        // `from_str` takes only ASCII. Neither takes a line break.
+        let mut value = HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| LlmError::Config(format!("invalid value for header {name}")))?;
         if is_sensitive(&name) {
             value.set_sensitive(true);
@@ -647,6 +649,17 @@ mod tests {
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         header_map(pairs.iter().copied()).unwrap()
+    }
+
+    #[test]
+    fn a_header_value_may_hold_non_ascii_text_but_no_control_characters() {
+        assert_eq!(
+            headers(&[("x-team", "Zoë")])["x-team"].as_bytes(),
+            "Zoë".as_bytes()
+        );
+        for value in ["a\r\nx-other: b", "a\nb", "a\0b", "a\x7fb"] {
+            assert!(header_map([("x-team", value)]).is_err(), "{value:?}");
+        }
     }
 
     #[test]
