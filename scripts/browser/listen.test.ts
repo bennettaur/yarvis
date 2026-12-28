@@ -14,7 +14,7 @@ function fakeStream(label: string) {
     muted: false,
     enabled: true,
     readyState: "live",
-    getSettings: () => ({}),
+    getSettings: () => ({ deviceId: "secret-device", groupId: "secret-group", sampleRate: 48_000 }),
     stop: () => {},
   });
   return { label, getTracks: () => [track], getAudioTracks: () => [track] };
@@ -65,6 +65,7 @@ const fakes: Record<string, unknown> = {
 };
 const g = globalThis as Record<string, unknown>;
 let restore: (() => void)[] = [];
+let logged: unknown[] = [];
 
 function replace(target: object, key: string, value: unknown) {
   const saved = Object.getOwnPropertyDescriptor(target, key);
@@ -89,7 +90,9 @@ beforeEach(() => {
       return fakeStream("Desk mic");
     },
   });
-  const info = spyOn(console, "info").mockImplementation(() => {});
+  const info = spyOn(console, "info").mockImplementation((...line) => {
+    logged.push(line);
+  });
   restore.push(() => info.mockRestore());
 });
 
@@ -97,6 +100,7 @@ afterEach(() => {
   for (const undo of restore.reverse()) undo();
   restore = [];
   askedMicrophones = [];
+  logged = [];
   for (const label of Object.keys(loudness)) delete loudness[label];
 });
 
@@ -186,6 +190,14 @@ describe("listenToTab", () => {
     const { stop } = await start();
     await stop();
     expect(askedMicrophones).toEqual(["usb"]);
+  });
+
+  it("logs the settings that help debugging, but no device ids", async () => {
+    const { stop } = await start();
+    await stop();
+    const log = JSON.stringify(logged);
+    expect(log).toContain("48000");
+    expect(log).not.toContain("secret");
   });
 
   it("opens no microphone, and doesn't mention one, when it is left out", async () => {
