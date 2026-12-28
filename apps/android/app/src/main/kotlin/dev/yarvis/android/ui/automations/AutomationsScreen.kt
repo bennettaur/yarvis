@@ -189,7 +189,7 @@ private fun RowCard(row: AutomationRow, page: AutomationsPage, viewModel: Automa
                     modifier = Modifier.semantics { contentDescription = "${row.title} is on" },
                 )
             }
-            Column(Modifier.weight(1f).clickable { viewModel.open(row) }) {
+            Column(Modifier.weight(1f).clickable(enabled = !busy || row.source !is AutomationSource.Job) { viewModel.open(row) }) {
                 Text(row.title, style = MaterialTheme.typography.titleSmall)
                 Note(listOf(row.label, row.next).filter { it.isNotEmpty() }.joinToString(" · "))
                 if (shipsOff(row)) Note((row.source as AutomationSource.Routine).routine.description)

@@ -118,19 +118,31 @@ class AutomationsViewModelTest {
     }
 
     @Test
-    fun `saving a job opened while its switch was saving keeps the switch`() = runTest {
+    fun `a job opens only once its switch has settled, so saving it keeps the switch`() = runTest {
         api.jobs = listOf(ScheduledJobStatus(job("sweep")))
         val vm = loaded()
         api.actionGate = CompletableDeferred()
         vm.toggle(vm.row("sweep"))
         runCurrent()
         vm.open(vm.row("sweep"))
+        assertNull(vm.page.pane)
+
         api.actionGate!!.complete(Unit)
         advanceUntilIdle()
+        vm.open(vm.row("sweep"))
+        assertFalse((vm.page.pane as Pane.Job).draft.enabled)
+    }
 
-        val pane = vm.page.pane as Pane.Job
-        assertFalse(pane.draft.enabled)
-        assertFalse(pane.edited)
+    @Test
+    fun `a switched job shows its new state even when the list fails to load`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        api.jobsError = IOException("timeout")
+        vm.toggle(vm.row("sweep"))
+        advanceUntilIdle()
+
+        assertFalse(vm.row("sweep").on)
+        assertEquals("timeout", vm.page.loadErrors[AutomationList.Jobs])
     }
 
     @Test

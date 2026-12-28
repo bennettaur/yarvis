@@ -228,10 +228,9 @@ class AutomationsViewModel(
     fun toggle(row: AutomationRow) = change(row.key) {
         when (val source = row.source) {
             is AutomationSource.Job -> {
-                val id = source.status.job.id
-                api.setScheduledJobEnabled(id, !row.on)
-                // The job may have been opened meanwhile, and saving it must not undo this.
-                updateJob(id) { it.copy(draft = it.draft.copy(enabled = !row.on), saved = it.saved.copy(enabled = !row.on)) }
+                api.setScheduledJobEnabled(source.status.job.id, !row.on)
+                // The list may fail to load next, and a job opened from it is saved with its switch.
+                _state.update { page -> page.copy(jobs = page.jobs?.map { if (jobKey(it.job.id) == row.key) it.copy(job = it.job.copy(enabled = !row.on)) else it }) }
             }
             is AutomationSource.Routine -> headsDown.setHeadsDownRoutineEnabled(source.routine.name, !row.on)
             is AutomationSource.Watch -> headsDown.setWorkStreamPaused(source.stream.id, row.on)
@@ -301,6 +300,8 @@ class AutomationsViewModel(
     fun open(row: AutomationRow) {
         val source = row.source
         if (source !is AutomationSource.Job) return show(Pane.Details(row.key))
+        // Its form would hold the old switch, and saving that would undo the change.
+        if (row.key in _state.value.busy) return
         val job = source.status.job
         val input = jobInputFrom(job)
         show(Pane.Job(job.id, draft = input, saved = input))
