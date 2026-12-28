@@ -385,8 +385,8 @@ Native:
 - **Automations.** Everything Yarvis runs for you, in one list by next run:
   scheduled jobs, heads-down routines, watches and the tasks a chat
   scheduled, with what each last found and what holds it back. Turn one on
-  or off, remove it (which asks first), or open it for its details. Filter by
-  kind, or search. A job opens in the editor: a cron schedule or preset, a
+  or off, remove it (which asks first), open it for its details, or search
+  the list. A job opens in the editor: a cron schedule or preset, a
   prompt, and the agent that runs it (Yarvis with an optional specialist,
   or a headless Claude Code session with a directory, model and permission
   mode), with Run now and a run history whose runs open in place. The editor
