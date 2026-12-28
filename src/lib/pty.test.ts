@@ -98,7 +98,32 @@ describe("the PTY socket client", () => {
       { cols: 120, rows: 30, repaint: true },
       "new",
     ]);
+
+    seen.length = 0;
+    socket.serverClose(1006);
+    await waitFor(() => fakeSockets().length === before + 2, "the reconnect", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ ...header, type: "attached", mode: "resume", cols: 120 });
+    second?.sendJson({ ...header, type: "attached", cols: 120 });
+    expect(seen).toEqual([
+      { cols: 120, rows: 30, repaint: false },
+      { cols: 120, rows: 30, repaint: true },
+    ]);
     unGrid();
+    unOutput();
+  });
+
+  it("tries a teammate's first attach again, unless the server refused it", async () => {
+    const unOutput = await onPtyOutput("ws-teammate:w/1/1", () => {});
+    const before = fakeSockets().length;
+    const attached = attachPty("ws-teammate:w/1/1", 80, 24);
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    fakeSockets()[before]?.serverClose(1011);
+    await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
+    second?.serverClose(4400, "bad request");
+    await expect(attached).rejects.toThrow("that teammate's terminal has closed");
     unOutput();
   });
 

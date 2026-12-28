@@ -19,6 +19,7 @@ const cardStates = new Map<string, CardState>();
 export default function WorkspaceTeammates({ workspaceId }: { workspaceId: string }) {
   const { data, error } = useTeammates(workspaceId);
   const [row, setRow] = usePersistedBoolean("yarvis.teammates.row", false);
+  // In pixels: the hook keeps any number.
   const [cardWidth, setCardWidth] = usePersistedRatio("yarvis.teammates.cardWidth", 520);
 
   if (!data) {
@@ -67,7 +68,9 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
         </label>
       </div>
       <div
-        className={`min-h-0 flex-1 overflow-auto p-3 ${row ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
+        // The gutter is always there: a scrollbar that came and went would change
+        // the cards' width, and with it their height, over and over.
+        className={`min-h-0 flex-1 overflow-auto p-3 [scrollbar-gutter:stable]${row ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
         style={
           row
             ? undefined

@@ -33,8 +33,9 @@ export interface PtyOutput {
 /**
  * What the server sends just before a binary frame of catch-up bytes: on
  * attach (`attached`), and when this client fell behind and is caught up
- * again (`resync`). Only the end offset matters here, since every frame
- * carries its own start.
+ * again (`resync`). `mode` says whether the bytes repaint the screen or carry
+ * on from it. Only the end offset is here, since every frame carries its own
+ * start.
  */
 interface AttachHeader {
   type: "attached" | "resync";
@@ -69,6 +70,8 @@ interface Connection {
     header: AttachHeader | null;
   } | null;
   exited: boolean;
+  /** Why the server refused the terminal, sent just before it closes the socket. */
+  refusal?: string;
   retry?: ReturnType<typeof setTimeout>;
   /** The size and folder sent with the auth message, and again on a reconnect. */
   attachArgs: { cols: number; rows: number; cwd?: string };
@@ -100,7 +103,7 @@ function readFrame(data: ArrayBuffer): PtyOutput {
 }
 
 function handleText(conn: Connection, text: string): void {
-  let msg: { type?: string } & Partial<AttachHeader>;
+  let msg: { type?: string; error?: string } & Partial<AttachHeader>;
   try {
     msg = JSON.parse(text);
   } catch {
@@ -108,6 +111,7 @@ function handleText(conn: Connection, text: string): void {
   }
   const { cols, rows } = msg;
   if (cols && rows) {
+    // The first snapshot goes to a terminal that is still empty.
     const repaint = msg.mode === "snapshot" && !conn.pendingAttach;
     for (const cb of conn.grid) cb({ cols, rows, repaint });
   }
@@ -118,6 +122,8 @@ function handleText(conn: Connection, text: string): void {
   } else if (msg.type === "exit") {
     conn.exited = true;
     for (const cb of conn.exit) cb();
+  } else if (msg.type === "error") {
+    conn.refusal = msg.error;
   }
 }
 
@@ -146,6 +152,7 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
     return;
   }
   conn.socket = socket;
+  conn.refusal = undefined;
   socket.addEventListener("message", (e) => {
     if (typeof e.data === "string") handleText(conn, e.data);
     else if (e.data instanceof ArrayBuffer) handleBinary(conn, e.data);
@@ -153,8 +160,12 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
   socket.addEventListener("close", (e) => {
     if (conn.socket !== socket) return;
     conn.socket = null;
-    if (conn.pendingAttach) {
-      conn.pendingAttach.reject(new Error(e.reason || "the terminal connection closed"));
+    // tmux can be briefly unreachable, and attaching again never starts a shell
+    // under a teammate's id.
+    const mayRetryAttach = id.startsWith("ws-teammate:") && !refusedByServer(e.code);
+    if (conn.pendingAttach && !mayRetryAttach) {
+      const reason = conn.refusal || e.reason || "the terminal connection closed";
+      conn.pendingAttach.reject(new Error(reason));
       conn.pendingAttach = null;
       return;
     }
@@ -198,7 +209,7 @@ function dropSocket(conn: Connection): void {
 }
 
 function release(id: string, conn: Connection): void {
-  if (conn.output.size > 0 || conn.exit.size > 0) return;
+  if (conn.output.size > 0 || conn.exit.size > 0 || conn.grid.size > 0) return;
   dropSocket(conn);
   connections.delete(id);
 }

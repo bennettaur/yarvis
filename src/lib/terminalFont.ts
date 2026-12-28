@@ -73,6 +73,7 @@ const MIN_SCALED_FONT_SIZE = 6;
 let cellWidth: number | null = null;
 function measureCellWidth(): number {
   const ctx = document.createElement("canvas").getContext("2d");
+  // About right for most monospace fonts.
   if (!ctx) return 0.6;
   ctx.font = `100px ${TERMINAL_FONT_FAMILY}`;
   return ctx.measureText("W").width / 100;

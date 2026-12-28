@@ -296,27 +296,54 @@ describe("TerminalPanel splices the snapshot and the live stream", () => {
 
 describe("TerminalPanel at the server's size", () => {
   const rowCount = (host: HTMLElement) => host.querySelectorAll(".xterm-rows > div").length;
+  const teammatePanel = () =>
+    createElement(TerminalPanel, {
+      sessionId: "ws-teammate:w/1/0",
+      embedded: true,
+      serverSized: true,
+      takesFocus: false,
+    });
 
   it("takes the server's rows, never sends its own, and replaces the screen on a repaint", async () => {
     const end = snapshotOf("BEFORE");
-    const { host, screen, unmount } = await mountSettled(
-      createElement(TerminalPanel, {
-        sessionId: "ws-teammate:w/1/0",
-        embedded: true,
-        serverSized: true,
-      }),
-    );
+    emitDuringAttach = () => ptyGrid?.({ cols: 60, rows: 12, repaint: false });
+    const { host, screen, unmount } = await mountSettled(teammatePanel());
     try {
-      expect(screen()).toContain("BEFORE");
-      ptyGrid?.({ cols: 60, rows: 12, repaint: false });
+      await waitFor(() => screen().includes("BEFORE"), "the snapshot");
       await waitFor(() => rowCount(host) === 12, "the server's rows");
 
-      // An earlier offset too, which a stream that starts over can have.
+      // All at once, so STALE is still queued when the repaint is announced. The
+      // offset goes back too, as it can in a stream that starts over.
+      ptyOutput?.({ offset: end, bytes: encoder.encode("STALE") });
       ptyGrid?.({ cols: 60, rows: 12, repaint: true });
-      ptyOutput?.({ offset: end - 6, bytes: encoder.encode("AFTER") });
+      ptyOutput?.({ offset: 0, bytes: encoder.encode(`${"x".repeat(61)}AFTER`) });
       await waitFor(() => screen().includes("AFTER"), "the repaint");
       expect(screen()).not.toContain("BEFORE");
+      expect(screen()).not.toContain("STALE");
+      const firstRow = host.querySelector(".xterm-rows > div")?.textContent;
+      expect(firstRow?.trim()).toBe("x".repeat(60));
       expect(resizeCalls).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("sends a teammate nothing for scrolling past it, until the user clicks into it", async () => {
+    // On the alternate screen, where xterm turns the wheel into arrow keys.
+    snapshotOf("\x1b[?1049hPAGER");
+    const { host, screen, unmount } = await mountSettled(teammatePanel());
+    try {
+      await waitFor(() => screen().includes("PAGER"), "the snapshot");
+      const terminal = host.querySelector(".xterm");
+      const scroll = () =>
+        terminal?.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true }),
+        );
+      scroll();
+      expect(writes).toEqual([]);
+      host.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+      scroll();
+      expect(writes).toEqual(["\x1b[B"]);
     } finally {
       unmount();
     }

@@ -555,16 +555,21 @@ remembers its own split.
 
 When Claude Code runs an [agent team](https://code.claude.com/docs/en/agent-teams)
 with teammates in split panes, it keeps their terminals in a tmux server of its
-own. Press **Teammates** in the workspace's header to see them in a tab, one
-card each, with the teammate's name, what it is doing and its model. The
-terminals are the real ones: click into one and type, and the teammate gets it.
-Nothing about how the teammates run changes, and the `tmux attach` command
-Claude Code prints still works beside the tab.
+own. That takes `"teammateMode": "tmux"` in `~/.claude/settings.json`, and tmux
+on the server's machine.
+
+Press **Teammates** in the workspace's header to see them in a tab, one card
+each, with the teammate's name, what it is doing and its model. The terminals
+are the real ones: click into one and type, and the teammate gets it. Until you
+click into it, a terminal gets nothing from you, and scrolling over it scrolls
+the tab. The `tmux attach` command Claude Code prints still works beside the
+tab, and the tab never resizes a window you have open that way. With no such
+window open, tmux may resize the panes to make room for every teammate.
 
 - **Layout.** Switch between **Grid** and **Row**, and drag **Card size** to
-  make every card wider or narrower. tmux decides how many columns a terminal
-  has, so a wider card means bigger text, up to your terminal font size. A card
-  too narrow to read scrolls sideways.
+  set how wide a card is, or in the grid how narrow one may get. tmux decides
+  how many columns a terminal has, so a wider card means bigger text, up to your
+  terminal font size. A card too narrow to read scrolls sideways.
 - **Fold or widen a card.** Click a card's header to fold it, and the button on
   its right to give it the full width. Folding only hides the terminal. The
   teammate keeps working.
@@ -575,9 +580,12 @@ Claude Code prints still works beside the tab.
   `q` in that window to leave scrollback.
 
 The tab says so when no team is running, and when the server can't find tmux.
-Teammates that run inside the lead's own terminal have no terminal to show.
-Neither does the tab find a team whose lead you started inside your own tmux,
-since its panes are in your session.
+Teammates that run inside the lead's own terminal have no terminal to show. The
+tab can't find a team whose lead you started inside your own tmux, since its
+panes are in your session, or one whose lead started before the workspace had
+the hooks from [Sending an instruction to a running
+session](#sending-an-instruction-to-a-running-session). The Mac and Android apps
+don't show teammates yet.
 
 ### Remote Control
 

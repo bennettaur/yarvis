@@ -17,10 +17,6 @@ test("teammates", async ({ demo, page }) => {
           ? TEAM.map((teammate, pane) => ({
               ...teammate,
               id: `ws-teammate:demo/4242/${pane}`,
-              leadSessionKey: "ws-claude:demo",
-              claudeSessionId: null,
-              cols: 99,
-              rows: 30,
               scrolledInTmux: false,
               model: "claude-opus-5-6",
             }))

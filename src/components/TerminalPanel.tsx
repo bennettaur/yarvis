@@ -33,6 +33,10 @@ export interface TerminalPanelHandle {
 /** Coalesce ResizeObserver bursts (a window/panel drag fires at frame rate). */
 const RESIZE_DEBOUNCE_MS = 80;
 
+/** `ESC c`. Also ends an escape sequence that a dropped connection cut in half,
+ * which `Terminal.reset()` leaves open. */
+const FULL_RESET = new Uint8Array([0x1b, 0x63]);
+
 /**
  * A live shell rendered with xterm.js, backed by a persistent PTY in the Rust
  * core (`lib/pty.ts`). The session is keyed by `sessionId` and survives this
@@ -130,6 +134,10 @@ export default function TerminalPanel({
       }
     };
     term.open(container);
+    // xterm turns scrolling and mouse movement into input for some programs. A
+    // server-sized panel sits in a page the user scrolls past, so only one they
+    // clicked into may send any.
+    const passedOver = () => serverSized && document.activeElement !== term.textarea;
     term.attachCustomKeyEventHandler((e) => {
       const step = resolveFontSizeKey(e, currentChordStyle());
       if (step) {
@@ -165,10 +173,17 @@ export default function TerminalPanel({
       // While replaying captured scrollback, xterm answers the app's original
       // terminal queries (see the reattach path below). Those replies are stale
       // and must not reach the PTY, so drop everything for the replay's duration.
-      if (replayingScrollback) return;
+      if (replayingScrollback || passedOver()) return;
       void writePty(id, data);
     });
     cleanups.push(() => dataSub.dispose());
+    const leaveWheelToPage = (e: WheelEvent) => {
+      if (passedOver()) e.stopPropagation();
+    };
+    container.addEventListener("wheel", leaveWheelToPage, { capture: true });
+    cleanups.push(() =>
+      container.removeEventListener("wheel", leaveWheelToPage, { capture: true }),
+    );
 
     void (async () => {
       try {
@@ -197,12 +212,14 @@ export default function TerminalPanel({
         if (serverSized) {
           cleanups.push(
             onPtyGrid(id, ({ cols, rows, repaint }) => {
-              if (repaint) {
-                term.reset();
-                writtenEndOffset = 0;
-              }
-              term.resize(cols, rows);
-              fitToContainer();
+              if (repaint) writtenEndOffset = 0;
+              // Through the write queue, so output already in it is drawn first,
+              // at its own size.
+              term.write(repaint ? FULL_RESET : "", () => {
+                if (disposed) return;
+                term.resize(cols, rows);
+                fitToContainer();
+              });
             }),
           );
         }

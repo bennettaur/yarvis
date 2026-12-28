@@ -28,10 +28,6 @@ const { default: WorkspaceTeammates } = await import("./WorkspaceTeammates");
 const teammate = (pane: number, fields: Partial<Teammate>): Teammate => ({
   id: `ws-teammate:w1/77/${pane}`,
   name: null,
-  leadSessionKey: "ws-claude:w1",
-  claudeSessionId: null,
-  cols: 99,
-  rows: 30,
   scrolledInTmux: false,
   work: null,
   lastAction: null,

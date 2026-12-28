@@ -8,10 +8,6 @@ export interface Teammate {
   /** Its terminal's session id. */
   id: string;
   name: string | null;
-  leadSessionKey: string;
-  claudeSessionId: string | null;
-  cols: number;
-  rows: number;
   /** Someone has it scrolled back in tmux, where typing here does nothing. */
   scrolledInTmux: boolean;
   work: WorkKind | null;
@@ -25,7 +21,7 @@ export interface Teammates {
   tmuxMissing: boolean;
 }
 
-export async function getTeammates(workspaceId: string): Promise<Teammates> {
+async function getTeammates(workspaceId: string): Promise<Teammates> {
   const res = await sidecarFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/teammates`);
   if (!res.ok) throw new Error(`read teammates failed: ${res.status}`);
   return res.json();

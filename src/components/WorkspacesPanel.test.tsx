@@ -354,6 +354,9 @@ describe("WorkspacesPanel", () => {
     expect(html).toContain("The code lives in this build");
     expect(html).not.toContain("All files");
     expect(html).not.toMatch(/>Run</);
+    expect(html).not.toContain(">Teammates<");
+    const normal = await renderToHtml(<WorkspacesPanel requested={{ id: JUST_CREATED.id }} />);
+    expect(normal).toContain(">Teammates<");
   });
 
   it("shows no badge and keeps the repo code controls for a normal workspace", async () => {
