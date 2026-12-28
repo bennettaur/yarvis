@@ -227,9 +227,12 @@ export interface DraftComment {
   /** What it is about is out of view: disproved, or with `rejectedBefore`, rejected. */
   folded?: true;
   rejectedBefore?: RejectedBefore;
+  /** The `sourceKey` of the draft the server makes from the same item, when it makes one. */
+  draftKey?: string;
 }
 
 interface DraftInput {
+  draftKey?: string;
   section: ReportSection | "evidence";
   /** What the report item is; with `rating`, as its own buttons on the report save it. */
   kind?: FeedbackKind;
@@ -269,7 +272,7 @@ export function draftComments(
   const ids = new Set<string>();
   const add = (input: DraftInput) => {
     const { section, kind, rating, source, path, line, pickedByDefault, ...rest } = input;
-    const { folded, rejectedBefore, ...f } = rest;
+    const { folded, rejectedBefore, draftKey, ...f } = rest;
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -289,7 +292,22 @@ export function draftComments(
           about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
         }),
       ...(folded && { folded, rejectedBefore }),
+      ...(draftKey && { draftKey }),
     });
+  };
+
+  // As the server's `verification_drafts` has it: a draft needs a line, and the
+  // first item with a key keeps it, a low one included.
+  const keys = new Set<string>();
+  const claimKey = (
+    kind: string,
+    { folded, path, line, title }: Pick<DraftInput, "folded" | "path" | "line" | "title">,
+  ) => {
+    if (folded || !path || !line) return undefined;
+    const key = `${kind}:${path}:${title.toLowerCase().trim().split(/\s+/).join(" ")}`;
+    if (keys.has(key)) return undefined;
+    keys.add(key);
+    return key;
   };
 
   if (report) {
@@ -300,6 +318,7 @@ export function draftComments(
       add({
         section: "claims",
         kind: "claim",
+        draftKey: claimKey("claim", { ...c, title: c.claim }),
         rating: c.status,
         source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
@@ -329,9 +348,11 @@ export function draftComments(
       });
     }
     for (const g of report.claims?.gaps ?? []) {
+      const draftKey = claimKey("gap", g);
       if (g.severity === "low") continue;
       add({
         ...g,
+        draftKey,
         detail: withFix(g),
         section: "claims",
         kind: "gap",
@@ -342,9 +363,11 @@ export function draftComments(
     }
     for (const key of VERIFICATION_CHECKS) {
       for (const f of report[key]?.findings ?? []) {
+        const draftKey = claimKey(key, f);
         if (f.severity === "low") continue;
         add({
           ...f,
+          draftKey,
           detail: withFix(f),
           section: key,
           kind: "finding",
@@ -363,6 +386,7 @@ export function draftComments(
         detail: withFix(c),
         section: "risk",
         kind: "concern",
+        draftKey: claimKey("risk", c),
         rating: c.severity,
         source: "Risk",
         severity,
@@ -387,32 +411,17 @@ export function draftComments(
   return drafts;
 }
 
-/** The key of the draft the server makes from the same report item (its `verification_drafts`). */
-function draftKey({ about }: DraftComment): string | null {
-  if (!about?.item.path) return null;
-  const { section, kind, item } = about;
-  const source = kind === "finding" ? section : kind === "concern" ? "risk" : kind;
-  return `${source}:${item.path}:${item.title.toLowerCase().trim().split(/\s+/).join(" ")}`;
-}
-
-/**
- * The comments whose finding is already on the PR as a posted draft. Two
- * findings can share a key, and only the first of them had a draft.
- */
+/** The comments whose finding is already on the PR as a posted draft. */
 export function postedAsDraft(
   comments: readonly DraftComment[],
   drafts: readonly ReviewDraft[],
 ): Set<string> {
-  const keys = new Set(
+  const posted = new Set(
     drafts
       .filter((d) => d.source === "verification" && d.status === "posted")
       .map((d) => d.sourceKey),
   );
-  const posted = comments.filter((c) => {
-    const key = draftKey(c);
-    return key !== null && keys.delete(key);
-  });
-  return new Set(posted.map((c) => c.id));
+  return new Set(comments.filter((c) => c.draftKey && posted.has(c.draftKey)).map((c) => c.id));
 }
 
 /**

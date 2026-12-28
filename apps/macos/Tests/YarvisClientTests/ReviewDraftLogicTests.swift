@@ -55,23 +55,23 @@ private let draftJSON = #"""
 
     @Test func anOpenEditHoldsThePost() {
         let accepted = [draft("a"), draft("b", line: 1234)]
-        #expect(draftPostBlock(accepted, edits: ["b": DraftEdit(prId: "p", draft: accepted[1])])
+        #expect(draftPostBlock(accepted, edits: ["b": DraftEdit(refKey: "p", draft: accepted[1])])
             == "Save or cancel the edit on src/a.ts:1234 first.")
-        #expect(draftPostBlock(accepted, edits: ["c": DraftEdit(prId: "p", draft: draft("c"))]) == nil)
+        #expect(draftPostBlock(accepted, edits: ["c": DraftEdit(refKey: "p", draft: draft("c"))]) == nil)
     }
 
     @Test func anEditStartsFromTheTextThatWouldPost() {
-        #expect(DraftEdit(prId: "p", draft: draft("a", edited: "mine")).text == "mine")
+        #expect(DraftEdit(refKey: "p", draft: draft("a", edited: "mine")).text == "mine")
     }
 
     @Test func anEditWithNoCardLeftIsHomeless() {
         let ids = ["open", "accepted", "dropped", "posted", "stale", "old", "gone"]
-        var edits = Dictionary(uniqueKeysWithValues: ids.map { ($0, DraftEdit(prId: "p", draft: draft($0))) })
-        edits["elsewhere"] = DraftEdit(prId: "other", draft: draft("elsewhere"))
+        var edits = Dictionary(uniqueKeysWithValues: ids.map { ($0, DraftEdit(refKey: "p", draft: draft($0))) })
+        edits["elsewhere"] = DraftEdit(refKey: "other", draft: draft("elsewhere"))
         let homeless = homelessEdits(edits, drafts: [
             draft("open"), draft("accepted", status: "accepted"), draft("dropped", status: "dropped"),
             draft("posted", status: "posted"), draft("stale", stale: true), draft("old", headSha: "other"),
-        ], prId: "p", headSha: head)
+        ], refKey: "p", headSha: head)
         #expect(homeless.map(\.shown.id) == ["dropped", "gone", "old", "posted", "stale"])
     }
 
@@ -86,8 +86,8 @@ private let draftJSON = #"""
 
     @Test func aFindingPostedAsADraftIsKnownByItsKey() {
         func check(_ findings: [VerificationFinding]) -> VerificationCheck { .init(status: "fail", findings: findings) }
-        func finding(_ title: String, line: Int = 3) -> VerificationFinding {
-            VerificationFinding(title: title, detail: "d", severity: "high", path: "src/a.ts", line: line)
+        func finding(_ title: String, line: Int? = 3, severity: String = "high") -> VerificationFinding {
+            VerificationFinding(title: title, detail: "d", severity: severity, path: "src/a.ts", line: line)
         }
         let report = VerificationReport(
             claims: VerificationClaims(
@@ -95,7 +95,9 @@ private let draftJSON = #"""
                 gaps: [finding("Half done")]),
             risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [],
                                    concerns: [VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 9)]),
-            tests: check([finding("No  Test"), finding("no test", line: 8), finding("Other")]))
+            tests: check([finding("No  Test"), finding("no test", line: 8),
+                          finding("Low", severity: "low"), finding("Low", line: 9),
+                          finding("No line", line: nil), finding("No line", line: 10)]))
         let comments = draftComments(report: report, evidence: nil, currentSections: [])
         func posted(_ key: String, status: String = "posted") -> [String] {
             var d = draft("d", headSha: "older", status: status)
@@ -109,6 +111,10 @@ private let draftJSON = #"""
         #expect(posted("gap:src/a.ts:half done") == ["Half done"])
         #expect(posted("risk:src/a.ts:slow") == ["Slow"])
         #expect(posted("tests:src/b.ts:no test").isEmpty)
+        // The low one had the draft, and it isn't offered here.
+        #expect(posted("tests:src/a.ts:low").isEmpty)
+        // One with no line has no draft, so the next has the key.
+        #expect(comments.filter { $0.draftKey == "tests:src/a.ts:no line" }.map(\.id) == ["tests:src/a.ts:10:No line"])
         #expect(posted("tests:src/a.ts:no test", status: "accepted").isEmpty)
     }
 

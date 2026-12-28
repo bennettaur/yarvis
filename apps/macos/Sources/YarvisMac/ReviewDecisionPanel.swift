@@ -22,7 +22,7 @@ struct ReviewDecisionPanel: View {
 
     var body: some View {
         let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections)
-        let postedAsDraft = postedAsDraft(drafts, drafts: pr.drafts.value?.drafts ?? [])
+        let inDrafts = postedAsDraft(drafts, drafts: pr.drafts.value?.drafts ?? [])
         let postedIds = model.postedIds(head: pr.pr.headSha ?? "")
         let busy = model.deciding
         VStack(alignment: .leading, spacing: 8) {
@@ -45,9 +45,12 @@ struct ReviewDecisionPanel: View {
             case .approve?:
                 ReviewApproveForm(assessment: assessment, busy: busy) { model.approve($0, pr: pr) { mode = nil } }
             case .requestChanges?:
-                ReviewRequestChangesForm(drafts: drafts, posted: postedIds, postedAsDraft: postedAsDraft, busy: busy) {
+                ReviewRequestChangesForm(drafts: drafts, posted: postedIds, inDrafts: inDrafts,
+                                         draftsUnread: pr.drafts.value == nil, draftsError: pr.drafts.error, busy: busy) {
                     model.requestChanges($0, summary: $1, pr: pr) { mode = nil }
                 }
+                // Drafts can also be posted from another client.
+                .onAppear { pr.loadDrafts(force: true) }
             case .reviewDeeper?: whereToLookList
             case nil: EmptyView()
             }
@@ -156,7 +159,10 @@ private struct ReviewRequestChangesForm: View {
     /// Posted by an earlier try, so a retry doesn't repeat them.
     let posted: Set<String>
     /// Posted from the diff as draft comments, so they aren't part of this review.
-    let postedAsDraft: Set<String>
+    let inDrafts: Set<String>
+    /// Until the drafts are read, what they already posted isn't known.
+    let draftsUnread: Bool
+    let draftsError: String?
     let busy: Bool
     let submit: ([DraftComment], String) -> Void
     @State private var ticks: [String: Bool] = [:]
@@ -164,7 +170,7 @@ private struct ReviewRequestChangesForm: View {
     @State private var typedSummary: String?
 
     var body: some View {
-        let isPicked = { (d: DraftComment) in !postedAsDraft.contains(d.id) && (ticks[d.id] ?? d.pickedByDefault) }
+        let isPicked = { (d: DraftComment) in !inDrafts.contains(d.id) && (ticks[d.id] ?? d.pickedByDefault) }
         let chosen = drafts.filter(isPicked).map { d -> DraftComment in
             var d = d
             d.body = edits[d.id] ?? d.body
@@ -176,8 +182,11 @@ private struct ReviewRequestChangesForm: View {
                 Text("The report has nothing to raise. Say what needs changing in the summary below.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let draftsError {
+                ReviewErrorText("Couldn't read the draft comments, so one you already posted may be ticked here: \(draftsError)")
+            }
             ForEach(drafts) { d in
-                let isPosted = posted.contains(d.id) || postedAsDraft.contains(d.id)
+                let isPosted = posted.contains(d.id) || inDrafts.contains(d.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Toggle("", isOn: Binding(get: { isPicked(d) }, set: { ticks[d.id] = $0 }))
@@ -214,7 +223,8 @@ private struct ReviewRequestChangesForm: View {
             Button(busy ? "Requesting changes…" : "Request changes\(chosen.isEmpty ? "" : " (\(chosen.count))")") {
                 submit(chosen, summary)
             }
-            .disabled(busy || summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(busy || (draftsUnread && draftsError == nil)
+                || summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }

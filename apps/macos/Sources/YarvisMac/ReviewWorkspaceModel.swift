@@ -49,7 +49,7 @@ final class ReviewWorkspaceModel {
     private(set) var layout: ReviewTabLayout {
         didSet {
             if layout != oldValue && !draggingRatio { saveLayout() }
-            if layout.activeTab?.id != oldValue.activeTab?.id { items.clearFocus() }
+            if layout.activeTab?.id != oldValue.activeTab?.id { items.activated(layout.activeTab?.id) }
         }
     }
     private var draggingRatio = false

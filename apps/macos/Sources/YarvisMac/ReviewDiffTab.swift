@@ -89,7 +89,11 @@ private struct ReviewChangedFileDiff: View {
             pr.loadDrafts(force: true)
         }
         .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value)) { pr.loadDrafts() }
-        .onChange(of: spec.revealRequest, initial: true) { reveal.follow(line: spec.revealLine) }
+        .onChange(of: spec.revealRequest, initial: true) {
+            // The preview has no lines to show.
+            if spec.revealLine != nil { preview = false }
+            reveal.follow(line: spec.revealLine)
+        }
         .task(id: "\(ReviewCodeReads.loadKey(pr.pr)):\(context.diffMode.rawValue):\(attempt)") { await load() }
     }
 

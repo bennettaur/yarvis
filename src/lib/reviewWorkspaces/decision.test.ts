@@ -772,7 +772,16 @@ describe("findings already posted as drafts", () => {
       risk: { level: "low", clientImpact: "", mitigations: [], concerns: [finding("Slow")] },
       tests: {
         status: "issues",
-        findings: [finding("No  Test"), finding("no test", 8), finding("Other")],
+        findings: [
+          { ...finding("No line"), line: undefined },
+          finding("No  Test"),
+          finding("no test", 8),
+          { ...finding("Low"), severity: "low" },
+          finding("Low", 9),
+          { ...finding("Folded"), folded: true },
+          finding("Folded", 10),
+          finding("No line", 11),
+        ],
       },
     },
     [],
@@ -798,6 +807,8 @@ describe("findings already posted as drafts", () => {
     ]);
     return comments.filter((c) => ids.has(c.id)).map((c) => c.title);
   };
+  const ids = (sourceKey: string) =>
+    comments.filter((c) => c.draftKey === sourceKey).map((c) => c.id);
 
   it("matches them by the key the server gives the draft", () => {
     expect(titles("claim:src/a.ts:clears it")).toEqual(["Clears it"]);
@@ -808,6 +819,15 @@ describe("findings already posted as drafts", () => {
 
   it("counts only the first of two findings sharing a key, which is the one that had a draft", () => {
     expect(titles("tests:src/a.ts:no test")).toEqual(["No  Test"]);
+  });
+
+  it("skips the findings the server makes no draft from", () => {
+    expect(ids("tests:src/a.ts:no line")).toEqual(["tests:src/a.ts:11:No line"]);
+    expect(ids("tests:src/a.ts:folded")).toEqual(["tests:src/a.ts:10:Folded"]);
+  });
+
+  it("doesn't take a finding for posted when a low one, not offered here, had the draft", () => {
+    expect(titles("tests:src/a.ts:low")).toEqual([]);
   });
 
   it("leaves out a draft that hasn't posted", () => {

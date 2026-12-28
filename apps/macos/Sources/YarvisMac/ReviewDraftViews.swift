@@ -37,6 +37,7 @@ final class ReviewDraftActions {
     /// The saved draft, or nil when it was refused or failed.
     @discardableResult
     func answer(_ pr: ReviewPrModel, _ draft: ReviewDraft, _ answer: DraftAnswer) async -> ReviewDraft? {
+        guard !busy else { return nil }
         begin()
         defer { busy = false }
         do {
@@ -54,6 +55,7 @@ final class ReviewDraftActions {
 
     /// Posts the accepted drafts if they are still the ones `shown`.
     func post(_ pr: ReviewPrModel, shown: [ReviewDraft]) async {
+        guard !busy else { return }
         begin()
         defer { busy = false }
         do {
@@ -238,7 +240,7 @@ private struct ReviewDraftCard: View {
     }
 
     private func startEdit() {
-        actions.edits[draft.id] = DraftEdit(prId: pr.prId, draft: draft)
+        actions.edits[draft.id] = DraftEdit(refKey: pr.pr.refKey, draft: draft)
     }
 
     private func answer(_ answer: DraftAnswer) {
@@ -257,7 +259,7 @@ struct ReviewDraftsBar: View {
         let pr = context.pr
         let counts = ReviewDraftSummary(pr.drafts.value?.drafts ?? [], headSha: pr.pr.headSha)
         let homeless = pr.drafts.value.map {
-            homelessEdits(actions.edits, drafts: $0.drafts, prId: pr.prId, headSha: pr.pr.headSha)
+            homelessEdits(actions.edits, drafts: $0.drafts, refKey: pr.pr.refKey, headSha: pr.pr.headSha)
         } ?? []
         if !counts.isEmpty || !homeless.isEmpty || pr.drafts.error != nil || actions.notice != nil || actions.error != nil {
             VStack(alignment: .leading, spacing: 4) {

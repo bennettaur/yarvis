@@ -64,11 +64,17 @@ final class ReviewItems {
         typeInto = nil
     }
 
-    /// Moves to the item under a click, or to none.
-    func clicked(at point: NSPoint, in window: NSWindow, tab: String?) {
+    /// Keeps the focus only on an item in `tab`, the one just made active.
+    func activated(_ tab: String?) {
+        if let focused, anchor(focused, in: tab) == nil { clearFocus() }
+    }
+
+    /// Moves to the item under a click, or to none. `tabs` are the ones showing.
+    func clicked(at point: NSPoint, in window: NSWindow, tabs: [String]) {
         let hit = anchors.keys.first { id in
             if case .decision = id { return false }
-            guard let view = anchor(id, in: tab), view.window === window else { return false }
+            guard let view = tabs.lazy.compactMap({ self.anchor(id, in: $0) }).first,
+                  view.window === window else { return false }
             return view.visibleRect.contains(view.convert(point, from: nil))
         }
         if hit != focused {
@@ -207,10 +213,9 @@ extension ReviewWorkspaceModel {
         items.steps.append(forward)
         guard items.steps.count == 1 else { return }
         let from = layout.activeTab?.id
-        let all: [ReviewDraft]
+        let drafts: [ReviewDraft]
         do {
-            pr.loadChangedFiles()
-            all = try await pr.currentDrafts()
+            drafts = try await pr.draftsToStep()
         } catch {
             items.steps = []
             if !stopped { self.error = error.localizedDescription }
@@ -221,7 +226,6 @@ extension ReviewWorkspaceModel {
         // The reader went on to something else while the drafts loaded.
         guard !stopped, frontPrId == prId, layout.activeTab?.id == from, items.focused == nil else { return }
         let paths = pr.fileOrder
-        let drafts = draftsInFileOrder(all, paths: paths, headSha: pr.pr.headSha)
         let order = drafts.map(\.id)
         let path = layout.activeTab.flatMap { $0.kind == .diff ? $0.path : nil }
         var cursor = items.cursor
@@ -251,9 +255,8 @@ extension ReviewWorkspaceModel {
             return
         }
         guard let action = view.controls[control] else { return }
-        if case .finding = id { items.lastFinding = (tab.id, id, items.findings(in: tab.id).firstIndex(of: id)) }
         if control == .drop, case .draft(let draftId) = id { keepPlace(of: draftId, prId: tab.prId) }
-        if control != .accept { items.typeInto = id }
+        if control == .edit { items.typeInto = id }
         action()
     }
 

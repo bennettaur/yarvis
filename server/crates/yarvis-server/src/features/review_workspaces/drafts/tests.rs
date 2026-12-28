@@ -114,6 +114,31 @@ fn keys_a_draft_without_its_line_so_it_survives_the_line_moving() {
     assert_eq!(before[0].source_key, after[0].source_key);
 }
 
+// The web and Mac apps build the same keys to tell which findings were posted.
+#[test]
+fn keys_a_draft_by_its_kind_file_and_title() {
+    let made = verification_drafts(&report(json!({
+        "claims": {
+            "items": [
+                { "claim": "Clears it", "source": "description", "status": "missing", "evidence": "e", "path": "src/a.ts", "line": 1 },
+            ],
+            "gaps": [finding("Half done", 2)],
+        },
+        "risk": { "concerns": [finding("Slow", 3)] },
+        "tests": check_with(vec![finding("No  Test", 4)]),
+    })));
+    let keys: Vec<&str> = made.iter().map(|d| d.source_key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "risk:src/a.ts:slow",
+            "claim:src/a.ts:clears it",
+            "gap:src/a.ts:half done",
+            "tests:src/a.ts:no test",
+        ]
+    );
+}
+
 #[test]
 fn quotes_the_models_text_breaks_mentions_and_keeps_the_title_on_one_line() {
     let body = draft_comment_body(

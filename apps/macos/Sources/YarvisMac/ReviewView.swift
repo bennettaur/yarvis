@@ -213,7 +213,8 @@ final class ReviewKeyMonitor {
               let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
               window === (NSApp.mainWindow ?? window) else { return false }
         if event.type == .leftMouseDown {
-            model.items.clicked(at: event.locationInWindow, in: window, tab: model.layout.activeTab?.id)
+            model.items.clicked(at: event.locationInWindow, in: window,
+                                tabs: model.layout.groups.compactMap(\.activeId))
             return false
         }
         let flags = event.modifierFlags

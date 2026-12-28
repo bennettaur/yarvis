@@ -112,15 +112,15 @@ extension ReviewDraft {
 
 /// Text being written over a draft.
 public struct DraftEdit: Sendable, Equatable {
-    /// The review workspace's PR the draft is on.
-    public var prId: String
+    /// The PR the draft is on, whichever review workspace it is open in.
+    public var refKey: String
     public var text: String
     /// The draft as it was when the edit began, or when the reviewer last chose
     /// Keep my edit. Saving waits while the draft differs from it.
     public var shown: ReviewDraft
 
-    public init(prId: String, draft: ReviewDraft) {
-        self.prId = prId
+    public init(refKey: String, draft: ReviewDraft) {
+        self.refKey = refKey
         text = draft.text
         shown = draft
     }
@@ -128,10 +128,10 @@ public struct DraftEdit: Sendable, Equatable {
 
 /// A PR's edits whose draft has no row to edit it in: its finding is gone, it
 /// was answered somewhere else, or it is on another commit than the page.
-public func homelessEdits(_ edits: [String: DraftEdit], drafts: [ReviewDraft], prId: String,
+public func homelessEdits(_ edits: [String: DraftEdit], drafts: [ReviewDraft], refKey: String,
                           headSha: String?) -> [DraftEdit] {
     let answerable = Set(drafts.filter { !$0.stale && $0.headSha == headSha && $0.isLive }.map(\.id))
-    return edits.values.filter { $0.prId == prId && !answerable.contains($0.shown.id) }
+    return edits.values.filter { $0.refKey == refKey && !answerable.contains($0.shown.id) }
         .sorted { ($0.shown.path, $0.shown.line, $0.shown.id) < ($1.shown.path, $1.shown.line, $1.shown.id) }
 }
 
@@ -161,17 +161,10 @@ public func draftPostFailure(_ error: any Error) -> String {
 
 // MARK: Drafts already posted
 
-/// The verification draft made from a report item, as the server's
-/// `verification_drafts` names it. `kind` is a check's section, "risk", "claim" or "gap".
-func verificationDraftKey(kind: String, path: String, title: String) -> String {
-    "\(kind):\(path):\(title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " "))"
-}
-
-/// The comments whose finding is already on the PR as a posted draft. Two
-/// findings can share a key, and only the first of them had a draft.
+/// The comments whose finding is already on the PR as a posted draft.
 public func postedAsDraft(_ comments: [DraftComment], drafts: [ReviewDraft]) -> Set<String> {
-    var posted = Set(drafts.filter { $0.source == "verification" && $0.status == "posted" }.compactMap(\.sourceKey))
-    return Set(comments.filter { $0.draftKey.map { posted.remove($0) != nil } ?? false }.map(\.id))
+    let posted = Set(drafts.filter { $0.source == "verification" && $0.status == "posted" }.compactMap(\.sourceKey))
+    return Set(comments.filter { $0.draftKey.map(posted.contains) ?? false }.map(\.id))
 }
 
 // MARK: Labels
