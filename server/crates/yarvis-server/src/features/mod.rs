@@ -19,6 +19,7 @@ pub mod channel;
 pub mod chat;
 pub mod claude_tasks;
 pub mod clipboard;
+pub mod code_mode;
 pub mod core;
 pub mod custom_providers;
 pub mod digest;

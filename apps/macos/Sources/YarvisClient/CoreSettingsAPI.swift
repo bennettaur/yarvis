@@ -30,6 +30,8 @@ public struct CoreSettings: Codable, Sendable, Equatable {
     public var allowedSlashCommands: [String]?
     public var defaultAllowedSlashCommands: [String]?
     public var channelMessaging: Bool?
+    /// Whether the assistant may run programs it writes; nil means off.
+    public var codeMode: Bool?
     /// Client ID of the GitHub App factory builds use on repos set to it.
     public var factoryGithubAppClientId: String?
     public var factoryLines: FactoryLineList?
@@ -200,6 +202,11 @@ extension YarvisClient {
 
     public func setChannelMessaging(_ enabled: Bool) async throws -> CoreSettings {
         try await setting("set_channel_messaging", ["enabled": .bool(enabled)])
+    }
+
+    /// Turning it on is refused, with the reason, where the server can't run Monty.
+    public func setCodeMode(_ enabled: Bool) async throws -> CoreSettings {
+        try await setting("set_code_mode", ["enabled": .bool(enabled)])
     }
 
     // MARK: Disk space
