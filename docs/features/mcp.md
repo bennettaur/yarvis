@@ -324,7 +324,7 @@ Memory tools:
 | --- | --- |
 | `recall` | Searches memory by meaning and by the words in the query, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
 | `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`), with the [people and things it names](assistant.md#people-and-things-memories-name) |
-| `lookup_entity` | Finds a person, project, repo or other thing by name, ticket key or link, with the memories about it. A session can give one a new name when it saves a memory, but can't change who a saved name means; that is done in chat |
+| `lookup_entity` | Finds a person, project, repo or other thing by name, ticket key or link, with the memories about it. A session can't use an entity's id to give it a new name, or change who a saved name means; both are done in chat |
 | `take_note` | Stores a quick note, which feeds the daily and weekly recaps |
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |
 | `forget` | Deletes a memory |

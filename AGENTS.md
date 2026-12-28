@@ -1613,10 +1613,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     its query or fragment counts only when the name agrees too, and a name with
     a link in it never links by name. Anything less certain stays unlinked and
     comes back as candidates for the model to settle with `link_entity`, which
-    the MCP endpoint doesn't offer. An entity's names and keys are read from the
-    memories linked to it, so forgetting a memory leaves none of its names
-    behind. A key that is a link is never fetched, and is stored without
-    userinfo, query or fragment (`EntityKey`).
+    the MCP endpoint doesn't offer. Over MCP an entity id links only a name the
+    entity already has (`without_new_names_by_id`). A matching key still links
+    any name, and a session can add a key, so this guards against mistakes and
+    isn't a boundary. An entity's names and keys are read from the memories
+    linked to it, so forgetting a memory leaves none of its names behind. A key
+    that is a link is never fetched, and is stored without userinfo, query or
+    fragment (`EntityKey`).
 - `tasks` holds one list, and `owner` splits it: what the user intends to do,
   and what the assistant has taken on (its todos, which `features/todos.rs`
   reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task

@@ -437,7 +437,10 @@ memories and the other people and things those name.
   matches, and picks one, makes a new one or asks you. A Claude Code session
   can't settle it, and a fact [saved for you](#decision-specialists) doesn't ask.
   To settle one of those, look the name up in chat and say which one it is.
-- Close names, such as Sam and Samantha, are suggested but never joined.
+- Close names, such as Sam and Samantha, are suggested but never joined. In chat,
+  the assistant can save a memory under a new name for someone it already knows.
+  A Claude Code session can do that only by giving the same ticket key, repo or
+  link; otherwise its new name stays unlinked.
 - If a name is linked to the wrong person or thing, tell the assistant in chat,
   and it moves that memory's name to the right one.
 - Memories saved without a list, older ones included, aren't linked. A lookup

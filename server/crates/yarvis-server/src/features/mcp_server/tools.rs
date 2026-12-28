@@ -583,7 +583,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         def(
             "remember",
             "Remember a fact",
-            "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. Give an entityId when you know which one is meant. A name that could mean more than one is left unlinked ('unclear') for the user to settle in Yarvis. If the example of a 'linked' one shows it isn't who you meant, tell the user.".into(),
+            "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. Give an entityId when you know which one is meant, with a name that entity already has; with an entityId, any other name is left unlinked. A name that could mean more than one is left unlinked ('unclear') for the user to settle in Yarvis. If the example of a 'linked' one shows it isn't who you meant, tell the user.".into(),
             with_purpose(input_schema::<RememberArgs>()),
             Hints {
                 read_only: false,

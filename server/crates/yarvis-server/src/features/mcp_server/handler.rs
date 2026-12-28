@@ -747,7 +747,7 @@ impl Call {
             .await
             .map_err(internal)?;
         let mut out = Value::Object(with_validity(object(json!({ "id": record.id })), &record));
-        let entities = EntityStore::new(self.db()?.clone());
+        let entities = EntityStore::new(self.db()?.clone()).without_new_names_by_id();
         save_entities(&entities, record.id, args.entities, RECALLED_TAG, &mut out).await;
         Ok(out)
     }
