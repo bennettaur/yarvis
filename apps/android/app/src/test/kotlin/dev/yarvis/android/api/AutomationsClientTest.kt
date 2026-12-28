@@ -57,6 +57,23 @@ class AutomationsClientTest {
     }
 
     @Test
+    fun `built-in jobs decode with either kind of schedule`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"jobs":[{"name":"embed-memories","schedule":{"kind":"interval","everyMs":60000},"running":true},
+                    {"name":"recap","schedule":{"kind":"daily","hour":3},"lastStatus":"error","lastError":"no","nextRunAt":"a"}]}""",
+            ),
+        )
+        val (interval, daily) = client.builtInJobs()
+        assertEquals(JobSchedule("interval", everyMs = 60_000), interval.schedule)
+        assertTrue(interval.running)
+        assertEquals(JobSchedule("daily", hour = 3), daily.schedule)
+        assertEquals("no", daily.lastError)
+        assertEquals("GET $root/jobs", server.next().line)
+    }
+
+    @Test
     fun `saving a job sends every field that has a value`() = runTest {
         repeat(2) { server.enqueue(json(200, """{"job":$jobJson}""")) }
         val input = ScheduledJobInput("Audit", null, "0 9 * * *", "Look", enabled = false, target = JobTarget("yarvis"))

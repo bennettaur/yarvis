@@ -25,8 +25,8 @@ bottom. When one kind can't be loaded, the page says so and shows the rest.
 tasks: ask it in a chat. A watch added here is checked every hour for 7 days.
 
 In the Android app the page is under **More → Automations**. It reads the lists
-again every 30 seconds while it is open, and a watch's comments are with its work
-stream on the **Heads down** tab.
+again every 30 seconds while it is open, and the scheduled jobs every 5 while one
+runs. A watch's comments are with its work stream on the **Heads down** tab.
 
 ## Scheduled jobs
 

@@ -232,7 +232,7 @@ class AutomationsViewModel(
             is AutomationSource.Job -> {
                 api.setScheduledJobEnabled(source.status.job.id, !row.on)
                 // The list may fail to load next, and a job opened from it is saved with its switch.
-                _state.update { page -> page.copy(jobs = page.jobs?.map { if (jobKey(it.job.id) == row.key) it.copy(job = it.job.copy(enabled = !row.on)) else it }) }
+                updateListed(source.status.job.id) { it.copy(enabled = !row.on) }
             }
             is AutomationSource.Routine -> headsDown.setHeadsDownRoutineEnabled(source.routine.name, !row.on)
             is AutomationSource.Watch -> headsDown.setWorkStreamPaused(source.stream.id, row.on)
@@ -343,7 +343,7 @@ class AutomationsViewModel(
         val page = _state.value
         if (page.saving) return
         when (val pane = page.pane) {
-            is Pane.Job -> if (canSaveJob(pane.draft)) saveJob { api.updateScheduledJob(pane.id, pane.draft) }
+            is Pane.Job -> if (canSaveJob(pane.draft) && jobKey(pane.id) !in page.busy) saveJob(jobKey(pane.id)) { api.updateScheduledJob(pane.id, pane.draft) }
             is Pane.New -> when (pane.kind) {
                 NewKind.Job -> if (canSaveJob(pane.job)) saveJob { api.createScheduledJob(pane.job) }
                 NewKind.Routine -> if (pane.routine.ready) saveForm { headsDown.createHeadsDownRoutine(pane.routine.toRoutine()) }
@@ -356,7 +356,7 @@ class AutomationsViewModel(
     private fun saveForm(write: suspend () -> Unit) = send(write) { close() }
 
     /** The job stays open once saved, with its history below. */
-    private fun saveJob(write: suspend () -> ScheduledJob) = send(write) { job ->
+    private fun saveJob(row: String? = null, write: suspend () -> ScheduledJob) = send({ write().also(::listSaved) }, row) { job ->
         val input = jobInputFrom(job)
         _state.update {
             val runs = (it.pane as? Pane.Job)?.runs
@@ -365,20 +365,33 @@ class AutomationsViewModel(
         loadRuns(job.id)
     }
 
-    /** Sends the open form. Once the user has closed it, a failure shows with the list instead. */
-    private fun <T> send(write: suspend () -> T, onSaved: (T) -> Unit) {
+    /**
+     * Sends the open form. Once the user has closed it, a failure shows with the list instead.
+     * [row] stays busy until the lists are in, so a job can't be opened again, or switched, from its old copy.
+     */
+    private fun <T> send(write: suspend () -> T, row: String? = null, onSaved: (T) -> Unit) {
         val open = paneCount
-        _state.update { it.copy(saving = true, paneError = null) }
+        _state.update { it.copy(saving = true, paneError = null, busy = it.busy + setOfNotNull(row)) }
         writes.launch {
-            attempt(write).onSuccess { saved ->
-                if (open == paneCount) onSaved(saved)
-                refresh()
-            }.onFailure { e ->
-                if (open != paneCount) return@onFailure showError(e)
-                _state.update { it.copy(saving = false, paneError = messageOf(e).takeUnless { _ -> e is ReauthCancelledException }) }
+            try {
+                attempt(write).onSuccess { saved ->
+                    if (open == paneCount) onSaved(saved)
+                    refresh().join()
+                }.onFailure { e ->
+                    if (open != paneCount) return@onFailure showError(e)
+                    _state.update { it.copy(saving = false, paneError = messageOf(e).takeUnless { _ -> e is ReauthCancelledException }) }
+                }
+            } finally {
+                _state.update { it.copy(busy = it.busy - setOfNotNull(row)) }
             }
         }
     }
+
+    /** The list may fail to load next, and the job may be opened from it. */
+    private fun listSaved(job: ScheduledJob) = updateListed(job.id) { job }
+
+    private fun updateListed(id: String, change: (ScheduledJob) -> ScheduledJob) =
+        _state.update { page -> page.copy(jobs = page.jobs?.map { if (it.job.id == id) it.copy(job = change(it.job)) else it }) }
 
     // ---- a job's runs ----
 

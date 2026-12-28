@@ -173,11 +173,14 @@ class HeadsDownClientTest {
 
     @Test
     fun `a tool's rating is read by id, and one that is gone reads as null`() = runTest {
-        server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high","server":null}"""))
+        server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high",
+            "server":{"id":"s1","name":"Slack","url":null,"command":"npx","args":["slack-mcp"],"trusted":true,"endpointHash":"e1"}}"""))
         server.enqueue(json(404, """{"error":"not found"}"""))
         server.enqueue(json(500, "{}"))
 
-        assertEquals("high", client.mcpTool("mcp:slack:send")!!.risk)
+        val tool = client.mcpTool("mcp:slack:send")!!
+        assertEquals("high", tool.risk)
+        assertEquals(McpServer("s1", "Slack", command = "npx", args = listOf("slack-mcp"), trusted = true, endpointHash = "e1"), tool.server)
         assertNull(client.mcpTool("mcp:slack:gone"))
         assertEquals(500, (runCatching { client.mcpTool("mcp:slack:send") }.exceptionOrNull() as ApiException).status)
         assertEquals("GET /api/sidecar/api/mcp/tools/mcp%3Aslack%3Asend", server.next().line)

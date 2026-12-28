@@ -122,6 +122,30 @@ class AutomationsViewModelTest {
     }
 
     @Test
+    fun `a job closed while it saves opens again only with what was saved, even if the list can't be read`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        val sweep = vm.row("sweep")
+        vm.open(sweep)
+        val pane = vm.page.pane as Pane.Job
+        vm.edit(pane.copy(draft = pane.draft.copy(prompt = "Look again")))
+        api.actionGate = CompletableDeferred()
+        vm.save()
+        runCurrent()
+        vm.close()
+        vm.open(sweep)
+        vm.toggle(sweep)
+        assertNull(vm.page.pane)
+
+        api.jobsError = IOException("offline")
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("update:sweep:${sweep.title}"), api.calls)
+        vm.open(vm.row("sweep"))
+        assertEquals("Look again", (vm.page.pane as Pane.Job).draft.prompt)
+    }
+
+    @Test
     fun `a job opens only once its switch has settled, so saving it keeps the switch`() = runTest {
         api.jobs = listOf(ScheduledJobStatus(job("sweep")))
         val vm = loaded()
@@ -264,6 +288,18 @@ class AutomationsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("stream:w1:dropped"), headsDown.calls)
+        assertNull(vm.page.pane)
+    }
+
+    @Test
+    fun `marking the open watch done closes it`() = runTest {
+        headsDown.streams = listOf(stream("w1").copy(kind = "watch"))
+        val vm = loaded()
+        vm.open(vm.rows.single())
+        vm.finishWatch(headsDown.streams.single())
+        advanceUntilIdle()
+
+        assertEquals(listOf("stream:w1:done"), headsDown.calls)
         assertNull(vm.page.pane)
     }
 

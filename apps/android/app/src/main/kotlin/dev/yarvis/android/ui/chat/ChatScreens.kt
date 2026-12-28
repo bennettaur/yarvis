@@ -503,9 +503,12 @@ private fun ToolApprovalBar(
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
+            // An MCP server picks the tool's name, so a long one is cut to keep the answers on screen.
             Text(
-                "Allow ${approval.name}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
+                "Allow ${showInvisible(approval.name).replace('\n', ' ')}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
                 style = MaterialTheme.typography.titleSmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
             if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
                 Text(
@@ -531,7 +534,7 @@ private fun ToolApprovalBar(
                         )
                         if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
                     }
-                    approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
+                    approval.decisionReview?.let { Text(showInvisible(it.label), style = MaterialTheme.typography.bodySmall) }
                     approval.reason?.let { Text("The assistant says: ${showInvisible(it)}", style = MaterialTheme.typography.bodySmall) }
                     if (prompt != null) PromptToolTags(prompt, armed, onRisk, onTrust)
                     if (prompt?.canRemember == true) {

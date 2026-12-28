@@ -75,7 +75,7 @@ internal fun AutomationPane(page: AutomationsPage, pane: Pane, row: AutomationRo
             is Pane.Job -> {
                 JobFields(pane.draft, page.specialists) { viewModel.edit(pane.copy(draft = it)) }
                 ErrorText(page.error)
-                FormButtons("Save changes", canSaveJob(pane.draft), page, viewModel) {
+                FormButtons("Save changes", canSaveJob(pane.draft) && jobKey(pane.id) !in page.busy, page, viewModel) {
                     if (row != null) TextButton(enabled = row.key !in page.busy, onClick = { viewModel.askToCancel(row) }) { Text("Delete") }
                 }
                 HorizontalDivider()

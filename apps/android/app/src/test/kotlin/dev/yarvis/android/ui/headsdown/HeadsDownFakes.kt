@@ -203,8 +203,9 @@ class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
         tools = tools.filterNot { it.id == id }
     }
     override suspend fun mcpTool(id: String): RatedTool? {
+        val value = ratedTools[id]
         ratingGate?.await()
-        return side(ratedTools[id])
+        return side(value)
     }
     override suspend fun allowTool(tool: SeenTool, chat: Boolean, headsDown: Boolean): Boolean {
         allowToolError?.let { throw it }

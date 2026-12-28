@@ -43,7 +43,7 @@ class WorkspacesClientTest {
                 """[{"id":"$workspaceId","name":"Fix login","slug":"fix-login","status":"active","rootPath":"/w/fix-login",
                     "summary":null,"mergedPrUrl":null,"error":null,"archivedAt":null,"createdAt":"2026-11-20T10:00:00.000Z",
                     "repoNames":["yarvis"],"lastActiveAt":"2026-11-26T09:00:00.000Z",
-                    "mainPrNumber":42,"prs":[{"repoName":"yarvis","prNumber":42,"prState":"open","isDraft":true,"mergeable":"MERGEABLE",
+                    "mainPrNumber":42,"factoryRun":{"id":"f1","title":"Ship it","sourceNumber":7},"prs":[{"repoName":"yarvis","prNumber":42,"prState":"open","isDraft":true,"mergeable":"MERGEABLE",
                             "checkRollup":"pending","reviewDecision":null}]}]""",
             ),
         )
@@ -54,6 +54,7 @@ class WorkspacesClientTest {
         assertEquals(listOf("yarvis"), row.repoNames)
         assertEquals(42, row.prs.single().prNumber)
         assertEquals(42, row.mainPrNumber)
+        assertEquals(WorkspaceFactoryRun("f1", "Ship it", 7), row.factoryRun)
         assertEquals(true, row.prs.single().isDraft)
         assertNull(row.prs.single().reviewDecision)
         val request = server.next()

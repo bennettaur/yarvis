@@ -117,6 +117,24 @@ class PromptToolsTest {
     }
 
     @Test
+    fun `a slow read that began before a change doesn't bring the old rating back`() = runTest {
+        val tools = PromptTools(api, this, this)
+        tools.show(setOf(send))
+        advanceUntilIdle()
+        val slow = CompletableDeferred<Unit>().also { api.ratingGate = it }
+        tools.reload()
+        testScheduler.runCurrent()
+        api.ratingGate = null
+
+        tools.setRisk(send, ToolRisk.Read)
+        testScheduler.runCurrent()
+        slow.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("read", tools.state.value.getValue(send).tool!!.confirmedRisk)
+    }
+
+    @Test
     fun `a prompt answered while its tool is read doesn't come back`() = runTest {
         val gate = CompletableDeferred<Unit>().also { api.ratingGate = it }
         val tools = PromptTools(api, this, this)

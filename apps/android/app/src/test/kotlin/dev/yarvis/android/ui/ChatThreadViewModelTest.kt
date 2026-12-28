@@ -321,6 +321,20 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `a second tap on always allow does nothing while the first saves`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        val gate = CompletableDeferred<Unit>().also { tools.actionGate = it }
+        val approval = vm.state.value.approvals.single()
+        vm.alwaysAllow(approval, headsDownToo = false)
+        vm.alwaysAllow(approval, headsDownToo = false)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, tools.calls.size)
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+    }
+
+    @Test
     fun `always allow for a tool that changed leaves its call waiting`() = runTest {
         val vm = askingAbout("mcp:slack:send")
         tools.toolChanged = true
