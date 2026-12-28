@@ -68,7 +68,7 @@ const MAX_AUTO_STOP_SAMPLES = (MAX_UTTERANCE_MS / 1000) * SPEECH_SAMPLE_RATE;
 /** What auto-stop has recorded so far, kept so a second click can send it early. */
 interface AutoStopRecording {
   chunks: Int16Array[];
-  samples: number;
+  sampleCount: number;
   heardSpeech: boolean;
 }
 
@@ -470,9 +470,10 @@ export function useVoice({
       const recording = autoStopRef.current;
       if (!recording) return;
       recording.chunks.push(samples);
-      recording.samples += samples.length;
-      if (recording.samples < MAX_AUTO_STOP_SAMPLES) return;
+      recording.sampleCount += samples.length;
+      if (recording.sampleCount < MAX_AUTO_STOP_SAMPLES) return;
       closeAutoStop();
+      // Nobody ended this one, so without speech it is a microphone left open.
       if (recording.heardSpeech) transcribeAndSend(async () => streamedSpeechWav(recording.chunks));
       else setError(NO_SPEECH_MESSAGE);
     },
@@ -618,11 +619,13 @@ export function useVoice({
   // Coming back waits for a click.
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") setContinuousArmed(false);
+      if (document.visibilityState !== "hidden") return;
+      setContinuousArmed(false);
+      closeAutoStop();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, []);
+  }, [closeAutoStop]);
 
   // Turning the mode off closes the mic, and turning it back on waits for a click.
   useEffect(() => {
@@ -641,7 +644,7 @@ export function useVoice({
     userTalkingRef.current = true;
     silenceReply();
     if (configRef.current.autoStop) {
-      autoStopRef.current = { chunks: [], samples: 0, heardSpeech: false };
+      autoStopRef.current = { chunks: [], sampleCount: 0, heardSpeech: false };
       setAutoStopArmed(true);
       return;
     }
@@ -654,7 +657,7 @@ export function useVoice({
     setContinuousArmed(false);
     stopRecording();
     const recording = closeAutoStop();
-    if (recording?.samples) transcribeAndSend(async () => streamedSpeechWav(recording.chunks));
+    if (recording?.sampleCount) transcribeAndSend(async () => streamedSpeechWav(recording.chunks));
   }, [stopRecording, closeAutoStop, transcribeAndSend]);
 
   const cancel = useCallback(() => {

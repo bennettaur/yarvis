@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,7 +38,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
@@ -234,13 +233,10 @@ fun ChatThreadScreen(
     BackHandler(enabled = handsFree) { voice.setHandsFree(false) }
 
     // The parent consumes its own insets, so this is the only place the keyboard is padded for.
-    Column(modifier.fillMaxSize().imePadding()) {
-        if (handsFree) {
-            FilledTonalButton(
-                onClick = { voice.setHandsFree(false) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 64.dp),
-            ) { Text("Exit hands-free", style = MaterialTheme.typography.titleLarge) }
-        } else {
+    var short by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    Column(modifier.fillMaxSize().imePadding().onSizeChanged { short = with(density) { it.height.toDp() } < HANDS_FREE_FULL_HEIGHT }) {
+        if (!handsFree) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { ModelChip(state, viewModel::chooseModel) }
                 TextButton(onClick = { voice.setHandsFree(true) }, enabled = canGoHandsFree) { Text("Hands-free") }
@@ -257,11 +253,8 @@ fun ChatThreadScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        if (turn != null && !turn.running) {
-                            FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
-                        } else {
-                            HandsFreeStatus(voice, replying = state.running, approvalWaiting = state.approvals.isNotEmpty())
-                        }
+                        HandsFreeStatus(voice, replying = state.running, approvalWaiting = state.approvals.isNotEmpty())
+                        if (turn != null && !turn.running) FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                     }
                 } else {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -353,6 +346,8 @@ fun ChatThreadScreen(
         VoiceControls(
             voice,
             replying = state.running,
+            approvalWaiting = state.approvals.isNotEmpty(),
+            short = short,
             onStopAll = {
                 // First, or a queued turn would be sent as the reply ends.
                 voice.cancel()
@@ -398,6 +393,9 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
 }
 
 private const val NEAR_BOTTOM_PX = 48
+
+/** Hands-free's full-size controls take about 330 dp, and the status above them needs the rest. */
+private val HANDS_FREE_FULL_HEIGHT = 440.dp
 
 // More than any reply is tall; the list stops at its end.
 private const val PAST_THE_END_PX = 1_000_000f

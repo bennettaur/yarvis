@@ -1050,6 +1050,14 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `auto-stop sends a recording with speech in it at the cap`() = runTest {
+        autoStopping()
+        microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(1, sent.size)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
     fun `auto-stop silences the reply when the mic opens`() = runTest {
         val voice = voice(CONFIGURED.copy(autoStop = true))
         startTurn("$GREEN ")
@@ -1117,6 +1125,16 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `hands-free ends, and says why, when speech is no longer set up`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        api.stored = CONFIGURED.copy(ttsProvider = "")
+        voice.loadConfig()
+        assertFalse(voice.state.value.handsFree)
+        assertEquals(HANDS_FREE_ENDED, voice.state.value.error)
+    }
+
+    @Test
     fun `hands-free keeps the screen on until the answer has been spoken`() {
         val waiting = VoiceState(config = CONFIGURED)
         assertFalse(waiting.keepsScreenOn(replying = true))
@@ -1133,11 +1151,12 @@ class VoiceSessionTest {
     }
 
     @Test
-    fun `hands-free says what is going on, an approval first`() {
+    fun `hands-free says what is going on, the microphone first`() {
         val idle = VoiceState(config = CONFIGURED, handsFree = true)
         assertEquals("Tap the microphone to talk", handsFreeLabel(idle, replying = false, approvalWaiting = false))
         assertEquals("Thinking…", handsFreeLabel(idle, replying = true, approvalWaiting = false))
         assertEquals("Speaking…", handsFreeLabel(idle.copy(speaking = true), replying = true, approvalWaiting = false))
-        assertEquals("Waiting for your approval", handsFreeLabel(idle.copy(speaking = true), replying = true, approvalWaiting = true))
+        assertEquals("Waiting for your approval", handsFreeLabel(idle, replying = true, approvalWaiting = true))
+        assertEquals("Listening…", handsFreeLabel(idle.copy(recording = true), replying = true, approvalWaiting = true))
     }
 }

@@ -124,6 +124,7 @@ private const val LEVEL_WINDOW = SPEECH_SAMPLE_RATE / 10
 internal const val NO_SPEECH = "Didn't hear anything, so the recording was dropped. Check your microphone."
 internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
+internal const val HANDS_FREE_ENDED = "hands-free turned off: it needs both speech to text and text to speech"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
 internal val IDLE_NOTICE = "The microphone turned off after ${IDLE_LIMIT.inWholeMinutes} minutes with no speech. Tap it to talk again."
@@ -272,6 +273,11 @@ class VoiceSession(
 
     private fun applyConfig(config: VoiceConfig) {
         _state.update { it.copy(config = config, notice = it.notice.takeIf { config.continuous }) }
+        // The reply would be neither shown nor read out.
+        if (_state.value.handsFree && !_state.value.canGoHandsFree) {
+            _state.update { it.copy(handsFree = false) }
+            fail(HANDS_FREE_ENDED)
+        }
         if (mic?.isActive != true) return
         if (!config.canTranscribe) {
             closeMic()
@@ -382,12 +388,12 @@ class VoiceSession(
         job.start()
     }
 
-    /** Kept here with auto-stop too, so a second tap can send it early. */
-    private suspend fun recordUtterance(alsoTo: (ShortArray) -> Unit = {}) {
+    /** With auto-stop, [onSamples] streams the recording to the turn detector. It is kept here too, so a second tap can send it early. */
+    private suspend fun recordUtterance(onSamples: (ShortArray) -> Unit = {}) {
         val recording = Recording()
         utterance = recording
         capture { samples ->
-            alsoTo(samples)
+            onSamples(samples)
             recording.append(samples)
             if (recording.full) finishUtterance()
         }

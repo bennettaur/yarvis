@@ -165,7 +165,7 @@ devices list, so you can revoke it there.
   text it gathers. It is plain Kotlin behind small interfaces for the
   microphone, speaker and audio focus, which `PhoneAudio.kt` implements. Speech
   goes through the server's `/api/voice` routes, never the phone's own speech
-  services, and continuous mode streams 16 kHz PCM to the server's turn
+  services, and continuous mode and auto-stop stream 16 kHz PCM to the server's turn
   detector over `/api/voice/turn-detector/socket`. The microphone is open only
   while the chat is on screen, and audio is never written to storage.
 - Attention is live from two places. The bell's items come from the

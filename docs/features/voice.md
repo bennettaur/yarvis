@@ -75,7 +75,8 @@ does, with the same turn detector, so it needs `uv` on the server's machine and
 its first start can take a few minutes. The rest is as without it: a recording
 is capped at 60 seconds, and opening the microphone stops the spoken reply. If
 the turn detector fails while you're talking, the recording is dropped and an
-error says so.
+error says so. Minimising Yarvis, or switching to another browser tab, closes
+the microphone and drops the recording.
 
 With **Continuous** on, Auto-stop does nothing, since each turn already ends by
 itself.
@@ -166,8 +167,9 @@ speech.
   has its **Retry**.
 - **Stop** also stops the reply itself, not only the speech.
 - The screen stays on until the answer has been read out.
-- **Exit hands-free** or Back brings the messages back. Leaving the chat ends it
-  too.
+- **Exit** or Back brings the messages back. Switching tabs or apps closes the
+  microphone but leaves hands-free on. It turns off by itself if speech is no
+  longer set up.
 
 A few things differ from the web:
 

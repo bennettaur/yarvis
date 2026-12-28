@@ -1449,6 +1449,41 @@ describe("useVoice with auto-stop", () => {
     await waitFor(() => spoken.length === 1, "the reply to be spoken");
   });
 
+  it("closes the mic and sends nothing when the window is hidden, even mid-start", async () => {
+    const hide = () => {
+      const state = Object.getOwnPropertyDescriptor(document, "visibilityState");
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      if (state) Object.defineProperty(document, "visibilityState", state);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    };
+    active = await recording();
+    detector?.onAudio?.(loud());
+    hide();
+    detector?.onTurn(turnAudio());
+    await waitFor(closed, "the mic to close");
+    expect(transcribeCalls).toBe(0);
+
+    openedUrl = null;
+    detectorStatus = { state: "starting", log: [], error: null };
+    active.voice.startListening();
+    await waitFor(() => active?.voice.starting === true, "the detector to start");
+    hide();
+    await waitFor(() => active?.voice.starting === false, "the start to be dropped");
+    expect(openedUrl).toBeNull();
+  });
+
+  it("drops the recording when the connection does, and records again on the next click", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud());
+    detector?.onError("lost the connection to the turn detector");
+    await waitForRenderAfter(active, (v) => v.error !== null, "the dropped connection");
+    expect(active.voice.recording).toBe(false);
+    expect(transcribeCalls).toBe(0);
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to reopen");
+  });
+
   it("leaves turn taking to continuous mode when both are on", async () => {
     storedConfig = { ...configured, autoStop: true, continuous: true };
     active = await mountVoice();

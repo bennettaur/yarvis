@@ -40,9 +40,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +60,9 @@ fun VoiceControls(
     voice: VoiceSession,
     /** The chat has a turn running. */
     replying: Boolean,
+    approvalWaiting: Boolean,
+    /** The chat is too short for hands-free's full-size controls. */
+    short: Boolean,
     /** Hands-free's Stop, which also stops the turn: its text isn't on screen to carry on in. */
     onStopAll: () -> Unit,
     modifier: Modifier = Modifier,
@@ -78,7 +79,7 @@ fun VoiceControls(
     }
 
     if (state.handsFree) {
-        HandsFreeControls(voice, state, canStop = state.canStop || replying, onStopAll, modifier)
+        HandsFreeControls(voice, state, canStop = state.canStop || replying, onStopAll, approvalWaiting, short, modifier)
         return
     }
 
@@ -104,32 +105,52 @@ private fun ListeningToggles(voice: VoiceSession, state: VoiceState, large: Bool
     Toggle("Continuous", config.continuous, config.canTranscribe, voice::setContinuous, large)
 }
 
-/** Big enough to hit without looking closely. */
+/**
+ * Big enough to hit without looking closely. They shrink to one row while an approval waits, or on a short
+ * screen the approval's answers would have no room.
+ */
 @Composable
-private fun HandsFreeControls(voice: VoiceSession, state: VoiceState, canStop: Boolean, onStop: () -> Unit, modifier: Modifier) {
-    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-    // A phone on its side has no room for the full size above the toggles and below an approval.
-    val micSize = if (windowHeight < 480.dp) 88.dp else 160.dp
+private fun HandsFreeControls(
+    voice: VoiceSession,
+    state: VoiceState,
+    canStop: Boolean,
+    onStop: () -> Unit,
+    approvalWaiting: Boolean,
+    short: Boolean,
+    modifier: Modifier,
+) {
+    val oneRow = approvalWaiting || short
     Column(
         modifier.fillMaxWidth().padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        MicButton(voice, state, micSize)
-        FilledTonalButton(onClick = onStop, enabled = canStop, modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
-            Text("Stop", style = MaterialTheme.typography.titleLarge)
+        if (!oneRow) MicButton(voice, state, 160.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (oneRow) MicButton(voice, state, 64.dp)
+            LargeButton("Stop", canStop, onStop, Modifier.weight(1f))
+            LargeButton("Exit", enabled = true, { voice.setHandsFree(false) }, Modifier.weight(1f))
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) { ListeningToggles(voice, state, large = true) }
+        if (!approvalWaiting) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) { ListeningToggles(voice, state, large = true) }
+        }
+    }
+}
+
+@Composable
+private fun LargeButton(label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    FilledTonalButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 64.dp)) {
+        Text(label, style = MaterialTheme.typography.titleLarge)
     }
 }
 
 /** What hands-free shows in place of the messages. */
-internal fun handsFreeLabel(voice: VoiceState, replying: Boolean, approvalWaiting: Boolean): String = when {
-    approvalWaiting -> "Waiting for your approval"
-    voice.status != null -> voice.status!!
-    replying -> "Thinking…"
-    else -> "Tap the microphone to talk"
-}
+internal fun handsFreeLabel(state: VoiceState, replying: Boolean, approvalWaiting: Boolean): String =
+    state.status ?: when {
+        approvalWaiting -> "Waiting for your approval"
+        replying -> "Thinking…"
+        else -> "Tap the microphone to talk"
+    }
 
 @Composable
 fun HandsFreeStatus(voice: VoiceSession, replying: Boolean, approvalWaiting: Boolean, modifier: Modifier = Modifier) {

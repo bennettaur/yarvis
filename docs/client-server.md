@@ -986,8 +986,8 @@ OAuth redirects (no token: a browser arriving from an authorization server):
 
 Voice:
 
-- `GET /api/voice/turn-detector/socket` (WebSocket, `chat`): continuous voice
-  mode's audio. After the auth message, frames are relayed both ways, in
+- `GET /api/voice/turn-detector/socket` (WebSocket, `chat`): the audio of
+  continuous voice mode and auto-stop. After the auth message, frames are relayed both ways, in
   process (`features/voice/socket.rs`), to the turn detector the server
   started, which listens only on loopback. The detector's address and token
   never leave the server; `/api/sidecar/api/voice/turn-detector` reports only

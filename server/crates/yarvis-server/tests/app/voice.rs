@@ -2747,11 +2747,12 @@ mod profiles {
             .call(
                 "PATCH",
                 "/api/voice/config",
-                Some(json!({ "ttsVoice": "Kore" })),
+                Some(json!({ "ttsVoice": "Kore", "autoStop": true })),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(config["ttsVoice"], "Kore");
+        assert_eq!(config["autoStop"], true);
         assert_eq!(config["speakReplies"], true);
         assert_eq!(config["sttModel"], "");
     }
