@@ -28,10 +28,13 @@ let ptyGrid: ((grid: PtyGrid) => void) | null = null;
 /** Runs inside the attachPty stub, standing in for output the reader thread
  * captured after the snapshot was cloned but before the frontend flushed. */
 let emitDuringAttach: (() => void) | null = null;
+/** Holds the attach back, with the callback that reports a failed try. */
+let holdAttach: ((onRetry?: () => void) => Promise<void>) | null = null;
 
 stubPtyApi({
-  attachPty: async () => {
+  attachPty: async (_id, _cols, _rows, _cwd, onRetry) => {
     sessionCalls.push("attach");
+    await holdAttach?.(onRetry);
     emitDuringAttach?.();
     return {
       scrollback: scrollbackToReturn,
@@ -98,6 +101,7 @@ beforeEach(() => {
   ptyExit = null;
   ptyGrid = null;
   emitDuringAttach = null;
+  holdAttach = null;
 });
 
 describe("TerminalPanel scrollback replay", () => {
@@ -315,13 +319,13 @@ describe("TerminalPanel at the server's size", () => {
       // All at once, so STALE is still queued when the repaint is announced. The
       // offset goes back too, as it can in a stream that starts over.
       ptyOutput?.({ offset: end, bytes: encoder.encode("STALE") });
-      ptyGrid?.({ cols: 60, rows: 12, repaint: true });
-      ptyOutput?.({ offset: 0, bytes: encoder.encode(`${"x".repeat(61)}AFTER`) });
+      ptyGrid?.({ cols: 50, rows: 12, repaint: true });
+      ptyOutput?.({ offset: 0, bytes: encoder.encode(`${"x".repeat(51)}AFTER`) });
       await waitFor(() => screen().includes("AFTER"), "the repaint");
       expect(screen()).not.toContain("BEFORE");
       expect(screen()).not.toContain("STALE");
       const firstRow = host.querySelector(".xterm-rows > div")?.textContent;
-      expect(firstRow?.trim()).toBe("x".repeat(60));
+      expect(firstRow?.trim()).toBe("x".repeat(50));
       expect(resizeCalls).toBe(0);
     } finally {
       unmount();
@@ -334,16 +338,41 @@ describe("TerminalPanel at the server's size", () => {
     const { host, screen, unmount } = await mountSettled(teammatePanel());
     try {
       await waitFor(() => screen().includes("PAGER"), "the snapshot");
-      const terminal = host.querySelector(".xterm");
-      const scroll = () =>
-        terminal?.dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true }),
-        );
-      scroll();
+      const scroll = () => {
+        const init = { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true };
+        const wheel = new WheelEvent("wheel", init);
+        host.querySelector(".xterm")?.dispatchEvent(wheel);
+        return wheel;
+      };
+      // Not cancelled, so the page scrolls instead.
+      expect(scroll().defaultPrevented).toBe(false);
+      // A query xterm answers by itself, as it does mouse movement.
+      ptyOutput?.({ offset: 1_000, bytes: encoder.encode("\x1b[cASKED") });
+      await waitFor(() => screen().includes("ASKED"), "the query");
       expect(writes).toEqual([]);
       host.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-      scroll();
+      expect(scroll().defaultPrevented).toBe(true);
       expect(writes).toEqual(["\x1b[B"]);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("says it is trying again until a teammate's terminal can be reached", async () => {
+    snapshotOf("HELLO");
+    let reach = () => {};
+    holdAttach = (onRetry) => {
+      onRetry?.();
+      return new Promise((resolve) => {
+        reach = resolve;
+      });
+    };
+    const { host, screen, unmount } = await mountSettled(teammatePanel());
+    try {
+      await waitFor(() => !!host.textContent?.includes("Trying again"), "the notice");
+      reach();
+      await waitFor(() => screen().includes("HELLO"), "the terminal");
+      expect(host.textContent).not.toContain("Trying again");
     } finally {
       unmount();
     }

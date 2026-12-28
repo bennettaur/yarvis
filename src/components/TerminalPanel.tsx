@@ -239,8 +239,15 @@ export default function TerminalPanel({
         }
         cleanups.push(unOutput, unExit);
 
-        const { scrollback, endOffset } = await attachPty(id, term.cols, term.rows, cwdRef.current);
+        const { scrollback, endOffset } = await attachPty(
+          id,
+          term.cols,
+          term.rows,
+          cwdRef.current,
+          () => setError("Can't reach this terminal. Trying again…"),
+        );
         if (disposed) return;
+        setError(null);
         // Synchronous from here, so no buffered event can interleave. A shell
         // that has produced nothing is one this attach just spawned. `endOffset`
         // does not answer that — a session replacing a dead one under the same id

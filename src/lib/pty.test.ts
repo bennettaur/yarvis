@@ -116,14 +116,17 @@ describe("the PTY socket client", () => {
   it("tries a teammate's first attach again, unless the server refused it", async () => {
     const unOutput = await onPtyOutput("ws-teammate:w/1/1", () => {});
     const before = fakeSockets().length;
-    const attached = attachPty("ws-teammate:w/1/1", 80, 24);
+    let retries = 0;
+    const attached = attachPty("ws-teammate:w/1/1", 80, 24, undefined, () => retries++);
     await waitFor(() => fakeSockets().length === before + 1, "the socket");
     fakeSockets()[before]?.serverClose(1011);
     await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
+    expect(retries).toBe(1);
     const second = fakeSockets()[before + 1];
     second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
     second?.serverClose(4400, "bad request");
     await expect(attached).rejects.toThrow("that teammate's terminal has closed");
+    expect(retries).toBe(1);
     unOutput();
   });
 

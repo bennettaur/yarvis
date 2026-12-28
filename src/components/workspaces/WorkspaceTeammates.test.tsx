@@ -109,9 +109,9 @@ describe("WorkspaceTeammates", () => {
   it("says when typing goes nowhere because tmux is scrolled back", async () => {
     answer.teammates = [teammate(2, { name: "docs", scrolledInTmux: true })];
     const host = await mount();
-    await waitFor(() => host.querySelector('[role="status"]') !== null, "the notice");
-    expect(host.querySelector('[role="status"]')?.textContent).toContain(
-      "Typing here does nothing",
+    await waitFor(
+      () => !!host.textContent?.includes("Typing here does nothing"),
+      "the scrolled-back notice",
     );
   });
 

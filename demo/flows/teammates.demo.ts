@@ -45,5 +45,7 @@ test("teammates", async ({ demo, page }) => {
   await demo.shot("typing to a teammate");
 
   await demo.click(page.getByRole("button", { name: "Row", exact: true }));
+  const first = await page.getByRole("region", { name: "payments-api" }).boundingBox();
+  expect((await tests.boundingBox())?.y).toBe(first?.y);
   await demo.shot("row");
 });

@@ -18,7 +18,7 @@ const cardStates = new Map<string, CardState>();
  */
 export default function WorkspaceTeammates({ workspaceId }: { workspaceId: string }) {
   const { data, error } = useTeammates(workspaceId);
-  const [row, setRow] = usePersistedBoolean("yarvis.teammates.row", false);
+  const [rowLayout, setRowLayout] = usePersistedBoolean("yarvis.teammates.row", false);
   // In pixels: the hook keeps any number.
   const [cardWidth, setCardWidth] = usePersistedRatio("yarvis.teammates.cardWidth", 520);
 
@@ -47,9 +47,9 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
             <button
               key={String(value)}
               type="button"
-              aria-pressed={row === value}
-              onClick={() => setRow(value)}
-              className={`px-2 py-0.5 ${row === value ? "bg-zinc-700 text-zinc-100" : "hover:bg-zinc-800"}`}
+              aria-pressed={rowLayout === value}
+              onClick={() => setRowLayout(value)}
+              className={`px-2 py-0.5 ${rowLayout === value ? "bg-zinc-700 text-zinc-100" : "hover:bg-zinc-800"}`}
             >
               {value ? "Row" : "Grid"}
             </button>
@@ -70,15 +70,19 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
       <div
         // The gutter is always there: a scrollbar that came and went would change
         // the cards' width, and with it their height, over and over.
-        className={`min-h-0 flex-1 overflow-auto p-3 [scrollbar-gutter:stable]${row ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
+        className={`min-h-0 flex-1 overflow-auto p-3 [scrollbar-gutter:stable] ${rowLayout ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
         style={
-          row
+          rowLayout
             ? undefined
             : { gridTemplateColumns: `repeat(auto-fill, minmax(min(${cardWidth}px, 100%), 1fr))` }
         }
       >
         {data.teammates.map((teammate) => (
-          <TeammateCard key={teammate.id} teammate={teammate} rowWidth={row ? cardWidth : null} />
+          <TeammateCard
+            key={teammate.id}
+            teammate={teammate}
+            rowWidth={rowLayout ? cardWidth : null}
+          />
         ))}
       </div>
     </div>

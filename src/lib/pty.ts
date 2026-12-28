@@ -68,6 +68,7 @@ interface Connection {
     resolve: (snapshot: PtySnapshot) => void;
     reject: (e: Error) => void;
     header: AttachHeader | null;
+    onRetry?: () => void;
   } | null;
   exited: boolean;
   /** Why the server refused the terminal, sent just before it closes the socket. */
@@ -169,6 +170,7 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
       conn.pendingAttach = null;
       return;
     }
+    conn.pendingAttach?.onRetry?.();
     // Reconnect while someone is still watching and the shell is alive. The
     // catch-up after a reconnect arrives as ordinary output from `nextOffset`.
     if (!conn.exited && conn.output.size > 0 && !refusedByServer(e.code)) {
@@ -224,15 +226,22 @@ onAuthChange((signedIn) => {
  * not yet exist. Returns the scrollback to replay and the offset it ends at.
  * `cwd` sets the working directory for a freshly spawned shell (ignored on
  * reattach). Subscribe with `onPtyOutput` first, so nothing after the
- * snapshot is missed. */
-export const attachPty = (id: string, cols: number, rows: number, cwd?: string) => {
+ * snapshot is missed. `onRetry` runs each time a try fails and another will
+ * follow, which happens only for a teammate's terminal. */
+export const attachPty = (
+  id: string,
+  cols: number,
+  rows: number,
+  cwd?: string,
+  onRetry?: () => void,
+) => {
   const conn = connectionFor(id);
   conn.attachArgs = { cols, rows, cwd };
   conn.nextOffset = null;
   conn.exited = false;
   dropSocket(conn);
   return new Promise<PtySnapshot>((resolve, reject) => {
-    conn.pendingAttach = { resolve, reject, header: null };
+    conn.pendingAttach = { resolve, reject, header: null, onRetry };
     void openSocket(id, conn);
   });
 };
