@@ -306,11 +306,13 @@ jobs:
         run: cargo clippy --all-targets --no-deps -- -D warnings
 
   # Clippy only sees code for the platform it runs on, and the server has
-  # macOS-only code, such as the keychain and the test sandbox.
+  # macOS-only code, such as the keychain and the test sandbox. Skipped on pull
+  # requests, and not part of the combined server check, because GitHub can be
+  # short of macOS runners and a merge shouldn't wait for one.
   server-lint-macos:
     name: Server lint on macOS (clippy)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.server != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.changes.outputs.server != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -431,7 +433,7 @@ jobs:
   # name however many jobs the tests are split over.
   server-rust:
     name: Server (fmt, clippy, test)
-    needs: [changes, server-lint, server-lint-macos, server-build, server-test]
+    needs: [changes, server-lint, server-build, server-test]
     # always(), because GitHub counts a required check that was skipped as
     # passing. It is skipped only when the server jobs had no reason to run.
     if: ${{ always() && needs.changes.outputs.server != 'false' }}
@@ -440,13 +442,11 @@ jobs:
       - name: Check that every server job passed
         env:
           LINT: ${{ needs.server-lint.result }}
-          MAC_LINT: ${{ needs.server-lint-macos.result }}
           BUILD: ${{ needs.server-build.result }}
           TESTS: ${{ needs.server-test.result }}
         run: |
-          echo "lint: $LINT, macOS lint: $MAC_LINT, build: $BUILD, tests: $TESTS"
-          [ "$LINT" = success ] && [ "$MAC_LINT" = success ] &&
-            [ "$BUILD" = success ] && [ "$TESTS" = success ]
+          echo "lint: $LINT, build: $BUILD, tests: $TESTS"
+          [ "$LINT" = success ] && [ "$BUILD" = success ] && [ "$TESTS" = success ]
 
   macos-app:
     name: macOS app (swift build, swift test)

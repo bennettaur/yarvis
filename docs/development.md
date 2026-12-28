@@ -216,7 +216,8 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 - `cargo fmt`, re-staging what it fixes.
 
 It doesn't run `cargo clippy`, which can take minutes. CI runs it. To catch lint
-errors before you push, run it yourself with the command above.
+errors before you push, run `cargo clippy --all-targets --no-deps -- -D warnings`
+in `server/` or `src-tauri/`.
 
 CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 (against a `pgvector/pgvector:pg16` container whose role can create
@@ -226,8 +227,6 @@ databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 The server's checks are split over several jobs:
 
 - **Server lint** runs `cargo fmt --check` and `cargo clippy`.
-- **Server lint on macOS** runs `cargo clippy` again, since on Linux it skips the
-  macOS-only code.
 - **Server test build** builds the tests once, saves them as a
   [nextest archive](https://nexte.st/docs/ci-features/archiving/), and runs the
   doctests.
@@ -236,6 +235,10 @@ The server's checks are split over several jobs:
   edit the `shard` list in `ci.yml`.
 - **Server (fmt, clippy, test)** passes only when all of those did. Use this
   one as the required check.
+- **Server lint on macOS** runs `cargo clippy` on the macOS-only code, which
+  Linux skips. It runs on pushes to main and nightly, not on pull requests,
+  because a macOS runner isn't always free. Run clippy yourself on a Mac when
+  you change that code.
 
 The archive is kept for three days. After that, re-run every job rather than
 only the failed ones.
