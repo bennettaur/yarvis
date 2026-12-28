@@ -581,6 +581,16 @@ impl Gathered {
         self.findings.iter().any(|r| r.security) || self.past.iter().any(|(_, s)| *s)
     }
 
+    fn has_enough_past_prs(&self) -> bool {
+        distinct_prs(self.past.iter().map(|(j, _)| &j.pr)) >= MIN_PAST_PRS
+    }
+
+    /// Whether what to ask about depends on the repo being private. Without
+    /// enough past cases there is nothing to ask either way.
+    fn depends_on_privacy(&self) -> bool {
+        self.may_describe_a_hole() && self.has_enough_past_prs()
+    }
+
     /// What to ask about, or `None` when past cases on too few PRs could back a suggestion.
     fn cases(self, private: bool) -> Option<Cases> {
         let Self {
@@ -671,7 +681,7 @@ impl PreventionRun {
         };
         // Asked before the lock, so starting a check never waits on the provider.
         let exposing = self.exposing(db, &pr).await?;
-        let private = (found.may_describe_a_hole() || !exposing.is_empty())
+        let private = (found.depends_on_privacy() || !exposing.is_empty())
             && is_private(&self.state, db, &pr).await?;
         if private {
             sqlx::query(
@@ -1092,6 +1102,39 @@ mod tests {
             repo: "web".into(),
             number,
         }
+    }
+
+    fn gathered(security: bool, past_prs: &[i64]) -> Gathered {
+        let judged = |number| Judged {
+            pr: pr(number),
+            known: Known {
+                title: "Reads the clock directly".into(),
+                path: Some("src/b.ts".into()),
+                line: Some(3),
+                agreed: true,
+                sections: Vec::new(),
+                updated_at: Timestamp(chrono::Utc::now()),
+                run_id: None,
+                head_sha: String::new(),
+            },
+            heads: Vec::new(),
+        };
+        Gathered {
+            findings: vec![Reported {
+                finding: finding("Reads the clock"),
+                security,
+                folded: false,
+            }],
+            past: past_prs.iter().map(|n| (judged(*n), false)).collect(),
+        }
+    }
+
+    #[test]
+    fn asks_whether_the_repo_is_private_only_when_the_answer_matters() {
+        assert!(gathered(true, &[1, 2, 3]).depends_on_privacy());
+        assert!(!gathered(true, &[]).depends_on_privacy());
+        assert!(!gathered(true, &[1, 1, 1]).depends_on_privacy());
+        assert!(!gathered(false, &[1, 2, 3]).depends_on_privacy());
     }
 
     /// Two past cases on PR 1, one on PR 2 and one that may be a hole on PR 3.
