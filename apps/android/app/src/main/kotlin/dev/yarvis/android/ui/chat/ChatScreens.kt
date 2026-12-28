@@ -520,8 +520,8 @@ private fun ToolApprovalBar(
                     Modifier.weight(1f, fill = false).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
-                    // Above the reason, which is only the model's claim and could be long enough to push them out of view.
+                    // First, so the line that has to show before approving is of the call. The review and the reason
+                    // are a model's claims, and could be long enough to push it out of view.
                     approval.args?.toString()?.let(::showInvisible)?.let { args ->
                         val long = args.length > ARGS_PREVIEW_CHARS
                         Text(
@@ -531,8 +531,18 @@ private fun ToolApprovalBar(
                         )
                         if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
                     }
+                    approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
                     approval.reason?.let { Text("The assistant says: ${showInvisible(it)}", style = MaterialTheme.typography.bodySmall) }
                     if (prompt != null) PromptToolTags(prompt, armed, onRisk, onTrust)
+                    if (prompt?.canRemember == true) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(false) }) { Text("Always allow in chat") }
+                            // Heads-down mode asks about a high-risk tool whatever is allowed.
+                            if (prompt.tool?.risk != ToolRisk.High.value) {
+                                OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(true) }) { Text("Always allow in chat and heads-down") }
+                            }
+                        }
+                    }
                 }
                 if (scroll.maxValue != Int.MAX_VALUE && scroll.canScrollForward) {
                     Text(
@@ -540,15 +550,6 @@ private fun ToolApprovalBar(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-            if (prompt?.canRemember == true) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(false) }) { Text("Always allow in chat") }
-                    // Heads-down mode asks about a high-risk tool whatever is allowed.
-                    if (prompt.tool?.risk != ToolRisk.High.value) {
-                        OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(true) }) { Text("Always allow in chat and heads-down") }
-                    }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
