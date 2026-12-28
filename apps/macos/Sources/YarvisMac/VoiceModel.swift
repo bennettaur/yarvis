@@ -87,11 +87,11 @@ final class VoiceModel {
         loading = true
         defer { loading = false }
         let client = client
-        async let config = attempt { try await client.voiceConfig() }
-        async let voices = attempt { try await client.voiceProfiles() }
-        async let providers = attempt { try await client.voiceProviders() }
-        async let chat = attempt { try await client.chatProviders() }
-        async let takes = attempt { try await client.studioTakes() }
+        async let config = asyncResult { try await client.voiceConfig() }
+        async let voices = asyncResult { try await client.voiceProfiles() }
+        async let providers = asyncResult { try await client.voiceProviders() }
+        async let chat = asyncResult { try await client.chatProviders() }
+        async let takes = asyncResult { try await client.studioTakes() }
         async let server: Void = refreshServer()
         if let value = keep("config", await config) { self.config = value }
         if let value = keep("voices", await voices) { self.voices = value }
@@ -101,13 +101,6 @@ final class VoiceModel {
         await server
     }
 
-    private nonisolated func attempt<T: Sendable>(_ read: @Sendable () async throws -> T) async -> Result<T, Error> {
-        do {
-            return .success(try await read())
-        } catch {
-            return .failure(error)
-        }
-    }
 
     /// Records a read's failure under `key`, or clears it and answers the value.
     private func keep<T>(_ key: String, _ result: Result<T, Error>) -> T? {
@@ -125,7 +118,7 @@ final class VoiceModel {
     /// failed models read keeps the last list.
     func refreshServer() async {
         let client = client
-        async let statusRead = attempt { try await client.speechServer() }
+        async let statusRead = asyncResult { try await client.speechServer() }
         async let modelsRead = try? client.localSpeechModels()
         let (statusResult, models) = await (statusRead, modelsRead)
         guard !stopped else { return }

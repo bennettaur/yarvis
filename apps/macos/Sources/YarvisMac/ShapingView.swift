@@ -56,7 +56,7 @@ struct ShapingRunView: View {
     @State private var confirmingFinish = false
 
     init(runId: String, factory: FactoryModel) {
-        _model = State(initialValue: ShapingRunModel(runId: runId, factory: factory))
+        _model = State(initialValue: factory.shapingPage(runId))
     }
 
     var body: some View {
@@ -67,7 +67,7 @@ struct ShapingRunView: View {
             ErrorLine(text: model.detail?.run.workspaceError)
             if let detail = model.detail {
                 if !detail.builds.isEmpty { builds(detail.builds) }
-                if let review = model.review, detail.run.isActive {
+                if model.reviewing, let review = model.review, detail.run.isActive {
                     PlanReviewPanel(
                         model: review,
                         above: [model.loadError, model.finishError, detail.run.workspaceError] + detail.builds.map(\.label),
@@ -106,7 +106,7 @@ struct ShapingRunView: View {
                 if let id = detail.run.workspaceId {
                     Button("Open workspace") { model.app.openWorkspace(id: id) }
                 }
-                if !detail.run.isEnding, model.review == nil {
+                if !detail.run.isEnding, !model.reviewing {
                     Button("Build it") { model.startReview() }
                         .disabled(editing || detail.doc.content == nil)
                         .help(editHint)
@@ -238,7 +238,7 @@ private struct PlanReviewPanel: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task { await model.load() }
+        .task { await model.open() }
     }
 
     @ViewBuilder private func plan(_ draft: Binding<PlanDraft>) -> some View {
