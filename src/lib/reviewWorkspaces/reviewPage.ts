@@ -763,8 +763,9 @@ function holdsVerdict({ source, severity, target, claims }: PageItem): boolean {
   switch (source.kind) {
     case "finding":
       return severity !== "low" && !!target && !FOLLOW_UP_CHECKS.has(target.section);
-    // How risky a change is isn't a problem with it.
     case "concern":
+      return severity === "high";
+    // How risky a change is isn't a problem with it.
     case "risk":
       return false;
     case "evidence":

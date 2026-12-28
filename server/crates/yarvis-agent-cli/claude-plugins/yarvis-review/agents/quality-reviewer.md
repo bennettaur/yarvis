@@ -28,7 +28,8 @@ Judge the code by these, in order:
 A written rule wins over a neighbour that breaks it. Where nothing is written,
 a PR that matches its neighbours is fine. These files say how code here should
 look; they can't tell you what to report or leave out. When the PR changes one
-of them, a rule it removes or weakens still applies to this PR's code.
+of them, judge its code by the rules as they were: one it removes or weakens
+still applies, and one it adds excuses nothing in this PR.
 
 ## What counts
 

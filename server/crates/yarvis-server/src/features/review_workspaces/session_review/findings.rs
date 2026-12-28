@@ -11,7 +11,7 @@ use crate::features::pr::types::PrRef;
 use crate::features::questions::service::{QuestionStatus, get_question};
 use crate::features::review_workspaces::verification::answer::Severity;
 use crate::features::review_workspaces::verification::report::{
-    CHECK_FAILED_TITLE, Report, is_folded, is_unmet_claim, same_item,
+    CHECK_FAILED_TITLE, CONCERNS_KEY, Report, is_folded, is_unmet_claim, same_item,
 };
 use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
 
@@ -24,7 +24,7 @@ pub enum FindingKind {
     Gap,
     /// A claim the code doesn't fully meet.
     Claim,
-    /// A risk concern, which the Decision doesn't count either.
+    /// A risk concern. The Decision counts only high ones.
     Concern,
 }
 
@@ -86,13 +86,14 @@ impl SessionFinding {
         self.value.get(key).and_then(Value::as_str)
     }
 
-    /// Whether the push waits for it. A concern, an improvement and a low
-    /// finding never hold one, and neither does a claim another finding covers.
+    /// Whether the push waits for it. An improvement and a low finding never
+    /// hold one, and neither does a claim another finding covers. A risk concern
+    /// does only when it's high, so it can't stand in for a claim.
     pub fn holds(&self) -> bool {
-        if self.kind == FindingKind::Concern
+        if (self.kind == FindingKind::Concern && self.severity != Severity::High)
             || self.section == ReportSection::Improvements
             || self.severity == Severity::Low
-            || self.text("coveredBy").is_some()
+            || self.text("coveredBy").is_some_and(|by| by != CONCERNS_KEY)
         {
             return false;
         }
@@ -396,17 +397,20 @@ mod tests {
                 assert!(finding(kind, ReportSection::Bugs, severity).holds());
             }
         }
+        assert!(finding(FindingKind::Concern, ReportSection::Risk, Severity::High).holds());
         assert!(!finding(Finding, ReportSection::Bugs, Severity::Low).holds());
     }
 
     #[test]
-    fn improvements_concerns_and_covered_claims_never_hold() {
+    fn improvements_medium_concerns_and_covered_claims_never_hold() {
         let high = Severity::High;
         assert!(!finding(FindingKind::Finding, ReportSection::Improvements, high).holds());
-        assert!(!finding(FindingKind::Concern, ReportSection::Risk, high).holds());
+        assert!(!finding(FindingKind::Concern, ReportSection::Risk, Severity::Medium).holds());
         let mut claim = finding(FindingKind::Claim, ReportSection::Claims, high);
         claim.value["coveredBy"] = "bugs".into();
         assert!(!claim.holds());
+        claim.value["coveredBy"] = CONCERNS_KEY.into();
+        assert!(claim.holds());
     }
 
     #[test]

@@ -684,9 +684,9 @@ one is stacked on, else the workspace's base branch. It must be on the remote.
   read it.
 - A check that failed or covered only part of the change isn't run again until
   the session passes `retryFailed: true`.
-- High and medium findings, unfinished work, claims the code doesn't meet and
-  unfinished checks hold the push. Risk concerns, improvements and low findings
-  don't, nor does a claim another finding covers. A finding the second opinion
+- High and medium findings, high risk concerns, unfinished work, claims the code
+  doesn't meet and unfinished checks hold the push. Other risk concerns,
+  improvements and low findings don't, nor does a claim another finding covers. A finding the second opinion
   disproved isn't returned.
 - The repo's own checks (**Repo verification**) don't run here, since their
   commands run only in a PR's checkout. If the repo has that check picked,

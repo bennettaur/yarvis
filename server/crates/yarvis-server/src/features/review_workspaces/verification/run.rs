@@ -40,9 +40,7 @@ use crate::features::review_workspaces::checklist::{
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
-use crate::features::review_workspaces::not_needed::{
-    RolloutSigns, malice_not_needed, rollout_not_needed,
-};
+use crate::features::review_workspaces::not_needed::{RolloutSigns, rollout_not_needed};
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
     group_file, write_patch_files,
@@ -1010,12 +1008,8 @@ async fn start_section_run(
     // out. A replay compares the agents, so it always starts one.
     let not_needed = if inputs.replay.is_some() || index.iter().any(|e| e.truncated) {
         None
-    } else if let Some(tripped) = &tripped {
-        malice_not_needed(tripped, inputs.detail.as_ref().is_none_or(|d| d.from_fork))
-    } else if let Some(rollout) = &rollout {
-        rollout_not_needed(&rollout.lock().expect("rollout lock"))
     } else {
-        None
+        (rollout.as_ref()).and_then(|r| rollout_not_needed(&r.lock().expect("rollout lock")))
     };
     if let Some(reason) = not_needed {
         let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;

@@ -501,7 +501,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   up to `MAX_AGENT_LINKED_PRS` per repo. A linked PR shows in the workspace,
   holds its merges for heads-down feedback, is re-read on the user's provider
   rate limit, and can make the workspace the one **Start workspace** opens for
-  that PR when no workspace has it on its own branch. It can't remove a PR,
+  that PR when no workspace has it on its own branch. One whose branch the
+  workspace has checked out also gets a report started (`session_review/attach.rs`),
+  which runs none of the PR's code and stops for the user where a report the
+  assistant starts would. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
   deletion and routing trust. `track_current_branch` can change that branch,

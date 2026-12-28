@@ -289,7 +289,7 @@ one place. From the top:
    - **No issues, worth a read** when it would be ready, but the change is high
      risk or has a high impact. Nothing needs fixing. Read the risky parts
      yourself before you approve.
-   - **Can't tell yet** for anything else: a medium finding, an outlier, a
+   - **Can't tell yet** for anything else: a medium finding, a high risk concern, an outlier, a
      claim only partly met or that its test doesn't show, a simpler approach, a
      security bot's comment, weak or mixed mutation testing on this commit, CI that
      hasn't passed, a check that hasn't run on this commit or covered only
@@ -301,8 +301,8 @@ one place. From the top:
    failed or left warnings, opens **Needs an answer**; what hasn't finished, failed to run or is
    out of date opens **Not covered**. A reason with nothing more to show isn't
    a link. It counts only what holds the verdict, so
-   **Needs an answer** can list more, such as a low security finding or a risk
-   concern.
+   **Needs an answer** can list more, such as a low security finding or a medium
+   risk concern.
 2. **Needs an answer**: one numbered list of the problems to answer, worst
    first. Each says what is wrong, where, the
    suggested fix, and which checks found it. When the risk check scored a
@@ -519,24 +519,23 @@ diff there. What some of the checks say:
   removed, snapshots changed and test files deleted or moved away. The agent
   judges each one, and the report lists them under the check whatever it
   decided, so you can confirm them yourself. It lists the 40 most telling and
-  counts the rest. Most tripwires are harmless. When nothing trips and the PR
-  comes from a branch of the repo itself, no agent runs and the check shows
-  **not needed**. **Run again** starts the agent anyway, and from then on
-  the agent answers for that PR. It always runs for
-  a PR from a fork, and when part of the diff was too big to scan.
+  counts the rest. Most tripwires are harmless, and the agent looks even when
+  nothing trips, since a backdoor in plain code sets none off.
 - **Security** looks for holes the change opens without meaning to. It follows
   untrusted input and sensitive data through the code to where they end up: a
   missing access check, injection, an email or web page reaching a model's
   prompt unmarked, a guard that lets things through, or personal data in logs,
-  traces or files. Each finding names who can do what. Unlike a risk concern,
-  a high one means changes are needed and a medium one holds the approval.
+  traces or files. Each finding names who can do what. A high one means changes
+  are needed and a medium one holds the approval, where only a high risk concern
+  does.
 - **Rollout** looks for what breaks while the change is being deployed, turned
   on or rolled back: old and new code running side by side, a migration that
   locks a table or drops something still in use, stored data or queued jobs in
   the old shape, a workflow already in flight, and a flag or setting that
   isn't there yet. Fixed rules look for signs of these in the diff first. When
-  there are none, no agent runs and the check shows **not needed**, the same as
-  for malicious intent.
+  there are none, no agent runs and the check shows **not needed**. **Run
+  again** starts the agent anyway, and from then on the agent answers for that
+  PR. It also runs when part of the diff was too big to scan.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a
@@ -614,8 +613,9 @@ don't run twice.
   with its reason. The finding stays as it was, and still counts in the
   suggested decision: whether the reason holds is yours to judge.
 
-A linked PR whose head has no report gets one started, one PR at a time and
-within the limit on PRs verified at once. One that needs your go-ahead, such as
+A linked PR whose head has no report gets one started if the workspace has its
+branch checked out, one PR at a time and within the limit on PRs verified at
+once. One that needs your go-ahead, such as
 a report over the budget, rings the attention bell instead of starting. Turn
 this off with **Start a report when a coding session links a pull request that
 has none** under **Settings → PR review**.
@@ -627,8 +627,8 @@ the same problem in results for the same head, it is shown once. Check
 findings, unfinished work and risk concerns are all compared. The problem
 stays under the first of: malicious intent, security, rollout, bugs, unfinished work, the
 other checks in report order, then risk. Risk comes last because the suggested
-decision counts findings by severity but not risk concerns, so folding a
-finding into a concern would stop it holding the PR. It names every section
+decision counts only high risk concerns, so folding a medium finding into a
+concern would stop it holding the PR. It names every section
 that found it, and keeps the highest severity any of them gave it. A claim the
 code doesn't fully meet is a problem of its own.
 When a finding in the same file says the same thing and is at least as

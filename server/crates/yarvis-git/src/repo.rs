@@ -1032,24 +1032,21 @@ pub async fn has_uncommitted_changes(
 
 /// Whether a worktree's tracked files differ from its last commit, staged or
 /// not. Untracked files don't count: no commit has them, so nothing read from
-/// one is out of date because of them.
+/// one is out of date because of them. Hooks and the LFS filter are off for the
+/// reason [`worktree_status`] gives.
 pub async fn has_tracked_changes(
     runner: &dyn GitRunner,
     worktree_path: &Path,
 ) -> Result<bool, GitError> {
-    let out = git(
-        runner,
-        &[
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=all",
-        ],
-        Some(worktree_path),
-        None,
-        None,
-    )
-    .await?;
+    let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
+    args.extend([
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ]);
+    let out = git(runner, &args, Some(worktree_path), None, None).await?;
     Ok(!out.trim().is_empty())
 }
 

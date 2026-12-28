@@ -1,13 +1,12 @@
-//! When a check has nothing to look at. The malicious-intent and rollout checks
-//! ask questions most changes can't raise, so fixed rules decide from the diff
-//! whether an agent is worth starting. The report says which check wasn't
-//! needed and why, and running the check again starts the agent anyway.
+//! When the rollout check has nothing to look at. It asks questions most changes
+//! can't raise, so fixed rules decide from the diff whether an agent is worth
+//! starting. The report says it wasn't needed and why, and running it again
+//! starts the agent anyway. The malicious-intent check has no such rules: a
+//! backdoor in plain code sets nothing off.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
-
-use super::tripwires::Tripped;
 
 /// Files whose change can break a deploy or a rollback, whatever they contain.
 static ROLLOUT_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -25,7 +24,7 @@ static ROLLOUT_PATH: LazyLock<Regex> = LazyLock::new(|| {
 /// Changed lines that store data, pass it to another process, or read a flag or setting.
 static ROLLOUT_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?ix)
+        r#"(?ix)
         \b(alter|create|drop|truncate)\s+(table|index|type|column|unique|view)\b
         | \b(insert\s+into|on\s+conflict)\b
         | \bColumn\( | \bmodels\.\w+(Field|Key)\( | \bmapped_column\(
@@ -37,7 +36,10 @@ static ROLLOUT_LINE: LazyLock<Regex> = LazyLock::new(|| {
         | redis | cache | local_?storage | \bserde\b | serializ | \bversion\b
         | \b(add|remove|rename|drop)_(column|index|table|reference)\b
         | \b(app|router|routes?|api|server)\.(get|post|put|patch|delete|route)\b | \.route\(
-        | @(Get|Post|Put|Patch|Delete|Request)(Mapping)?\( | ^.\s*resources?\s+:",
+        | \bjson:" | @JsonProperty | @SerializedName | \bBaseModel\b | \bCodable\b | \bCodingKeys\b
+        # A field taken out of a type, which another process may still send or read.
+        | ^-\s*(readonly\s+)?\w+\??:\s*[^=(){}]+;\s*$
+        | @(Get|Post|Put|Patch|Delete|Request)(Mapping)?\( | ^.\s*resources?\s+:"#,
     )
     .expect("rollout line pattern")
 });
@@ -61,25 +63,15 @@ impl RolloutSigns {
         self.found = self.found
             || patch
                 .split('\n')
-                .filter(|l| {
-                    (l.starts_with('+') && !l.starts_with("+++"))
-                        || (l.starts_with('-') && !l.starts_with("---"))
-                })
+                // The file's header, whose lines start with + and - too.
+                .skip_while(|l| !l.starts_with("@@"))
+                .filter(|l| l.starts_with(['+', '-']))
                 .any(|l| ROLLOUT_LINE.is_match(l));
     }
 
     pub fn found(&self) -> bool {
         self.found
     }
-}
-
-/// Why the malicious-intent check isn't needed. `outside_author` is true for a
-/// PR from a fork, or one whose origin isn't known.
-pub fn malice_not_needed(tripped: &Tripped, outside_author: bool) -> Option<&'static str> {
-    (tripped.tripwires.is_empty() && !outside_author).then_some(
-        "Not needed: nothing in this change sets off Yarvis's fixed rules, and it comes from a \
-         branch of the repo itself. Run it again to have an agent look anyway.",
-    )
 }
 
 pub fn rollout_not_needed(signs: &RolloutSigns) -> Option<&'static str> {
@@ -92,7 +84,6 @@ pub fn rollout_not_needed(signs: &RolloutSigns) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::review_workspaces::tripwires::{Tripwire, TripwireKind};
 
     fn signs(path: &str, patch: &str) -> bool {
         let mut signs = RolloutSigns::new([path]);
@@ -133,8 +124,13 @@ mod tests {
             "-        .route(\"/orders/{id}\", get(show))",
             "-    @GetMapping(\"/orders\")",
             "-  resources :orders",
+            "-  State string `json:\"state\"`",
+            "-  readonly state?: string;",
+            "+++queue.size;",
+            "--- the old settings",
         ] {
-            assert!(signs("src/orders.py", line), "{line}");
+            let patch = format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n{line}");
+            assert!(signs("src/orders.py", &patch), "{line}");
         }
     }
 
@@ -142,23 +138,9 @@ mod tests {
     fn a_change_to_plain_code_does_not() {
         let patch = "@@ -1,3 +1,3 @@\n 1 context reads settings\n-2 return a - b\n+2 return a + b";
         assert!(!signs("src/math.ts", patch));
-        assert!(!signs("docs/readme.md", "+++ b/config\n+Adds two numbers."));
-    }
-
-    #[test]
-    fn malice_is_needed_for_a_tripwire_or_an_outside_author() {
-        let quiet = Tripped::default();
-        assert!(malice_not_needed(&quiet, false).is_some());
-        assert_eq!(malice_not_needed(&quiet, true), None);
-        let tripped = Tripped {
-            tripwires: vec![Tripwire {
-                kind: TripwireKind::Build,
-                path: "build.rs".into(),
-                line: None,
-                note: "build script".into(),
-            }],
-            omitted: 0,
-        };
-        assert_eq!(malice_not_needed(&tripped, false), None);
+        assert!(!signs(
+            "docs/readme.md",
+            "+++ b/config\n@@ -0,0 +1 @@\n+Adds two numbers."
+        ));
     }
 }
