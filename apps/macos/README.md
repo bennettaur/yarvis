@@ -104,7 +104,7 @@ and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
 from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
 digit, as on the web, and only the first nine pages that do get one, so
-Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
+Alarms, Automations, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
 every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over
@@ -140,7 +140,9 @@ Native:
   menu); a failed turn can be retried. The thread follows a reply until you
   scroll away by any means, and follows again once you're back at the end.
   The approval bar answers with A
-  and D, and offers Always allow for MCP tools. Replies render as markdown
+  and D, and for an MCP tool shows its risk and whether you trust its server,
+  both changeable there, and offers Always allow in chat, or in chat and
+  heads-down. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts
   open in a side pane (Excalidraw ones in the web UI). In an untrusted
@@ -383,17 +385,20 @@ Native:
   or dismiss it, or an upcoming one to cancel it. When the list can't
   be read and none is on screen, Upcoming says so instead of "No alarms
   set."
-- **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
-  agent that runs it (Yarvis with an optional specialist, or a headless
-  Claude Code session with a directory, model and permission mode). Create,
-  edit and delete a job (Delete asks a second time), pick a schedule
-  preset, and Run now, which waits for the run to end and is off while
-  the job is running. Each job's run history opens a run in place to
-  show its output. The editor warns beside the permission modes that
-  ask for nothing. A search box filters the list by name or
-  description, and right-clicking a job offers Run now, Edit and Delete
-  (with a confirm). Opening another job or New job with unsaved edits
-  asks before dropping them.
+- **Automations.** Everything Yarvis runs for you, in one list by next run:
+  scheduled jobs, heads-down routines, watches and the tasks a chat
+  scheduled, with what each last found and what holds it back. Turn one on
+  or off, remove it (which asks first), open it for its details, or search
+  the list. A job opens in the editor: a cron schedule or preset, a
+  prompt, and the agent that runs it (Yarvis with an optional specialist,
+  or a headless Claude Code session with a directory, model and permission
+  mode), with Run now and a run history whose runs open in place. The editor
+  warns beside the permission modes that ask for nothing. Opening something
+  else with unsaved edits asks before dropping them. A routine shows its
+  cadence, tools, settings and instructions, and you can add your own or
+  reload the files. A watch shows what it waits for and its last check, takes
+  a comment, and can be marked Done; New adds one. Built-in jobs are below
+  the list, each with Run now.
 - **Sessions.** Live lists the sessions running in the workspaces and what
   each is doing; clicking one opens its terminal. The rest is Claude
   Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
@@ -402,11 +407,12 @@ Native:
 - **Heads down.** Start a run with a focus and an optional stop time,
   then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
   header says when it looks next (or that today's pass limit is reached),
-  counts today's passes against the limit, and names the model passes
-  run on. Needs you lists the pass's
+  counts today's passes against the limit with the tokens and cost they
+  used, and names the model passes run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
-  (approve, deny, or always allow an MCP tool in heads-down mode), above
-  five tabs, as on the web:
+  (approve, deny, or always allow an MCP tool in heads-down mode or there and in
+  chat), above
+  four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop, comment on one; a stream shipping a PR also shows its
     stages, its review gate and Mark safe to ship), the live pass and the
@@ -416,11 +422,8 @@ Native:
   - Conversation: what you and Yarvis said across the run's passes, its
     questions and your answers, tool calls folded to a count, and a box
     to reply.
-  - Routines: what the next pass runs and why the rest wait, each
-    routine's cadence, status, tools, settings and instructions, Turn
-    on / Turn off, Add routine, Delete file for your own, and Reload
-    files.
-  - History: every pass, with its transcript.
+  - History: every pass, with its usage and transcript, and Show week by
+    week, the last weeks' scorecard.
   - Settings: the heads-down settings, always on, night shift, the
     daily pass limit and ship watching included. Always on is sent only
     when you change it, so saving after Stop doesn't turn it back on.
@@ -502,14 +505,15 @@ Native:
     factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
-    providers with their API key and header values, and a Test for each
-    chat, decision or speech-to-text model. The web's Test connection is
-    still missing.
+    providers with their API key and header values, Test connection, and a
+    Test for each chat, decision or speech-to-text model.
   - Tools & MCP: the decision model, its features, what it decided beside what
     happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
-    until shown; and the tool manager.
+    until shown; and the tool manager, with each
+    tool's risk rating, whether it needs approval, and which servers you
+    trust. A tool that changed since you allowed it says so.
   - Repositories: repos (scripts, env template, issues, tracker,
     protected paths, playbooks, verification checks, decision checks, who the factory builds
     as and how isolated its builders are, and Require a signed approval on a
@@ -536,9 +540,9 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, code mode, complexity tiers, Yarvis's suggestions
-    (accept or dismiss), delegation specialists and background jobs (with
-    the session digest's consent).
+  - Assistant: the turn budget, code mode, complexity tiers, Yarvis's
+    suggestions (accept or dismiss), delegation specialists and the session
+    digest's consent, by project or for every Yarvis workspace.
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
     token, and list and revoke security keys or copy their public halves).

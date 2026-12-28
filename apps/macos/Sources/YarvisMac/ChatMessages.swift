@@ -251,21 +251,33 @@ struct ToolApprovalBar: View {
     let request: ToolApprovalRequest
     let waitingCount: Int
     /// False for a copy over another page, where A and D mean something else.
+    /// Such a copy doesn't offer heads-down consent either, with no chat around
+    /// it to judge the tool by.
     var shortcuts = true
+    let client: YarvisClient
+    /// "Always allow" is being saved, so nothing else can answer the call.
+    let saving: Bool
     let answer: (Bool) -> Void
-    let alwaysAllow: () -> Void
+    /// Given whether to allow the tool in heads-down mode too.
+    let alwaysAllow: (Bool) -> Void
+    @State private var promptTool = PromptToolModel()
     @State private var showArgs = false
     @State private var keys = ApprovalKeys()
 
     private var hasReason: Bool { !(request.reason ?? "").isEmpty }
-    private var isMcp: Bool { request.toolId?.hasPrefix("mcp:") ?? false }
+    private var armingDelay: Duration { shortcuts ? approvalArmingDelay : popupArmingDelay }
 
     var body: some View {
+        let tool = promptTool.state(for: request.mcpTool, request.contentHash)
+        // The tool's details load after the bar and can move or replace what is under the pointer.
+        let shown = "\(request.id)\n\(tool.shownDetail)"
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Approve?").bold()
-                Text(request.name).font(.body.monospaced())
-                if let server = request.server, !server.isEmpty { Text("on \(server)").foregroundStyle(.secondary) }
+                ServerText(text: request.name).font(.body.monospaced())
+                if let server = request.server, !server.isEmpty {
+                    (Text("on ") + ServerText.isolated(server)).foregroundStyle(.secondary)
+                }
                 if waitingCount > 0 { Text("+\(waitingCount) waiting").font(.caption).foregroundStyle(.secondary) }
             }
             // Deny sits across the bar from the approving buttons, so neither is hit by mistake.
@@ -273,14 +285,23 @@ struct ToolApprovalBar: View {
                 Button("Deny") { answer(false) }.help(shortcuts ? "Deny (D)" : "Deny")
                 Spacer()
                 Group {
-                    if isMcp {
-                        Button("Always allow") { alwaysAllow() }
-                            .help("Approve this call and stop asking about \(request.toolId ?? request.name)")
+                    if request.mcpTool != nil, tool.canAllowInChat {
+                        Button("Always allow in chat") { alwaysAllow(false) }
+                            .help("Approve this call and skip the prompt for this tool on future typed turns (not spoken ones). Heads-down mode still asks.")
+                        if shortcuts, tool.canAllowInHeadsDown {
+                            Button("Always allow in chat and heads-down") { alwaysAllow(true) }
+                                .help("Approve this call, and let both your typed chat turns and heads-down mode call this tool without asking.")
+                        }
                     }
                     Button("Approve") { answer(true) }.buttonStyle(.borderedProminent).help(shortcuts ? "Approve (A)" : "Approve")
                 }
             }
-            .armedAfterAppearing(id: request.id, delay: shortcuts ? approvalArmingDelay : popupArmingDelay)
+            .disabled(saving)
+            .armedAfterAppearing(id: shown, delay: armingDelay)
+            if request.mcpTool != nil {
+                PromptToolTags(model: promptTool, state: tool, client: client, armed: !saving)
+                    .armedAfterAppearing(id: shown, delay: armingDelay)
+            }
             if request.toolId == "create_specialist" { specialistPreview }
             // A URL is shown in full, since where a call goes is what matters most.
             if let url = request.args?["url"]?.stringValue {
@@ -310,6 +331,9 @@ struct ToolApprovalBar: View {
         .background(WindowReader { keys.window = $0 })
         .onAppear { if shortcuts { keys.install() } }
         .onDisappear { keys.remove() }
+        .task(id: PromptToolModel.key(request.mcpTool, request.contentHash)) {
+            await promptTool.load(PromptToolModel.key(request.mcpTool, request.contentHash), client: client)
+        }
         .task(id: request.id) {
             keys.onKey = answer
             keys.armed = false
@@ -424,16 +448,17 @@ struct ArmedWhileUnchanged<Shown: Equatable & Sendable, Content: View>: View {
 private struct ArmedAfterAppearing: ViewModifier {
     let id: String
     let delay: Duration
-    @State private var armed = false
+    /// The id the wait ended for, so a new one is disabled from its first frame.
+    @State private var armedId: String?
 
     func body(content: Content) -> some View {
         content
-            .disabled(!armed)
+            .disabled(armedId != id)
             .task(id: id) {
-                armed = false
+                armedId = nil
                 try? await Task.sleep(for: delay)
                 // A cancelled wait belongs to an earlier id.
-                if !Task.isCancelled { armed = true }
+                if !Task.isCancelled { armedId = id }
             }
     }
 }

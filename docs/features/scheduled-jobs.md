@@ -156,8 +156,7 @@ it may read. With nothing chosen it digests nothing. There are two choices:
   workspace gets a directory of its own, so it isn't covered until you tick it.
 - **All Yarvis workspaces, including new ones.** Off by default. It covers
   every workspace under your current workspaces folder, archived ones
-  included, and every one you create later, without asking again. The Mac app
-  doesn't show this choice yet, and saving there keeps it.
+  included, and every one you create later, without asking again.
 
 All Yarvis workspaces covers sessions started inside a workspace's folder. It
 leaves out these, because their sessions mostly follow text you didn't write,

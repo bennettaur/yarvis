@@ -16,7 +16,7 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
+Issues, Memory, Calendar, Alarms, Automations, Sessions, Heads down, Factory,
 Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
 bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
@@ -205,18 +205,24 @@ Native:
   is a non-activating panel on every screen. A failed list read is kept
   for the page (`alarmListState`), so an empty list it couldn't read
   isn't shown as "No alarms set.".
-- Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
-  the editor, Run now and each job's run history. Run now answers only
-  when the run ends, so its request waits up to 16 minutes, and the 409
-  the server sends for a job already running is read as the `busy`
-  outcome and shown as "Already running.", as on the web. The specialist
-  picker reads `/api/specialists` and offers only enabled task
+- Automations: jobs (`/api/jobs/agent-jobs`), routines
+  (`/api/heads-down/routines`), watches (`/api/work-streams`) and chat tasks
+  (`/api/scheduled-tasks`) in one list. `buildAutomations` works out each
+  row's next run, wording and what holds it back, as the web's
+  `automations.ts` does. The lists are read again when a time in them passes
+  (`DueRefresh`), and a write's answer beats an older read (`LoadedList`).
+  Every routine route answers with the whole list. Turning a routine on or
+  off is a switch in the heads-down settings, not a file write. Run now on a
+  job answers only when the run ends, so its request waits up to 16 minutes,
+  and the 409 the server sends for a job already running is read as the
+  `busy` outcome and shown as "Already running.", as on the web. The
+  specialist picker reads `/api/specialists` and offers only enabled task
   specialists. Run now is off while the job's status says it is running
   or a Run now from this app is still waiting (`canRunJobNow`), and
   switching away from an edited draft asks first (`jobDraftIsDirty`,
   against what the editor opened with). Edits typed while a save runs
-  stay as unsaved edits (`keepJobEdits`). The list's search
-  (`filterJobs`) is client-side.
+  stay as unsaved edits (`keepJobEdits`). The built-in jobs under the list
+  come from `/api/jobs`.
 - Sessions: Live polls `/api/workspaces/live-sessions` every 5 seconds
   while it is open. The rest is the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans. Rows are keyed by session id
@@ -225,7 +231,7 @@ Native:
   and plans each keep their own read error, so a failed one hides only its
   own empty state.
 - Heads-down mode: the run and the model it uses, questions and
-  approvals, then the web's Overview, Conversation, Routines, History and
+  approvals, then the web's Overview, Conversation, History and
   Settings tabs, and the merge pop-ups. The Conversation tab reads
   `/api/heads-down/conversation`, only while it is open; a reply's tool
   calls come from `/passes/:id` when it is opened. The live pass comes from
@@ -233,19 +239,15 @@ Native:
   connects, so the lists are read again on each connect. A drop keeps
   the live pass; the read after the reconnect drops it once the pass
   list shows it finished or the run is gone (`HeadsDownLive.reconcile`).
-  Reconnects back off from 1 to 30 seconds (`Backoff`). Every routine
-  route (`GET`, `POST /routines`, `POST /routines/reload`,
-  `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
-  the whole list, which replaces the one shown. A routine's status
-  label (`routineStatus`), cadence and the summary line are in
-  `YarvisClient`; the web shows routines on its Automations page instead. Turning one on or off is a
-  switch in the heads-down settings, not a file write, and the settings
-  form doesn't send those switches. The form does send night shift
+  Reconnects back off from 1 to 30 seconds (`Backoff`). The settings form
+  doesn't send the routine switches. It does send night shift
   and the pass limit as `null` to clear them, and `alwaysOn` only
   when it differs from the config the form opened with, since Stop
   turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
   web's `HeadsDownSettings.tsx`). The header's `passesToday` and
-  `maxPassesPerDay` come from the state. The Overview's review stream
+  `maxPassesPerDay` come from the state, as does `usageToday`. A pass has its
+  own `usage` (`TokenUsage`), and History's week by week tables come from
+  `/api/heads-down/scorecard` (`HeadsDownScorecard`). The Overview's review stream
   reads `/api/review-prep/stream` with the lists. A ship stream's stages
   and review gate come from `ship` on its work stream. Mark safe to ship
   reads the PR's head with `GET /api/work-streams/:id/safe-to-ship`, asks
@@ -259,6 +261,12 @@ Native:
   Always allow answers the question first, then sends
   `PUT /api/mcp/tools/consent` with the hash of the tool as it was asked about
   (`approveAndAlwaysAllow`).
+- Tool consent (`ToolConsent.swift`): the tool manager, the approval bar and
+  the heads-down cards say what a tool may do without asking. Consent
+  (`PUT /api/mcp/tools/consent`) and ratings (`PUT /api/mcp/tools/risk`) name
+  each tool with the content hash that was on screen, and trusting a server
+  (`PUT /api/mcp/servers/:id/trust`) sends its endpoint hash. The server
+  refuses one that changed since, and the app says which it skipped.
 - Factory: the web's Factory page over `/api/factory`. What a run waits
   on, its column and its timeline are worked out in `FactoryBoard.swift` and
   `FactoryRunLogic.swift`, ported from the web's `factory/board.ts` and

@@ -8,7 +8,7 @@ struct HeadsDownStreamList: View {
     let model: HeadsDownModel
 
     var body: some View {
-        if let streams = model.streams, !streams.isEmpty {
+        if let streams = model.workStreams, !streams.isEmpty {
             ArmedWhileUnchanged(shown: model.streamCardsShown) { armed in
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(streams) { HeadsDownStreamCard(model: model, stream: $0, armed: armed) }
@@ -42,7 +42,6 @@ private struct HeadsDownStreamCard: View {
                     HStack(spacing: 6) {
                         badge(workStreamStatusLabel(stream.status), statusColor)
                         if paused { badge("Paused", .blue) }
-                        if isWatch(stream) { badge("Watch", .purple) }
                         Text(stream.priority.uppercased()).font(.caption2).foregroundStyle(.secondary)
                     }
                     Text(stream.title).font(.callout.weight(.medium))
@@ -72,14 +71,13 @@ private struct HeadsDownStreamCard: View {
             if isSnoozed(stream) {
                 Text("Not before \(headsDownDateTime(stream.wakeAt))").font(.caption).foregroundStyle(.secondary)
             }
-            if !stream.links.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(stream.links) { link($0) }
+            HeadsDownStreamLinks(links: stream.links, openWorkspace: model.openWorkspace).padding(.top, 4)
+            if let comments = stream.comments {
+                HeadsDownStreamComments(stream: stream, comments: comments, armed: armed,
+                                        onDetail: { model.noteCardDetail("comment:\(stream.id)", $0) }) {
+                    try await model.perform($0)
                 }
                 .padding(.top, 4)
-            }
-            if let comments = stream.comments {
-                HeadsDownStreamComments(model: model, stream: stream, comments: comments, armed: armed).padding(.top, 4)
             }
         }
         .headsDownCard()
@@ -131,24 +129,6 @@ private struct HeadsDownStreamCard: View {
         .disabled(busy || !armed)
     }
 
-    @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
-        let label = workStreamLinkLabel(link, workspaceNames: names) { $0.formatted(date: .abbreviated, time: .shortened) }
-        Group {
-            switch workStreamLinkTarget(link) {
-            case .workspace(let id)?:
-                Button(label) { model.openWorkspace(id) }.buttonStyle(.link)
-            case .web(let url)?:
-                Button(label) { openWebLink(url) }.buttonStyle(.link).help(url.absoluteString)
-            case nil:
-                Text(label)
-            }
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .foregroundStyle(.secondary)
-    }
-
     private var statusColor: Color {
         switch stream.status {
         case "active": return .green
@@ -180,6 +160,41 @@ private struct HeadsDownStreamCard: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+/// What a stream is about, each opening where it can.
+struct HeadsDownStreamLinks: View {
+    let links: [WorkStreamLink]
+    let openWorkspace: (String) -> Void
+    @Environment(\.workspaceNames) private var names
+
+    var body: some View {
+        if !links.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(links) { link($0) }
+            }
+        }
+    }
+
+    @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
+        let label = showInvisible(workStreamLinkLabel(link, workspaceNames: names) {
+            $0.formatted(date: .abbreviated, time: .shortened)
+        })
+        Group {
+            switch workStreamLinkTarget(link) {
+            case .workspace(let id)?:
+                Button(label) { openWorkspace(id) }.buttonStyle(.link)
+            case .web(let url)?:
+                Button(label) { openWebLink(url) }.buttonStyle(.link).help(url.absoluteString)
+            case nil:
+                Text(label)
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -232,11 +247,16 @@ private struct HeadsDownShipStages: View {
 }
 
 /// What the user told heads-down mode about one work stream, and a box to add to it.
-private struct HeadsDownStreamComments: View {
-    let model: HeadsDownModel
+struct HeadsDownStreamComments: View {
     let stream: WorkStream
     let comments: [HeadsDownMessage]
     let armed: Bool
+    /// Told what resizes the card beyond the stream itself: the open box, or an error.
+    var onDetail: (String?) -> Void = { _ in }
+    /// Told whether a comment is typed but not sent, for a host that can close the box.
+    var onDraft: (Bool) -> Void = { _ in }
+    /// Makes one change, then has the host read the stream again.
+    let perform: (@escaping @Sendable (YarvisClient) async throws -> Void) async throws -> Void
     @State private var writing = false
     @State private var draft = ""
     @State private var busy = false
@@ -278,8 +298,10 @@ private struct HeadsDownStreamComments: View {
         .font(.caption)
         // The open box resizes the card, and closes once a comment is sent.
         .onChange(of: writing ? "writing \(error ?? "")" : error, initial: true) { _, detail in
-            model.noteCardDetail("comment:\(stream.id)", detail)
+            onDetail(detail)
         }
+        .onChange(of: !trimmed.isEmpty) { _, typed in onDraft(typed) }
+        .onDisappear { onDraft(false) }
     }
 
     private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -305,7 +327,7 @@ private struct HeadsDownStreamComments: View {
         Task {
             defer { busy = false }
             do {
-                try await model.perform(action)
+                try await perform(action)
                 done()
             } catch {
                 self.error = error.localizedDescription
@@ -423,6 +445,10 @@ private struct HeadsDownPassRow: View {
                         Text(headsDownDateTime(pass.startedAt))
                         if pass.error != nil { Text("failed").font(.caption).foregroundStyle(.red) }
                         if let calls = describeCalls(pass) { Text(calls).font(.caption).foregroundStyle(.secondary) }
+                        if let usage = pass.usage {
+                            Text((describeCalls(pass) == nil ? "" : "· ") + usage.summary)
+                                .font(.caption).foregroundStyle(.secondary).help(usage.detail)
+                        }
                         Spacer()
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -478,6 +504,69 @@ private struct HeadsDownPassRow: View {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+/// How heads-down mode has been doing over the last few weeks, loaded once opened.
+struct HeadsDownScorecardView: View {
+    let client: YarvisClient
+    @State private var open = false
+    @State private var scorecard: HeadsDownScorecard?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(open ? "Hide week by week" : "Show week by week") { open.toggle() }
+                .buttonStyle(.link).font(.caption)
+            if open {
+                Group {
+                    if let error {
+                        Text(verbatim: error).foregroundStyle(.red)
+                    } else if let scorecard {
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                table("Week of", scorecard.headings(), scorecard.rows).accessibilityLabel("Weekly scorecard")
+                                if !scorecard.tools.isEmpty {
+                                    table("Approvals you denied", scorecard.headings(), scorecard.toolRows)
+                                        .accessibilityLabel("Approvals you denied")
+                                }
+                            }
+                        }
+                    } else {
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+                .task { await load() }
+            }
+        }
+    }
+
+    private func table(_ title: String, _ headings: [String], _ rows: [HeadsDownScorecard.Row]) -> some View {
+        Grid(alignment: .trailing, horizontalSpacing: 20, verticalSpacing: 5) {
+            GridRow {
+                Text(title).gridColumnAlignment(.leading)
+                ForEach(headings.indices, id: \.self) { Text(headings[$0]) }
+            }
+            .foregroundStyle(.secondary)
+            ForEach(rows) { row in
+                GridRow {
+                    Text(verbatim: row.label).help(Text(verbatim: row.hint ?? ""))
+                    ForEach(row.values.indices, id: \.self) { Text(row.values[$0]).monospacedDigit() }
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func load() async {
+        do {
+            scorecard = try await client.headsDownScorecard()
+            error = nil
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }
