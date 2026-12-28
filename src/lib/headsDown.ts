@@ -267,11 +267,7 @@ export function mergeReviewOf(item: {
 }
 
 export type WorkStreamStatus =
-  | "active"
-  | "waiting-on-user"
-  | "waiting-on-others"
-  | "done"
-  | "dropped";
+  "active" | "waiting-on-user" | "waiting-on-others" | "done" | "dropped";
 
 export type WorkStreamLinkRef =
   | { kind: "ticket"; provider: "github" | "jira" | "azure-boards"; key: string; url?: string }

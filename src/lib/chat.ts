@@ -10,13 +10,7 @@ export type ProviderId = string;
 
 /** What a model can be asked to do; mirrors the server's `ModelCapability`. */
 export type ModelCapability =
-  | "chat"
-  | "stt"
-  | "tts"
-  | "vision"
-  | "embed"
-  | "decision"
-  | "reasoning";
+  "chat" | "stt" | "tts" | "vision" | "embed" | "decision" | "reasoning";
 
 export interface ModelInfo {
   id: string;

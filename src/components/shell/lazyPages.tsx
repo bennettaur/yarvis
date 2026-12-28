@@ -39,6 +39,7 @@ export function lazyPage<P extends object | undefined>(
     })),
   ) as unknown as (props: P) => ReactNode;
 
+  // biome-ignore lint/correctness/noComponentHookFactories: runs once per page at module load, so no render recreates it
   function Page(props: P) {
     // A preloaded page skips `lazy`, which would still show the fallback once.
     // Picked once per mount, since switching later would remount the page.
