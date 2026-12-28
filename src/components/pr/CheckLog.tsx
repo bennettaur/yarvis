@@ -6,9 +6,7 @@ import CopyButton from "../CopyButton";
 import LoadingIndicator from "../LoadingIndicator";
 
 type Load =
-  | { kind: "loading" }
-  | { kind: "loaded"; log: FailedJobLog }
-  | { kind: "error"; message: string };
+  { kind: "loading" } | { kind: "loaded"; log: FailedJobLog } | { kind: "error"; message: string };
 
 /**
  * The failing step's output of one failed check, read through the server: the

@@ -28,6 +28,20 @@ function stubController(sink: LineSelection[]): InsightsController {
   };
 }
 
+function Harness({
+  sequence,
+  ctrl,
+}: {
+  sequence: [line: number, extend: boolean][];
+  ctrl: InsightsController | undefined;
+}) {
+  const ask = useAskSelection("src/a.ts", rows, ctrl);
+  useEffect(() => {
+    for (const [line, extend] of sequence) ask(line, extend);
+  }, [ask, sequence]);
+  return null;
+}
+
 /**
  * Mounts the hook and replays a sequence of clicks through it, so the anchor it
  * keeps between them is exercised the way a reviewer would drive it.
@@ -39,17 +53,10 @@ async function clicks(
 ): Promise<LineSelection[]> {
   const sink: LineSelection[] = [];
   const ctrl = build(sink);
-  function Harness() {
-    const ask = useAskSelection("src/a.ts", rows, ctrl);
-    useEffect(() => {
-      for (const [line, extend] of sequence) ask(line, extend);
-    }, [ask]);
-    return null;
-  }
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  root.render(createElement(Harness));
+  root.render(createElement(Harness, { sequence, ctrl }));
   await new Promise((r) => setTimeout(r, 20));
   root.unmount();
   host.remove();

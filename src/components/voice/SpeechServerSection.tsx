@@ -84,7 +84,7 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
    * Registers the server as a provider and, where nothing is chosen yet, points
    * both halves of the voice loop at it with the starter models.
    */
-  async function useForVoice(): Promise<void> {
+  async function setUpForVoice(): Promise<void> {
     const providerId = await registerSpeechServerProvider();
     const current = await getVoiceConfig();
     await saveVoiceConfig({
@@ -148,7 +148,7 @@ export default function SpeechServerSection({ onProviderReady }: { onProviderRea
         )}
         <button
           type="button"
-          onClick={() => void run(useForVoice, "Added the server as a speech provider.")}
+          onClick={() => void run(setUpForVoice, "Added the server as a speech provider.")}
           disabled={busy || !running}
           title="Add the server under LLM Providers and tag its models for speech."
           className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm hover:bg-zinc-800 disabled:opacity-40"

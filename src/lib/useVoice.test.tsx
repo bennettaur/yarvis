@@ -119,6 +119,7 @@ function installRecorderFakes(): void {
 const { useVoice } = await import("./useVoice");
 
 type Voice = ReturnType<typeof useVoice>;
+type VoiceIo = Parameters<typeof useVoice>[0]["io"];
 
 interface SurfaceProps {
   streaming: string;
@@ -140,6 +141,41 @@ interface Harness {
   /** Renders with new props and waits for that render's effects to run. */
   rerender: (props: SurfaceProps) => Promise<void>;
   unmount: () => void;
+}
+
+function Probe({
+  id,
+  io,
+  harness,
+  streaming,
+  busy,
+  holdSpoken = false,
+  conversation = 0,
+  visible = true,
+}: SurfaceProps & { id: number; io: VoiceIo; harness: Harness }) {
+  const voice = useVoice({
+    send: (text, options) => {
+      if (sendError) {
+        const error = sendError;
+        sendError = null;
+        throw error;
+      }
+      harness.sent.push({ text, source: options.source });
+      return sendSettles ?? sendResult;
+    },
+    streaming,
+    busy,
+    holdSpoken,
+    conversation,
+    visible,
+    io,
+  });
+  harness.voice = voice;
+  // Declared after `useVoice`, so its effects have run by the time this one does.
+  useEffect(() => {
+    harness.commits.push({ id, voice });
+  });
+  return null;
 }
 
 /** Mounts the hook with controllable `streaming`/`busy`, as a surface supplies. */
@@ -209,49 +245,16 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
       storedConfig = { ...storedConfig, ...patch };
       return storedConfig;
     },
-  } as unknown as Parameters<typeof useVoice>[0]["io"];
-
-  function Probe({
-    id,
-    streaming,
-    busy,
-    holdSpoken = false,
-    conversation = 0,
-    visible = true,
-  }: SurfaceProps & { id: number }) {
-    const voice = useVoice({
-      send: (text, options) => {
-        if (sendError) {
-          const error = sendError;
-          sendError = null;
-          throw error;
-        }
-        sent.push({ text, source: options.source });
-        return sendSettles ?? sendResult;
-      },
-      streaming,
-      busy,
-      holdSpoken,
-      conversation,
-      visible,
-      io,
-    });
-    harness.voice = voice;
-    // Declared after `useVoice`, so its effects have run by the time this one does.
-    useEffect(() => {
-      harness.commits.push({ id, voice });
-    });
-    return null;
-  }
+  } as unknown as VoiceIo;
 
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root: Root = createRoot(host);
   let renderId = 0;
-  root.render(createElement(Probe, { ...initial, id: renderId }));
+  root.render(createElement(Probe, { ...initial, id: renderId, io, harness }));
   harness.rerender = async (props) => {
     const id = ++renderId;
-    root.render(createElement(Probe, { ...props, id }));
+    root.render(createElement(Probe, { ...props, id, io, harness }));
     await waitFor(() => (lastCommit(harness)?.id ?? -1) >= id, "the new props to render");
   };
   harness.unmount = () => {

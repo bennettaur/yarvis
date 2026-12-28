@@ -47,20 +47,21 @@ function commit(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
 }
 
+/** Subscribes to the cached review stream, so dropping it calls `load` again. */
+function StreamWatcher({ load }: { load: () => Promise<number> }) {
+  useCachedResource(REVIEW_STREAM_CACHE_KEY, load, { ttlMs: 60_000, hardMs: 600_000 });
+  return null;
+}
+
 describe("ReviewPrepSection", () => {
   it("saves the number on leaving the field and drops the cached review stream", async () => {
     let loads = 0;
     const watcher = await mountForInteraction(
-      createElement(function Watcher() {
-        useCachedResource(
-          REVIEW_STREAM_CACHE_KEY,
-          async () => {
-            loads += 1;
-            return loads;
-          },
-          { ttlMs: 60_000, hardMs: 600_000 },
-        );
-        return null;
+      createElement(StreamWatcher, {
+        load: async () => {
+          loads += 1;
+          return loads;
+        },
       }),
     );
     mounted.push(watcher.unmount);
