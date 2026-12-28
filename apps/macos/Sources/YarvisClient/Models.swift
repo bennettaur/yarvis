@@ -467,6 +467,17 @@ public func isServerStartedSession(_ id: String) -> Bool {
     id.hasPrefix(agentSessionPrefix) || id.hasPrefix(reviewSessionPrefix)
 }
 
+/// The factory run a workspace was made for.
+public struct WorkspaceFactoryRun: Codable, Sendable, Equatable, Hashable {
+    public var id: String
+    /// The ticket's title. An issue's is text from outside Yarvis.
+    public var title: String
+    /// The issue's number; nil for a ticket written in Yarvis.
+    public var sourceNumber: Int?
+
+    public var label: String { sourceNumber.map { "\(title) #\($0)" } ?? title }
+}
+
 public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var name: String
@@ -488,6 +499,8 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     /// When the workspace was last opened or its agent last did something;
     /// null once archived.
     public var lastActiveAt: String?
+    /// The factory run it was made for; nil when no run made it.
+    public var factoryRun: WorkspaceFactoryRun?
 
     /// The PTY id of a workspace's agent session.
     public static func agentSessionId(workspaceId: String) -> String { "\(agentSessionPrefix)\(workspaceId)" }

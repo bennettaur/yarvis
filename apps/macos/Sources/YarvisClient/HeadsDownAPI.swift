@@ -253,14 +253,14 @@ public struct HeadsDownLoad: Sendable {
 
     /// Reads every list at once.
     public static func read(_ client: YarvisClient) async -> HeadsDownLoad {
-        async let state = outcome { try await client.headsDownState() }
-        async let questions = outcome { try await client.headsDownQuestions() }
-        async let streams = outcome { try await client.workStreams() }
-        async let passes = outcome { try await client.headsDownPasses() }
-        async let messages = outcome { try await client.headsDownMessages() }
-        async let approvals = outcome { try await client.headsDownAutoApprovals() }
-        async let routines = outcome { try await client.headsDownRoutines() }
-        async let reviewStream = outcome { try await client.reviewStream() }
+        async let state = asyncResult { try await client.headsDownState() }
+        async let questions = asyncResult { try await client.headsDownQuestions() }
+        async let streams = asyncResult { try await client.workStreams() }
+        async let passes = asyncResult { try await client.headsDownPasses() }
+        async let messages = asyncResult { try await client.headsDownMessages() }
+        async let approvals = asyncResult { try await client.headsDownAutoApprovals() }
+        async let routines = asyncResult { try await client.headsDownRoutines() }
+        async let reviewStream = asyncResult { try await client.reviewStream() }
 
         var load = HeadsDownLoad()
         var failures: [String] = []
@@ -282,13 +282,5 @@ public struct HeadsDownLoad: Sendable {
         case .failure(let e): load.routinesFailure = e.localizedDescription
         }
         return load
-    }
-}
-
-private func outcome<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, Error> {
-    do {
-        return .success(try await body())
-    } catch {
-        return .failure(error)
     }
 }

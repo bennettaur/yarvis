@@ -68,7 +68,8 @@ Native:
   Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
   surface in the web's shape.
-- Workspaces: the list, the detail page with its agent and terminals,
+- Workspaces: the list, by repo or by factory run
+  (`groupWorkspacesByRun`), the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
   Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
@@ -268,7 +269,11 @@ Native:
   changes (`FactoryCardsShown`). A shaping run
   (`ShapingRunModel`) attaches to its workspace's agent session only while
   `pty_exists` says it runs. Its plan is edited as a `PlanDraft`, sent with
-  the hash of the version loaded. `HiddenText.swift` finds what a rendered
+  the hash of the version loaded. `FactoryModel` keeps each shaping page's
+  model, so unsaved edits outlive the view; the web keeps them in
+  `lib/shapingEdits.ts`. When to attach a session's terminal is decided in
+  `SessionAttach`, which the review workspace's Ask Claude tab uses too.
+  `HiddenText.swift` finds what a rendered
   page would hide in it, and in a request.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
@@ -316,7 +321,10 @@ Native:
   builders in `FactoryContainers.swift`. `set_factory_lines` replaces every
   line, so a save keeps the fields this app doesn't know, and is refused
   while there is a line it can't read or the server's list isn't the one the
-  form opened. The PR review, Voice, Embeddings, Telegram,
+  form opened. Exporting and importing the factory's setup is in
+  `FactoryConfigFile.swift`, after the web's `lib/factoryConfigFile.ts`. It
+  handles lines as raw JSON, so a setting the app doesn't know is still moved,
+  compared and shown. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
   save the same feature routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode
@@ -454,8 +462,8 @@ deltas itself. Saved layouts are `GET`, `POST`,
 `GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
 without a database, so a failed list leaves the dropdown empty.
 
-**Factory.** `FactoryAPI.swift` covers the runs, requests, config and feed
-skips under `/api/factory`, and `FactoryShaping.swift` covers shaping runs. The lines and the in-flight warning come with the
+**Factory.** `FactoryAPI.swift` covers the runs, requests, config, stage
+times, problem reports and feed skips under `/api/factory`, and `FactoryShaping.swift` covers shaping runs. The lines and the in-flight warning come with the
 core settings (`FactoryLines.swift`). A status, stage, purpose or step kind
 the app doesn't know reads as `unknown`, so a newer server doesn't fail the
 whole list. The board's and a run page's rules are in `FactoryBoard.swift` and

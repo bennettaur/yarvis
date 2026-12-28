@@ -21,6 +21,9 @@ final class FactoryModel {
     /// only once it knows.
     private(set) var runs: [FactoryRun]?
     private(set) var requests: [FactoryRequest] = []
+    /// Set while the user goes through the requests one at a time.
+    var walk: FactoryRequestWalk?
+    private(set) var timing: FactoryTiming?
     private(set) var config: FactoryConfig?
     private(set) var repos: [Repo] = []
     /// Nil until Settings answered.
@@ -45,6 +48,10 @@ final class FactoryModel {
     private(set) var startingShaping = false
     private(set) var shapingError: String?
 
+    /// The shaping pages opened so far, by run id. They outlive their views, so
+    /// an unsaved edit of a doc or a plan is still there on the way back.
+    @ObservationIgnored private var shapingPages: [String: ShapingRunModel] = [:]
+
     private var generation = 0
     private var shapingGeneration = 0
     private var surroundingsGeneration = 0
@@ -61,6 +68,14 @@ final class FactoryModel {
         shapingGeneration += 1
         surroundingsGeneration += 1
         refreshing = false
+        shapingPages = [:]
+    }
+
+    func shapingPage(_ runId: String) -> ShapingRunModel {
+        if let page = shapingPages[runId] { return page }
+        let page = ShapingRunModel(runId: runId, factory: self)
+        shapingPages[runId] = page
+        return page
     }
 
     func resync() {
@@ -74,14 +89,26 @@ final class FactoryModel {
         started = true
         // Side by side, so a slow config or repo read doesn't hold up the requests.
         async let board: Void = followBoard()
+        async let times: Void = followTiming()
         async let shaping: Void = followShaping()
         async let around: Void = followSurroundings()
-        _ = await (board, shaping, around)
+        _ = await (board, times, shaping, around)
+        // Leaving the board ends the walk, so coming back shows every request.
+        walk = nil
     }
 
     private func followBoard() async {
         while !Task.isCancelled {
             await refresh()
+            do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+        }
+    }
+
+    /// The times are extra to the board, so a failed read shows no error and
+    /// keeps the last ones, as on the web.
+    private func followTiming() async {
+        while !Task.isCancelled {
+            if let read = try? await client.factoryTiming(), !Task.isCancelled { timing = read }
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
         }
     }
@@ -113,7 +140,7 @@ final class FactoryModel {
     private func loadShaping() async {
         shapingGeneration += 1
         let (generation, client) = (shapingGeneration, client)
-        let runs = await outcome { try await client.shapingRuns() }
+        let runs = await asyncResult { try await client.shapingRuns() }
         guard generation == shapingGeneration, !Task.isCancelled else { return }
         do {
             shapingRuns = try runs.get()
@@ -128,8 +155,8 @@ final class FactoryModel {
         generation += 1
         let (generation, client) = (generation, client)
         refreshing = true
-        async let readRuns = outcome { try await client.factoryRuns() }
-        async let readRequests = outcome { try await client.factoryRequests() }
+        async let readRuns = asyncResult { try await client.factoryRuns() }
+        async let readRequests = asyncResult { try await client.factoryRequests() }
         let (runs, requests) = await (readRuns, readRequests)
         guard generation == self.generation else { return }
         refreshing = false
@@ -137,7 +164,10 @@ final class FactoryModel {
         guard !Task.isCancelled else { return }
         var failure: (any Error)?
         do { self.runs = try runs.get() } catch { failure = error }
-        do { self.requests = try requests.get() } catch { failure = failure ?? error }
+        do {
+            self.requests = try requests.get()
+            walk = walk?.following(self.requests)
+        } catch { failure = failure ?? error }
         loadError = failure?.localizedDescription
     }
 
@@ -147,9 +177,9 @@ final class FactoryModel {
     private func loadSurroundings() async {
         surroundingsGeneration += 1
         let (generation, configGeneration, client) = (surroundingsGeneration, configGeneration, client)
-        async let readConfig = outcome { try await client.factoryConfig() }
-        async let readSettings = outcome { try await client.coreSettings() }
-        async let readRepos = outcome { try await client.repos() }
+        async let readConfig = asyncResult { try await client.factoryConfig() }
+        async let readSettings = asyncResult { try await client.coreSettings() }
+        async let readRepos = asyncResult { try await client.repos() }
         let (config, settings, repos) = await (readConfig, readSettings, readRepos)
         guard generation == surroundingsGeneration, !Task.isCancelled else { return }
         var failure: (any Error)?
@@ -164,7 +194,7 @@ final class FactoryModel {
             warningAt = settings.factoryInFlightWarning
         } catch { failure = failure ?? error }
         do { self.repos = try repos.get() } catch { failure = failure ?? error }
-        let skips = fedLines.isEmpty ? .success([]) : await outcome { try await client.factoryFeedSkips() }
+        let skips = fedLines.isEmpty ? .success([]) : await asyncResult { try await client.factoryFeedSkips() }
         guard generation == surroundingsGeneration, !Task.isCancelled else { return }
         do { self.skips = try skips.get() } catch { failure = failure ?? error }
         surroundingsError = failure?.localizedDescription
@@ -181,8 +211,14 @@ final class FactoryModel {
         return FactoryInFlightSummary(runs: runs ?? [], lines: lines, warningAt: warningAt)
     }
 
+    /// The requests on screen: all of them, or the one the user has come to.
+    var shownRequests: [FactoryRequest] {
+        guard let walk else { return requests }
+        return walk.current(in: requests).map { [$0] } ?? requests
+    }
+
     func cardsShown(_ outcomes: [String: FactoryCardOutcome]) -> FactoryCardsShown {
-        FactoryCardsShown(requests: requests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
+        FactoryCardsShown(requests: shownRequests, outcomes: outcomes, paused: config?.paused, inFlight: inFlight,
                           noLines: hasNoLines, unreadableLines: unreadableLines, form: form,
                           shapingRuns: shapingRuns, shapingForm: shapingForm,
                           shapingErrors: [shapingError, shapingLoadError])
@@ -298,6 +334,11 @@ final class FactoryRunModel {
     private(set) var noteResult: String?
     private(set) var noteError: String?
 
+    var problem = FactoryProblemForm()
+    private(set) var reportingProblem = false
+    private(set) var problemResult: String?
+    private(set) var problemError: String?
+
     private var generation = 0
     private var client: YarvisClient { factory.client }
 
@@ -321,6 +362,7 @@ final class FactoryRunModel {
         do {
             let loaded = try await client.factoryRunDetail(id: runId)
             guard generation == self.generation else { return }
+            problem.settle(on: loaded.run.mergedTickets)
             detail = loaded
             loadError = nil
         } catch {
@@ -368,9 +410,23 @@ final class FactoryRunModel {
         }
         sendingNote = false
     }
-}
 
-/// Runs one read, so that its failure doesn't hide the others read beside it.
-private func outcome<Value: Sendable>(_ read: @Sendable () async throws -> Value) async -> Result<Value, any Error> {
-    do { return .success(try await read()) } catch { return .failure(error) }
+    func reportProblem() async {
+        guard !reportingProblem, problem.isReady,
+              let ticket = detail.flatMap({ problem.ticket($0.run.mergedTickets) }) else { return }
+        reportingProblem = true
+        problemError = nil
+        problemResult = nil
+        let sent = problem
+        do {
+            try await client.reportFactoryProblem(runId: runId, ticketId: ticket.id, sent)
+            // Anything typed while it was sending stays.
+            if problem == sent { problem.clear() }
+            problemResult = FactoryProblemForm.queued
+            await reload()
+        } catch {
+            problemError = error.localizedDescription
+        }
+        reportingProblem = false
+    }
 }

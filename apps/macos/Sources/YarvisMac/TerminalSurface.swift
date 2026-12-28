@@ -188,8 +188,7 @@ final class TerminalSurfaceModel {
         guard !stopped, pinnedAttach[id] != .checking else { return }
         pinnedAttach[id] = .checking
         Task {
-            let running: Result<Bool, Error>
-            do { running = .success(try await client.ptyExists(id)) } catch { running = .failure(error) }
+            let running = await asyncResult { [client] in try await client.ptyExists(id) }
             // The tab may have gone while the check ran.
             guard !stopped, pinnedAttach[id] == .checking, self.pinned.contains(where: { $0.sessionId == id }) else { return }
             switch running {
