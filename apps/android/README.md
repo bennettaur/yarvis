@@ -61,7 +61,7 @@ Factory. It does eight things:
 - **Artifacts**: the documents and diagrams the assistant wrote, as in the web's
   Memory → Artifacts. Open one to read it, delete one, or tick several and
   delete them together. Deleting always asks first. An open artifact follows the
-  assistant's changes. Diagrams can be panned and zoomed, but not saved as an
+  assistant's changes, and **Open beside chat** shows it over a chat instead. Diagrams can be panned and zoomed, but not saved as an
   image, and are drawn without Excalidraw's sketchy lines and hatching. The web
   cuts off what sticks out of a frame, and the app shows it. A diagram with an
   extreme number of dashes has some lines drawn solid.
@@ -196,8 +196,10 @@ devices list, so you can revoke it there.
   screen. Its content is model-written and may quote the web, so it never
   reaches a WebView: markdown renders as a reply does, and
   `ui/artifacts/Diagram.kt` keeps only the properties the web keeps, which
-  `DiagramView.kt` draws on a Compose canvas. Web links open in the browser. An
-  untrusted artifact's `yarvis://` links do nothing.
+  `DiagramView.kt` draws on a Compose canvas. Web links open in the browser, and
+  one from an untrusted artifact shows its full address and asks first.
+  `yarvis://artifact/` links open the artifact and `yarvis://tab/` links open the
+  page, if the app has it. An untrusted artifact's do nothing.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

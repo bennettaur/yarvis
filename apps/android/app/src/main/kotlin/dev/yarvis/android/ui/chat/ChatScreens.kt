@@ -79,6 +79,7 @@ import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
+import dev.yarvis.android.ui.artifacts.AppPlace
 import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
@@ -201,6 +202,7 @@ fun ChatThreadScreen(
     viewModel: ChatThreadViewModel,
     voice: VoiceSession,
     artifacts: ArtifactsApi,
+    onOpenPlace: (AppPlace) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -235,17 +237,17 @@ fun ChatThreadScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.messages) { message ->
-                            MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact)
+                            MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
                         }
                         if (pending != null) {
-                            item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact) }
+                            item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact, onOpenPlace) }
                         }
                         if (turn != null) {
                             item {
                                 if (turn.running) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                            MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact)
+                                            MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact, onOpenPlace)
                                         }
                                         WaitingLine(turn)
                                     }
@@ -259,7 +261,7 @@ fun ChatThreadScreen(
                     state.openArtifact?.let { id ->
                         BackHandler(onBack = viewModel::closeArtifact)
                         Surface(Modifier.fillMaxSize()) {
-                            ArtifactPane(artifacts, id, onOpenArtifact = viewModel::openArtifact, onClose = viewModel::closeArtifact)
+                            ArtifactPane(artifacts, id, viewModel::openArtifact, onOpenPlace, onClose = viewModel::closeArtifact)
                         }
                     }
                 }
@@ -405,6 +407,7 @@ private fun MessageBubble(
     toolCalls: List<ToolActivity>,
     spoken: Boolean,
     onOpenArtifact: (String) -> Unit,
+    onOpenPlace: (AppPlace) -> Unit,
 ) {
     if (role == "user") {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -422,7 +425,7 @@ private fun MessageBubble(
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
-            if (content.isNotEmpty()) ModelLinks(onOpenArtifact) { Markdown(content = content) }
+            if (content.isNotEmpty()) ModelLinks(onOpenArtifact, onOpenPlace) { Markdown(content = content) }
         }
     }
 }

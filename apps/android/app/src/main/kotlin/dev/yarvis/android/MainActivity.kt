@@ -76,6 +76,7 @@ import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
 import dev.yarvis.android.ui.approvals.ApprovalBanner
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
+import dev.yarvis.android.ui.artifacts.AppPlace
 import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ArtifactsScreen
 import dev.yarvis.android.ui.artifacts.ArtifactsViewModel
@@ -269,6 +270,8 @@ internal fun Tab.root(): Route = when (this) {
 internal data class NavState(
     val tab: Tab = Tab.Chat,
     val stacks: Map<Tab, List<Route>> = Tab.entries.associateWith { listOf(it.root()) },
+    /** An artifact the open chat should show over its messages. The chat takes it and clears it. */
+    val chatArtifact: String? = null,
 ) {
     val stack: List<Route> get() = stacks[tab] ?: listOf(tab.root())
     val top: Route get() = stack.last()
@@ -311,6 +314,23 @@ internal data class NavState(
     fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
         val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
         return show(Tab.Workspaces, listOf(Route.WorkspaceList, form))
+    }
+
+    /** Goes where a `yarvis://tab/` link points. A tab opens as it was left, as tapping it does. */
+    fun open(place: AppPlace): NavState = when (place) {
+        AppPlace.Chat -> select(Tab.Chat)
+        AppPlace.Workspaces -> select(Tab.Workspaces)
+        AppPlace.HeadsDown -> select(Tab.HeadsDown)
+        AppPlace.Terminal -> show(Tab.More, listOf(Route.More, Route.TerminalSessions))
+        AppPlace.Tasks -> show(Tab.More, listOf(Route.More, Route.Tasks))
+        AppPlace.Factory -> show(Tab.More, listOf(Route.More, Route.Factory))
+    }
+
+    /** Shows an artifact with the chat open on the Chat tab, or with a new one when only the list is. */
+    fun openBesideChat(artifactId: String): NavState {
+        val chat = stacks[Tab.Chat].orEmpty()
+        val stack = if (chat.lastOrNull() is Route.ChatThread) chat else listOf(Route.ChatList, Route.ChatThread(newThreadKey()))
+        return show(Tab.Chat, stack).copy(chatArtifact = artifactId)
     }
 
     private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
@@ -460,7 +480,7 @@ private fun SignedInScreens(
             }
             key(topKey) {
                 CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                    RouteContent(top, container, session, navigate = { nav = it(nav) }, openTerminal = openTerminal)
+                    RouteContent(top, nav.chatArtifact, container, session, navigate = { nav = it(nav) }, openTerminal = openTerminal)
                 }
             }
         }
@@ -471,6 +491,7 @@ private fun SignedInScreens(
 @Composable
 private fun RouteContent(
     top: Route,
+    chatArtifact: String?,
     container: AppContainer,
     session: SignedInSession,
     navigate: ((NavState) -> NavState) -> Unit,
@@ -501,7 +522,12 @@ private fun RouteContent(
                     session.signingOut,
                 )
             }
-            ChatThreadScreen(vm, voice.session, session.client)
+            LaunchedEffect(chatArtifact) {
+                if (chatArtifact == null) return@LaunchedEffect
+                vm.openArtifact(chatArtifact)
+                navigate { it.copy(chatArtifact = null) }
+            }
+            ChatThreadScreen(vm, voice.session, session.client, onOpenPlace = { place -> navigate { it.open(place) } })
         }
         Route.WorkspaceList -> {
             val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
@@ -541,7 +567,13 @@ private fun RouteContent(
             ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
         }
         is Route.Artifact ->
-            ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
+            ArtifactPane(
+                session.client,
+                top.id,
+                onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } },
+                onOpenPlace = { place -> navigate { it.open(place) } },
+                onOpenBesideChat = { navigate { it.openBesideChat(top.id) } },
+            )
         Route.Factory -> {
             val vm = viewModel(key = "factory:${session.id}") {
                 FactoryViewModel(session.client, session.client, session.client, session.writes)
