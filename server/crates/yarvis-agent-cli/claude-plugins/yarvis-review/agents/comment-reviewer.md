@@ -32,7 +32,8 @@ source and test code.
   name doesn't need one.
 
 Not in scope: comment density preferences, grammar nits, comments the PR didn't
-touch and didn't invalidate, and documentation files (only code comments).
+touch and didn't invalidate, code left commented out (the complexity check has
+that), and documentation files (only code comments).
 
 <!-- yarvis-review:findings -->
 
