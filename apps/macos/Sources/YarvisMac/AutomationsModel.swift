@@ -198,8 +198,6 @@ final class AutomationsModel {
 
     // MARK: The pane
 
-    var paneOpen: Bool { draft != nil || newKind != nil || openRowId != nil }
-
     func isOpen(_ row: Automation) -> Bool {
         if case .job(let status) = row.source { return status.id == selectedId }
         return row.id == openRowId

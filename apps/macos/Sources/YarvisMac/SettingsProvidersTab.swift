@@ -311,6 +311,7 @@ private struct ProviderCard: View {
                 Button("Edit") { model.beginEdit(provider) }.controlSize(.small)
                 Button("Delete", role: .destructive) { model.deleting = provider }.controlSize(.small)
             }
+            connectionTest
             ForEach(provider.models) { modelRow($0) }
             secretRow(label: "API key", help: ProvidersRules.apiKeyHelp(apiKind: provider.apiKind), slot: "apiKey")
             ForEach(provider.headerNames, id: \.self) { name in
@@ -319,6 +320,34 @@ private struct ProviderCard: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    @ViewBuilder private var connectionTest: some View {
+        let running = model.connectionTestsRunning.contains(provider.id)
+        HStack(spacing: 8) {
+            Button(running ? "Testing…" : "Test connection") { Task { await model.testConnection(provider.id) } }
+                .controlSize(.small)
+                .disabled(running)
+            if let result = model.connectionTests[provider.id], result.ok {
+                Text(result.line).foregroundStyle(.green)
+            }
+        }
+        .font(.caption)
+        if let result = model.connectionTests[provider.id] {
+            VStack(alignment: .leading, spacing: 2) {
+                if !result.ok { Text(verbatim: result.line).foregroundStyle(.red) }
+                if let detail = result.detail {
+                    DisclosureGroup("Details") {
+                        Text(verbatim: detail).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if let missing = result.missingLine(provider.models) {
+                    Text(verbatim: missing).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.caption)
+            .textSelection(.enabled)
+        }
     }
 
     @ViewBuilder private func modelRow(_ entry: CustomProviderModel) -> some View {

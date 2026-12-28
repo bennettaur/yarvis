@@ -185,9 +185,10 @@ extension HeadsDownState {
         maxPassesPerDay.map { passesToday >= $0 } ?? false
     }
 
-    /// The header's count of today's passes, with the limit when there is one.
+    /// The header's count of today's passes, with the limit when there is one and what they used.
     public var passesTodayLine: String {
         "Passes today: \(passesToday)" + (maxPassesPerDay.map { " of \($0)" } ?? "")
+            + (usageToday.map { " · \($0.summary)" } ?? "")
     }
 }
 

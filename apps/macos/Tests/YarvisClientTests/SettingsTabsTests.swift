@@ -77,6 +77,22 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                           "Speech to text: transcription failed (404)"])
     }
 
+    @Test func testsAProvidersConnection() async throws {
+        let (c, id) = client(200, #"{"ok":true,"latencyMs":42,"models":["a"]}"#)
+        let result = try await c.testCustomProvider(id: "p1")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test")
+        #expect(result.line == "Connected in 42 ms · the proxy lists 1 model")
+        let configured = ["a", "b", "c"].map { CustomProviderModel(id: $0, capabilities: ["chat"]) }
+        #expect(result.missingLine(configured)?.hasPrefix("The proxy doesn't list b, c.") == true)
+        #expect(result.missingLine([configured[0]]) == nil)
+
+        let (refused, _) = client(200, #"{"ok":false,"latencyMs":3,"error":"401 Unauthorized","detail":"bad key"}"#)
+        let failure = try await refused.testCustomProvider(id: "p1")
+        #expect(failure.line == "401 Unauthorized" && failure.detail == "bad key")
+        #expect(failure.missingLine(configured) == nil)
+    }
+
     @Test func clearingAnIntegrationSettingSendsNull() async throws {
         let (c, id) = client(200, "{}")
         _ = try await c.setIntegrationSetting("set_jira_email", nil)

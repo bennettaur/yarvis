@@ -49,6 +49,8 @@ public struct HeadsDownPass: Codable, Sendable, Identifiable, Equatable {
     public var callCount: Int?
     /// Only on the pass list.
     public var failedCalls: [HeadsDownFailedCall]?
+    /// Nil when no model answered, or from a server that didn't record it.
+    public var usage: TokenUsage?
 
     public init(id: String, runId: String, startedAt: String, finishedAt: String? = nil,
                 notes: String? = nil, sleepMinutes: Double? = nil, sleepReason: String? = nil,
@@ -89,6 +91,8 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
     public var passesToday: Int
     /// The daily pass limit; nil for none.
     public var maxPassesPerDay: Int?
+    /// What today's passes used. Nil when it isn't known.
+    public var usageToday: TokenUsage?
     /// Nil when no model is usable.
     public var model: HeadsDownPassModel?
 
@@ -105,7 +109,7 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case run, lastPass, nextPassAt, openQuestionCount, passesToday, maxPassesPerDay, model
+        case run, lastPass, nextPassAt, openQuestionCount, passesToday, maxPassesPerDay, usageToday, model
     }
 
     // The pass count and limit default, so a server from before the daily limit still decodes.
@@ -117,6 +121,7 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
         openQuestionCount = try c.decode(Int.self, forKey: .openQuestionCount)
         passesToday = try c.decodeIfPresent(Int.self, forKey: .passesToday) ?? 0
         maxPassesPerDay = try c.decodeIfPresent(Int.self, forKey: .maxPassesPerDay)
+        usageToday = try c.decodeIfPresent(TokenUsage.self, forKey: .usageToday)
         model = try c.decodeIfPresent(HeadsDownPassModel.self, forKey: .model)
     }
 }

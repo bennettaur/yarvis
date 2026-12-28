@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import YarvisClient
+
 private func tool(_ name: String, server: String = "s", suggested: ToolRisk? = .write, confirmed: ToolRisk? = nil,
                   hash: String = "v1") -> RegistryTool {
     RegistryTool(id: "mcp:\(server):\(name)", serverId: server, name: name, suggestedRisk: suggested,

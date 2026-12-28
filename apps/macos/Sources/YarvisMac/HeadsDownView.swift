@@ -45,7 +45,11 @@ struct HeadsDownView: View {
                 switch model.tab {
                 case .overview: overview
                 case .conversation: HeadsDownSection("Conversation") { HeadsDownConversationView(model: model) }
-                case .history: HeadsDownSection("What it has been doing") { HeadsDownPassList(model: model) }
+                case .history:
+                    HeadsDownSection("What it has been doing") {
+                        HeadsDownScorecardView(client: model.client)
+                        HeadsDownPassList(model: model)
+                    }
                 case .settings: settings
                 }
             }
@@ -275,6 +279,7 @@ struct HeadsDownRunHeader: View {
                     .font(.caption)
                     .foregroundStyle(agent == .working ? Color.cyan : Color.secondary)
                 Text(state.passesTodayLine).font(.caption).foregroundStyle(.secondary)
+                    .help(state.usageToday?.detail ?? "")
                 HeadsDownModelLine(model: state.model)
                 HeadsDownStopTime(stopAt: run.stopAt, disabled: busy) { stopAt in
                     act { try await $0.setHeadsDownStopAt(stopAt) }

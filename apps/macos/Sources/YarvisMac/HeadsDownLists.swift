@@ -443,6 +443,10 @@ private struct HeadsDownPassRow: View {
                         Text(headsDownDateTime(pass.startedAt))
                         if pass.error != nil { Text("failed").font(.caption).foregroundStyle(.red) }
                         if let calls = describeCalls(pass) { Text(calls).font(.caption).foregroundStyle(.secondary) }
+                        if let usage = pass.usage {
+                            Text((describeCalls(pass) == nil ? "" : "· ") + usage.summary)
+                                .font(.caption).foregroundStyle(.secondary).help(usage.detail)
+                        }
                         Spacer()
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -498,6 +502,69 @@ private struct HeadsDownPassRow: View {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+/// How heads-down mode has been doing over the last few weeks, loaded once opened.
+struct HeadsDownScorecardView: View {
+    let client: YarvisClient
+    @State private var open = false
+    @State private var scorecard: HeadsDownScorecard?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(open ? "Hide week by week" : "Show week by week") { open.toggle() }
+                .buttonStyle(.link).font(.caption)
+            if open {
+                Group {
+                    if let error {
+                        Text(verbatim: error).foregroundStyle(.red)
+                    } else if let scorecard {
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                table("Week of", scorecard.headings(), scorecard.rows).accessibilityLabel("Weekly scorecard")
+                                if !scorecard.tools.isEmpty {
+                                    table("Approvals you denied", scorecard.headings(), scorecard.toolRows)
+                                        .accessibilityLabel("Approvals you denied")
+                                }
+                            }
+                        }
+                    } else {
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+                .task { await load() }
+            }
+        }
+    }
+
+    private func table(_ title: String, _ headings: [String], _ rows: [HeadsDownScorecard.Row]) -> some View {
+        Grid(alignment: .trailing, horizontalSpacing: 20, verticalSpacing: 5) {
+            GridRow {
+                Text(title).gridColumnAlignment(.leading)
+                ForEach(headings.indices, id: \.self) { Text(headings[$0]) }
+            }
+            .foregroundStyle(.secondary)
+            ForEach(rows) { row in
+                GridRow {
+                    Text(verbatim: row.label).help(Text(verbatim: row.hint ?? ""))
+                    ForEach(row.values.indices, id: \.self) { Text(row.values[$0]).monospacedDigit() }
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func load() async {
+        do {
+            scorecard = try await client.headsDownScorecard()
+            error = nil
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

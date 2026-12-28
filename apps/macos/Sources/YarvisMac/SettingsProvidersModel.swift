@@ -42,6 +42,9 @@ final class ProvidersTabModel {
     /// again or its provider is edited.
     private(set) var modelTests: [String: [ModelCheckResult]] = [:]
     private(set) var modelTestsRunning: Set<String> = []
+    /// Each provider's connection test, by id, until it is tested again or edited.
+    private(set) var connectionTests: [String: ConnectionTestResult] = [:]
+    private(set) var connectionTestsRunning: Set<String> = []
     var deleting: CustomProvider?
 
     init(settings: SettingsModel) {
@@ -202,6 +205,7 @@ final class ProvidersTabModel {
                 if let id = d.id {
                     let edited = Self.testKey(id, "")
                     modelTests = modelTests.filter { !$0.key.hasPrefix(edited) }
+                    connectionTests[id] = nil
                 }
                 draft = nil
             } catch {
@@ -235,6 +239,22 @@ final class ProvidersTabModel {
             let checks = try await client.testCustomProviderModel(id: providerId, model: model)
             // An edit saved while the checks ran makes them about the old settings.
             if saved() == tested { modelTests[key] = checks }
+        } catch {
+            customError = error.localizedDescription
+        }
+    }
+
+    func testConnection(_ providerId: String) async {
+        guard connectionTestsRunning.insert(providerId).inserted else { return }
+        defer { connectionTestsRunning.remove(providerId) }
+        connectionTests[providerId] = nil
+        customError = nil
+        func saved() -> CustomProvider? { customProviders.first { $0.id == providerId } }
+        let tested = saved()
+        do {
+            let result = try await client.testCustomProvider(id: providerId)
+            // An edit saved while the test ran makes it about the old settings.
+            if saved() == tested { connectionTests[providerId] = result }
         } catch {
             customError = error.localizedDescription
         }

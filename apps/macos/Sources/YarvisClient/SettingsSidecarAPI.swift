@@ -100,6 +100,30 @@ public struct ModelCheckResult: Decodable, Sendable, Equatable, Identifiable {
     public var id: String { check }
 }
 
+/// Whether a custom provider answered with its model list.
+public struct ConnectionTestResult: Decodable, Sendable, Equatable {
+    public var ok: Bool
+    public var latencyMs: Double
+    /// What the proxy lists. Only on a test that passed.
+    public var models: [String]?
+    public var error: String?
+    public var detail: String?
+
+    public var line: String {
+        guard ok else { return error ?? "The connection test failed." }
+        let count = models?.count ?? 0
+        return "Connected in \(Int(latencyMs.rounded())) ms · the proxy lists \(count) \(count == 1 ? "model" : "models")"
+    }
+
+    /// Names the configured models the proxy doesn't list, usually a typo in the id.
+    public func missingLine(_ configured: [CustomProviderModel]) -> String? {
+        guard ok, let models else { return nil }
+        let missing = configured.map(\.id).filter { !models.contains($0) }
+        guard !missing.isEmpty else { return nil }
+        return "The proxy doesn't list \(missing.joined(separator: ", ")). Check the model id, or test the model to see whether it answers anyway."
+    }
+}
+
 public struct CustomProviderInput: Sendable, Equatable {
     public var name: String
     public var baseUrl: String
@@ -690,6 +714,13 @@ extension YarvisClient {
 
     public func deleteCustomProvider(id: String) async throws {
         try await send("DELETE", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"))
+    }
+
+    /// Asks the proxy for its model list with the saved URL and credentials. A
+    /// failed test is a result with the provider's own message, not a thrown error.
+    public func testCustomProvider(id: String) async throws -> ConnectionTestResult {
+        let path = Self.sidecar("/api/custom-providers/\(encodePathSegment(id))/test")
+        return try Self.decode(ConnectionTestResult.self, await send("POST", path))
     }
 
     /// The checks run one after another: up to a minute each for chat and
