@@ -64,6 +64,17 @@ data class ThreadState(
      */
     val pendingMessage: String?
         get() = turn?.text?.takeUnless(messages::endsWithUser)
+
+    /**
+     * Every message on screen, the running turn's included. The list keys its
+     * rows by position, so a reply must finish in the position it streamed in,
+     * or it blanks while its text is parsed again.
+     */
+    val shownMessages: List<ThreadMessage>
+        get() = messages + listOfNotNull(
+            pendingMessage?.let { ThreadMessage("user", it, spoken = turn?.source == TurnSource.Voice) },
+            turn?.takeIf { it.running }?.replyMessage(),
+        )
 }
 
 /**
@@ -150,12 +161,7 @@ class ChatThreadViewModel(
 
     private fun keepMessage(turn: ChatTurns.Turn, reply: Boolean) = _state.update { s ->
         val user = if (s.messages.endsWithUser(turn.text)) emptyList() else listOf(ThreadMessage("user", turn.text, spoken = turn.source == TurnSource.Voice))
-        val answer = if (reply && (turn.reply.isNotEmpty() || turn.activity.isNotEmpty())) {
-            listOf(ThreadMessage("assistant", turn.reply, turn.activity))
-        } else {
-            emptyList()
-        }
-        s.copy(messages = s.messages + user + answer)
+        s.copy(messages = s.messages + user + listOfNotNull(if (reply) turn.replyMessage() else null))
     }
 
     private fun reload() {
@@ -258,6 +264,10 @@ class ChatThreadViewModel(
         return false
     }
 }
+
+/** The reply so far, or null before the turn has text or tool calls to show. */
+private fun ChatTurns.Turn.replyMessage() =
+    if (reply.isEmpty() && activity.isEmpty()) null else ThreadMessage("assistant", reply, activity)
 
 private fun List<ThreadMessage>.endsWithUser(text: String) = lastOrNull()?.let { it.role == "user" && it.content == text } == true
 
