@@ -108,6 +108,8 @@ describe("WorkspaceTeammates", () => {
       [...host.querySelectorAll("button")].find((b) => b.textContent === text);
     const host = await mount();
     await waitFor(() => attached.length === 2, "both terminals");
+    const layout = card(host, "tests").parentElement?.classList;
+    expect(layout?.contains("grid")).toBe(true);
     expect(button(host, "Grid")?.getAttribute("aria-pressed")).toBe("true");
     card(host, "docs").querySelector<HTMLButtonElement>('[aria-label*="full width"]')?.click();
     await waitFor(() => !!host.querySelector('[aria-label="Shrink docs"]'), "the wide card");
@@ -116,6 +118,7 @@ describe("WorkspaceTeammates", () => {
 
     button(host, "Row")?.click();
     await waitFor(() => card(host, "tests").style.width === "520px", "the row");
+    expect(layout?.contains("flex")).toBe(true);
     expect(card(host, "docs").style.width).toBe("100%");
     const size = host.querySelector<HTMLInputElement>('input[type="range"]');
     if (!size) throw new Error("no size slider");

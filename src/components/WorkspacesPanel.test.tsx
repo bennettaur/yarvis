@@ -442,6 +442,8 @@ describe("WorkspacesPanel agent tab", () => {
     await waitFor(() => !shown(), "the agent tab in front");
     open();
     await waitFor(shown, "the teammates tab again");
+    const tabs = [...host.querySelectorAll("[data-tab-strip] button")];
+    expect(tabs.filter((b) => b.textContent === "Teammates")).toHaveLength(1);
   });
 
   it("titles the agent tab after the harness the live session runs", async () => {

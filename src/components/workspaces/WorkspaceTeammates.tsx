@@ -70,7 +70,7 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
       <div
         // Always scrollable: a scrollbar that came and went would change the
         // cards' width, and with it their height, over and over.
-        className={`min-h-0 flex-1 overflow-x-auto overflow-y-scroll p-3${rowLayout ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
+        className={`${rowLayout ? "flex" : "grid auto-rows-max content-start"} min-h-0 flex-1 items-start gap-3 overflow-x-auto overflow-y-scroll p-3`}
         style={
           rowLayout
             ? undefined

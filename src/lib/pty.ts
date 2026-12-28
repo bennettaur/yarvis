@@ -228,8 +228,10 @@ onAuthChange((signedIn) => {
  * not yet exist, except under a teammate's id. Returns the scrollback to replay
  * and the offset it ends at. `cwd` sets the working directory for a freshly
  * spawned shell (ignored on reattach). Subscribe with `onPtyOutput` first, so
- * nothing after the snapshot is missed. `onProblem` gets the reason whenever the
- * connection is lost, and null once it is back. */
+ * nothing after the snapshot is missed. Rejects when the first attach fails,
+ * except that a teammate's is tried again unless the server refused it.
+ * `onProblem` gets the reason when the connection is lost while someone is
+ * watching, and null once it is back. */
 export const attachPty = (
   id: string,
   cols: number,

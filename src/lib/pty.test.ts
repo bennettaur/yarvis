@@ -140,15 +140,22 @@ describe("the PTY socket client", () => {
     second?.sendJson({ type: "attached", mode: "snapshot", startOffset: 0, endOffset: 2 });
     second?.sendOutput(0, "hi");
     expect((await attached).endOffset).toBe(2);
-    second?.sendJson({ type: "error", error: "too much input at once" });
+    second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
     second?.serverClose(4400, "bad request");
     expect(problems).toEqual([
       "Can't reach this terminal. Trying again…",
       null,
-      "too much input at once",
+      "that teammate's terminal has closed",
     ]);
     // With no socket there is no other way to type into a teammate.
+    const commands: string[] = [];
+    stubCore({
+      core: (async (command: string) => {
+        commands.push(command);
+      }) as typeof coreCall,
+    });
     await writePty(id, "lost");
+    expect(commands).toEqual([]);
     unOutput();
   });
 
