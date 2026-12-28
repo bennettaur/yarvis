@@ -91,8 +91,9 @@ struct MainView: View {
             // and the selection highlight reach them too.
             List(selection: Binding($app.section)) {
                 SwiftUI.Section {
+                    let waiting = attentionWaitingByPage(app.attention?.items ?? [])
                     ForEach(Section.top, id: \.self) { page in
-                        Label(page.title, systemImage: page.symbol)
+                        SidebarRow(page: page, waiting: waiting[page.rawValue] ?? 0)
                     }
                 }
                 SwiftUI.Section {
@@ -168,6 +169,29 @@ struct MainView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
     }
+}
+
+/// A page in the sidebar, with a dot while something waiting opens there.
+private struct SidebarRow: View {
+    let page: Section
+    let waiting: Int
+
+    var body: some View {
+        if waiting > 0 {
+            HStack {
+                label
+                Spacer()
+                Circle().fill(.orange).frame(width: 7, height: 7)
+            }
+            .help(attentionWaitingHint(waiting))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(page.title): \(attentionWaitingHint(waiting))")
+        } else {
+            label
+        }
+    }
+
+    private var label: some View { Label(page.title, systemImage: page.symbol) }
 }
 
 /// The toolbar bell: how many things are waiting, and the panel that lists them.
