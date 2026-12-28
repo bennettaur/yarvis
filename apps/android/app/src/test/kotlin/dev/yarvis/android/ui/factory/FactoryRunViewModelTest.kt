@@ -179,6 +179,21 @@ class FactoryRunViewModelTest {
     }
 
     @Test
+    fun `a ticket that merges while the user types doesn't take the problem over`() = runTest {
+        val merged = mergedRun()
+        api.details = mapOf("f1" to FactoryRunDetail(merged))
+        val vm = loaded()
+        vm.editProblem { FactoryProblem("It crashes", "") }
+
+        val earlier = merged.tickets.first { it.id == "t2" }.copy(id = "t0")
+        api.details = mapOf("f1" to FactoryRunDetail(merged.copy(tickets = listOf(earlier) + merged.tickets)))
+        vm.refresh()
+        vm.reportProblem()
+
+        assertEquals(listOf("problem:f1/t2/It crashes/"), api.writes)
+    }
+
+    @Test
     fun `a problem that couldn't be queued keeps what was typed`() = runTest {
         api.details = mapOf("f1" to FactoryRunDetail(mergedRun()))
         api.failures["problem"] = IOException("offline")

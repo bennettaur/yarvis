@@ -1,15 +1,23 @@
 package dev.yarvis.android.api
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -76,6 +84,12 @@ class AutomationsClientTest {
     }
 
     @Test
+    fun `a run the server couldn't start is a failure`() {
+        server.enqueue(json(500, """{"error":"broken"}"""))
+        assertThrows(ApiException::class.java) { runBlocking { client.runScheduledJob("j1") } }
+    }
+
+    @Test
     fun `a run may take longer than an ordinary request`() = runTest {
         val ordinary = testHttp.newBuilder().callTimeout(100, TimeUnit.MILLISECONDS).build()
         val patient = YarvisClient(server.url("/"), "tok-123", ordinary, streamHttp = testHttp) { null }
@@ -83,6 +97,24 @@ class AutomationsClientTest {
             MockResponse.Builder().code(200).body("""{"ran":true,"status":"ok"}""").headersDelay(400, TimeUnit.MILLISECONDS).build(),
         )
         assertEquals("ok", patient.runScheduledJob("j1").status)
+    }
+
+    @Test
+    fun `runs that take long leave room for other requests`() = runTest {
+        val finish = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!request.url.encodedPath.endsWith("/run")) return json(200, """{"jobs":[]}""")
+                finish.await()
+                return json(200, """{"ran":true,"status":"ok"}""")
+            }
+        }
+        val runs = List(6) { async(Dispatchers.IO) { client.runScheduledJob("j$it") } }
+        repeat(6) { assertTrue(server.next().url.encodedPath.endsWith("/run")) }
+
+        assertTrue(client.scheduledJobs().isEmpty())
+        finish.countDown()
+        assertEquals(List(6) { "ok" }, runs.awaitAll().map { it.status })
     }
 
     @Test

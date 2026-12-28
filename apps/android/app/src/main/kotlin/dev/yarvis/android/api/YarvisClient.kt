@@ -18,6 +18,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -90,7 +91,13 @@ class YarvisClient(
 ) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, AutomationsApi, McpToolsApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
     private val speech = Rest(baseUrl, voiceHttp, token)
-    private val jobRuns = Rest(baseUrl, streamHttp, token)
+
+    /** Runs last for minutes and a dispatcher allows only a few calls to one host, so they don't share one with approvals. */
+    private val jobRuns = Rest(
+        baseUrl,
+        streamHttp.newBuilder().dispatcher(Dispatcher().apply { maxRequestsPerHost = maxRequests }).build(),
+        token,
+    )
 
     /**
      * Revokes this device on the server, so the token stops working everywhere.

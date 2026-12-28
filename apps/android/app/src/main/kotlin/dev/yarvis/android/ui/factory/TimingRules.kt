@@ -2,9 +2,9 @@ package dev.yarvis.android.ui.factory
 
 import dev.yarvis.android.api.SlowStay
 import dev.yarvis.android.api.StageTime
+import dev.yarvis.android.ui.headsdown.parseInstant
 import java.time.Duration
 import java.time.Instant
-import java.time.format.DateTimeParseException
 import kotlin.math.roundToLong
 
 private val TIMED_STAGES = mapOf(
@@ -26,12 +26,7 @@ fun timedStageLabel(stage: String): String = TIMED_STAGES[stage] ?: words(stage)
 
 /** Such as "Building for 3h 5m, longest before was 2h 0m". */
 fun slowNote(stay: SlowStay, now: Instant = Instant.now()): String {
-    val since = try {
-        Instant.parse(stay.since)
-    } catch (_: DateTimeParseException) {
-        null
-    }
-    val took = since?.let { " for ${formatDuration(Duration.between(it, now).seconds)}" }.orEmpty()
+    val took = parseInstant(stay.since)?.let { " for ${formatDuration(Duration.between(it, now).seconds)}" }.orEmpty()
     return "${timedStageLabel(stay.stage)}$took, longest before was ${formatDuration(stay.longestSeconds.roundToLong())}"
 }
 

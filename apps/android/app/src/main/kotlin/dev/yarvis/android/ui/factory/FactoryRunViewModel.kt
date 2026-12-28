@@ -36,7 +36,10 @@ data class FactoryRunState(
     val loading: Boolean get() = detail == null && loadError == null
 
     val problemTicket: FactoryTicket?
-        get() = detail?.let { page -> mergedTickets(page.run) }.orEmpty().let { merged -> merged.find { it.id == problemTicketId } ?: merged.firstOrNull() }
+        get() {
+            val merged = detail?.let { mergedTickets(it.run) }.orEmpty()
+            return merged.find { it.id == problemTicketId } ?: merged.firstOrNull()
+        }
 }
 
 /** One run's page: what it waits on the user for, its actions, and what it did. */
@@ -120,7 +123,11 @@ class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi
 
     fun editProblem(edit: (FactoryProblem) -> FactoryProblem) = _state.update {
         val problem = edit(it.problem)
-        it.copy(problem = problem.copy(title = problem.title.take(MAX_PROBLEM_TITLE_CHARS)))
+        it.copy(
+            problem = problem.copy(title = problem.title.take(MAX_PROBLEM_TITLE_CHARS)),
+            // Another ticket merging while the user types must not take the text over.
+            problemTicketId = it.problemTicket?.id,
+        )
     }
 
     fun chooseProblemTicket(ticket: FactoryTicket) = _state.update { it.copy(problemTicketId = ticket.id) }

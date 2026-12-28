@@ -50,7 +50,7 @@ internal fun QuestionCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CardContent(content, links)
             if (review == null) {
-                ratedTool(question)?.let { page.promptTools[it] }?.let { prompt ->
+                questionMcpTool(question)?.let { page.promptTools[it] }?.let { prompt ->
                     PromptToolTags(prompt, armed, { viewModel.setToolRisk(question, it) }, { viewModel.setToolTrust(question, it) })
                 }
             }

@@ -28,10 +28,7 @@ import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /** The server's limit on an answer, in `heads_down/routes.rs`. */
 const val MAX_ANSWER_CHARS = 4000
@@ -152,7 +149,7 @@ fun alwaysAsks(tool: SeenTool, listed: RatedTool?): Boolean =
  * The tool an approval could allow from now on. Only an MCP tool can be
  * allowed, and only when it is known which definition the user is asked about.
  */
-fun allowableTool(question: HeadsDownQuestion): SeenTool? = ratedTool(question)?.takeIf { question.toolHash != null }
+fun allowableTool(question: HeadsDownQuestion): SeenTool? = questionMcpTool(question)?.takeIf { question.toolHash != null }
 
 private val PrettyJson = Json { prettyPrint = true }
 
@@ -172,7 +169,7 @@ fun argumentsText(args: JsonElement): String =
     }
 
 /** The MCP tool an approval's call is to, whose rating its card shows. */
-fun ratedTool(question: HeadsDownQuestion): SeenTool? =
+fun questionMcpTool(question: HeadsDownQuestion): SeenTool? =
     question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") }?.let { SeenTool(it, question.toolHash.orEmpty()) }
 
 /** Whether the card offers to allow its tool. [alwaysAsking] holds the tools that can't be. */

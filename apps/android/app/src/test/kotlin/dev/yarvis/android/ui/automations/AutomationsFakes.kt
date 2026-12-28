@@ -35,6 +35,9 @@ class FakeAutomationsApi : AutomationsApi {
     var actionGate: CompletableDeferred<Unit>? = null
     var jobLoads = 0
 
+    /** While set, the jobs read waits on it, after it has taken its answer. */
+    var jobsGate: CompletableDeferred<Unit>? = null
+
     private suspend fun change(call: String) {
         calls += call
         actionGate?.await()
@@ -44,7 +47,9 @@ class FakeAutomationsApi : AutomationsApi {
     override suspend fun scheduledJobs(): List<ScheduledJobStatus> {
         jobLoads++
         jobsError?.let { throw it }
-        return jobs
+        val answer = jobs
+        jobsGate?.await()
+        return answer
     }
 
     private fun saved(id: String, input: ScheduledJobInput) = ScheduledJobStatus(
@@ -78,7 +83,12 @@ class FakeAutomationsApi : AutomationsApi {
         return outcome
     }
 
-    override suspend fun builtInJobs() = builtIn
+    var builtInLoads = 0
+
+    override suspend fun builtInJobs(): List<BuiltInJob> {
+        builtInLoads++
+        return builtIn
+    }
 
     override suspend fun runBuiltInJob(name: String): JobRunOutcome {
         change("run-built-in:$name")

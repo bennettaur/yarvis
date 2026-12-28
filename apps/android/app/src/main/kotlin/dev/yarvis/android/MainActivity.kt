@@ -500,7 +500,7 @@ private fun RouteContent(
                     session.chatTurns,
                     sessionId = top.key.takeUnless { it.startsWith(NEW_THREAD_PREFIX) },
                     threadKey = top.key,
-                )
+                ).also { it.stopOnSignOut(session.signingOut) }
             }
             val voice = viewModel(key = "voice:${session.id}:${top.key}") {
                 ChatVoiceViewModel(

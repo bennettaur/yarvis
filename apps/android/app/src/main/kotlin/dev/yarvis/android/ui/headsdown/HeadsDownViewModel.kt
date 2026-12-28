@@ -153,7 +153,7 @@ class HeadsDownViewModel(
     private val settled = mutableSetOf<String>()
 
     init {
-        viewModelScope.launch { promptTools.state.collect { tools -> _state.update { it.copy(promptTools = tools) } } }
+        viewModelScope.launch { promptTools.state.collect { shown -> _state.update { it.copy(promptTools = shown) } } }
     }
 
     /**
@@ -219,7 +219,7 @@ class HeadsDownViewModel(
             passesRead,
             async {
                 load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) }
-                    .also { promptTools.show(_state.value.questions.mapNotNull(::ratedTool).toSet()) }
+                    .also { promptTools.show(_state.value.questions.mapNotNull(::questionMcpTool).toSet()) }
             },
             async { load(api::workStreams) { copy(streams = it) } },
             async { load(api::headsDownMessages) { copy(messages = it) } },
@@ -354,11 +354,11 @@ class HeadsDownViewModel(
     }
 
     fun setToolRisk(question: HeadsDownQuestion, risk: ToolRisk) {
-        ratedTool(question)?.let { promptTools.setRisk(it, risk) }
+        questionMcpTool(question)?.let { promptTools.setRisk(it, risk) }
     }
 
     fun setToolTrust(question: HeadsDownQuestion, trusted: Boolean) {
-        ratedTool(question)?.let { promptTools.setTrusted(it, trusted) }
+        questionMcpTool(question)?.let { promptTools.setTrusted(it, trusted) }
     }
 
     fun dismiss(question: HeadsDownQuestion) = act(ActionKey.question(question.id)) {

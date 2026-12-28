@@ -16,6 +16,7 @@ import dev.yarvis.android.api.ScheduledJobStatus
 import dev.yarvis.android.api.Specialist
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkspaceSummary
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the page reads, each on its own, so one that fails says so beside the rest. */
 enum class AutomationList(val what: String) {
@@ -95,6 +97,8 @@ data class AutomationsPage(
     val paneError: String? = null,
     /** The user is being asked whether to drop what they typed. */
     val confirmingDiscard: Boolean = false,
+    /** When the lists were last read. Times such as "2 hours ago" are worked out again on each read. */
+    val readAt: Instant? = null,
     /** The row the user is being asked about before it is deleted, dropped or cancelled. */
     val confirmingCancel: AutomationRow? = null,
 ) {
@@ -137,7 +141,13 @@ class AutomationsViewModel(
     suspend fun follow() {
         while (true) {
             refresh().join()
-            delay(if (_state.value.jobs.orEmpty().any { it.running }) RUNNING_POLL_MS else POLL_MS)
+            withTimeoutOrNull(POLL_MS) {
+                while (true) {
+                    delay(RUNNING_POLL_MS)
+                    // Only the jobs can say that a run has ended.
+                    if (_state.value.jobs.orEmpty().any { it.running } && reading?.isActive != true) read(::loadJobs).join()
+                }
+            }
         }
     }
 
@@ -147,11 +157,17 @@ class AutomationsViewModel(
             readAgain = true
             return it
         }
+        return read(::loadAll)
+    }
+
+    private fun read(first: suspend () -> Unit): Job {
+        readAgain = false
         return viewModelScope.launch {
-            do {
+            first()
+            while (readAgain) {
                 readAgain = false
                 loadAll()
-            } while (readAgain)
+            }
         }.also { reading = it }
     }
 
@@ -164,8 +180,13 @@ class AutomationsViewModel(
         }
     }
 
-    private suspend fun loadAll() = coroutineScope {
-        launch { load(AutomationList.Jobs, api::scheduledJobs, ::showJobs) }
+    private suspend fun loadAll() {
+        loadLists()
+        _state.update { it.copy(readAt = Instant.now()) }
+    }
+
+    private suspend fun loadLists() = coroutineScope {
+        launch { loadJobs() }
         launch { load(AutomationList.Routines, headsDown::headsDownRoutines) { list -> _state.update { it.copy(routines = list) } } }
         launch { load(AutomationList.Watches, headsDown::workStreams) { list -> _state.update { it.copy(streams = list) } } }
         launch { load(AutomationList.Tasks, api::chatTasks) { list -> _state.update { it.copy(tasks = list) } } }
@@ -178,6 +199,8 @@ class AutomationsViewModel(
             }
         }
     }
+
+    private suspend fun loadJobs() = load(AutomationList.Jobs, api::scheduledJobs, ::showJobs)
 
     private suspend fun <T> load(list: AutomationList, read: suspend () -> T, show: (T) -> Unit) {
         attempt(read).onSuccess { value ->
@@ -204,7 +227,12 @@ class AutomationsViewModel(
 
     fun toggle(row: AutomationRow) = change(row.key) {
         when (val source = row.source) {
-            is AutomationSource.Job -> api.setScheduledJobEnabled(source.status.job.id, !row.on)
+            is AutomationSource.Job -> {
+                val id = source.status.job.id
+                api.setScheduledJobEnabled(id, !row.on)
+                // The job may have been opened meanwhile, and saving it must not undo this.
+                updateJob(id) { it.copy(draft = it.draft.copy(enabled = !row.on), saved = it.saved.copy(enabled = !row.on)) }
+            }
             is AutomationSource.Routine -> headsDown.setHeadsDownRoutineEnabled(source.routine.name, !row.on)
             is AutomationSource.Watch -> headsDown.setWorkStreamPaused(source.stream.id, row.on)
             // A chat task can only be cancelled.

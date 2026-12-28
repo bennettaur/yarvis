@@ -66,13 +66,18 @@ fun AutomationsScreen(
     val lifecycle = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.follow() } }
 
-    val rows = remember(page.jobs, page.routines, page.streams, page.tasks, page.headsDown, page.workspaceNames, page.startedHere) {
+    val rows = remember(page.jobs, page.routines, page.streams, page.tasks, page.headsDown, page.workspaceNames, page.startedHere, page.readAt) {
         buildAutomations(page)
     }
     val links = remember(page.workspaceNames) { WorkspaceLinks(page.workspaceNames, onOpenArtifact, onOpenWorkspace) }
     val pane = page.pane
     // A chat task that ran, or a watch that ended, takes its details away with it.
-    val open = (pane as? Pane.Details)?.let { details -> rows.find { it.key == details.key } }
+    val openKey = when (pane) {
+        is Pane.Details -> pane.key
+        is Pane.Job -> jobKey(pane.id)
+        else -> null
+    }
+    val open = openKey?.let { key -> rows.find { it.key == key } }
 
     Column(modifier.fillMaxSize().imePadding()) {
         if (pane != null && (pane !is Pane.Details || open != null)) {

@@ -7,7 +7,9 @@ Automations and Factory. It does nine things:
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
   history, sending a message with the reply streamed in as markdown, the tools
-  the turn ran, stopping a turn, and answering the turn's tool approvals. A
+  the turn ran, stopping a turn, and answering the turn's tool approvals. An
+  approval, here or for heads-down mode, shows the tool's risk and whether you
+  trust its server, and lets you change both or always allow the tool. A
   reply's link to an artifact opens it over the messages, with the composer and
   approvals still below it. So does **Open artifact** under a tool call's
   result. You can also talk to it, as on the web: the microphone,
@@ -45,8 +47,9 @@ Automations and Factory. It does nine things:
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
   The tabs are the web's: Overview (what it approved on its own, work streams
-  with their comments, the pass in flight and recent ones, messages, the
-  review stream and the weekly scorecard), Conversation, History and Settings. The web pops up
+  with their comments, the pass in flight and recent ones with the tokens they
+  used, messages and the review stream), Conversation, History, with a
+  week-by-week scorecard, and Settings. The web pops up
   questions, held merges and merge alerts over any page; here they show only on
   this tab.
 - **Terminals**: every PTY session on the server, the agent sessions and
@@ -74,9 +77,11 @@ Automations and Factory. It does nine things:
   A watch's comments are under its work stream on the Heads down tab.
 - **Factory**: the software factory, with the web's labels and rules. Queue a
   GitHub issue or a description, answer what it's waiting on you for, pause it,
-  and see the board, with each line's runs listed under their stage. A run's
+  and see the board, with each line's runs listed under their stage, which ones
+  are slower than usual, and where the time goes. **Work through what's on me**
+  shows what waits on you one at a time. A run's
   page has its criteria, tickets, steps, reviews and timeline, and can pause,
-  move, cancel or leave the run a note. Shaping runs start here too: open the
+  move, cancel or leave the run a note, or report a problem with its PR. Shaping runs start here too: open the
   session in a terminal, edit the requirements, and review and accept the plan.
   A PR that needs a security key's signature is approved in a browser.
   [Factory](../../docs/features/factory.md#on-android) lists what only the web has.
@@ -179,7 +184,7 @@ devices list, so you can revoke it there.
   page comes on screen, after each change, and on a pull to refresh. "Today" is
   the UTC day, as on the web, so every client groups a task the same way.
 - The factory goes through the server's `/api/factory` routes, and reads its
-  lines with the core's `get_settings`. Runs, requests and the list of shaping
+  lines with the core's `get_settings`. Runs, requests, stage times and the list of shaping
   runs are polled every 10 seconds while a page is on screen, and an open,
   unfinished shaping run every 4. The rest loads when the page opens and on a pull to refresh. A plan under review
   reloads only when the user asks. An answer names only its request, so the app reads the request again first and sends nothing

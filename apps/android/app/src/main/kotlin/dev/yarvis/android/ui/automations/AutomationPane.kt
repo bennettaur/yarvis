@@ -43,7 +43,7 @@ import dev.yarvis.android.ui.headsdown.StreamLink
 import dev.yarvis.android.ui.headsdown.SwitchRow
 import dev.yarvis.android.ui.headsdown.WorkspaceLinks
 
-/** What the user opened, in place of the list. [row] is the one whose details show. */
+/** What the user opened, in place of the list. [row] is its row in the list. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AutomationPane(page: AutomationsPage, pane: Pane, row: AutomationRow?, links: WorkspaceLinks, viewModel: AutomationsViewModel) {
@@ -74,7 +74,10 @@ internal fun AutomationPane(page: AutomationsPage, pane: Pane, row: AutomationRo
             }
             is Pane.Job -> {
                 JobFields(pane.draft, page.specialists) { viewModel.edit(pane.copy(draft = it)) }
-                FormButtons("Save changes", canSaveJob(pane.draft), page, viewModel)
+                ErrorText(page.error)
+                FormButtons("Save changes", canSaveJob(pane.draft), page, viewModel) {
+                    if (row != null) TextButton(enabled = row.key !in page.busy, onClick = { viewModel.askToCancel(row) }) { Text("Delete") }
+                }
                 HorizontalDivider()
                 RunHistory(pane, page, viewModel)
             }
@@ -92,11 +95,18 @@ internal fun AutomationPane(page: AutomationsPage, pane: Pane, row: AutomationRo
 }
 
 @Composable
-private fun FormButtons(label: String, ready: Boolean, page: AutomationsPage, viewModel: AutomationsViewModel) {
+private fun FormButtons(
+    label: String,
+    ready: Boolean,
+    page: AutomationsPage,
+    viewModel: AutomationsViewModel,
+    more: @Composable () -> Unit = {},
+) {
     ErrorText(page.paneError)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(enabled = ready && !page.saving, onClick = viewModel::save) { Text(if (page.saving) "Saving…" else label) }
         TextButton(onClick = viewModel::close) { Text("Cancel") }
+        more()
     }
 }
 

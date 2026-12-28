@@ -99,6 +99,106 @@ class AutomationsViewModelTest {
     }
 
     @Test
+    fun `a list read before a change doesn't undo it`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        api.jobsGate = CompletableDeferred()
+        vm.refresh()
+        runCurrent()
+
+        vm.toggle(vm.row("sweep"))
+        runCurrent()
+        assertEquals(setOf("job:sweep"), vm.page.busy)
+
+        api.jobsGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.row("sweep").on)
+        assertTrue(vm.page.busy.isEmpty())
+        assertEquals(3, api.jobLoads)
+    }
+
+    @Test
+    fun `saving a job opened while its switch was saving keeps the switch`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.toggle(vm.row("sweep"))
+        runCurrent()
+        vm.open(vm.row("sweep"))
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val pane = vm.page.pane as Pane.Job
+        assertFalse(pane.draft.enabled)
+        assertFalse(pane.edited)
+    }
+
+    @Test
+    fun `a poll of the running jobs that began before a change doesn't undo it`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep"), running = true))
+        val vm = AutomationsViewModel(api, headsDown, workspaces = { emptyList() })
+        val following = launch { vm.follow() }
+        runCurrent()
+        val slow = CompletableDeferred<Unit>()
+        api.jobsGate = slow
+        advanceTimeBy(5_001)
+        api.jobsGate = null
+
+        vm.toggle(vm.row("sweep"))
+        runCurrent()
+        assertEquals(setOf("job:sweep"), vm.page.busy)
+        slow.complete(Unit)
+        runCurrent()
+        assertFalse(vm.row("sweep").on)
+        assertTrue(vm.page.busy.isEmpty())
+        following.cancel()
+    }
+
+    @Test
+    fun `deleting a job closes it`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        vm.open(vm.row("sweep"))
+        vm.askToCancel(vm.row("sweep"))
+        vm.confirmCancel()
+        advanceUntilIdle()
+
+        assertEquals(listOf("delete:sweep"), api.calls)
+        assertNull(vm.page.pane)
+        assertTrue(vm.rows.isEmpty())
+    }
+
+    @Test
+    fun `saving an open job updates it and leaves nothing to save`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        vm.open(vm.row("sweep"))
+        advanceUntilIdle()
+        val pane = vm.page.pane as Pane.Job
+        vm.edit(pane.copy(draft = pane.draft.copy(name = "sweep up")))
+        assertTrue(vm.page.pane!!.edited)
+        vm.save()
+        advanceUntilIdle()
+
+        assertEquals(listOf("update:sweep:sweep up"), api.calls)
+        assertFalse(vm.page.pane!!.edited)
+        assertEquals("sweep up", vm.rows.single().title)
+    }
+
+    @Test
+    fun `a saved routine closes its form`() = runTest {
+        val vm = loaded()
+        vm.openNew()
+        vm.edit(Pane.New(NewKind.Routine, routine = RoutineForm("check", "Checks", body = "Look")))
+        vm.save()
+        advanceUntilIdle()
+
+        assertEquals(1, headsDown.calls.size)
+        assertNull(vm.page.pane)
+        assertNull(vm.page.error)
+    }
+
+    @Test
     fun `cancelling asks first, and a refusal is shown over a fresh list`() = runTest {
         api.tasks = listOf(ChatTask("t1", "Check CI", "", "2026-12-07T10:00:00Z", ""))
         val vm = loaded()
@@ -241,8 +341,12 @@ class AutomationsViewModelTest {
         api.jobs = api.jobs.map { it.copy(running = false) }
         advanceTimeBy(5_001)
         assertEquals(2, api.jobLoads)
+        assertEquals(1, api.builtInLoads)
         advanceTimeBy(5_001)
         assertEquals(2, api.jobLoads)
+        advanceTimeBy(20_000)
+        assertEquals(3, api.jobLoads)
+        assertEquals(2, api.builtInLoads)
         following.cancel()
     }
 }

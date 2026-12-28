@@ -307,6 +307,21 @@ class YarvisClientTest {
     }
 
     @Test
+    fun `rating a tool and trusting its server ask for a code when one is due`() = runTest {
+        repeat(2) {
+            server.enqueue(json(403, """{"error":"reauth_required"}"""))
+            server.enqueue(json(200, """{"verifiedAt":1}"""))
+            server.enqueue(json(200, """{"updated":["mcp:slack:send"]}"""))
+            codes.add("123456")
+        }
+        client.rateTool(SeenTool("mcp:slack:send", "h1"), suggestedRisk = "write", risk = "read")
+        client.trustMcpServer(McpServer("s1", "Slack", endpointHash = "e1"), trusted = true)
+
+        assertEquals(2, prompts)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
     fun `a mistyped code asks again`() = runTest {
         server.enqueue(json(403, """{"error":"reauth_required"}"""))
         server.enqueue(json(403, """{"error":"wrong code"}"""))
