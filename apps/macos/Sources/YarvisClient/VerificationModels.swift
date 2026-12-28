@@ -738,15 +738,17 @@ public struct ClaimTests: Sendable, Equatable {
     public var runnable: [VerificationClaim]
     public var run: ClaimProofRun?
 
-    /// A start the server refused, and the claims it was for.
+    /// A start the server refused, with the claims and newest run it was asked for with.
     public struct StartFailure: Sendable, Equatable {
         var headSha: String
         var claimsRunId: String
+        var runId: String?
         var message: String
 
-        public init(headSha: String, claimsRunId: String, message: String) {
-            self.headSha = headSha
-            self.claimsRunId = claimsRunId
+        public init(_ tests: ClaimTests, message: String) {
+            headSha = tests.headSha
+            claimsRunId = tests.claimsRunId
+            runId = tests.run?.id
             self.message = message
         }
     }
@@ -766,9 +768,11 @@ public struct ClaimTests: Sendable, Equatable {
         runnable.filter { $0.proof?.current != true || $0.proof?.outcome == "not-run" }.count
     }
 
-    /// Why the tests didn't run. A refused start says nothing about another commit's claims.
+    /// Why the tests didn't run. A refused start says nothing about another commit's claims or a later run.
     public func failure(_ start: StartFailure?) -> String? {
-        if let start, start.headSha == headSha, start.claimsRunId == claimsRunId { return start.message }
+        if let start, start.headSha == headSha, start.claimsRunId == claimsRunId, start.runId == run?.id {
+            return start.message
+        }
         return run?.error
     }
 

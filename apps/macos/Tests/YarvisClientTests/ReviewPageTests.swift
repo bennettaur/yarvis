@@ -778,12 +778,17 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(try !tests([provable("a", ClaimProof(outcome: "proved", reason: "", current: false))], run: ended).isDone)
     }
 
-    @Test func aRefusedStartIsSaidOnlyOfTheClaimsItWasFor() throws {
+    @Test func aRefusedStartIsSaidOnlyOfTheClaimsItWasForUntilTheyRun() throws {
         let failed = try tests([provable("a")], run: .init(id: "p", status: "failed", error: "no sandbox", current: true))
         #expect(failed.failure(nil) == "no sandbox")
-        #expect(failed.failure(.init(headSha: head, claimsRunId: "r", message: "refused")) == "refused")
-        #expect(failed.failure(.init(headSha: "old", claimsRunId: "r", message: "refused")) == "no sandbox")
-        #expect(failed.failure(.init(headSha: head, claimsRunId: "older", message: "refused")) == "no sandbox")
+        #expect(failed.failure(.init(failed, message: "refused")) == "refused")
+        var (moved, reread, before) = (failed, failed, failed)
+        moved.headSha = "old"
+        reread.claimsRunId = "older"
+        before.run = nil
+        for other in [moved, reread, before] {
+            #expect(failed.failure(.init(other, message: "refused")) == "no sandbox")
+        }
         #expect(try tests([provable("a")], run: ended).failure(nil) == nil)
     }
 

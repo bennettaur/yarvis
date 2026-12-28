@@ -69,6 +69,8 @@ struct ReviewPrevention: View {
 /// Sends the ticked suggestions to a session.
 struct ReviewPreventionStart: View {
     let ids: [String]
+    /// Every suggestion on the page.
+    let shown: [String]
     let unlimitedTools: Bool
     let ctx: ReviewReportContext
 
@@ -84,6 +86,8 @@ struct ReviewPreventionStart: View {
                 }
             }
         }
-        if let error = ctx.model.preventionError { ReviewErrorText(error) }
+        if let failure = ctx.model.preventionFailure, failure.ids.contains(where: shown.contains) {
+            ReviewErrorText(failure.message)
+        }
     }
 }

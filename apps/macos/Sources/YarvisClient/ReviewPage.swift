@@ -743,10 +743,14 @@ private func attach(_ suggestion: PreventionSuggestion, to f: PreventionSuggesti
     return true
 }
 
-/// The ticked suggestions still shown and not started: a rejected finding takes its suggestion with it.
+/// A rejected finding takes its suggestion with it.
+public func shownPrevention(_ page: ReviewPage) -> [PreventionSuggestion] {
+    (page.needsAnswer + page.low + page.followUps).compactMap(\.prevention)
+}
+
+/// The ticked suggestions still shown and not started.
 public func preventionToSend(_ page: ReviewPage, ticked: Set<String>) -> [String] {
-    (page.needsAnswer + page.low + page.followUps).compactMap(\.prevention).filter { !$0.started && ticked.contains($0.id) }
-        .map(\.id)
+    shownPrevention(page).filter { !$0.started && ticked.contains($0.id) }.map(\.id)
 }
 
 /// The changes scored high enough to need the reviewer's attention.

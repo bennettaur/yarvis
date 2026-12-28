@@ -97,7 +97,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                 Divider()
             }
             ReviewPreventionStart(ids: preventionToSend(page, ticked: ctx.model.tickedPrevention),
-                                  unlimitedTools: preventionUnlimitedTools, ctx: ctx)
+                                  shown: shownPrevention(page).map(\.id), unlimitedTools: preventionUnlimitedTools, ctx: ctx)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

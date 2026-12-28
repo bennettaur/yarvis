@@ -35,7 +35,8 @@ final class ReviewVerificationModel: ReviewTabModel {
     /// Suggestions ticked to send to a session.
     private(set) var tickedPrevention: Set<String> = []
     private(set) var startingPrevention = false
-    private(set) var preventionError: String?
+    /// Why a session couldn't be started, and the suggestions it was for.
+    private(set) var preventionFailure: (ids: [String], message: String)?
     private(set) var dismissingPrevention: Set<String> = []
     private(set) var dismissErrors: [String: String] = [:]
 
@@ -88,9 +89,6 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 
     func loadOnce() {
-        // What they are about may be gone, with no button left to clear them.
-        preventionError = nil
-        dismissErrors = [:]
         // Read on every visit, since Settings may have changed the harnesses since.
         run("config") { [self] in
             do {
@@ -207,9 +205,15 @@ final class ReviewVerificationModel: ReviewTabModel {
                 mutation = try await client.mutationTesting(workspaceId: workspaceId, prId: prId)
                 mutationError = nil
             } catch {
-                mutationError = error.localizedDescription
+                if !Task.isCancelled { mutationError = error.localizedDescription }
             }
         }
+    }
+
+    /// A start refused before may be allowed after the setup or checkout changed.
+    func claimTestsMayRunChanged() {
+        claimTestsFailure = nil
+        loadMutation()
     }
 
     func loadDecisionChecks() {
@@ -274,18 +278,16 @@ final class ReviewVerificationModel: ReviewTabModel {
         }
     }
 
-    func startClaimTests(headSha: String, claimsRunId: String, confirmRunTests: Bool, pr: ReviewPrModel) {
+    func startClaimTests(_ tests: ClaimTests, confirmRunTests: Bool, pr: ReviewPrModel) {
         guard !startingClaimTests else { return }
         startingClaimTests = true
         claimTestsFailure = nil
         run("claim-tests") { [self] in
             do {
-                try await client.startClaimProof(workspaceId: workspaceId, prId: prId, headSha: headSha,
-                                                 claimsRunId: claimsRunId, confirmRunTests: confirmRunTests)
+                try await client.startClaimProof(workspaceId: workspaceId, prId: prId, headSha: tests.headSha,
+                                                 claimsRunId: tests.claimsRunId, confirmRunTests: confirmRunTests)
             } catch {
-                if !Task.isCancelled {
-                    claimTestsFailure = .init(headSha: headSha, claimsRunId: claimsRunId, message: error.localizedDescription)
-                }
+                if !Task.isCancelled { claimTestsFailure = .init(tests, message: error.localizedDescription) }
                 // It may have been refused because what the tests need changed since it was read.
                 loadMutation()
             }
@@ -309,7 +311,7 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 
     func togglePrevention(_ id: String) {
-        preventionError = nil
+        preventionFailure = nil
         tickedPrevention.formSymmetricDifference([id])
     }
 
@@ -330,12 +332,12 @@ final class ReviewVerificationModel: ReviewTabModel {
     func startPrevention(_ ids: [String], pr: ReviewPrModel) {
         guard !startingPrevention else { return }
         startingPrevention = true
-        preventionError = nil
+        preventionFailure = nil
         run("start-prevention") { [self] in
             do {
                 try await client.startPreventionSession(workspaceId: workspaceId, prId: prId, suggestionIds: ids)
             } catch {
-                if !Task.isCancelled { preventionError = error.localizedDescription }
+                if !Task.isCancelled { preventionFailure = (ids, error.localizedDescription) }
             }
             startingPrevention = false
             // A start that failed may still have opened the workspace.
@@ -522,7 +524,7 @@ struct ReviewVerificationTab: View {
             model.loadOnce()
         }
         // Whether the claims' tests may run depends on the setup and the checkout.
-        .onChange(of: context.setupKey) { model.loadMutation() }
+        .onChange(of: "\(context.setupKey):\(pr.pr.status):\(pr.pr.worktreeStatus)") { model.claimTestsMayRunChanged() }
         .recordsViewed(context, runIds: shownVerificationRuns(checklist?.items ?? []))
         .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value), initial: true) { pr.loadDrafts() }
         .reviewPoll(context, while: anyRunning) { pr.loadChecklist(force: true) }

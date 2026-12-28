@@ -80,7 +80,7 @@ struct ReviewClaimTests: View {
                 ReviewErrorText("Couldn't check whether they can run: \(error)")
             }
             Button(model.startingClaimTests ? "Starting…" : "Run these tests") {
-                model.startClaimTests(headSha: tests.headSha, claimsRunId: tests.claimsRunId, confirmRunTests: confirms, pr: pr)
+                model.startClaimTests(tests, confirmRunTests: confirms, pr: pr)
             }
             .controlSize(.small)
             // Whether the tests may run at all isn't known until this is read.
