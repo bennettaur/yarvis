@@ -223,7 +223,11 @@ Native:
   shift-click another line's, to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  branches. **Teammates** opens a tab with an agent team's terminals, one card
+  each, in a grid or a row. tmux decides their size, so a wider card means
+  bigger text. A card gets typing only while it has the keyboard, and scrolling
+  over one that doesn't scrolls the tab. Files can't be dropped on one.
+  Dragging a tab (Terminals, Teammates, a file, a diff, a setup log or a run)
   onto a half of the content shows two at once, side by side or, with Option
   held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
   split lasts for the visit, as the open files do, where the web remembers

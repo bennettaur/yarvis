@@ -15,6 +15,9 @@ final class WorkspacesModel {
     var agentActivity: [String: WorkspaceAgentActivity] = [:]
     /// The selected workspace's running sessions, kept the same way.
     private(set) var liveSessions: [LiveSession] = []
+    /// Teammate cards folded or widened, by session id. Kept here so they stay
+    /// that way when the tab or the workspace is opened again.
+    var teammateCards: [String: TeammateCardState] = [:]
     var selectedId: String? {
         didSet {
             serverDefaults.set(selectedId, Self.selectedKey)

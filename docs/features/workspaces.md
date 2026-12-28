@@ -584,8 +584,8 @@ Teammates that run inside the lead's own terminal have no terminal to show. The
 tab can't find a team whose lead you started inside your own tmux, since its
 panes are in your session, or one whose lead started before the workspace had
 the hooks from [Sending an instruction to a running
-session](#sending-an-instruction-to-a-running-session). The Mac and Android apps
-don't show teammates yet.
+session](#sending-an-instruction-to-a-running-session). The Mac app has the
+same tab. The Android app doesn't show teammates yet.
 
 ### Remote Control
 

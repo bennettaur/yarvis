@@ -85,7 +85,7 @@ let base = URL(string: "https://yarvis.example.ts.net")!
 final class FakeSocket: WebSocketConnection, @unchecked Sendable {
     enum Step {
         case message(WebSocketMessage)
-        case close(Int)
+        case close(Int, String = "")
     }
 
     private let lock = NSLock()
@@ -118,7 +118,7 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
         let step = lock.withLock { script.isEmpty ? nil : script.removeFirst() }
         switch step {
         case .message(let m)?: return m
-        case .close(let code)?: throw WebSocketClosed(code: code)
+        case .close(let code, let reason)?: throw WebSocketClosed(code: code, reason: reason)
         case nil: throw URLError(.networkConnectionLost)
         }
     }

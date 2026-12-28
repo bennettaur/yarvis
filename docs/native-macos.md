@@ -89,6 +89,13 @@ Native:
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
   page is visible, as the web does, and the header's session details
   (`WorkspaceSessions`) read `/api/workspaces/live-sessions` beside it.
+  Teammates reads `/api/workspaces/{id}/teammates` every 3 seconds while its
+  tab shows, and attaches each id over `/api/pty/{id}`. `PtyConnection` never
+  sends `resize` or `focus` for one (`isTeammateSession`) and reports the
+  size from `attached`, `resync` and `size`; `ServerSizedTerminalView` keeps
+  those columns and rows, with the text scaled by `terminalFontSizeToFit`.
+  `TerminalController` drops all input while the view isn't its key window's
+  first responder. A `4400` shows its reason and ends the connection.
 - Tasks: the open and recently done tasks of the user, Yarvis or both
   (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
