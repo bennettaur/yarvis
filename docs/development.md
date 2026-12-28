@@ -213,8 +213,10 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 
 - `biome check --write`, re-staging what it fixes,
 - a check that `bun.lock` names no private registry (see `AGENTS.md`),
-- `cargo fmt`, re-staging what it fixes,
-- `cargo clippy -D warnings`, which blocks the commit if it fails.
+- `cargo fmt`, re-staging what it fixes.
+
+It doesn't run `cargo clippy`, which can take minutes. CI does, so run it yourself
+if you want to catch lint errors before you push.
 
 CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 (against a `pgvector/pgvector:pg16` container whose role can create
@@ -224,6 +226,8 @@ databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 The server's checks are split over several jobs:
 
 - **Server lint** runs `cargo fmt --check` and `cargo clippy`.
+- **Server lint on macOS** runs `cargo clippy` again, since on Linux it skips the
+  macOS-only code.
 - **Server test build** builds the tests once, saves them as a
   [nextest archive](https://nexte.st/docs/ci-features/archiving/), and runs the
   doctests.
@@ -638,7 +642,7 @@ builds `server/` in release mode (`bun run server:compile`), bundles it as
 `binaries/yarvis-server` with `externalBin`, and ships the built UI (`dist/`)
 as a resource. Those entries stay out of `tauri.conf.json` because `tauri-build`
 checks that an `externalBin` exists on every cargo build, including `cargo
-clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
+clippy`. In local mode the app writes the bundle's paths
 into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
 server with the `PATH` of your login shell (`src-tauri/src/login_path.rs`),
 since an app opened from Finder gets one without Homebrew or mise on it. The
