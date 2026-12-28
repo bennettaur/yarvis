@@ -840,12 +840,18 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   agent team's split-pane teammate, as `GET
   /api/sidecar/api/workspaces/{id}/teammates` lists it. It lives in the tmux
   server Claude Code started, and the server attaches to that as one more tmux
-  client while anyone is viewing (`src/pty/tmux/`). It differs in four ways:
+  client while anyone is viewing (`src/pty/tmux/`). It differs in a few ways:
   - It never spawns a shell. An id whose team or pane is gone gets an `error`
     and `4400`.
   - tmux decides its size. `resize` and `focus` do nothing and `owner` is
     always `null`.
-  - A catch-up starts with the pane's screen as it is now, not its history.
+  - The stream starts with a repaint of the pane, tmux's history included, from
+    when its first viewer opened it. Live output follows.
+  - Replies a terminal sends on its own, and focus-in, are dropped, since tmux
+    has already answered the program.
+  - Typing does nothing while someone has the pane scrolled back in their own
+    tmux window (`scrolledInTmux` in the list), since the keys would work that
+    window's scrolling instead.
   - A socket that closes with `1011` and no `exit` lost the connection to
     tmux, as when someone runs `tmux attach -d`. The teammate may still be
     running, so connect again. Offsets from before never resume.

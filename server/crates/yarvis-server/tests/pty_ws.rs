@@ -1452,7 +1452,61 @@ async fn a_teammates_id_opens_only_a_running_leads_team() {
     assert_eq!(refused(id.clone()).await, "that team has ended");
     // This lead started no team.
     register("s-lead", me.into(), true).await;
-    assert_eq!(refused(id).await, "that teammate's terminal has closed");
+    assert_eq!(
+        refused(id.clone()).await,
+        "that teammate's terminal has closed"
+    );
+    // It leads nothing in another workspace, or once it has ended.
+    let other = insert_workspace(&server, false).await;
+    let elsewhere = format!("ws-teammate:{other}/{me}/0");
+    assert_eq!(refused(elsewhere).await, "that team has ended");
+    sqlx::query("UPDATE workspace_agent_sessions SET ended_at = now()")
+        .execute(server.state.db.pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(refused(id).await, "that team has ended");
+}
+
+#[tokio::test]
+async fn a_running_team_with_no_tmux_to_show_it_says_so() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let uid = std::fs::metadata(dir.path()).unwrap().uid();
+    let sockets = dir.path().join(format!("tmux-{uid}"));
+    std::fs::create_dir(&sockets).unwrap();
+    let me = std::process::id();
+    std::fs::write(sockets.join(format!("claude-swarm-{me}")), "").unwrap();
+    let server = serve(PtyOptions {
+        // Nothing to run here.
+        path: Some(sockets.display().to_string()),
+        tmux_tmpdir: Some(dir.path().into()),
+        ..PtyOptions::default()
+    })
+    .await;
+    let workspace = insert_workspace(&server, false).await;
+    let db = server.state.db.pool().unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_agent_sessions
+            (workspace_id, session_key, claude_session_id, pid, in_foreground)
+         VALUES ($1::uuid, 'ws-claude:' || $1, 's-lead', $2, true)",
+    )
+    .bind(&workspace)
+    .bind(i32::try_from(me).unwrap())
+    .execute(db)
+    .await
+    .unwrap();
+    let found = yarvis_server::features::workspaces::teammates::list_teammates(
+        &server.state,
+        db,
+        workspace.parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        found.tmux_missing && found.teammates.is_empty(),
+        "{found:?}"
+    );
 }
 
 /// A plain shell in an app builder's agent tab would have the user's `gh`,

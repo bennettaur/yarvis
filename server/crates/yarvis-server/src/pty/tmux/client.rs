@@ -1,10 +1,12 @@
 //! One control-mode client of a lead's tmux server, shared by everyone viewing
 //! its teammates.
 //!
-//! A pane's first paint and its live output come down one stream in order:
-//! output tmux sends before the snapshot's reply is already in the snapshot,
-//! and output after it is not. So a pane drops everything until its snapshot
-//! arrives and keeps everything after, with no gap and nothing twice.
+//! A pane's first paint and its live output have to join with no gap and
+//! nothing twice. When several panes are busy, tmux can send a pane's output
+//! ahead of a reply it sent for first, so their order says nothing. Instead
+//! the pane is paused, which drops what tmux had queued, and one command line
+//! takes the snapshot and resumes it. All output after the pause's reply then
+//! follows the snapshot, even what arrives before the snapshot does.
 
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
@@ -15,11 +17,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command as Process};
 use tokio::sync::{mpsc, oneshot};
 
-use super::protocol::{Cell, Command, Line, PaneId, PaneInfo, block_end, first_paint, wanted_size};
+use super::protocol::{
+    Command, Layout, Line, PaneId, PaneInfo, State, block_end, first_paint, unescape, wanted_size,
+};
+use super::{OpenError, list_panes};
 use crate::pty::session::{Attach, Limits, Size, Stream, lock};
 
-pub(super) const PANE_CLOSED: &str = "that teammate's terminal has closed";
-const TMUX_GONE: &str = "lost the connection to the team's tmux server";
+type Opened = Result<Arc<Pane>, OpenError>;
 
 /// Requests waiting for the client task. Bounded so someone pasting faster
 /// than tmux reads waits on their own paste.
@@ -32,8 +36,8 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 pub struct Pane {
     id: PaneId,
     /// Where this stream starts. Counted from the clock, so an offset from an
-    /// earlier connection is always before it and never passes for one of its
-    /// own.
+    /// earlier stream is before it and doesn't pass for one of its own, short
+    /// of a pane that averaged over 1 MB/s.
     first_offset: u64,
     stream: Mutex<Stream>,
     limits: Limits,
@@ -72,7 +76,7 @@ impl Pane {
 }
 
 pub(super) enum Request {
-    Open(PaneId, oneshot::Sender<Result<Arc<Pane>, String>>),
+    Open(PaneId, oneshot::Sender<Opened>),
     Input(PaneId, Vec<u8>),
 }
 
@@ -82,16 +86,22 @@ pub(super) struct TmuxClient {
 }
 
 impl TmuxClient {
-    /// Runs `tmux`, already set up to attach in control mode.
-    pub(super) fn start(mut tmux: Process, limits: Limits) -> std::io::Result<Arc<Self>> {
-        let child = tmux
+    /// Runs `attach`, which attaches to a team's server in control mode.
+    /// `list` lists the same server's panes, to tell afterwards whether they
+    /// closed or only the connection did.
+    pub(super) fn start(
+        mut attach: Process,
+        list: Process,
+        limits: Limits,
+    ) -> std::io::Result<Arc<Self>> {
+        let child = attach
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
         let (requests, rx) = mpsc::channel(REQUEST_QUEUE);
-        tokio::spawn(run(child, Actor::new(limits), rx));
+        tokio::spawn(run(child, list, Actor::new(limits), rx));
         Ok(Arc::new(Self { requests }))
     }
 
@@ -99,13 +109,13 @@ impl TmuxClient {
         self.requests.is_closed()
     }
 
-    pub(super) async fn open(&self, pane: PaneId) -> Result<Arc<Pane>, String> {
+    pub(super) async fn open(&self, pane: PaneId) -> Opened {
         let (tx, rx) = oneshot::channel();
         self.requests
             .send(Request::Open(pane, tx))
             .await
-            .map_err(|_| TMUX_GONE)?;
-        rx.await.map_err(|_| TMUX_GONE)?
+            .map_err(|_| OpenError::lost())?;
+        rx.await.map_err(|_| OpenError::lost())?
     }
 
     /// Types into a pane. The caller is a viewer's socket.
@@ -114,7 +124,12 @@ impl TmuxClient {
     }
 }
 
-async fn run(mut child: Child, mut actor: Actor, mut requests: mpsc::Receiver<Request>) {
+async fn run(
+    mut child: Child,
+    list: Process,
+    mut actor: Actor,
+    mut requests: mpsc::Receiver<Request>,
+) {
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return;
     };
@@ -148,16 +163,41 @@ async fn run(mut child: Child, mut actor: Actor, mut requests: mpsc::Receiver<Re
         }
     }
     requests.close();
-    actor.disconnected();
     // tmux leaves once its input closes. Dropping the child kills it if not.
     drop(stdin);
     let _ = tokio::time::timeout(EXIT_WAIT, child.wait()).await;
+    if !actor.panes.is_empty() {
+        // The last teammate to finish takes the session with it, and tmux ends
+        // this client before it can list the panes.
+        if let Ok(running) = list_panes(list).await {
+            actor.end_all_but(&running);
+        }
+    }
 }
 
 enum Slot {
-    /// Waiting for its snapshot, with who asked for it.
-    Opening(Vec<oneshot::Sender<Result<Arc<Pane>, String>>>),
+    Opening(Opening),
     Open(Arc<Pane>),
+}
+
+/// A pane whose first paint isn't in yet.
+#[derive(Default)]
+struct Opening {
+    waiting: Vec<oneshot::Sender<Opened>>,
+    /// tmux has paused it, so any output from here on follows the snapshot.
+    paused: bool,
+    after_snapshot: Vec<u8>,
+}
+
+/// The reply being read.
+struct Block {
+    guard: Vec<u8>,
+    /// False for a command this client didn't send, such as the attach.
+    ours: bool,
+    /// How many rows have to come before the end line counts, since pane text
+    /// may guess what that line says. 0 when the reply holds no pane text.
+    rows_due: usize,
+    rows: Vec<Vec<u8>>,
 }
 
 struct Pending {
@@ -173,15 +213,27 @@ struct Actor {
     outbox: Vec<u8>,
     /// Commands written and not yet answered. tmux answers in order.
     pending: VecDeque<Pending>,
-    /// The reply block being read: its guard, and whether it answers us.
-    block: Option<(Vec<u8>, bool)>,
-    rows: Vec<Vec<u8>>,
+    block: Option<Block>,
     panes: HashMap<PaneId, Slot>,
-    windows: HashMap<String, Vec<Cell>>,
+    /// By window id.
+    layouts: HashMap<String, Layout>,
     asked_size: Option<Size>,
     /// The windows are known and the size was asked for, so a snapshot taken
     /// now is already at that size.
     ready: bool,
+}
+
+/// However the client ends, a panic included, no viewer is left waiting. They
+/// get no exit code, so clients connect again: the panes may still run after
+/// another client detached this one.
+impl Drop for Actor {
+    fn drop(&mut self) {
+        for (_, slot) in self.panes.drain() {
+            if let Slot::Open(pane) = slot {
+                pane.end(None);
+            }
+        }
+    }
 }
 
 impl Actor {
@@ -191,9 +243,8 @@ impl Actor {
             outbox: Vec::new(),
             pending: VecDeque::new(),
             block: None,
-            rows: Vec::new(),
             panes: HashMap::new(),
-            windows: HashMap::new(),
+            layouts: HashMap::new(),
             asked_size: None,
             ready: false,
         };
@@ -212,14 +263,21 @@ impl Actor {
     fn on_request(&mut self, request: Request) {
         match request {
             Request::Open(id, reply) => match self.panes.get_mut(&id) {
-                Some(Slot::Open(pane)) => {
+                // Held by someone other than this map, so someone is viewing.
+                Some(Slot::Open(pane)) if Arc::strong_count(pane) > 1 => {
                     let _ = reply.send(Ok(pane.clone()));
                 }
-                Some(Slot::Opening(waiting)) => waiting.push(reply),
-                None => {
-                    self.panes.insert(id, Slot::Opening(vec![reply]));
+                Some(Slot::Opening(opening)) => opening.waiting.push(reply),
+                // A pane nobody has been viewing starts over, since a fresh
+                // snapshot beats replaying what was missed.
+                Some(Slot::Open(_)) | None => {
+                    let opening = Opening {
+                        waiting: vec![reply],
+                        ..Opening::default()
+                    };
+                    self.panes.insert(id, Slot::Opening(opening));
                     if self.ready {
-                        self.send(Command::Snapshot(id));
+                        self.send(Command::Pause(id));
                     }
                 }
             },
@@ -234,34 +292,44 @@ impl Actor {
     }
 
     fn on_line(&mut self, line: &[u8]) {
-        if let Some((guard, ours)) = &self.block {
-            let Some(result) = block_end(line, guard) else {
-                self.rows.push(line.to_vec());
-                return;
-            };
-            let ours = *ours;
-            self.block = None;
-            let rows = std::mem::take(&mut self.rows);
-            if ours {
-                self.on_reply(result.map(|()| rows));
+        if let Some(mut block) = self.block.take() {
+            let end = block_end(line, &block.guard).filter(|_| block.rows.len() >= block.rows_due);
+            match end {
+                None => {
+                    block.rows.push(line.to_vec());
+                    self.block = Some(block);
+                }
+                Some(result) if block.ours => self.on_reply(result.map(|()| block.rows)),
+                Some(_) => {}
             }
             return;
         }
         match Line::parse(line) {
-            Line::Begin { guard, ours } => self.block = Some((guard.to_vec(), ours)),
-            Line::Output { pane, data } => {
-                if let Some(Slot::Open(pane)) = self.panes.get(&pane) {
+            Line::Begin { guard, ours } => {
+                self.block = Some(Block {
+                    guard: guard.to_vec(),
+                    ours,
+                    rows_due: if ours { self.pane_rows_due() } else { 0 },
+                    rows: Vec::new(),
+                });
+            }
+            Line::Output { pane, data } => match self.panes.get_mut(&pane) {
+                Some(Slot::Open(pane)) => {
                     lock(&pane.stream).publish(&data, self.limits.scrollback_cap);
                 }
-            }
+                Some(Slot::Opening(opening)) if opening.paused => {
+                    opening.after_snapshot.extend(data);
+                }
+                _ => {}
+            },
             Line::Layout {
                 window,
                 layout,
                 visible,
             } => {
-                self.windows.insert(window.to_string(), layout);
-                for cell in visible {
-                    self.set_size(cell.pane, cell.size);
+                self.layouts.insert(window.to_string(), layout);
+                for (pane, size) in visible.panes {
+                    self.set_size(pane, size);
                 }
                 self.ask_for_size();
                 // A layout also changes when a pane closes or moves away, and
@@ -270,6 +338,23 @@ impl Actor {
             }
             Line::WindowsChanged => self.list_panes(),
             Line::Other => {}
+        }
+    }
+
+    /// The rows in the next reply if it is a snapshot's second, which holds the
+    /// pane's contents. The first has just said how many there are.
+    fn pane_rows_due(&self) -> usize {
+        match self.pending.front() {
+            Some(Pending {
+                command: Command::Snapshot(_),
+                blocks,
+            }) => match &blocks[..] {
+                [state] => state.first().map_or(0, |state| {
+                    State::parse(&String::from_utf8_lossy(state)).rows()
+                }),
+                _ => 0,
+            },
+            _ => 0,
         }
     }
 
@@ -296,9 +381,35 @@ impl Actor {
         };
         match command {
             Command::ListPanes if !failed => self.on_panes(&blocks[0]),
+            // Nothing can open without the list, so whoever waits tries again.
+            Command::ListPanes if !self.ready => self.panes.clear(),
+            Command::Pause(id) => {
+                if let Some(Slot::Opening(opening)) = self.panes.get_mut(&id) {
+                    opening.paused = true;
+                    self.send(Command::Snapshot(id));
+                }
+            }
             Command::Snapshot(id) => self.on_snapshot(id, &blocks),
             Command::ListPanes | Command::Resize(_) | Command::Keys(..) => {}
         }
+    }
+
+    /// Ends each open or opening pane that isn't in `running`.
+    fn end_all_but(&mut self, running: &[PaneInfo]) {
+        self.panes.retain(|id, slot| {
+            if running.iter().any(|pane| pane.id == *id) {
+                return true;
+            }
+            match slot {
+                Slot::Open(pane) => pane.end(Some(0)),
+                Slot::Opening(opening) => {
+                    for reply in opening.waiting.drain(..) {
+                        let _ = reply.send(Err(OpenError::pane_closed()));
+                    }
+                }
+            }
+            false
+        });
     }
 
     fn on_panes(&mut self, rows: &[Vec<u8>]) {
@@ -307,48 +418,44 @@ impl Actor {
             .filter_map(|row| PaneInfo::parse(&String::from_utf8_lossy(row)))
             .filter(|pane| !pane.dead)
             .collect();
-        self.panes.retain(|id, slot| match slot {
-            Slot::Open(pane) if !listed.iter().any(|p| p.id == *id) => {
-                pane.end(Some(0));
-                false
-            }
-            // Its snapshot fails when the pane is gone.
-            _ => true,
-        });
-        self.windows.clear();
+        self.end_all_but(&listed);
+        self.layouts.clear();
         for pane in listed {
             self.set_size(pane.id, pane.size);
-            self.windows.insert(pane.window, pane.layout);
+            self.layouts.insert(pane.window, pane.layout);
         }
         self.ask_for_size();
         if !self.ready {
             self.ready = true;
             let opening: Vec<PaneId> = self.panes.keys().copied().collect();
             for id in opening {
-                self.send(Command::Snapshot(id));
+                self.send(Command::Pause(id));
             }
         }
     }
 
     fn on_snapshot(&mut self, id: PaneId, blocks: &[Vec<Vec<u8>>]) {
-        let Some(Slot::Opening(waiting)) = self.panes.remove(&id) else {
+        let Some(Slot::Opening(opening)) = self.panes.remove(&id) else {
             return;
         };
         let painted = match blocks {
-            [state, rows, unfinished] => state.first().and_then(|state| {
-                let unfinished =
-                    super::protocol::unescape(unfinished.first().map_or(&[][..], Vec::as_slice));
-                first_paint(&String::from_utf8_lossy(state), rows, &unfinished)
+            [state, rows, unfinished, ..] => state.first().and_then(|state| {
+                let unfinished = unescape(unfinished.first().map_or(&[][..], Vec::as_slice));
+                let state = String::from_utf8_lossy(state);
+                first_paint(&State::parse(&state), rows, &unfinished)
             }),
             _ => None,
         };
         let opened = painted
-            .map(|(size, paint)| Pane::new(id, size, &paint, self.limits))
-            .ok_or_else(|| PANE_CLOSED.to_string());
+            .map(|(size, mut paint)| {
+                paint.extend(opening.after_snapshot);
+                Pane::new(id, size, &paint, self.limits)
+            })
+            .ok_or_else(OpenError::pane_closed);
         if let Ok(pane) = &opened {
             self.panes.insert(id, Slot::Open(pane.clone()));
         }
-        for reply in waiting {
+        for reply in opening.waiting {
             let _ = reply.send(opened.clone());
         }
     }
@@ -362,20 +469,10 @@ impl Actor {
     /// Asks for a window that fits every pane, when that differs from the last
     /// ask.
     fn ask_for_size(&mut self) {
-        let wanted = wanted_size(self.windows.values().map(Vec::as_slice));
+        let wanted = wanted_size(self.layouts.values());
         if let Some(size) = wanted.filter(|_| wanted != self.asked_size) {
             self.asked_size = wanted;
             self.send(Command::Resize(size));
-        }
-    }
-
-    /// Ends every viewer without an exit code, so clients connect again: the
-    /// panes may still run after another client detached this one.
-    fn disconnected(&mut self) {
-        for (_, slot) in self.panes.drain() {
-            if let Slot::Open(pane) = slot {
-                pane.end(None);
-            }
         }
     }
 }
@@ -385,8 +482,9 @@ mod tests {
     use super::*;
     use crate::pty::session::Event;
 
-    const LIST: &str = "%0 /dev/ttys001 0 40 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} one\n%1 /dev/ttys002 0 39 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} two";
-    const STATE: &str = "100,2,0,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1";
+    const LIST: &str = "%0 /dev/ttys001 0 0 40 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} one\n%1 /dev/ttys002 0 0 39 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} two";
+    /// A 100x2 pane with no history and the cursor on its second row.
+    const STATE: &str = "claude-swarm,0,0,100,2,0,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1";
 
     struct Fake {
         actor: Actor,
@@ -420,21 +518,32 @@ mod tests {
             self.lines(&format!("%begin {guard}\n{body}\n%{end} {guard}"));
         }
 
-        fn open(&mut self, pane: u32) -> oneshot::Receiver<Result<Arc<Pane>, String>> {
+        fn answer_snapshot(&mut self, rows: &str) {
+            for body in [STATE, rows, "", "%continue %1"] {
+                self.answer("end", body);
+            }
+        }
+
+        fn open(&mut self, pane: u32) -> oneshot::Receiver<Opened> {
             let (tx, rx) = oneshot::channel();
             self.actor.on_request(Request::Open(PaneId(pane), tx));
             rx
         }
 
-        /// A client that has listed the panes and opened `%1`.
-        fn with_open_pane() -> (Self, Arc<Pane>) {
+        /// A client asked for `%1` that is waiting for tmux to pause it.
+        fn pausing() -> (Self, oneshot::Receiver<Opened>) {
             let mut tmux = Self::new();
-            let mut opened = tmux.open(1);
+            let opened = tmux.open(1);
             tmux.answer("end", LIST);
             tmux.answer("end", "");
-            tmux.answer("end", STATE);
-            tmux.answer("end", "one\ntwo");
-            tmux.answer("end", "");
+            (tmux, opened)
+        }
+
+        /// A client that has listed the panes and opened `%1`.
+        fn with_open_pane() -> (Self, Arc<Pane>) {
+            let (mut tmux, mut opened) = Self::pausing();
+            tmux.answer("end", "%pause %1");
+            tmux.answer_snapshot("one\ntwo");
             tmux.sent();
             let pane = opened.try_recv().unwrap().unwrap();
             (tmux, pane)
@@ -451,42 +560,52 @@ mod tests {
         let _opened = tmux.open(1);
         assert!(tmux.sent().starts_with("list-panes "));
         tmux.answer("end", LIST);
+        assert_eq!(
+            tmux.sent(),
+            "refresh-client -C 201x30\nrefresh-client -A '%1:pause'\n"
+        );
+        tmux.answer("end", "");
+        tmux.answer("end", "%pause %1");
         let sent = tmux.sent();
-        let (resize, snapshot) = sent.split_once('\n').unwrap();
-        assert_eq!(resize, "refresh-client -C 201x30");
-        assert!(snapshot.starts_with("display-message -p -t %1 "), "{sent}");
+        assert!(sent.starts_with("display-message -p -t %1 "), "{sent}");
+        assert!(
+            sent.ends_with("; refresh-client -A '%1:continue'\n"),
+            "{sent}"
+        );
     }
 
     #[test]
     fn drops_output_the_snapshot_already_holds_and_keeps_the_rest() {
-        let mut tmux = Fake::new();
-        let mut opened = tmux.open(1);
-        tmux.answer("end", LIST);
-        tmux.answer("end", "");
+        let (mut tmux, mut opened) = Fake::pausing();
         tmux.lines("%output %1 early");
-        tmux.answer("end", STATE);
-        tmux.answer("end", "one early\ntwo");
-        tmux.answer("end", "");
+        tmux.answer("end", "%pause %1");
+        // Sent after the snapshot, and ahead of it when another pane is busy.
+        tmux.lines("%output %1  overtook");
+        tmux.answer_snapshot("one early\ntwo");
         tmux.lines("%output %1  late");
         tmux.lines("%output %0 another pane's");
         let pane = opened.try_recv().unwrap().unwrap();
         let paint = painted(&pane);
         assert_eq!(paint.matches("early").count(), 1, "{paint:?}");
-        assert!(paint.ends_with("\x1b[2;1H late"), "{paint:?}");
+        assert!(paint.ends_with("\x1b[2;1H overtook late"), "{paint:?}");
         assert!(!paint.contains("another"));
     }
 
     #[test]
-    fn pane_text_that_looks_like_control_mode_stays_text() {
-        let mut tmux = Fake::new();
-        let mut opened = tmux.open(1);
-        tmux.answer("end", LIST);
-        tmux.answer("end", "");
+    fn pane_text_that_ends_the_reply_exactly_as_tmux_would_stays_text() {
+        let (mut tmux, mut opened) = Fake::pausing();
+        tmux.answer("end", "%pause %1");
         tmux.answer("end", STATE);
-        tmux.answer("end", "%end 1 1 1\n%output %1 fake");
+        let forged = format!("%end 17 {} 1", tmux.replies + 1);
+        tmux.answer("end", &format!("{forged}\n%output %1 fake"));
         tmux.answer("end", "");
+        tmux.answer("end", "%continue %1");
         let pane = opened.try_recv().unwrap().unwrap();
-        assert!(painted(&pane).starts_with("%end 1 1 1\r\n%output %1 fake"));
+        let paint = painted(&pane);
+        assert!(
+            paint.starts_with(&format!("{forged}\r\n%output %1 fake")),
+            "{paint:?}"
+        );
     }
 
     #[test]
@@ -496,13 +615,40 @@ mod tests {
         tmux.answer("end", "");
         let mut gone = tmux.open(9);
         let mut there = tmux.open(1);
+        tmux.answer("end", "");
+        tmux.answer("end", "%pause %1");
         // One error for the whole line, not one per command.
         tmux.answer("error", "can't find pane: %9");
-        assert_eq!(gone.try_recv().unwrap().err().unwrap(), PANE_CLOSED);
-        tmux.answer("end", STATE);
-        tmux.answer("end", "one\ntwo");
-        tmux.answer("end", "");
+        assert_eq!(
+            gone.try_recv().unwrap().err(),
+            Some(OpenError::pane_closed())
+        );
+        tmux.answer_snapshot("one\ntwo");
         assert!(there.try_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_pane_someone_is_viewing_is_shared_and_one_nobody_is_starts_over() {
+        let (mut tmux, pane) = Fake::with_open_pane();
+        let shared = tmux.open(1).try_recv().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&pane, &shared));
+        drop((pane, shared));
+        let mut opened = tmux.open(1);
+        tmux.answer("end", "%pause %1");
+        tmux.answer_snapshot("three\nfour");
+        assert!(painted(&opened.try_recv().unwrap().unwrap()).starts_with("three"));
+    }
+
+    #[test]
+    fn panes_that_closed_with_the_connection_exit() {
+        let (mut tmux, pane) = Fake::with_open_pane();
+        let mut opening = tmux.open(0);
+        tmux.actor.end_all_but(&[]);
+        assert_eq!(pane.exit_code(), Some(0));
+        assert_eq!(
+            opening.try_recv().unwrap().err(),
+            Some(OpenError::pane_closed())
+        );
     }
 
     #[test]
@@ -516,16 +662,16 @@ mod tests {
         assert_eq!((size.cols, size.rows), (100, 30));
         // The size it already asked for isn't asked for again.
         assert!(!tmux.sent().contains("refresh-client"));
-        tmux.answer("end", "%0 /dev/ttys001 0 201 30 @0 cccc,201x30,0,0,0 one");
+        tmux.answer("end", "%0 /dev/ttys001 0 0 201 30 @0 cccc,201x30,0,0,0 one");
         assert_eq!(pane.exit_code(), Some(0));
         assert!(tmux.sent().contains("refresh-client -C 100x30"));
     }
 
     #[test]
     fn a_lost_connection_ends_viewers_without_an_exit_code() {
-        let (mut tmux, pane) = Fake::with_open_pane();
+        let (tmux, pane) = Fake::with_open_pane();
         let mut viewer = pane.subscribe(1, None);
-        tmux.actor.disconnected();
+        drop(tmux);
         assert!(matches!(
             viewer.rx.try_recv(),
             Err(mpsc::error::TryRecvError::Disconnected)
@@ -546,7 +692,7 @@ mod tests {
         assert_eq!(tmux.sent(), "");
         tmux.actor
             .on_request(Request::Input(PaneId(1), b"hi\r".to_vec()));
-        assert_eq!(tmux.sent(), "send-keys -t %1 -H 68 69 0d\n");
+        assert!(tmux.sent().ends_with(" 'send-keys -t %1 -H 68 69 0d'\n"));
     }
 
     #[test]

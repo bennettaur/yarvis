@@ -15,13 +15,24 @@ use yarvis_server::features::workspaces::teammates::list_teammates;
 use super::*;
 
 const LEAD_SESSION: &str = "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70";
+const TEAM_SSH_AGENT: &str = "/the/teams/own/agent";
+
+// The scripts below loop only while the test runs, so one that is killed leaves
+// nothing busy behind.
 
 /// Prints numbered lines, each a little after the last.
-const COUNTER: &str = "n=0; while :; do n=$((n+1)); echo \"line $n.\"; sleep 0.002; done";
+const COUNTER: &str = r#"n=0
+while kill -0 $LEAD; do n=$((n+1)); echo "line $n."; sleep 0.002; done"#;
+
+/// Prints in bursts, so tmux always has output of its own waiting to be sent.
+const BURSTS: &str = r#"while kill -0 $LEAD; do
+  yes "a busy teammate's output, long enough to fill buffers" | head -c 65536
+  sleep 0.01
+done"#;
 
 /// Redraws a box in place on the alternate screen, as a full-screen program does.
 const REDRAWS: &str = r#"printf '\033[?1049h\033[2J'; n=0
-while :; do
+while kill -0 $LEAD; do
   n=$((n+1))
   printf '\033[1;1H+--------------+\033[2;1H| frame %06d |\033[3;1H+--------------+' $n
   sleep 0.01
@@ -40,6 +51,9 @@ impl Tmux {
             .args(args)
             .env("TMUX_TMPDIR", &self.dir)
             .env("TERM", "xterm-256color")
+            // tmux copies this into a session from whoever starts or attaches
+            // to it. The server under test has another value, or none.
+            .env("SSH_AUTH_SOCK", TEAM_SSH_AGENT)
             .env_remove("TMUX");
         tmux
     }
@@ -54,6 +68,20 @@ impl Tmux {
         let output = self.output(args);
         assert!(output.status.success(), "tmux {args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap().trim_end().into()
+    }
+
+    fn ask(&self, target: &str, format: &str) -> String {
+        self.run(&["display-message", "-p", "-t", target, format])
+    }
+
+    /// The first pane's cursor, then its rows with their colours from row
+    /// `from` down (`-` for all its history).
+    fn screen(&self, from: &str) -> Vec<String> {
+        let mut screen = vec![self.ask("%0", "#{cursor_x},#{cursor_y}")];
+        let rows = self.run(&["capture-pane", "-peN", "-S", from, "-t", "%0"]);
+        // How far tmux pads a row depends on how the row was drawn.
+        screen.extend(rows.lines().map(|row| row.trim_end().to_string()));
+        screen
     }
 }
 
@@ -89,7 +117,7 @@ impl Team {
         for (n, script) in scripts.iter().enumerate() {
             let file = dir.path().join(format!("{n}.sh"));
             std::fs::write(&file, script).unwrap();
-            let run = format!("exec sh {}", file.display());
+            let run = format!("LEAD={lead} exec sh {}", file.display());
             if n == 0 {
                 tmux.run(&["new-session", "-d", "-s", "claude-swarm", &run]);
             } else {
@@ -178,13 +206,17 @@ impl Team {
     }
 
     fn window_size(&self) -> String {
-        self.tmux.run(&[
-            "display-message",
-            "-p",
-            "-t",
-            "claude-swarm:",
-            "#{window_width}x#{window_height}",
-        ])
+        self.tmux
+            .ask("claude-swarm:", "#{window_width}x#{window_height}")
+    }
+
+    /// Waits for Yarvis's tmux client to leave, which it does once it has
+    /// passed on everything its viewers typed.
+    async fn unattached(&self) {
+        until("Yarvis's tmux client to leave", async || {
+            (self.clients() == 0).then_some(())
+        })
+        .await;
     }
 
     /// What the user's own terminal shows, with its changing digits masked.
@@ -218,7 +250,8 @@ fn numbers(text: &str, before: &str, after: char) -> Vec<u64> {
 #[tokio::test]
 #[ignore = "runs a real tmux server"]
 async fn tmux_first_paint_joins_live_output_with_no_line_lost_or_repeated() {
-    let team = Team::start(&[COUNTER]).await;
+    // With a busy neighbour, tmux can send a pane's output ahead of a reply.
+    let team = Team::start(&[COUNTER, BURSTS]).await;
     // Attaching at different moments, since the join is a race.
     for _ in 0..10 {
         let mut client = team.view(0).await;
@@ -232,6 +265,54 @@ async fn tmux_first_paint_joins_live_output_with_no_line_lost_or_repeated() {
         for pair in seen.windows(2) {
             assert_eq!(pair[1], pair[0] + 1, "a gap or a repeat");
         }
+        // Otherwise the next one could join this one's stream.
+        drop(client);
+        team.unattached().await;
+    }
+}
+
+/// Replays a first paint in a second tmux and compares the two screens.
+#[tokio::test]
+#[ignore = "runs a real tmux server"]
+async fn tmux_a_first_paint_looks_like_the_pane() {
+    let lines = r#"n=0; while [ $n -lt 50 ]; do n=$((n+1)); echo "old $n"; done
+printf '\033[1;31mred\033[0m plain\r\n\033[44mshaded    \033[0m\r\nend\033[3A\033[7G'
+exec sleep 600"#;
+    let full_screen = r"echo shell
+printf '\033[?1049h\033[2J\033[5;10H\033[7mmenu\033[0m\033[20;1Hend\033[8;3H'
+exec sleep 600";
+    for (script, from) in [(lines, "-"), (full_screen, "0")] {
+        let team = Team::start(&[script]).await;
+        until("the script to finish drawing", async || {
+            let screen = team.tmux.screen("0");
+            screen.iter().any(|row| row == "end").then_some(())
+        })
+        .await;
+        let mut client = team.view(0).await;
+        client.read_one().await;
+        let paint = team.dir.path().join("paint");
+        std::fs::write(&paint, &client.output).unwrap();
+
+        let copy = Tmux {
+            dir: team.dir.path().into(),
+            socket: "copy".into(),
+        };
+        let attached = client.texts.iter().find(|t| t["type"] == "attached");
+        let side = |name: &str| attached.unwrap()[name].to_string();
+        let show = format!("cat {}; exec sleep 600", paint.display());
+        let (cols, rows) = (side("cols"), side("rows"));
+        copy.run(&["new-session", "-d", "-x", &cols, "-y", &rows, &show]);
+        let size = "#{pane_width}x#{pane_height}";
+        assert_eq!(copy.ask("%0", size), team.tmux.ask("%0", size));
+        crate::common::until_or_explain(
+            "the replayed paint to match the pane",
+            async || (copy.screen(from) == team.tmux.screen(from)).then_some(()),
+            async || {
+                let (want, got) = (team.tmux.screen(from), copy.screen(from));
+                format!("\nwant {want:#?}\ngot {got:#?}")
+            },
+        )
+        .await;
     }
 }
 
@@ -240,13 +321,16 @@ async fn tmux_first_paint_joins_live_output_with_no_line_lost_or_repeated() {
 async fn tmux_a_redrawing_teammate_shows_here_and_leaves_the_users_client_alone() {
     let mut team = Team::start(&[REDRAWS, "exec cat"]).await;
     team.attach_user().await;
-    until("the first frame", async || {
-        team.user_screen()
-            .contains("| frame 000000 |")
-            .then_some(())
+    // Complete and settled, since a capture can land in the middle of a redraw.
+    let before = until("the user's screen to settle", async || {
+        let screen = team.user_screen();
+        let complete = ["| frame 000000 |", "+--------------+", ":team"]
+            .iter()
+            .all(|part| screen.contains(part));
+        (complete && screen == team.user_screen()).then_some(screen)
     })
     .await;
-    let (size, before) = (team.window_size(), team.user_screen());
+    let size = team.window_size();
 
     let mut client = team.view(0).await;
     client.read_one().await;
@@ -275,6 +359,7 @@ async fn tmux_a_redrawing_teammate_shows_here_and_leaves_the_users_client_alone(
 async fn tmux_alone_every_pane_gets_a_readable_size_and_the_team_is_unchanged() {
     let team = Team::start(&["exec cat", "exec cat", "exec cat", "exec cat"]).await;
     let environment = team.tmux.run(&["show-environment", "-t", "claude-swarm"]);
+    assert!(environment.contains(TEAM_SSH_AGENT), "{environment}");
     let layout = "#{pane_id} #{pane_index} #{pane_active}";
     let panes = |format| {
         team.tmux
@@ -294,10 +379,7 @@ async fn tmux_alone_every_pane_gets_a_readable_size_and_the_team_is_unchanged() 
         environment
     );
     drop(client);
-    until("Yarvis's tmux client to leave", async || {
-        (team.clients() == 0).then_some(())
-    })
-    .await;
+    team.unattached().await;
 }
 
 #[tokio::test]
@@ -306,15 +388,80 @@ async fn tmux_typing_reaches_only_that_teammate_and_terminal_replies_do_not() {
     let team = Team::start(&["exec cat", "exec cat"]).await;
     let mut client = team.view(1).await;
     client.input("\u{1b}[12;40R").await;
+    client.input("\u{1b}[I").await;
     client.input("h\u{e9}llo \u{2713} 'x'; %1\r").await;
     client
         .wait_for_output("h\u{e9}llo \u{2713} 'x'; %1\r\n")
         .await;
-    assert!(!text(&client).contains("12;40R"));
-    let other = team
-        .tmux
-        .run(&["capture-pane", "-p", "-t", "claude-swarm:.0"]);
+    // The terminal echoes an escape character as `^[`.
+    assert!(!text(&client).contains("^["), "{}", text(&client));
+    let other = team.tmux.run(&["capture-pane", "-p", "-t", "%0"]);
     assert_eq!(other.trim(), "");
+}
+
+#[tokio::test]
+#[ignore = "runs a real tmux server"]
+async fn tmux_a_long_paste_arrives_whole_and_in_order() {
+    let team = Team::start(&["stty -echo; exec cat"]).await;
+    until("cat to start", async || {
+        (team.tmux.ask("%0", "#{pane_current_command}") == "cat").then_some(())
+    })
+    .await;
+    let mut client = team.view(0).await;
+    let paste: String = (1..=300).map(|n| format!("\u{e9} {n:03}\r")).collect();
+    client.input(&paste).await;
+    client.wait_for_output("\u{e9} 300\r").await;
+    let seen = numbers(&text(&client), "\u{e9} ", '\r');
+    assert_eq!(seen, (1..=300).collect::<Vec<u64>>());
+}
+
+#[tokio::test]
+#[ignore = "runs a real tmux server"]
+async fn tmux_typing_leaves_a_pane_the_user_has_scrolled_back_alone() {
+    let team = Team::start(&["exec cat"]).await;
+    team.tmux.run(&["copy-mode", "-t", "%0"]);
+    let client = team.view(0).await;
+    // `q` leaves copy mode when typed in the user's own tmux.
+    client_types_and_leaves(&team, client, "q lost\r").await;
+    assert_eq!(team.tmux.ask("%0", "#{pane_in_mode}"), "1");
+    let state = &team.server.state;
+    let found = list_teammates(state, state.db.pool().unwrap(), team.workspace)
+        .await
+        .unwrap();
+    assert!(found.teammates[0].scrolled_in_tmux);
+
+    team.tmux.run(&["send-keys", "-t", "%0", "-X", "cancel"]);
+    let client = team.view(0).await;
+    client_types_and_leaves(&team, client, "kept\r").await;
+    until("cat's answer", async || {
+        let screen = team.tmux.run(&["capture-pane", "-p", "-t", "%0"]);
+        (screen == "kept\nkept").then_some(())
+    })
+    .await;
+}
+
+async fn client_types_and_leaves(team: &Team, mut client: Client, keys: &str) {
+    client.input(keys).await;
+    drop(client);
+    team.unattached().await;
+}
+
+/// The end of every team that finishes normally. tmux ends its session, and
+/// Yarvis's client with it, before the client can ask which panes are left.
+#[tokio::test]
+#[ignore = "runs a real tmux server"]
+async fn tmux_the_last_teammate_to_finish_exits_rather_than_reconnects() {
+    let team = Team::start(&["read line"]).await;
+    let mut client = team.view(0).await;
+    client.input("\r").await;
+    assert_eq!(client.wait_for_text("exit").await["code"], 0);
+    assert_eq!(client.wait_for_close().await, 1000);
+
+    let mut again =
+        Client::connect(&team.server, &team.id(0), hello(&team.token, &team.server)).await;
+    let error = again.wait_for_text("error").await;
+    assert_eq!(error["error"], "that teammate's terminal has closed");
+    assert_eq!(again.wait_for_close().await, 4400);
 }
 
 #[tokio::test]
@@ -350,9 +497,7 @@ async fn tmux_lists_each_pane_with_its_name_and_what_it_is_doing() {
     let team = Team::start(&["exec cat", "exec cat"]).await;
     team.tmux
         .run(&["select-pane", "-t", "%1", "-T", "from the title"]);
-    let pid = team
-        .tmux
-        .run(&["display-message", "-p", "-t", "%0", "#{pane_pid}"]);
+    let pid = team.tmux.ask("%0", "#{pane_pid}");
     team.register("s-tests", pid.parse().unwrap(), false).await;
     let hook = json!({
         "hook_event_name": "PreToolUse", "session_id": "s-tests", "tool_name": "Bash",
@@ -384,6 +529,7 @@ async fn tmux_lists_each_pane_with_its_name_and_what_it_is_doing() {
     assert_eq!(tests["work"], "testing");
     assert_eq!(tests["lastAction"], "Bash cargo");
     assert_eq!(tests["model"], "claude-sonnet-5");
+    assert_eq!(tests["scrolledInTmux"], false);
     assert_eq!(other["id"], team.id(1));
     assert_eq!(other["name"], "from the title");
     assert_eq!(other["claudeSessionId"], Value::Null);

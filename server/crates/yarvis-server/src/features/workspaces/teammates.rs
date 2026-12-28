@@ -13,7 +13,8 @@ use super::agent_sessions::pid_is_alive;
 use crate::AppState;
 use crate::features::activity::clip_label;
 use crate::features::activity::sessions::WorkKind;
-use crate::pty::tmux::{PaneInfo, TeammateId, Viewer};
+use crate::pty::PtyManager;
+use crate::pty::tmux::{OpenError, PaneInfo, TeammateId, Viewer};
 
 /// A field is `None` when nothing has reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,6 +28,9 @@ pub struct Teammate {
     pub claude_session_id: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    /// Someone has it scrolled back in their own tmux window. Until they leave
+    /// that, typing here does nothing.
+    pub scrolled_in_tmux: bool,
     pub work: Option<WorkKind>,
     pub last_action: Option<String>,
     pub model: Option<String>,
@@ -41,29 +45,35 @@ pub struct Teammates {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct Row {
+struct RunningSession {
     session_key: String,
     claude_session_id: String,
     pid: i32,
+    /// Whether it held its terminal's foreground as it registered. `None` when
+    /// that couldn't be told.
     in_foreground: Option<bool>,
 }
 
-impl Row {
+impl RunningSession {
     /// A split-pane teammate registers under its lead's terminal without
-    /// holding its foreground. An unknown one might lead.
+    /// holding its foreground. A session that couldn't be told apart may lead.
     fn may_lead(&self) -> bool {
         self.in_foreground != Some(false)
     }
 
-    fn lead_pid(&self) -> Option<u32> {
-        u32::try_from(self.pid).ok().filter(|_| self.may_lead())
+    /// Its pid if it may lead. A session that died without saying so keeps its
+    /// row, and its pid can come to belong to another process, so one its
+    /// terminal knows isn't in front doesn't count.
+    fn lead_pid(&self, pty: &PtyManager) -> Option<u32> {
+        let lead = self.may_lead() && pty.in_foreground(&self.session_key, self.pid) != Some(false);
+        u32::try_from(self.pid).ok().filter(|_| lead)
     }
 }
 
 /// The workspace's running sessions. A container build's pids belong to its
 /// VM, so they say nothing about this machine.
-async fn running_sessions(db: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Row>> {
-    let rows: Vec<Row> = sqlx::query_as(
+async fn running_sessions(db: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<RunningSession>> {
+    let rows: Vec<RunningSession> = sqlx::query_as(
         "SELECT s.session_key, s.claude_session_id, s.pid, s.in_foreground
          FROM workspace_agent_sessions s JOIN workspaces w ON w.id = s.workspace_id
          WHERE w.id = $1 AND w.status = 'active' AND NOT w.code_in_container
@@ -86,7 +96,7 @@ pub async fn list_teammates(
     let mut found = Teammates::default();
     let mut seen = HashSet::new();
     for lead in &sessions {
-        let Some(lead_pid) = lead.lead_pid() else {
+        let Some(lead_pid) = lead.lead_pid(&state.pty) else {
             continue;
         };
         if !teams.has_socket(lead_pid) || !seen.insert(lead_pid) {
@@ -101,7 +111,7 @@ pub async fn list_teammates(
             }
         };
         let names = teammate_names(&state.claude_home, &lead.claude_session_id).await;
-        let in_team: Vec<&Row> = sessions
+        let in_team: Vec<&RunningSession> = sessions
             .iter()
             .filter(|s| s.session_key == lead.session_key && !s.may_lead())
             .collect();
@@ -124,9 +134,9 @@ pub async fn list_teammates(
 fn describe(
     state: &AppState,
     id: TeammateId,
-    lead: &Row,
+    lead: &RunningSession,
     pane: PaneInfo,
-    session: Option<&Row>,
+    session: Option<&RunningSession>,
     names: &HashMap<String, String>,
 ) -> Teammate {
     let reported = session.and_then(|s| {
@@ -145,6 +155,7 @@ fn describe(
         claude_session_id: session.map(|s| s.claude_session_id.clone()),
         cols: pane.size.cols,
         rows: pane.size.rows,
+        scrolled_in_tmux: pane.in_mode,
         work: reported.as_ref().and_then(|s| s.work),
         model: reported
             .as_ref()
@@ -155,18 +166,18 @@ fn describe(
 
 /// Opens a teammate's terminal for a viewer. The lead has to be a session this
 /// workspace is running, so an id can't point Yarvis at another tmux server.
-pub async fn open(state: &AppState, id: TeammateId) -> Result<Viewer, String> {
+pub async fn open(state: &AppState, id: TeammateId) -> Result<Viewer, OpenError> {
     let db = state
         .db
         .pool()
-        .map_err(|_| "the database isn't ready yet".to_string())?;
+        .map_err(|_| OpenError::Failed("the database isn't ready yet".into()))?;
     let is_lead = running_sessions(db, id.workspace)
         .await
-        .map_err(|e| format!("couldn't look the team up: {e}"))?
+        .map_err(|e| OpenError::Failed(format!("couldn't look the team up: {e}")))?
         .iter()
-        .any(|s| s.lead_pid() == Some(id.lead_pid));
+        .any(|s| s.lead_pid(&state.pty) == Some(id.lead_pid));
     if !is_lead {
-        return Err("that team has ended".into());
+        return Err(OpenError::Refused("that team has ended".into()));
     }
     state.pty.teams().open(id.lead_pid, id.pane).await
 }

@@ -5,8 +5,9 @@ use std::fmt;
 
 use crate::pty::session::Size;
 
-/// The session Claude Code keeps its split-pane teammates in, as a target that
-/// matches only that exact name.
+/// The session Claude Code keeps its split-pane teammates in.
+const SESSION: &str = "claude-swarm";
+/// The session as a target that matches only that exact name.
 pub(super) const SESSION_TARGET: &str = "=claude-swarm";
 /// The same session, where tmux wants a window or pane.
 pub(super) const WINDOW_TARGET: &str = "=claude-swarm:";
@@ -57,16 +58,77 @@ pub(super) enum Command {
     /// attached, since Yarvis attaches with `ignore-size`.
     Resize(Size),
     ListPanes,
-    /// A pane's state, contents and half-received escape sequence. One line,
-    /// so tmux runs all three before it reads more from the pane.
+    /// Stops a pane's output to this client and drops what tmux had queued of
+    /// it. The program and other clients aren't affected.
+    Pause(PaneId),
+    /// A paused pane's state, contents and half-received escape sequence, then
+    /// its output again from there. One line, so tmux runs it all before it
+    /// reads more from the pane.
     Snapshot(PaneId),
+    /// Typed only while nobody has the pane scrolled back in tmux. There, keys
+    /// would run the user's copy-mode bindings.
     Keys(PaneId, Vec<u8>),
 }
 
-pub(super) const PANE_FORMAT: &str = "#{pane_id} #{pane_tty} #{pane_dead} #{pane_width} #{pane_height} #{window_id} #{window_layout} #{pane_title}";
+pub(super) const PANE_FORMAT: &str = "#{pane_id} #{pane_tty} #{pane_dead} #{pane_in_mode} #{pane_width} #{pane_height} #{window_id} #{window_layout} #{pane_title}";
 
-/// Comma-separated, since a name this tmux doesn't know leaves its place empty.
-const STATE_FORMAT: &str = "#{pane_width},#{pane_height},#{cursor_x},#{cursor_y},#{cursor_flag},#{alternate_on},#{scroll_region_upper},#{scroll_region_lower},#{origin_flag},#{wrap_flag},#{insert_flag},#{keypad_cursor_flag},#{keypad_flag},#{mouse_standard_flag},#{mouse_button_flag},#{mouse_all_flag},#{mouse_sgr_flag},#{bracket_paste_flag}";
+/// What a snapshot asks tmux about a pane. One this tmux doesn't know comes
+/// back empty.
+const STATE_FIELDS: [&str; 21] = [
+    "session_name",
+    "pane_dead",
+    "history_size",
+    "pane_width",
+    "pane_height",
+    "cursor_x",
+    "cursor_y",
+    "cursor_flag",
+    "alternate_on",
+    "scroll_region_upper",
+    "scroll_region_lower",
+    "origin_flag",
+    "wrap_flag",
+    "insert_flag",
+    "keypad_cursor_flag",
+    "keypad_flag",
+    "mouse_standard_flag",
+    "mouse_button_flag",
+    "mouse_all_flag",
+    "mouse_sgr_flag",
+    "bracket_paste_flag",
+];
+
+/// tmux's answer about [`STATE_FIELDS`].
+pub(super) struct State<'a>(Vec<&'a str>);
+
+impl<'a> State<'a> {
+    pub(super) fn parse(reply: &'a str) -> Self {
+        Self(reply.split(',').collect())
+    }
+
+    fn field(&self, name: &str) -> &'a str {
+        let at = STATE_FIELDS.iter().position(|field| *field == name);
+        at.and_then(|at| self.0.get(at)).copied().unwrap_or("")
+    }
+
+    fn number(&self, name: &str) -> Option<u16> {
+        self.field(name).parse().ok()
+    }
+
+    fn on(&self, name: &str) -> bool {
+        self.field(name) == "1"
+    }
+
+    fn off(&self, name: &str) -> bool {
+        self.field(name) == "0"
+    }
+
+    /// How many rows the pane's contents take, history included.
+    pub(super) fn rows(&self) -> usize {
+        let history = self.field("history_size").parse().unwrap_or(0);
+        usize::from(self.number("pane_height").unwrap_or(0)).saturating_add(history)
+    }
+}
 
 impl Command {
     /// The commands for some input, split so no line gets long.
@@ -80,18 +142,24 @@ impl Command {
         match self {
             Self::Resize(size) => format!("refresh-client -C {}x{}\n", size.cols, size.rows),
             Self::ListPanes => format!("list-panes -s -t {WINDOW_TARGET} -F '{PANE_FORMAT}'\n"),
-            Self::Snapshot(pane) => format!(
-                "display-message -p -t {pane} '{STATE_FORMAT}' ; \
-                 capture-pane -p -e -S - -t {pane} ; \
-                 capture-pane -p -P -C -t {pane}\n"
-            ),
+            Self::Pause(pane) => format!("refresh-client -A '{pane}:pause'\n"),
+            Self::Snapshot(pane) => {
+                let state = STATE_FIELDS.map(|field| format!("#{{{field}}}")).join(",");
+                format!(
+                    "display-message -p -t {pane} '{state}' ; \
+                     capture-pane -p -e -N -S - -t {pane} ; \
+                     capture-pane -p -P -C -t {pane} ; \
+                     refresh-client -A '{pane}:continue'\n"
+                )
+            }
             Self::Keys(pane, bytes) => {
-                let mut line = format!("send-keys -t {pane} -H");
-                for byte in bytes {
-                    line.push_str(&format!(" {byte:02x}"));
-                }
-                line.push('\n');
-                line
+                let hex: String = bytes.iter().map(|byte| format!(" {byte:02x}")).collect();
+                // With `-F` the condition is a format and no shell runs. Both
+                // branches send one reply.
+                format!(
+                    "if-shell -F -t {pane} '#{{pane_in_mode}}' \
+                     'display-message -p scrolled' 'send-keys -t {pane} -H{hex}'\n"
+                )
             }
         }
     }
@@ -100,8 +168,9 @@ impl Command {
     /// the line.
     pub(super) fn replies(&self) -> usize {
         match self {
-            Self::Snapshot(_) => 3,
-            _ => 1,
+            Self::Snapshot(_) => 4,
+            Self::Keys(..) => 2,
+            Self::Resize(_) | Self::ListPanes | Self::Pause(_) => 1,
         }
     }
 }
@@ -121,9 +190,9 @@ pub(super) enum Line<'a> {
     },
     Layout {
         window: &'a str,
-        layout: Vec<Cell>,
+        layout: Layout,
         /// Differs from `layout` while one pane is zoomed.
-        visible: Vec<Cell>,
+        visible: Layout,
     },
     /// A window opened or closed.
     WindowsChanged,
@@ -209,68 +278,102 @@ pub(super) fn unescape(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A pane's place in its window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Cell {
-    pub pane: PaneId,
-    pub size: Size,
-    x: u16,
-    y: u16,
+/// How a window is split into panes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub panes: Vec<(PaneId, Size)>,
+    /// The most panes side by side, and the most stacked.
+    across: usize,
+    down: usize,
 }
 
-/// The panes in a tmux layout such as
-/// `5209,240x60,0,0{120x60,0,0,0,119x60,121,0,1}`. A cell is `WxH,X,Y`, then
-/// `,<pane>` for a pane or a bracket for a split.
-pub(super) fn parse_layout(layout: &str) -> Vec<Cell> {
-    // Past the checksum.
-    let body = layout.split_once(',').map_or("", |(_, body)| body);
-    let fields: Vec<&str> = body.split([',', '{', '}', '[', ']']).collect();
-    let mut cells = Vec::new();
-    for window in fields.windows(4) {
-        let [size, x, y, pane] = window else { continue };
-        let Some((cols, rows)) = size.split_once('x') else {
-            continue;
-        };
-        // A split's fourth field is its first child's `WxH`, or empty.
-        if let (Ok(cols), Ok(rows), Ok(x), Ok(y), Some(pane)) = (
-            cols.parse(),
-            rows.parse(),
-            x.parse(),
-            y.parse(),
-            parse_number(pane).filter(|_| !pane.is_empty()),
-        ) {
-            cells.push(Cell {
-                pane: PaneId(pane),
-                size: Size { cols, rows },
-                x,
-                y,
-            });
+/// One level of a layout: panes side by side in `{}`, or stacked in `[]`.
+#[derive(Default)]
+struct Split {
+    stacked: bool,
+    across: usize,
+    down: usize,
+}
+
+impl Split {
+    fn add(&mut self, across: usize, down: usize) {
+        if self.stacked {
+            self.across = self.across.max(across);
+            self.down += down;
+        } else {
+            self.across += across;
+            self.down = self.down.max(down);
         }
     }
-    cells
+}
+
+/// Reads a tmux layout such as `5209,240x60,0,0{120x60,0,0,0,119x60,121,0,1}`.
+/// A cell is `WxH,X,Y`, then `,<pane>` for a pane or a bracket for a split.
+pub(super) fn parse_layout(layout: &str) -> Layout {
+    // Past the checksum.
+    let mut rest = layout.split_once(',').map_or("", |(_, body)| body);
+    let mut panes = Vec::new();
+    let mut cell: Vec<&str> = Vec::new();
+    let mut parents: Vec<Split> = Vec::new();
+    let mut split = Split::default();
+    while !rest.is_empty() {
+        let at = rest.find([',', '{', '}', '[', ']']).unwrap_or(rest.len());
+        let (field, tail) = rest.split_at(at);
+        rest = tail.get(1..).unwrap_or("");
+        if !field.is_empty() {
+            cell.push(field);
+        }
+        if let [size, _, _, pane] = cell[..] {
+            if let Some(found) = parse_pane(size, pane) {
+                panes.push(found);
+                split.add(1, 1);
+            }
+            cell.clear();
+        }
+        match tail.bytes().next() {
+            Some(open @ (b'{' | b'[')) => {
+                cell.clear();
+                let child = Split {
+                    stacked: open == b'[',
+                    ..Split::default()
+                };
+                parents.push(std::mem::replace(&mut split, child));
+            }
+            Some(b'}' | b']') => {
+                if let Some(mut parent) = parents.pop() {
+                    parent.add(split.across, split.down);
+                    split = parent;
+                }
+            }
+            _ => {}
+        }
+    }
+    Layout {
+        panes,
+        across: split.across,
+        down: split.down,
+    }
+}
+
+fn parse_pane(size: &str, pane: &str) -> Option<(PaneId, Size)> {
+    let (cols, rows) = size.split_once('x')?;
+    let size = Size {
+        cols: cols.parse().ok().filter(|cols| *cols > 0)?,
+        rows: rows.parse().ok().filter(|rows| *rows > 0)?,
+    };
+    Some((PaneId(parse_number(pane)?), size))
 }
 
 /// The window size that gives every pane about [`PANE_COLS`] by [`PANE_ROWS`]
 /// in the layout Claude Code chose. It depends on how the panes are arranged,
 /// not on their size now, so asking again after a resize changes nothing.
-pub(super) fn wanted_size<'a>(windows: impl Iterator<Item = &'a [Cell]>) -> Option<Size> {
-    let mut across = 0;
-    let mut down = 0;
-    for cells in windows {
-        for cell in cells {
-            let beside = cells
-                .iter()
-                .filter(|c| c.y <= cell.y && cell.y < c.y.saturating_add(c.size.rows));
-            let stacked = cells
-                .iter()
-                .filter(|c| c.x <= cell.x && cell.x < c.x.saturating_add(c.size.cols));
-            across = across.max(beside.count());
-            down = down.max(stacked.count());
-        }
-    }
+pub(super) fn wanted_size<'a>(windows: impl Iterator<Item = &'a Layout>) -> Option<Size> {
+    let (across, down) = windows.fold((0, 0), |(across, down), window| {
+        (across.max(window.across), down.max(window.down))
+    });
     // One more column or row per border between panes.
     let side = |count: usize, each: u16| {
-        let total = count * (usize::from(each) + 1) - 1;
+        let total = (count * (usize::from(each) + 1)).saturating_sub(1);
         u16::try_from(total)
             .unwrap_or(MAX_WINDOW_SIDE)
             .min(MAX_WINDOW_SIDE)
@@ -289,18 +392,22 @@ pub struct PaneInfo {
     pub tty: String,
     pub size: Size,
     pub title: String,
+    /// Someone has it scrolled back, or in another tmux mode, so nothing can be
+    /// typed into it.
+    pub in_mode: bool,
     pub(super) dead: bool,
     pub(super) window: String,
-    pub(super) layout: Vec<Cell>,
+    pub(super) layout: Layout,
 }
 
 impl PaneInfo {
     pub(super) fn parse(row: &str) -> Option<Self> {
-        let mut words = row.splitn(8, ' ');
+        let mut words = row.splitn(9, ' ');
         Some(Self {
             id: PaneId::parse(words.next()?)?,
             tty: words.next()?.to_string(),
             dead: words.next()? == "1",
+            in_mode: words.next()? != "0",
             size: Size {
                 cols: words.next()?.parse().ok()?,
                 rows: words.next()?.parse().ok()?,
@@ -313,27 +420,27 @@ impl PaneInfo {
 }
 
 /// What a new viewer's terminal is sent first, so it ends up as the pane is.
-/// `state`, `rows` and `unfinished` are the three replies to
-/// [`Command::Snapshot`]. `None` when the state isn't readable.
+/// `state`, `rows` and `unfinished` are the first three replies to
+/// [`Command::Snapshot`]. `None` when the pane isn't one of the team's, or has
+/// closed.
 pub(super) fn first_paint(
-    state: &str,
+    state: &State<'_>,
     rows: &[Vec<u8>],
     unfinished: &[u8],
 ) -> Option<(Size, Vec<u8>)> {
-    let fields: Vec<&str> = state.split(',').collect();
-    let number = |at: usize| fields.get(at).and_then(|f| f.parse::<u16>().ok());
-    let on = |at: usize| fields.get(at) == Some(&"1");
+    if state.field("session_name") != SESSION || state.on("pane_dead") {
+        return None;
+    }
     let size = Size {
-        cols: number(0)?,
-        rows: number(1)?,
+        cols: state.number("pane_width")?,
+        rows: state.number("pane_height")?,
     };
 
     let mut out = Vec::new();
     // History first, so it scrolls off the top as it did in the pane. A
     // full-screen program's rows go on the alternate screen, apart from it.
     let (history, screen) = rows.split_at(rows.len().saturating_sub(usize::from(size.rows)));
-    let alternate = on(5);
-    if alternate {
+    if state.on("alternate_on") {
         out.extend(history.join(&b"\r\n"[..]));
         out.extend(b"\x1b[?1049h\x1b[H");
         out.extend(screen.join(&b"\r\n"[..]));
@@ -342,7 +449,8 @@ pub(super) fn first_paint(
     }
     out.extend(b"\x1b[0m");
 
-    let (top, bottom) = (number(6), number(7));
+    let top = state.number("scroll_region_upper");
+    let bottom = state.number("scroll_region_lower");
     if let (Some(top), Some(bottom)) = (top, bottom)
         && (top, bottom) != (0, size.rows.saturating_sub(1))
     {
@@ -353,25 +461,25 @@ pub(super) fn first_paint(
             out.extend(sequence);
         }
     };
-    let origin = on(8);
-    mode(fields.get(9) == Some(&"0"), b"\x1b[?7l");
-    mode(on(10), b"\x1b[4h");
-    mode(on(11), b"\x1b[?1h");
-    mode(on(12), b"\x1b=");
-    mode(on(13), b"\x1b[?1000h");
-    mode(on(14), b"\x1b[?1002h");
-    mode(on(15), b"\x1b[?1003h");
-    mode(on(16), b"\x1b[?1006h");
+    let origin = state.on("origin_flag");
+    mode(state.off("wrap_flag"), b"\x1b[?7l");
+    mode(state.on("insert_flag"), b"\x1b[4h");
+    mode(state.on("keypad_cursor_flag"), b"\x1b[?1h");
+    mode(state.on("keypad_flag"), b"\x1b=");
+    mode(state.on("mouse_standard_flag"), b"\x1b[?1000h");
+    mode(state.on("mouse_button_flag"), b"\x1b[?1002h");
+    mode(state.on("mouse_all_flag"), b"\x1b[?1003h");
+    mode(state.on("mouse_sgr_flag"), b"\x1b[?1006h");
     // An older tmux can't say. Claude Code always turns this on, and a paste
     // sent without it would submit at its first line break.
-    mode(fields.get(17) != Some(&"0"), b"\x1b[?2004h");
-    mode(fields.get(4) == Some(&"0"), b"\x1b[?25l");
+    mode(!state.off("bracket_paste_flag"), b"\x1b[?2004h");
+    mode(state.off("cursor_flag"), b"\x1b[?25l");
     // Origin mode moves the cursor and makes positions relative to the
     // scroll region, so it comes before the cursor.
     mode(origin, b"\x1b[?6h");
     let above = if origin { top.unwrap_or(0) } else { 0 };
-    let row = u32::from(number(3)?.saturating_sub(above)) + 1;
-    let col = u32::from(number(2)?) + 1;
+    let row = u32::from(state.number("cursor_y")?.saturating_sub(above)) + 1;
+    let col = u32::from(state.number("cursor_x")?) + 1;
     out.extend(format!("\x1b[{row};{col}H").bytes());
     out.extend(unfinished);
     Some((size, out))
@@ -401,7 +509,10 @@ mod tests {
         let lines: Vec<String> = Command::keys(PaneId(3), input).map(|c| c.line()).collect();
         assert_eq!(
             lines,
-            ["send-keys -t %3 -H 78 27 3b 20 6b 69 6c 6c 2d 73 65 72 76 65 72 0a c3 a9\n"]
+            [
+                "if-shell -F -t %3 '#{pane_in_mode}' 'display-message -p scrolled' \
+              'send-keys -t %3 -H 78 27 3b 20 6b 69 6c 6c 2d 73 65 72 76 65 72 0a c3 a9'\n"
+            ]
         );
         let long: Vec<Command> = Command::keys(PaneId(3), &[b'a'; 1025]).collect();
         assert_eq!(long.len(), 3);
@@ -452,19 +563,23 @@ mod tests {
 
     #[test]
     fn finds_the_panes_in_a_nested_layout() {
-        let cells: Vec<(u32, u16, u16)> = parse_layout(THREE)
-            .iter()
-            .map(|c| (c.pane.0, c.size.cols, c.size.rows))
-            .collect();
-        assert_eq!(cells, [(0, 120, 30), (2, 120, 29), (1, 119, 60)]);
-        let one = parse_layout("b25f,80x24,0,0,7");
-        assert_eq!((one.len(), one[0].pane), (1, PaneId(7)));
-        assert!(parse_layout("nonsense").is_empty());
+        let panes = |layout: &str| -> Vec<(u32, u16, u16)> {
+            let panes = parse_layout(layout).panes;
+            panes
+                .iter()
+                .map(|(pane, size)| (pane.0, size.cols, size.rows))
+                .collect()
+        };
+        assert_eq!(panes(THREE), [(0, 120, 30), (2, 120, 29), (1, 119, 60)]);
+        assert_eq!(panes("b25f,80x24,0,0,7"), [(7, 80, 24)]);
+        for bad in ["nonsense", "x,0x5,0,0,1", "x,}}]{[,", "x,9x9,0,0,\u{e9}"] {
+            assert_eq!(parse_layout(bad), Layout::default(), "{bad}");
+        }
     }
 
     #[test]
     fn asks_for_room_for_every_pane_and_then_asks_for_the_same_again() {
-        let size = |layout: &str| wanted_size([&parse_layout(layout)[..]].into_iter());
+        let size = |layout: &str| wanted_size([parse_layout(layout)].iter());
         let two_by_two = Some(Size {
             cols: 201,
             rows: 61,
@@ -487,10 +602,12 @@ mod tests {
 
     #[test]
     fn reads_a_pane_row_with_spaces_in_its_title() {
-        let row = format!("%2 /dev/ttys012 0 120 29 @0 {THREE} my title");
+        let row = format!("%2 /dev/ttys012 0 1 120 29 @0 {THREE} my title");
         let pane = PaneInfo::parse(&row).unwrap();
         assert_eq!((pane.id, pane.tty.as_str()), (PaneId(2), "/dev/ttys012"));
-        assert_eq!((pane.title.as_str(), pane.layout.len()), ("my title", 3));
+        assert_eq!(pane.title, "my title");
+        assert_eq!(pane.layout.panes.len(), 3);
+        assert!(pane.in_mode && !pane.dead);
         assert_eq!(PaneInfo::parse("%2 /dev/ttys012"), None);
     }
 
@@ -501,7 +618,7 @@ mod tests {
     #[test]
     fn paints_history_then_the_screen_then_the_cursor() {
         let (size, paint) = first_paint(
-            "80,2,3,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1",
+            &State::parse("claude-swarm,0,1,80,2,3,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1"),
             &rows(&["old", "one", "two"]),
             b"\x1b[3",
         )
@@ -516,7 +633,7 @@ mod tests {
     #[test]
     fn paints_a_full_screen_programs_rows_on_the_alternate_screen() {
         let (_, paint) = first_paint(
-            "80,2,0,0,0,1,0,0,0,1,0,1,0,0,0,1,1,0",
+            &State::parse("claude-swarm,0,1,80,2,0,0,0,1,0,0,0,1,0,1,0,0,0,1,1,0"),
             &rows(&["shell", "a", "b"]),
             b"",
         )
@@ -529,8 +646,12 @@ mod tests {
 
     #[test]
     fn paints_with_fields_this_tmux_does_not_know_left_out() {
-        let (_, paint) = first_paint("80,1,0,0,,,,,,,,,,,,,,", &rows(&["x"]), b"").unwrap();
-        assert_eq!(text(&paint), "x\x1b[0m\x1b[?2004h\x1b[1;1H");
-        assert!(first_paint("", &rows(&["x"]), b"").is_none());
+        let paint = |state: &str| first_paint(&State::parse(state), &rows(&["x"]), b"");
+        let (_, painted) = paint("claude-swarm,0,0,80,1,0,0,,,,,,,,,,,,,,").unwrap();
+        assert_eq!(text(&painted), "x\x1b[0m\x1b[?2004h\x1b[1;1H");
+        assert!(paint("").is_none());
+        // A dead pane, and one in another session on the same server.
+        assert!(paint("claude-swarm,1,0,80,1,0,0,,,,,,,,,,,,,,").is_none());
+        assert!(paint("other,0,0,80,1,0,0,,,,,,,,,,,,,,").is_none());
     }
 }

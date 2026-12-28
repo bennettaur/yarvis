@@ -436,7 +436,7 @@ jobs:
         run: |
           command -v tmux || { sudo apt-get update && sudo apt-get install -y tmux; }
           tmux -V
-          cargo nextest run --archive-file "$RUNNER_TEMP/server-tests.tar.zst" \
+          cargo nextest run --profile ci --archive-file "$RUNNER_TEMP/server-tests.tar.zst" \
             --extract-to . --extract-overwrite --run-ignored only --no-tests=fail \
             -E 'binary(pty_ws) & test(/^tmux::/)'
 

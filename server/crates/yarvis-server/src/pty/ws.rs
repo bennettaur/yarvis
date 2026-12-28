@@ -28,7 +28,7 @@ use tokio::sync::broadcast;
 
 use super::MAX_WRITE_BYTES;
 use super::session::{Attach, Event, Session, Size};
-use super::tmux::{TEAMMATE_PREFIX, TeammateId, Viewer};
+use super::tmux::{OpenError, TEAMMATE_PREFIX, TeammateId, Viewer};
 use crate::AppState;
 use crate::auth::{CloseReason, Scope, authenticate_ws, close};
 use crate::features::factory::app_identity::builder_uses_app;
@@ -180,10 +180,7 @@ async fn open_terminal(
     if id.starts_with(TEAMMATE_PREFIX) {
         let id = TeammateId::parse(&id)
             .ok_or_else(|| OpenError::Refused("that isn't a teammate's terminal".into()))?;
-        return teammates::open(state, id)
-            .await
-            .map(Terminal::Teammate)
-            .map_err(OpenError::Refused);
+        return teammates::open(state, id).await.map(Terminal::Teammate);
     }
     let live_only = builder_tab(state, &id).await;
     let pty = state.pty.clone();
@@ -195,15 +192,9 @@ async fn open_terminal(
         }
     })
     .await
-    .map_err(OpenError::Failed)?
+    .map_err(|e| OpenError::Failed(e.to_string()))?
     .map(Terminal::Session)
     .map_err(OpenError::Refused)
-}
-
-enum OpenError {
-    /// Retrying won't help. The client is shown why.
-    Refused(String),
-    Failed(tokio::task::JoinError),
 }
 
 pub async fn ws(
@@ -290,8 +281,9 @@ enum InputEnd {
 /// cursor-position, device-attribute, mode, window and colour queries, string
 /// reports (DCS, OSC, APC), and focus-out. Anything else, a lone `ESC`
 /// included, counts as the user's input. A key whose encoding matches a reply
-/// (F3 with a modifier is `CSI 1;2R`, like a cursor report) is read as a reply,
-/// which costs only that keypress not taking over the size.
+/// (F3 with a modifier is `CSI 1;2R`, like a cursor report) is read as a reply.
+/// In a session that costs only that keypress not taking over the size. A
+/// teammate doesn't get the key.
 fn is_terminal_reply(data: &[u8]) -> bool {
     const ESC: u8 = 0x1b;
     const BEL: u8 = 0x07;

@@ -7,8 +7,9 @@
 //!
 //! It must not change how teammates start or run, or what the user's own tmux
 //! client shows. So it attaches with flags that leave other clients' sizes and
-//! the session's environment alone, never starts a server, and sends only
-//! what `protocol::Command` can build.
+//! the session's environment alone, and never starts a server. Once attached,
+//! it sends only what `protocol::Command` can build. The only other tmux
+//! commands it runs are the attach itself and a fixed `list-panes`.
 
 mod client;
 mod protocol;
@@ -17,17 +18,42 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use tokio::process::Command as Process;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use super::session::{Attach, Limits, lock};
-use client::{PANE_CLOSED, Pane, TmuxClient};
+use client::{Pane, TmuxClient};
 use protocol::{PANE_FORMAT, SESSION_TARGET, WINDOW_TARGET, parse_number};
 pub use protocol::{PaneId, PaneInfo};
 
 /// Session ids that name a teammate's terminal. No shell ever starts under one.
 pub const TEAMMATE_PREFIX: &str = "ws-teammate:";
+
+/// How long tmux gets to answer. It answers at once unless its server hangs
+/// or is suspended, and then a request would hold its connection for good.
+const TMUX_WAIT: Duration = Duration::from_secs(10);
+
+/// Why a terminal couldn't be opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// Retrying won't help. The client is shown why.
+    Refused(String),
+    /// Trying again may work.
+    Failed(String),
+}
+
+impl OpenError {
+    fn pane_closed() -> Self {
+        Self::Refused("that teammate's terminal has closed".into())
+    }
+
+    fn lost() -> Self {
+        Self::Failed("lost the connection to the team's tmux server".into())
+    }
+}
 
 /// `ws-teammate:<workspaceId>/<lead's pid>/<pane number>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +106,8 @@ impl Viewer {
         self.pane.exit_code()
     }
 
-    pub async fn input(&self, data: Vec<u8>) {
+    /// Types into the pane. Only a viewer's own socket may.
+    pub(in crate::pty) async fn input(&self, data: Vec<u8>) {
         self.client.input(&self.pane, data).await;
     }
 }
@@ -111,42 +138,40 @@ impl Teams {
     pub fn has_socket(&self, lead_pid: u32) -> bool {
         // SAFETY: getuid only returns a number.
         let uid = unsafe { libc::getuid() };
-        self.tmux_tmpdir
-            .clone()
-            .or_else(|| std::env::var_os("TMUX_TMPDIR").map(PathBuf::from))
+        self.tmux_tmpdir()
             .unwrap_or_else(|| "/tmp".into())
             .join(format!("tmux-{uid}"))
             .join(socket_name(lead_pid))
             .exists()
     }
 
-    /// The panes of this lead's team. Empty when its server has gone. Fails
-    /// with `NotFound` when tmux isn't installed where the server looks.
+    fn tmux_tmpdir(&self) -> Option<PathBuf> {
+        self.tmux_tmpdir
+            .clone()
+            .or_else(|| std::env::var_os("TMUX_TMPDIR").map(PathBuf::from))
+    }
+
+    /// The panes of this lead's team. Empty when tmux refuses to list them,
+    /// as it does once the team's server has gone. Fails with `NotFound` when
+    /// tmux isn't installed where the server looks.
     pub async fn panes(&self, lead_pid: u32) -> io::Result<Vec<PaneInfo>> {
-        let output = self
-            .tmux(lead_pid)
-            .args(["list-panes", "-s", "-t", WINDOW_TARGET, "-F", PANE_FORMAT])
-            .kill_on_drop(true)
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(PaneInfo::parse)
-            .filter(|pane| !pane.dead)
-            .collect())
+        list_panes(self.listing(lead_pid)).await
     }
 
     /// Opens a pane for viewing, attaching to the team's server when nobody
     /// else is. The caller has checked that `lead_pid` is one of Yarvis's own
     /// sessions.
-    pub async fn open(&self, lead_pid: u32, pane: PaneId) -> Result<Viewer, String> {
+    pub async fn open(&self, lead_pid: u32, pane: PaneId) -> Result<Viewer, OpenError> {
         if !self.has_socket(lead_pid) {
-            return Err(PANE_CLOSED.into());
+            return Err(OpenError::pane_closed());
         }
-        let client = self
-            .client(lead_pid)
-            .map_err(|e| format!("couldn't run tmux: {e}"))?;
-        let pane = client.open(pane).await?;
+        let client = self.client(lead_pid).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => OpenError::Refused("tmux isn't installed".into()),
+            _ => OpenError::Failed(format!("couldn't run tmux: {e}")),
+        })?;
+        let pane = timeout(TMUX_WAIT, client.open(pane))
+            .await
+            .map_err(|_| OpenError::Failed("the team's tmux server isn't answering".into()))??;
         Ok(Viewer { client, pane })
     }
 
@@ -166,27 +191,53 @@ impl Teams {
         // the next teammate would start with it.
         tmux.args(["-C", "attach-session", "-E", "-f", "ignore-size"])
             .args(["-t", SESSION_TARGET]);
-        let client = TmuxClient::start(tmux, self.limits)?;
+        let client = TmuxClient::start(tmux, self.listing(lead_pid), self.limits)?;
         clients.insert(lead_pid, Arc::downgrade(&client));
         Ok(client)
+    }
+
+    fn listing(&self, lead_pid: u32) -> Process {
+        let mut tmux = self.tmux(lead_pid);
+        tmux.args(["list-panes", "-s", "-t", WINDOW_TARGET, "-F", PANE_FORMAT]);
+        tmux
     }
 
     /// tmux aimed at one team's server. `-L` rather than a path, so tmux
     /// checks that the socket's folder belongs to this user. `-N` never starts
     /// a server, and `-u` keeps text UTF-8 whatever the server's locale.
+    ///
+    /// A tmux client sends its whole environment to the server it attaches
+    /// to, so it gets none of this process's, which can hold the database's
+    /// URL.
     fn tmux(&self, lead_pid: u32) -> Process {
         let mut tmux = Process::new("tmux");
         tmux.args(["-u", "-N", "-L", &socket_name(lead_pid)])
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE");
-        if let Some(path) = &self.path {
-            tmux.env("PATH", path);
-        }
-        if let Some(dir) = &self.tmux_tmpdir {
-            tmux.env("TMUX_TMPDIR", dir);
+            .env_clear()
+            .env("TERM", "xterm-256color");
+        let path = self.path.clone().map(Into::into);
+        for (name, value) in [
+            ("PATH", path.or_else(|| std::env::var_os("PATH"))),
+            ("HOME", std::env::var_os("HOME")),
+            ("TMUX_TMPDIR", self.tmux_tmpdir().map(Into::into)),
+        ] {
+            if let Some(value) = value {
+                tmux.env(name, value);
+            }
         }
         tmux
     }
+}
+
+/// Runs a [`Teams::listing`].
+async fn list_panes(mut listing: Process) -> io::Result<Vec<PaneInfo>> {
+    let output = timeout(TMUX_WAIT, listing.kill_on_drop(true).output())
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(PaneInfo::parse)
+        .filter(|pane| !pane.dead)
+        .collect())
 }
 
 fn socket_name(lead_pid: u32) -> String {
