@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** A terminal to open full screen: a workspace's agent or one of its shells. */
@@ -181,7 +182,7 @@ class WorkspaceDetailViewModel(
 
     /** Starts provisioning, or follows the run already going. */
     fun provision() {
-        if (provisionJob?.isActive == true) return
+        if (provisionJob?.isActive == true || !writes.isActive) return
         provisionText.clear()
         _state.update { it.copy(provisionLog = "", provisioning = true, message = null) }
         provisionJob = viewModelScope.launch {

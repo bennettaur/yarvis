@@ -8,6 +8,7 @@ import dev.yarvis.android.api.ProvisionEvent
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.testWrites
 import java.io.IOException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -321,5 +322,19 @@ class WorkspaceDetailViewModelTest {
         assertTrue(log.length <= 64 * 1024)
         assertTrue(log.startsWith("x"))
         assertTrue(log.endsWith("last\n"))
+    }
+
+    @Test
+    fun `signing out starts no provision`() = runTest {
+        api.details += detail()
+        val writes = testWrites()
+        val vm = WorkspaceDetailViewModel(api, api, "w1", writes)
+        advanceUntilIdle()
+        writes.cancel()
+        vm.provision()
+        advanceUntilIdle()
+
+        assertTrue(api.calls.none { it.startsWith("provision") })
+        assertFalse(vm.state.value.provisioning)
     }
 }

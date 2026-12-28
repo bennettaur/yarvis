@@ -83,6 +83,9 @@ import dev.yarvis.android.ui.artifacts.AppPlace
 import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
+import dev.yarvis.android.ui.factory.showInvisible
+import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
+import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.voice.VoiceControls
 import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
@@ -462,6 +465,11 @@ internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String
 private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
     // Approving a new specialist approves its whole file, so none of it starts hidden.
     var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
+    // The next approval takes this one's place, so a second tap could answer a call nobody has read.
+    val armed = rememberArmed(approval.id, QUESTION_ARMING_MS)
+    val scroll = key(approval.id) { rememberScrollState() }
+    // A very short window can leave no room for what the call will do.
+    val outOfSight = scroll.maxValue > 0 && scroll.viewportSize == 0
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
@@ -478,14 +486,13 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
             }
             // The answers take their height first, so they stay on screen however long this is.
             key(approval.id) {
-                val scroll = rememberScrollState()
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
                     // Above the reason, which is only the model's claim and could be long enough to push them out of view.
-                    approval.args?.toString()?.let { args ->
+                    approval.args?.toString()?.let(::showInvisible)?.let { args ->
                         val long = args.length > ARGS_PREVIEW_CHARS
                         Text(
                             if (long && !expanded) args.take(ARGS_PREVIEW_CHARS) + "…" else args,
@@ -494,9 +501,9 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                         )
                         if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
                     }
-                    approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
+                    approval.reason?.let { Text("The assistant says: ${showInvisible(it)}", style = MaterialTheme.typography.bodySmall) }
                 }
-                if (scroll.canScrollForward) {
+                if (scroll.maxValue != Int.MAX_VALUE && scroll.canScrollForward) {
                     Text(
                         "Scroll to read the rest",
                         style = MaterialTheme.typography.labelSmall,
@@ -505,8 +512,8 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OutlinedButton(onClick = { onAnswer(false) }) { Text("Deny") }
-                Button(onClick = { onAnswer(true) }) { Text("Approve") }
+                OutlinedButton(enabled = armed, onClick = { onAnswer(false) }) { Text("Deny") }
+                Button(enabled = armed && !outOfSight, onClick = { onAnswer(true) }) { Text("Approve") }
             }
         }
     }

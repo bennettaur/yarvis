@@ -62,7 +62,9 @@
   // text than fits is dragged sideways.
   const scaleText = () => {
     const fitted = Math.floor((container.clientWidth / (term.cols * cellWidth)) * 10) / 10;
-    term.options.fontSize = clampFont(clampFont(Math.min(DEFAULT_FONT, fitted)) + chosenFont - DEFAULT_FONT);
+    term.options.fontSize = clampFont(
+      clampFont(Math.min(DEFAULT_FONT, fitted)) + chosenFont - DEFAULT_FONT,
+    );
     // The prompt is at the bottom, and the keyboard can leave too little room for every row.
     container.scrollTop = container.scrollHeight;
   };

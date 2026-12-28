@@ -76,7 +76,8 @@ fun linkAction(href: String, untrusted: Boolean): LinkAction {
     val scheme = href.substringBefore(':', "").lowercase()
     if (scheme == "https" || scheme == "http") {
         if (!untrusted) return LinkAction.Browse(href)
-        return if (linkHost(href) != null) LinkAction.AskToBrowse(href) else LinkAction.Ignore
+        // The parsed form is what opens, so the site the dialog names can't differ from the browser's reading.
+        return href.toHttpUrlOrNull()?.let { LinkAction.AskToBrowse(it.toString()) } ?: LinkAction.Ignore
     }
     if (untrusted) return LinkAction.Ignore
     return parseArtifactLink(href)?.let(LinkAction::OpenArtifact)

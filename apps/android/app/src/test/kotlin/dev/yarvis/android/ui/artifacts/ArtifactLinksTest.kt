@@ -35,7 +35,7 @@ class ArtifactLinksTest {
     @Test
     fun `an untrusted text's web links ask first, and its links into the app do nothing`() {
         assertEquals(LinkAction.AskToBrowse("https://example.com/a?b=c"), linkAction("https://example.com/a?b=c", untrusted = true))
-        assertEquals(LinkAction.AskToBrowse("HTTP://example.com"), linkAction("HTTP://example.com", untrusted = true))
+        assertEquals(LinkAction.AskToBrowse("http://example.com/"), linkAction("HTTP://example.com", untrusted = true))
         for (href in listOf(link, "yarvis://tab/tasks", "intent://x#Intent;end")) {
             assertEquals(href, LinkAction.Ignore, linkAction(href, untrusted = true))
         }
@@ -46,6 +46,7 @@ class ArtifactLinksTest {
         assertEquals("evil.example", linkHost("https://google.com%2Fsignin@evil.example/x"))
         assertEquals("evil.example", linkHost("https://evil.example\\@google.com"))
         assertEquals(LinkAction.Ignore, linkAction("https://", untrusted = true))
+        assertEquals(LinkAction.AskToBrowse("https://evil.example/@google.com"), linkAction("HTTPS://evil.example\\@google.com", untrusted = true))
     }
 
     @Test
