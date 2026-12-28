@@ -82,6 +82,9 @@ pub struct DecisionModelConfig {
     /// Let it save a fact the assistant missed, and replace a stored memory
     /// that a new one makes out of date.
     pub decide_memory: DecisionMode,
+    /// Let it say whether a web page the assistant fetched looks malicious or
+    /// like a prompt injection. Its answer can only add a warning.
+    pub check_web_pages: bool,
 }
 
 /// A partial save. `model: null` clears the selection; a field left out
@@ -99,6 +102,7 @@ pub struct DecisionModelConfigPatch {
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
     pub decide_memory: Option<DecisionMode>,
+    pub check_web_pages: Option<bool>,
 }
 
 impl DecisionModelConfig {
@@ -109,6 +113,7 @@ impl DecisionModelConfig {
         let flags = [
             (&mut self.route_complexity, patch.route_complexity),
             (&mut self.pick_specialists, patch.pick_specialists),
+            (&mut self.check_web_pages, patch.check_web_pages),
         ];
         for (field, value) in flags {
             if let Some(value) = value {
