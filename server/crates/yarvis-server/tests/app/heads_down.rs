@@ -2878,6 +2878,7 @@ mod pass_tools {
             "jira_start_work_on_issue",
             "jira_transition_issue",
             "jira_update_issue",
+            "link_entity",
             "navigate_browser_tab",
             "pause_heads_down",
             "prep_pr_review",

@@ -3,9 +3,11 @@ import { createElement } from "react";
 import { onOpenWorkspace } from "../../../lib/nav";
 import { type RunChoice, VERIFICATION_SETTINGS_KEY } from "../../../lib/pr/models";
 import type { NewComment, SeenCommits } from "../../../lib/pr/types";
-import { cachedFetch, invalidate, primeCache } from "../../../lib/resourceCache";
+import { cachedFetch, invalidate, invalidatePrefix, primeCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
-import { changedFilesKey } from "../../../lib/reviewWorkspaces/cache";
+import { changedFilesKey, reviewWorkspacePrefix } from "../../../lib/reviewWorkspaces/cache";
+import type { DecisionChecksState } from "../../../lib/reviewWorkspaces/decisionChecks";
+import type { ReviewDraft } from "../../../lib/reviewWorkspaces/drafts";
 import {
   type FeedbackInput,
   feedbackItemKey,
@@ -64,6 +66,15 @@ let cancelled: string[] = [];
 // What the checklist reads as after the cache is invalidated.
 let reread: VerificationChecklist;
 let mutationState: MutationTestingState;
+const NO_DECISION_CHECKS: DecisionChecksState = {
+  modelReady: false,
+  checks: [],
+  resultHeadSha: null,
+  resultMergeBaseSha: null,
+  resultModel: null,
+  run: null,
+};
+let decisionChecks: DecisionChecksState;
 // The feedback the server has, and what the tab saved.
 let feedbackRows: ReportFeedback[];
 let savedFeedback: FeedbackInput[];
@@ -75,6 +86,8 @@ beforeEach(() => {
   cancelled = [];
   reread = checklist();
   mutationState = { run: null, headSha: HEAD, blocked: null, sandboxNotes: "" };
+  decisionChecks = NO_DECISION_CHECKS;
+  invalidatePrefix(reviewWorkspacePrefix(pr.id));
   feedbackRows = [];
   savedFeedback = [];
   stubReviewApi({
@@ -95,6 +108,7 @@ beforeEach(() => {
       };
     },
     getMutationTesting: async () => mutationState,
+    getDecisionChecks: async () => decisionChecks,
     verificationUpstack: async () => ({ headSha: HEAD, layers: [], note: null }),
     startVerification: async (_ws, prId, sections) => {
       started.push(prId);
@@ -209,10 +223,15 @@ const answered = (report: VerificationReport) =>
 const HEAD = pr.headSha as string;
 const NO_EVIDENCE: VerificationEvidence = { headSha: HEAD, items: [] };
 
-async function mount(state: VerificationChecklist, evidence: VerificationEvidence = NO_EVIDENCE) {
+async function mount(
+  state: VerificationChecklist,
+  evidence: VerificationEvidence = NO_EVIDENCE,
+  drafts: Partial<ReviewDraft>[] = [],
+) {
   // Every read the tab makes comes from the cache, so none reaches a client.
   primeCache(verificationKey(pr.id), state);
   primeCache(evidenceKey(pr.id), evidence);
+  primeCache(draftsKey(pr.id, pr.headSha, state), { drafts });
   primeCache(changedFilesKey(pr) ?? "", { headSha: "", mergeBaseSha: "", files: [] });
   primeCache(treeKey(pr) ?? "", { headSha: "", paths: [] });
   const mounted = await mountForInteraction(createElement(VerificationTab, { ctx }));
@@ -255,6 +274,42 @@ const recurring = (over: Partial<PreventionSuggestion> = {}): PreventionSuggesti
 });
 
 describe("VerificationTab", () => {
+  it("gives the same report and verdict when a decision check fails", async () => {
+    const card = (host: HTMLElement) => host.querySelector('section[aria-label="Decision checks"]');
+    const state = checklist({ items: answered(goodReport), report: goodReport });
+    const plain = await mount(state);
+    const before = plain.textContent;
+    expect(before).toContain("Adds a cache in front of the user lookup.");
+    expect(card(plain)).toBeNull();
+    unmount();
+
+    decisionChecks = {
+      ...NO_DECISION_CHECKS,
+      modelReady: true,
+      resultHeadSha: HEAD,
+      checks: [
+        {
+          name: "Debug code",
+          question: "Does it add debug code?",
+          result: {
+            status: "failed",
+            files: [{ path: "src/a.ts", status: "failed", probability: 0.97, note: null }],
+            passedFiles: 0,
+            skippedBinary: 0,
+            skippedLockfiles: 0,
+          },
+        },
+      ],
+    };
+    invalidatePrefix(reviewWorkspacePrefix(pr.id));
+    const host = await mount(state);
+    await waitFor(() => card(host) !== null, "the decision checks");
+    expect(card(host)?.textContent).toContain("Failed");
+    const rest = host.cloneNode(true) as HTMLElement;
+    card(rest)?.remove();
+    expect(rest.textContent).toBe(before);
+  });
+
   it("groups the checks by theme and says what each one's result found", async () => {
     const report: VerificationReport = {
       ...goodReport,
@@ -667,6 +722,19 @@ describe("VerificationTab", () => {
     expect(savedFeedback.map((f) => [f.runId, f.section, f.action])).toEqual([
       [withDisproved().items.find((i) => i.section === "tests")?.result?.id, "tests", "posted-pr"],
     ]);
+  });
+
+  it("leaves a finding already posted from the diff out of Request changes", async () => {
+    invalidate("");
+    const sourceKey = "tests:src/cache.test.ts:mocks the cache";
+    const host = await mount(withDisproved(), NO_EVIDENCE, [
+      { source: "verification", sourceKey, status: "posted" },
+    ]);
+    button(host, "Request changes")?.click();
+    const box = () =>
+      host.querySelector('input[aria-label="Include Mocks the cache"]') as HTMLInputElement | null;
+    await waitFor(() => !!box(), "the draft");
+    expect(box()?.disabled).toBe(true);
   });
 
   it("copies the whole report as Markdown", async () => {
@@ -1424,6 +1492,14 @@ describe("resultVerdict", () => {
       [
         "flow",
         { ...base, flow: { title: "", explanation: "", mermaid: "flowchart TD" } },
+        { text: "Drawn", tone: "muted" },
+      ],
+      [
+        "flow",
+        {
+          ...base,
+          flow: { title: "", explanation: "", mermaid: "", graph: { nodes: [], edges: [] } },
+        },
         { text: "Drawn", tone: "muted" },
       ],
       [

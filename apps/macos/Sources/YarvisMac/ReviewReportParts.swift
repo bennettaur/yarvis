@@ -178,6 +178,22 @@ extension View {
     }
 }
 
+extension View {
+    /// Tells the server these verification runs' results were seen, once the
+    /// tab showing them is really on screen.
+    func recordsViewed(_ context: ReviewTabContext, runIds: [String]) -> some View {
+        task(id: context.isActive ? runIds : []) {
+            guard context.isActive, !runIds.isEmpty else { return }
+            while !context.workspace.page.pageVisible {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            // Nobody asked for this, so a failure stays quiet. The next visit records it.
+            try? await context.client.markVerificationViewed(workspaceId: context.pr.workspaceId,
+                                                             prId: context.pr.prId, runIds: runIds)
+        }
+    }
+}
+
 /// The section heading the agent tabs use.
 struct ReviewSectionTitle: View {
     let text: String

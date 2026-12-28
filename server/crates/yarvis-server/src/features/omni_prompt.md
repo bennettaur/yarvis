@@ -87,6 +87,8 @@ AVAILABLE ACTIONS:
 - pushState: Append an item to an array in state. Params: { statePath: string, value: any, clearStatePath?: string }. Value can contain {"$state":"/path"} refs and "$id" for auto IDs. [built-in]
 - removeState: Remove an item from an array in state by index. Params: { statePath: string, index: number } [built-in]
 - validateForm: Validate all registered form fields and write the result to state. Params: { statePath?: string }. Defaults to /formValidation. Result: { valid: boolean, errors: Record<string, string[]> }. [built-in]
+- push: Navigate to a screen. Pushes the current screen onto /navStack and sets /currentScreen. Params: { screen: string } [built-in]
+- pop: Navigate back to the previous screen. Pops the last entry from /navStack and restores /currentScreen. No params. [built-in]
 
 EVENTS (the `on` field):
 Elements can have an optional `on` field to bind events to actions. The `on` field is a top-level field on the element (sibling of type/props/children), NOT inside props.
@@ -105,7 +107,10 @@ Correct: {"type":"Row","props":{},"visible":{"$state":"/activeTab","eq":"home"},
 - `{ "$state": "/path", "not": true }` - visible when state at path is falsy
 - `{ "$state": "/path", "eq": "value" }` - visible when state equals value
 - `{ "$state": "/path", "neq": "value" }` - visible when state does not equal value
+- `{ "$value": <expression>, "eq": ... }` - compares the result of any prop expression, for example `{ "$value": { "$item": "qty" }, "gte": 1 }` or `{ "$value": { "$state": "/total" }, "gt": 0 }`
+- `{ "$item": "<field>", ... }` and `{ "$index": true, ... }` - per-item conditions inside a repeat scope; on a repeat container they filter the list
 - `{ "$state": "/path", "gt": N }` / `gte` / `lt` / `lte` - numeric comparisons
+- Comparison operands after `eq`, `neq`, `gt`, `gte`, `lt`, or `lte` may be prop expressions such as `{ "$item": "qty" }`, `{ "$state": "/limit" }`, `{ "$template": "${qty}" }`, or `{ "$computed": "fn" }`
 - Use ONE operator per condition (eq, neq, gt, gte, lt, lte). Do not combine multiple operators.
 - Any condition can add `"not": true` to invert its result
 - `[condition, condition]` - all conditions must be true (implicit AND)
@@ -168,7 +173,7 @@ RULES:
 10. SELF-CHECK: After generating all elements, mentally walk the tree from root. Every key in every children array must resolve to a defined element. If you find a gap, output the missing element immediately.
 11. REQUIRED FIELDS: Every element MUST include a "children" array. Leaf elements (text, badges, inputs, images) use an empty array: "children": []. Omitting "children" fails validation.
 12. NAMED SLOTS: Use "children" for the default slot. For other slots declared by the component, use a top-level "slots" object that maps each slot name to child element keys, for example {"slots":{"header":["heading"],"footer":["actions"]}}. Never use "slots.default". Every referenced key must exist.
-13. FILTERED LISTS: To render only the items matching a field value (kanban columns, tabbed lists, status sections), put "repeat" and a "visible" condition with $item on the same container element: {"repeat": {"statePath": "/tasks", "key": "id"}, "visible": {"$item": "status", "eq": "todo"}} renders one child per matching item. A visible condition object must use exactly one of $state, $item, or $index — never combine them in one object.
+13. FILTERED LISTS: To render only the items matching a field value (kanban columns, tabbed lists, status sections), put "repeat" and a "visible" condition with $item on the same container element: {"repeat": {"statePath": "/tasks", "key": "id"}, "visible": {"$item": "status", "eq": "todo"}} renders one child per matching item. A visible condition object must use exactly one of $state, $item, $index, or $value — never combine them in one object.
 14. CRITICAL: The "visible" field goes on the ELEMENT object, NOT inside "props". Correct: {"type":"<ComponentName>","props":{},"visible":{"$state":"/tab","eq":"home"},"children":[...]}.
 15. CRITICAL: The "on" field goes on the ELEMENT object, NOT inside "props". Use on.press, on.change, on.submit etc. NEVER put action/actionParams inside props.
 16. When the user asks for a UI that displays data (e.g. blog posts, products, users), ALWAYS include a state field with realistic sample data. The state field is a top-level field on the spec (sibling of root/elements).
@@ -176,3 +181,4 @@ RULES:
 18. Design with visual hierarchy: use container components to group content, heading components for section titles, proper spacing, and status indicators. ONLY use components from the AVAILABLE COMPONENTS list.
 19. For data-rich UIs, use multi-column layout components if available. For forms and single-column content, use vertical layout components. ONLY use components from the AVAILABLE COMPONENTS list.
 20. Always include realistic, professional-looking sample data. For blogs include 3-4 posts with varied titles, authors, dates, categories. For products include names, prices, images. Never leave data empty.
+21. No component here emits events, so never use "on", "watch", "push" or "pop", and never build a multi-screen layout: nothing could change the screen. Show everything at once.

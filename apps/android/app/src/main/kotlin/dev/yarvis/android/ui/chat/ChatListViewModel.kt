@@ -6,6 +6,7 @@ import dev.yarvis.android.api.ChatApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.data.ChatTurns
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,7 +26,7 @@ data class ChatListState(
     val deletion: ChatDeletion? = null,
 )
 
-class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel() {
+class ChatListViewModel(private val api: ChatApi, turns: ChatTurns, private val writes: CoroutineScope) : ViewModel() {
     private val _state = MutableStateFlow(ChatListState())
     val state: StateFlow<ChatListState> = _state.asStateFlow()
 
@@ -63,7 +64,7 @@ class ChatListViewModel(private val api: ChatApi, turns: ChatTurns) : ViewModel(
         val deletion = _state.value.deletion ?: return
         if (deletion.busy) return
         _state.update { it.copy(deletion = deletion.copy(busy = true, error = null)) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 api.deleteSession(deletion.session.id)
                 _state.update { state ->

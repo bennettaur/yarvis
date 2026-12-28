@@ -8,6 +8,7 @@ pub mod claim_proof;
 pub mod claude_session;
 pub mod comments;
 pub mod coverage;
+pub mod decision_checks;
 pub mod definitions;
 pub mod drafts;
 pub mod evidence_routes;

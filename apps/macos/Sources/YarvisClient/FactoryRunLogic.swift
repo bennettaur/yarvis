@@ -133,6 +133,76 @@ public struct FactoryCardsShown: Equatable, Sendable {
     }
 }
 
+/// Going through the open requests one at a time, in the server's order.
+public struct FactoryRequestWalk: Sendable, Equatable {
+    /// The request on screen, held so a re-read that puts another first
+    /// doesn't swap it out while the user is answering it.
+    private var heldId: String?
+    private var skipped: Set<String> = []
+
+    public init() {}
+
+    /// The request to show. Nil once each has been answered or skipped.
+    public func current(in requests: [FactoryRequest]) -> FactoryRequest? {
+        let left = requests.filter { !skipped.contains($0.id) }
+        return left.first { $0.id == heldId } ?? left.first
+    }
+
+    /// The walk after a re-read, or nil when it is over and the whole list comes back.
+    public func following(_ requests: [FactoryRequest]) -> FactoryRequestWalk? {
+        guard let current = current(in: requests) else { return nil }
+        var next = self
+        next.heldId = current.id
+        return next
+    }
+
+    public func skipping(_ request: FactoryRequest, in requests: [FactoryRequest]) -> FactoryRequestWalk? {
+        var next = self
+        next.skipped.insert(request.id)
+        return next.following(requests)
+    }
+}
+
+// MARK: Problems
+
+/// The form that reports a problem with work that has merged.
+public struct FactoryProblemForm: Sendable, Equatable {
+    /// The longest title the web's form takes.
+    public static let maxTitle = 256
+
+    public var title = "" { didSet { title = clipScalars(title, to: Self.maxTitle) } }
+    public var details = ""
+    /// The ticket picked, on a run with several.
+    public var ticketId: String?
+
+    public init() {}
+
+    public var isReady: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The ticket the report is about: the one picked, or the first.
+    public func ticket(_ merged: [FactoryTicket]) -> FactoryTicket? {
+        merged.first { $0.id == ticketId } ?? merged.first
+    }
+
+    /// Settles on a ticket, so one that merges later can't take over a report being typed.
+    public mutating func settle(on merged: [FactoryTicket]) {
+        ticketId = ticket(merged)?.id
+    }
+
+    /// Empties what was sent and keeps the ticket picked.
+    public mutating func clear() {
+        title = ""
+        details = ""
+    }
+
+    public static let queued = "Queued a new run to fix it, with this work's PR and criteria in its ticket."
+}
+
+extension FactoryRun {
+    /// The tickets a problem can be reported on.
+    public var mergedTickets: [FactoryTicket] { currentTickets.filter { $0.status == .merged } }
+}
+
 // MARK: Notes
 
 public enum FactoryNote {
@@ -314,6 +384,39 @@ extension FactoryPrReview {
         default: return error == nil ? "reviewing" : "the review failed"
         }
     }
+
+    /// Shown after the outcome.
+    public var costText: String? {
+        costUsd.map { "$" + String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), $0) }
+    }
+
+    /// The small things nobody asked for, which don't hold the PR up. The rest
+    /// of `uncovered` is among the findings.
+    public var minorExtras: [String] { (uncovered ?? []).filter { $0.minor == true }.map(\.seenAt) }
+
+    public var minorExtrasTitle: String {
+        "\(minorExtras.count) minor change\(minorExtras.count == 1 ? "" : "s") nobody asked for"
+    }
+
+    /// What asks for each thing the change does, so a wrong match can be seen.
+    /// `offset` is `FactoryRun.criteriaBefore` for the reviewed ticket.
+    public func askedFor(offset: Int) -> [String] {
+        (covered ?? []).map { item in
+            if let quote = item.quote, !quote.isEmpty { return "\(item.seenAt): “\(quote)”" }
+            let numbers = (item.criteria ?? []).map { String($0 + offset) }.joined(separator: ", ")
+            return "\(item.seenAt): criterion \(numbers)"
+        }
+    }
+
+    public var askedForTitle: String {
+        let count = covered?.count ?? 0
+        return count == 1 ? "1 change matched to what asked for it" : "\(count) changes matched to what asked for them"
+    }
+}
+
+extension SeenBehaviour {
+    /// `Retries the call (src/a.ts:3)`.
+    var seenAt: String { "\(behaviour) (\(path)\(line.map { ":\($0)" } ?? ""))" }
 }
 
 extension PrFinding {

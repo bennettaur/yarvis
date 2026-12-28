@@ -15,18 +15,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.data.AttentionRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Answers server approvals from the banner shown over every page. */
-class ApprovalBannerViewModel(private val repository: AttentionRepository) : ViewModel() {
+class ApprovalBannerViewModel(private val repository: AttentionRepository, private val writes: CoroutineScope) : ViewModel() {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
@@ -41,7 +41,7 @@ class ApprovalBannerViewModel(private val repository: AttentionRepository) : Vie
     fun answer(approval: ServerApproval, approve: Boolean, allowForSecs: Int?) {
         if (_busy.value) return
         _busy.value = true
-        viewModelScope.launch {
+        writes.launch {
             try {
                 _message.value = repository.answerApproval(approval, approve, allowForSecs)
             } catch (e: CancellationException) {

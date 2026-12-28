@@ -1,0 +1,21 @@
+[package]
+name = "yarvis-code-mode"
+version = "0.1.0"
+description = "Runs a program the assistant wrote in a Monty worker under macOS Seatbelt, with tools as its functions"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Must match MONTY_VERSION: the worker and the pool speak one version's protocol.
+monty-pool = "=1.7.0"
+monty-types = "=1.7.0"
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["process", "time", "macros"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

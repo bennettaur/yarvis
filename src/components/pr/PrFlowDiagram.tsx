@@ -4,9 +4,8 @@ import { useMemo } from "react";
 import { type PrGuideGraph, toExcalidrawSkeleton } from "../../lib/pr/flowDiagram";
 
 /**
- * The guide's code graph drawn in Excalidraw. Loaded lazily by
- * `PrFlowDiagramSection`: Excalidraw is a large bundle, and most reviews never
- * open the diagram.
+ * An agent's graph drawn in Excalidraw. Loaded lazily by `FlowGraph`:
+ * Excalidraw is a large bundle, and most reviews never open a diagram.
  *
  * Read-only: the reader can pan, zoom and export it, but not edit it. Its
  * text comes from an untrusted pull request, so nothing else is offered. View

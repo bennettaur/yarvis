@@ -7,6 +7,7 @@ import {
   type SurfaceState,
   stateAfterCloseTab,
   stateAfterOpenEditor,
+  stateAfterOpenTeammates,
 } from "./surfaceState";
 
 /** A surface holding `count` terminal tabs, with the first one active. */
@@ -117,6 +118,19 @@ describe("stateAfterCloseTab", () => {
     const next = stateAfterCloseTab(withTabs(1), "t0", "none", []);
     expect(next.tabs).toHaveLength(0);
     expect(next.activeTabId).toBe("");
+  });
+});
+
+describe("stateAfterOpenTeammates", () => {
+  it("opens one tab, and goes back to it when asked again", () => {
+    const opened = stateAfterOpenTeammates(withTabs(1));
+    const tab = opened.tabs[1];
+    expect(tab?.kind).toBe("teammates");
+    expect(opened.activeTabId).toBe(tab?.id ?? "");
+    const elsewhere = { ...opened, activeTabId: opened.tabs[0]?.id ?? "" };
+    const again = stateAfterOpenTeammates(elsewhere);
+    expect(again.tabs).toEqual(opened.tabs);
+    expect(again.activeTabId).toBe(tab?.id ?? "");
   });
 });
 

@@ -309,8 +309,9 @@ struct ChatPanel: View {
             ChatConversation(thread: thread)
             if let front = thread.approvals.first {
                 ToolApprovalBar(request: front, waitingCount: thread.approvals.count - 1,
+                                client: thread.client, saving: thread.remembering.contains(front.id),
                                 answer: { thread.answer(front, approved: $0) },
-                                alwaysAllow: { thread.alwaysAllow(front) })
+                                alwaysAllow: { thread.alwaysAllow(front, headsDownToo: $0) })
             }
             if let notice = thread.notice {
                 HStack {

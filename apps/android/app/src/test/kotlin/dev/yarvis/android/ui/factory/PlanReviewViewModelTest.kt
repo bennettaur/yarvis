@@ -6,6 +6,7 @@ import dev.yarvis.android.api.PlanLine
 import dev.yarvis.android.api.PlanRepo
 import dev.yarvis.android.api.PlanReview
 import dev.yarvis.android.api.ReauthCancelledException
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
@@ -32,7 +33,7 @@ class PlanReviewViewModelTest {
 
     @Test
     fun `it accepts the version it shows, whatever the session wrote since`() {
-        val vm = PlanReviewViewModel(api, "s1")
+        val vm = PlanReviewViewModel(api, "s1", testWrites())
         api.plan = plan.copy(hash = "h2", title = "Something else")
         vm.accept()
 
@@ -43,7 +44,7 @@ class PlanReviewViewModelTest {
 
     @Test
     fun `a changed plan is refused, and the edits stay until the user loads the latest`() {
-        val vm = PlanReviewViewModel(api, "s1")
+        val vm = PlanReviewViewModel(api, "s1", testWrites())
         api.failures["accept"] = ApiException(409, "the session changed the plan")
         vm.edit { it.copy(title = "Money back") }
         vm.accept()
@@ -60,7 +61,7 @@ class PlanReviewViewModelTest {
 
     @Test
     fun `closing the code prompt leaves the plan up with no error`() {
-        val vm = PlanReviewViewModel(api, "s1")
+        val vm = PlanReviewViewModel(api, "s1", testWrites())
         api.failures["accept"] = ReauthCancelledException()
         vm.accept()
 
@@ -70,7 +71,7 @@ class PlanReviewViewModelTest {
 
     @Test
     fun `a second tap while accepting sends nothing more`() {
-        val vm = PlanReviewViewModel(api, "s1")
+        val vm = PlanReviewViewModel(api, "s1", testWrites())
         val gate = CompletableDeferred<Unit>()
         api.gates["accept"] = gate
         vm.accept()
@@ -85,7 +86,7 @@ class PlanReviewViewModelTest {
     @Test
     fun `a failed load says so and can be tried again`() {
         api.failures["plan"] = IOException("offline")
-        val vm = PlanReviewViewModel(api, "s1")
+        val vm = PlanReviewViewModel(api, "s1", testWrites())
         assertEquals("Couldn't load the plan: offline", vm.now.loadError)
 
         api.failures.clear()

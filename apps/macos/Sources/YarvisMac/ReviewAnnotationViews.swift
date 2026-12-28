@@ -51,7 +51,7 @@ struct ReviewFileAnnotations {
             return AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
         case .draft:
             guard let draftActions else { return AnyView(EmptyView()) }
-            return AnyView(ReviewDraftLine(pr: context.pr, path: path, line: slot.line, actions: draftActions))
+            return AnyView(ReviewDraftLine(context: context, path: path, line: slot.line, actions: draftActions))
         }
     }
 

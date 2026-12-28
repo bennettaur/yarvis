@@ -45,7 +45,7 @@ pub struct GraphNode {
     pub end_line: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// True when this node is part of the pull request's own changes.
+    /// Whether the pull request changes this code. Left out when that couldn't be checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
 }
@@ -78,7 +78,7 @@ impl GraphEdge {
     }
 }
 
-/// The graph as a guide stores it (`pr_guides.graph`).
+/// The graph as it is stored, in a guide (`pr_guides.graph`) or a verification report's flow.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GraphSnapshot {
     pub nodes: Vec<GraphNode>,
@@ -152,6 +152,20 @@ pub struct CodeGraph {
     nodes: Vec<GraphNode>,
     index: HashMap<String, usize>,
     edges: Vec<GraphEdge>,
+}
+
+/// For a graph an agent answers with all at once, rather than recording it node by node.
+impl From<GraphSnapshot> for CodeGraph {
+    fn from(snapshot: GraphSnapshot) -> Self {
+        let mut graph = Self::new();
+        for node in snapshot.nodes {
+            graph.add_node(node);
+        }
+        for edge in snapshot.edges {
+            graph.add_edge(edge);
+        }
+        graph
+    }
 }
 
 impl CodeGraph {

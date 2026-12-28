@@ -10,7 +10,7 @@
  * - Sign-in and devices answer as one signed-in admin device.
  */
 
-import type { FakeTerminals } from "./fakeShell";
+import { type FakeTerminals, TEAMMATE_GRID } from "./fakeShell";
 
 type Handler = (cmd: string, args: Record<string, unknown>) => unknown;
 
@@ -148,6 +148,7 @@ export function installServerMock({ handleCommand, terminals, deviceToken }: Opt
               startOffset,
               endOffset,
               exit: null,
+              ...(id.startsWith("ws-teammate:") ? TEAMMATE_GRID : {}),
             }),
           );
           socket.receive(outputFrame(startOffset, scrollback));

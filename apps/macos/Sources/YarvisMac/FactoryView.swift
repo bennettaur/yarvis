@@ -53,8 +53,11 @@ private struct FactoryBoardPage: View {
                 lineCounts
                 FactoryQueueCard(model: model)
                 if !model.requests.isEmpty {
-                    ArmedWhileUnchanged(shown: model.cardsShown(outcomes)) { armed in
-                        FactoryRequestList(requests: model.requests, factory: model, armed: armed, outcomes: $outcomes) {
+                    // The next request takes the place of the one just answered, buttons included.
+                    ArmedWhileUnchanged(shown: model.cardsShown(outcomes),
+                                        delay: model.walk == nil ? approvalArmingDelay : popupArmingDelay) { armed in
+                        FactoryRequestList(requests: model.shownRequests, factory: model, armed: armed, outcomes: $outcomes,
+                                           walk: $model.walk, total: model.requests.count) {
                             await model.refresh()
                         }
                     }
@@ -69,6 +72,7 @@ private struct FactoryBoardPage: View {
                         FactoryBoard(model: model, runs: runs)
                     }
                 }
+                FactoryStageTimes(lines: model.timing?.lines ?? [])
                 FactoryFeedSkips(lines: model.fedLines, skips: model.skips)
             }
             .padding(24)
@@ -200,6 +204,7 @@ private struct FactoryBoard: View {
 
     var body: some View {
         let open = Dictionary(grouping: model.requests, by: \.runId)
+        let slow = Dictionary(grouping: model.timing?.slow ?? [], by: \.runId)
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 14) {
                 columns { Text($0.label).font(.caption.weight(.medium)).foregroundStyle(.secondary) }
@@ -210,7 +215,7 @@ private struct FactoryBoard: View {
                         columns { column in
                             VStack(spacing: 6) {
                                 ForEach(lane.runs.filter { $0.column == column }) { run in
-                                    FactoryRunCard(model: model, run: run, open: open[run.id] ?? [],
+                                    FactoryRunCard(model: model, run: run, open: open[run.id] ?? [], slow: slow[run.id] ?? [],
                                                    moves: factoryMoves(run, in: runs))
                                 }
                             }
@@ -239,6 +244,8 @@ private struct FactoryRunCard: View {
     let model: FactoryModel
     let run: FactoryRun
     let open: [FactoryRequest]
+    /// Where the run, or a ticket of it, is taking longer than usual.
+    let slow: [FactorySlowStay]
     /// Set on a queued run, which moves within its priority.
     let moves: (up: Bool, down: Bool)?
 
@@ -251,6 +258,9 @@ private struct FactoryRunCard: View {
                     Text(run.waitingOn(open))
                         .fontWeight(open.isEmpty ? .regular : .medium)
                         .foregroundStyle(open.isEmpty ? run.status.tone.color : .orange)
+                    ForEach(Array(slow.enumerated()), id: \.offset) { _, stay in
+                        Text("Slower than usual: \(stay.note())").foregroundStyle(.orange)
+                    }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -286,6 +296,49 @@ private struct FactoryRunCard: View {
         .padding(8)
         .background(.background, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(open.isEmpty ? Color.secondary.opacity(0.3) : .orange))
+    }
+}
+
+/// How long each line's work took in each stage lately, slowest first.
+private struct FactoryStageTimes: View {
+    let lines: [FactoryTiming.LineTimes]
+
+    var body: some View {
+        if !lines.isEmpty {
+            DisclosureGroup("Where time goes") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("The last 30 days. Waiting for your answer overlaps the stages it happened in.")
+                        .foregroundStyle(.secondary)
+                    ForEach(lines) { line in
+                        Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 4) {
+                            GridRow {
+                                Text(line.name).fontWeight(.semibold).gridColumnAlignment(.leading)
+                                Group {
+                                    Text("Half take under")
+                                    Text("Longest")
+                                    Text("Times")
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                            ForEach(line.stages, id: \.stage) { stage in
+                                GridRow {
+                                    Text(stage.label)
+                                    Text(stage.median)
+                                    Text(stage.longest)
+                                    Text(String(stage.stays))
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Times on \(line.name)")
+                    }
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+            }
+            .headsDownCard()
+        }
     }
 }
 

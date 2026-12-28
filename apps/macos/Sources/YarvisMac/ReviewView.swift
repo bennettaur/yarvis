@@ -191,7 +191,7 @@ final class ReviewKeyMonitor {
 
     init(model: ReviewWorkspaceModel) {
         self.model = model
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             // AppKit calls local monitors on the main thread.
             nonisolated(unsafe) let key = event
             let handled = MainActor.assumeIsolated { self?.handle(key) == true }
@@ -212,6 +212,13 @@ final class ReviewKeyMonitor {
         guard let model, !model.stopped, model.page.app.section == .review, model.page.workspace === model,
               let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
               window === (NSApp.mainWindow ?? window) else { return false }
+        if event.type == .leftMouseDown {
+            let groups = model.layout.groups
+            let tab = model.items.clicked(at: event.locationInWindow, in: window, tabs: groups.compactMap(\.activeId))
+            // The diff's rows are AppKit views, so their clicks may not reach the group's own tap.
+            if let tab, let group = groups.firstIndex(where: { $0.activeId == tab }) { model.focusGroup(group) }
+            return false
+        }
         let flags = event.modifierFlags
         let key = ReviewShortcut.key(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers)
         let press = ReviewShortcut.Press(key, command: flags.contains(.command), control: flags.contains(.control),
@@ -222,6 +229,7 @@ final class ReviewKeyMonitor {
             // mid-sentence, so it does nothing while a review tab is open.
             return shortcut == .closeTab && model.layout.activeTab != nil
         }
+        if event.isARepeat && !shortcut.repeats { return true }
         switch shortcut {
         case .nextTab: model.cycleTab(forward: true)
         case .prevTab: model.cycleTab(forward: false)
@@ -231,6 +239,7 @@ final class ReviewKeyMonitor {
         case .otherGroup: model.moveActiveToOtherGroup()
         case .nextFile: model.stepFile(forward: true)
         case .prevFile: model.stepFile(forward: false)
+        case .item(let action): model.run(action)
         }
         return true
     }

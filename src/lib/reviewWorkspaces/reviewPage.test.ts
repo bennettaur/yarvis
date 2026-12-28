@@ -10,11 +10,13 @@ import {
   mutationTarget,
   type ReviewPageInput,
   reviewPage,
+  themeTarget,
   unclaimedTarget,
   verdictTarget,
 } from "./reviewPage";
 import {
   CHECK_LABEL,
+  type ChangeTheme,
   type ChecklistItem,
   type ChecklistRun,
   DEFAULT_SECTIONS,
@@ -435,6 +437,21 @@ describe("feedback targets", () => {
     });
     expect(mutationTarget({ ...done, isCurrentHead: false })).toBeNull();
     expect(mutationTarget({ ...done, status: "running" })).toBeNull();
+  });
+
+  it("offers to post a theme with no risk only for its question", () => {
+    const theme: ChangeTheme = {
+      title: "Retries",
+      description: "Adds retries",
+      risk: "none",
+      cohesion: "core",
+      question: "",
+      files: [{ path: "http.ts" }],
+      unmitigated: "a timeout",
+    };
+    expect(themeTarget(theme).canPost).toBe(false);
+    expect(themeTarget({ ...theme, risk: "low" }).canPost).toBe(true);
+    expect(themeTarget({ ...theme, question: "Why here?" }).canPost).toBe(true);
   });
 });
 

@@ -25,17 +25,18 @@ struct Loaded<Value> {
 
 /// Runs `read` into `root[keyPath]` unless a value is there and `force` is
 /// false. An answer equal to what is shown changes nothing, so a poll that
-/// finds nothing new doesn't redraw the views reading it.
-@MainActor
+/// finds nothing new doesn't redraw the views reading it. The task ends once
+/// the answer is in, and is nil when nothing had to be read.
+@MainActor @discardableResult
 func loadInto<Root: AnyObject & Sendable, V: Sendable & Equatable>(
     _ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Loaded<V>>, force: Bool, client: YarvisClient,
     _ read: @escaping @Sendable (YarvisClient) async throws -> V
-) {
-    if !force && (root[keyPath: keyPath].value != nil || root[keyPath: keyPath].loading) { return }
+) -> Task<Void, Never>? {
+    if !force && (root[keyPath: keyPath].value != nil || root[keyPath: keyPath].loading) { return nil }
     root[keyPath: keyPath].generation += 1
     let generation = root[keyPath: keyPath].generation
     if root[keyPath: keyPath].value == nil { root[keyPath: keyPath].loading = true }
-    Task {
+    return Task {
         var next = root[keyPath: keyPath]
         do {
             let value = try await read(client)
@@ -103,6 +104,9 @@ final class ReviewPrModel {
     private(set) var drafts = Loaded<ReviewDrafts>()
     /// What `drafts` was last read for (`draftsKey`).
     private var draftsReadFor: String?
+    /// The last read started of each, for a caller that has to wait for it.
+    @ObservationIgnored private var draftsRead: Task<Void, Never>?
+    @ObservationIgnored private var changedFilesRead: Task<Void, Never>?
 
     // Worked out once per answer rather than on every draw.
     /// The changed files as the nav's tree.
@@ -165,9 +169,10 @@ final class ReviewPrModel {
 
     // MARK: Reads
 
+    @discardableResult
     private func load<V: Sendable & Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewPrModel, Loaded<V>>,
                                                force: Bool,
-                                               _ read: @escaping @Sendable (YarvisClient) async throws -> V) {
+                                               _ read: @escaping @Sendable (YarvisClient) async throws -> V) -> Task<Void, Never>? {
         loadInto(self, keyPath, force: force, client: client, read)
     }
 
@@ -190,7 +195,8 @@ final class ReviewPrModel {
     func loadChangedFiles(force: Bool = false) {
         guard pr.headSha != nil else { return }
         let (ws, id) = (workspaceId, prId)
-        load(\.changedFiles, force: force) { try await $0.reviewChangedFiles(workspaceId: ws, prId: id) }
+        let read = load(\.changedFiles, force: force) { try await $0.reviewChangedFiles(workspaceId: ws, prId: id) }
+        if let read { changedFilesRead = read }
     }
 
     func loadTree(force: Bool = false) {
@@ -227,10 +233,32 @@ final class ReviewPrModel {
     /// Reads the drafts when their key moved on, or always with `force`.
     func loadDrafts(force: Bool = false) {
         let key = draftsKey(headSha: pr.headSha, checklist: checklist.value)
-        let force = force || key != draftsReadFor
+        let force = force || key != draftsReadFor || drafts.error != nil
         draftsReadFor = key
         let (ws, id) = (workspaceId, prId)
-        load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
+        let read = load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
+        if let read { draftsRead = read }
+    }
+
+    /// The drafts to step through, in the order the files are listed, once any
+    /// read of them or of the files has landed.
+    func draftsToStep() async throws -> [ReviewDraft] {
+        while true {
+            // New commits drop the files, and a new head has its own drafts, so both are asked for again.
+            let commits = (pr.headSha, pr.mergeBaseSha)
+            loadChangedFiles()
+            loadDrafts()
+            let reads = (changedFilesRead, draftsRead)
+            await reads.0?.value
+            await reads.1?.value
+            if commits == (pr.headSha, pr.mergeBaseSha), reads == (changedFilesRead, draftsRead) { break }
+        }
+        if let error = drafts.error ?? changedFiles.error { throw ReadFailed(errorDescription: error) }
+        return draftsInFileOrder(drafts.value?.drafts ?? [], paths: fileOrder, headSha: pr.headSha)
+    }
+
+    private struct ReadFailed: LocalizedError {
+        var errorDescription: String?
     }
 
     /// Shows an answer at once, then reads the list again: a read already

@@ -79,7 +79,7 @@ class OkHttpPtyConnection(
     private val token: String,
     /** Should have no read timeout and send pings, since a quiet terminal is normal. */
     private val http: OkHttpClient,
-    sessionId: String,
+    private val sessionId: String,
     cols: Int,
     rows: Int,
     private val cwd: String? = null,
@@ -221,10 +221,12 @@ class OkHttpPtyConnection(
         val message = runCatching { YarvisJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return false
         fun field(key: String) = message[key] as? JsonPrimitive
         when (field("type")?.contentOrNull) {
-            "attached", "resync" -> stream.header(snapshot = field("mode")?.contentOrNull != "resume")
-            "size" -> channel.send(
-                PtyUpdate.Size(field("cols")?.intOrNull ?: 0, field("rows")?.intOrNull ?: 0, field("owner")?.longOrNull),
-            )
+            "attached", "resync" -> {
+                stream.header(snapshot = field("mode")?.contentOrNull != "resume")
+                // Drawn at the server's size, so the terminal needs it before the output that follows.
+                if (PtyIds.isTeammate(sessionId)) channel.send(size(message))
+            }
+            "size" -> channel.send(size(message))
             "exit" -> {
                 channel.send(PtyUpdate.Exit(field("code")?.intOrNull))
                 return true
@@ -232,6 +234,11 @@ class OkHttpPtyConnection(
             "error" -> channel.send(PtyUpdate.Error(field("error")?.contentOrNull ?: "The terminal refused to attach."))
         }
         return false
+    }
+
+    private fun size(message: JsonObject): PtyUpdate.Size {
+        fun field(key: String) = message[key] as? JsonPrimitive
+        return PtyUpdate.Size(field("cols")?.intOrNull ?: 0, field("rows")?.intOrNull ?: 0, field("owner")?.longOrNull)
     }
 
     private sealed interface Frame {

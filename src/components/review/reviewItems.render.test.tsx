@@ -20,6 +20,7 @@ const draft = (id: string, path: string, line: number, over: Partial<ReviewDraft
   ({
     id,
     source: "verification",
+    sourceKey: "tests:a.ts:t",
     label: "Bugs",
     path,
     line,

@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.factory
 
+import dev.yarvis.android.api.FactoryRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -121,5 +122,26 @@ class RequestRulesTest {
         assertNull(commitToApprove(request(purpose = "gate", ticketId = "t2"), run))
         assertNull(commitToApprove(request(purpose = "approve_pr"), null))
         assertEquals("Reviewed at 0123456", reviewedAt("0123456789"))
+    }
+
+    @Test
+    fun `a run page's buttons wait again when anything about its run changes`() {
+        val shown = listOf(ShownRequest(gate))
+        fun key(run: FactoryRun?) = runPageArmingKey(shown, emptyList(), emptyMap(), run)
+
+        assertEquals(key(run()), key(run()))
+        assertNotEquals(key(null), key(run()))
+        assertNotEquals(key(run(status = "queued")), key(run(status = "building")))
+        assertNotEquals(key(run()), runPageArmingKey(shown, listOf("offline"), emptyMap(), run()))
+    }
+
+    @Test
+    fun `an answer button takes no tap while the page has just moved or an answer is being sent`() {
+        assertTrue(takesTap(gate, "Approve", RequestInput(), armed = true))
+        assertFalse(takesTap(gate, "Approve", RequestInput(), armed = false))
+        assertFalse(takesTap(gate, "Approve", RequestInput(busy = true), armed = true))
+        assertFalse(takesTap(gate, "Send back", RequestInput(), armed = true))
+        assertTrue(takesTap(request(), null, RequestInput(text = "Use v2"), armed = true))
+        assertFalse(takesTap(request(), null, RequestInput(text = "Use v2"), armed = false))
     }
 }

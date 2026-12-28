@@ -33,7 +33,7 @@ use yarvis_agent_cli::stream_json::FileRead;
 
 use crate::features::agent_runs::service::RunActivity;
 use crate::features::review_workspaces::patch_files::{
-    GroupItem, PATCH_LIMITS, PatchIndexEntry, SKIM_LINES, size_text,
+    GroupItem, NO_LINE_CHANGES, PATCH_LIMITS, PatchIndexEntry, SKIM_LINES, size_text,
 };
 
 /// Lines a Read returns when it gives no `limit`: Claude Code's default.
@@ -313,7 +313,7 @@ fn judge(entry: &PatchIndexEntry, reads: &ReadMap, at: Where<'_>) -> Verdict {
     }
     if entry.patch_file.is_none() {
         return match entry.no_patch.as_deref() {
-            Some("no line changes") => Verdict::Examined,
+            Some(NO_LINE_CHANGES) => Verdict::Examined,
             other => Verdict::Gap(format!("no patch ({})", other.unwrap_or("null"))),
         };
     }

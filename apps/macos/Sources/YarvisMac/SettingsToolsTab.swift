@@ -70,6 +70,9 @@ private struct DecisionModelCard: View {
             feature("Pick specialists for delegated work",
                     "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
                     model.decision.pickSpecialists) { .pickSpecialists($0) }
+            feature("Check web pages the assistant reads",
+                    "When the assistant fetches a web page, the decision model says whether it looks like a prompt injection or a malicious page. A flagged page is still read, with a warning to you and the assistant. This only adds to the built-in checks, and a page it finds nothing in can still be unsafe. The page's text, title and site name are sent to the decision model, in several calls for a long page, which can take up to 8 seconds.",
+                    model.decision.checkWebPages) { .checkWebPages($0) }
             modeSetting("Keep unimportant notifications quiet",
                         "The decision model judges finished work and what the assistant reports back, such as a scheduled task's result, and one that can wait comes in without a notification. It still shows in the attention bar. Everything else always notifies, questions and approvals included. While it decides, a notification can arrive up to 8 seconds late. The item's title and text are sent to the decision model.",
                         model.decision.triageAttention) { .triageAttention($0) }
@@ -525,77 +528,227 @@ private struct McpEndpointCard: View {
 // MARK: Tool manager
 
 private struct ToolManagerCard: View {
-    let model: ToolsTabModel
+    @Bindable var model: ToolsTabModel
 
     var body: some View {
         SettingsCard(title: "Tool manager",
-                     help: "Control how each tool is exposed to the agent. **Always** keeps it in context; **Search** makes it discoverable on demand; **Disabled** hides it. An MCP tool asks before every call unless you mark it **Auto**.") {
+                     help: "Control how each tool is exposed to the agent. **Always** keeps it in context; **Search** makes it discoverable on demand; **Disabled** hides it. An MCP tool asks before every call unless you allow it, in chat and in heads-down mode separately. A tool you confirmed as **Read** on a server you trust runs without asking in both. A **High risk** tool always asks in heads-down mode. Tick tools to change several at once.") {
             ErrorLine(text: model.toolsError)
+            if let skipped = ToolsRules.skippedLine(model.skippedTools) {
+                Text(verbatim: skipped).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
+            ToolResetNotice(model: model)
             if model.tools.isEmpty {
                 Text("No tools registered yet.").font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(model.toolGroups) { group in ToolGroupView(model: model, group: group) }
+                filters
+                let groups = model.toolGroups
+                let picked = model.tickedTools.picked(in: groups)
+                if !picked.isEmpty { PickedToolsBar(model: model, picked: picked) }
+                ForEach(groups) { group in
+                    ToolGroupView(model: model, group: group, filtering: model.toolFilter.isOn)
+                }
+                if groups.isEmpty { Text("No tools match.").font(.caption).foregroundStyle(.secondary) }
             }
+        }
+    }
+
+    private var filters: some View {
+        HStack {
+            TextField("Search tools", text: $model.toolFilter.search).textFieldStyle(.roundedBorder)
+            Picker("Server", selection: $model.toolFilter.serverId) {
+                Text("All tools").tag(String?.none)
+                ForEach(model.servers) { Text($0.name).tag(String?.some($0.id)) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            Picker("Risk", selection: $model.toolFilter.risk) {
+                ForEach(ToolsRules.RiskFilter.all, id: \.self) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
         }
     }
 }
 
-/// Starts collapsed, so a server with dozens of tools doesn't turn the tab into a long scroll.
-private struct ToolGroupView: View {
+/// The tools that went back to asking because their server changed them. One
+/// notice for all of them, gone once the user has decided about each.
+private struct ToolResetNotice: View {
     let model: ToolsTabModel
+
+    var body: some View {
+        let reset = model.resetTools
+        if !reset.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(ToolsRules.resetTitle(reset.count))
+                Text("The text below comes from the servers, not from Yarvis. Read it before you allow a tool again.")
+                    .font(.caption).foregroundStyle(.secondary)
+                FittedScrollView(maxHeight: 290) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(reset) { row($0) }
+                    }
+                }
+                HStack {
+                    Button("Keep asking") { decide(reset, allow: false) }
+                    Button("Allow again where they were") { decide(reset, allow: true) }
+                }
+                .controlSize(.small)
+                .disabled(model.toolsBusy)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.orange.opacity(0.3)))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Tools that ask again")
+        }
+    }
+
+    private func row(_ tool: RegistryTool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                ServerText(text: tool.name).font(.caption.monospaced())
+                Text("on \(serverName(tool)) · was allowed in \(ToolsRules.wasAllowedIn(tool))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Group {
+                if tool.description.isEmpty {
+                    Text("No description.")
+                } else {
+                    ServerText(text: tool.description).textSelection(.enabled)
+                }
+            }
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 8)
+            .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+            ToolArguments(tool: tool)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func serverName(_ tool: RegistryTool) -> String {
+        model.servers.first { $0.id == tool.serverId }?.name ?? "an unknown server"
+    }
+
+    private func decide(_ tools: [RegistryTool], allow: Bool) {
+        Task { await model.saveTools(ToolsRules.resetDecision(tools, allow: allow)) }
+    }
+}
+
+/// What to do with the ticked tools.
+private struct PickedToolsBar: View {
+    let model: ToolsTabModel
+    let picked: [RegistryTool]
+
+    var body: some View {
+        let unconfirmed = picked.filter(ToolsRules.isUnconfirmed)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(picked.count) \(picked.count == 1 ? "tool" : "tools") ticked").font(.caption).foregroundStyle(.secondary)
+            WrapLayout(spacing: 6) {
+                ForEach(ToolsRules.bulkActions, id: \.label) { action in
+                    Button(action.label) { save(.consent(picked, action.consent)) }
+                }
+                Button("Confirm suggested ratings") { save(.rate(unconfirmed, nil)) }
+                    .disabled(unconfirmed.isEmpty)
+                    .help("Confirms the suggested rating of each ticked tool you haven't rated yet.")
+                Menu("Rate as…") {
+                    ForEach(ToolRisk.allCases, id: \.self) { risk in
+                        Button(risk.label) { save(.rate(picked, risk)) }
+                    }
+                }
+                .fixedSize()
+                .accessibilityLabel("Rate the ticked tools as")
+            }
+            .controlSize(.small)
+            .disabled(model.toolsBusy)
+            Text("Heads-down calls already waiting for you still need their own answer. Heads-down mode always asks before a high-risk tool, even when you allow it there.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    private func save(_ change: ToolChange) {
+        Task { await model.savePicked(picked, change) }
+    }
+}
+
+/// Starts collapsed, so a server with dozens of tools doesn't turn the tab
+/// into a long scroll, and opens while a filter is on, so what it found is in view.
+private struct ToolGroupView: View {
+    @Bindable var model: ToolsTabModel
     let group: ToolsRules.ToolGroup
+    let filtering: Bool
     @State private var expanded = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 6) {
-                if group.isMcp {
-                    Button(group.allAuto ? "Ask for every tool" : "Auto-approve every tool") {
-                        Task { await model.setGroupApproval(group, group.allAuto ? "ask" : "auto") }
+            // A closed group's rows would still be built on every keystroke in the search.
+            if expanded {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    if let server = group.server {
+                        ServerTrust(server: server, disabled: model.toolsBusy) { trusted in
+                            Task { await model.setTrust(server, trusted) }
+                        }
                     }
-                    .controlSize(.small)
-                    .help(group.allAuto ? "Make every tool on this server ask before each call."
-                        : "Let every tool on this server run without asking, on turns you typed rather than spoke.")
+                    if group.isMcp {
+                        Toggle("Tick \(group.tools.count == 1 ? "the tool" : "all \(group.tools.count) tools") shown here",
+                               isOn: Binding(get: { group.tools.allSatisfy(model.tickedTools.contains) },
+                                             set: { model.tickedTools.set(group.tools, $0) }))
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                    }
+                    ForEach(group.tools) { tool in ToolRow(model: model, tool: tool, server: group.server) }
                 }
-                ForEach(group.tools) { tool in ToolRow(model: model, tool: tool) }
+                .padding(.top, 4)
             }
         } label: {
             HStack(spacing: 4) {
                 Text(group.title.uppercased()).font(.caption.weight(.medium))
                 Text("· \(group.tools.count) \(group.tools.count == 1 ? "tool" : "tools")").font(.caption).foregroundStyle(.secondary)
-                if group.autoCount > 0 {
-                    Text("· \(group.autoCount) auto-approved").font(.caption).foregroundStyle(.orange)
-                }
+                ForEach(group.allowances, id: \.self) { Text("· \($0)").font(.caption).foregroundStyle(.orange) }
             }
         }
+        .onChange(of: filtering, initial: true) { _, on in expanded = on }
     }
 }
 
 private struct ToolRow: View {
-    let model: ToolsTabModel
+    @Bindable var model: ToolsTabModel
     let tool: RegistryTool
+    let server: McpServer?
+
+    private var ticked: Bool { model.tickedTools.contains(tool) }
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tool.name).lineLimit(1)
-                if !tool.description.isEmpty {
-                    Text(tool.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        HStack(alignment: .top) {
+            if tool.isMcp {
+                Toggle("", isOn: Binding(get: { ticked }, set: { model.tickedTools.set([tool], $0) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .accessibilityLabel("Tick \(showInvisible(tool.name))")
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                ServerText(text: tool.name).lineLimit(1)
+                if !tool.description.isEmpty { description }
+                if ticked { ToolArguments(tool: tool) }
+                if tool.isMcp {
+                    HStack(spacing: 8) {
+                        RiskControl(tool: tool, disabled: model.toolsBusy) { save(.rate([tool], $0)) }
+                        if tool.runsByRating(on: server) {
+                            Text("Runs without asking").font(.caption).foregroundStyle(.orange)
+                        }
+                    }
                 }
             }
             Spacer()
-            if tool.source == "mcp" {
-                Picker("", selection: Binding(get: { tool.approval },
-                                              set: { v in Task { await model.update(tool, approval: v) } })) {
-                    Text("Ask").tag("ask")
-                    Text("Auto").tag("auto")
-                }
-                .labelsHidden()
-                .fixedSize()
-                .help(ToolsRules.approvalHints[tool.approval] ?? "")
-                .accessibilityLabel("Approval for \(tool.name)")
-            }
-            Picker("", selection: Binding(get: { tool.policy }, set: { v in Task { await model.update(tool, policy: v) } })) {
+            if tool.isMcp { consentPickers }
+            Picker("", selection: Binding(get: { tool.policy }, set: { v in Task { await model.setPolicy(tool, v) } })) {
                 Text("Always").tag("always")
                 Text("Search").tag("search")
                 Text("Disabled").tag("disabled")
@@ -603,8 +756,45 @@ private struct ToolRow: View {
             .labelsHidden()
             .fixedSize()
             .help(ToolsRules.policyHints[tool.policy] ?? "")
-            .accessibilityLabel("Policy for \(tool.name)")
+            .accessibilityLabel("Policy for \(showInvisible(tool.name))")
         }
+        .controlSize(.small)
         .padding(.vertical, 3)
+    }
+
+    /// In full once ticked: it is what the user is about to allow.
+    @ViewBuilder private var description: some View {
+        let text = ServerText(text: tool.description).font(.caption).foregroundStyle(.secondary)
+        if ticked {
+            FittedScrollView(maxHeight: 160) {
+                text.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            text.lineLimit(1)
+        }
+    }
+
+    private var consentPickers: some View {
+        Group {
+            Picker("", selection: Binding(get: { tool.approval }, set: { save(.consent([tool], ToolConsent(chat: $0))) })) {
+                Text("Chat: ask").tag("ask")
+                Text("Chat: allowed").tag("auto")
+            }
+            .help(ToolsRules.chatHint(tool, server: server))
+            .accessibilityLabel("Chat approval for \(showInvisible(tool.name))")
+            Picker("", selection: Binding(get: { tool.headsDown }, set: { save(.consent([tool], ToolConsent(headsDown: $0))) })) {
+                Text("Heads-down: ask").tag(false)
+                Text("Heads-down: allowed").tag(true)
+            }
+            .help(ToolsRules.headsDownHint(tool, server: server))
+            .accessibilityLabel("Heads-down approval for \(showInvisible(tool.name))")
+        }
+        .labelsHidden()
+        .fixedSize()
+        .disabled(model.toolsBusy)
+    }
+
+    private func save(_ change: ToolChange) {
+        Task { await model.saveTools([change]) }
     }
 }

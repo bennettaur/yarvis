@@ -292,9 +292,18 @@ fn is_build(lower: &str) -> bool {
             "bunfig.toml" | "conftest.py" | "justfile" | "taskfile.yml" | "cmakelists.txt"
         )
         || name.ends_with(".bzl")
-        || under(lower, "src-tauri/tauri.conf.json")
+        || is_tauri_config(name)
         || under(lower, "src-tauri/capabilities/")
         || lower.ends_with(".vscode/tasks.json")
+}
+
+/// Tauri's config, which can set the commands a build runs: `tauri.conf.json`,
+/// `tauri.conf.json5` or `Tauri.toml`, and the platform files merged over it,
+/// such as `tauri.linux.conf.json`. A file passed with `--config` can have any
+/// name, so only one named in the same style is recognised.
+fn is_tauri_config(name: &str) -> bool {
+    let json = name.ends_with(".json") || name.ends_with(".json5");
+    name.starts_with("tauri.") && (name.ends_with(".toml") || (json && name.contains(".conf.")))
 }
 
 /// Whether `lower` is `path` (a file) or inside it (ending in `/`), at the
@@ -307,9 +316,14 @@ fn under(lower: &str, path: &str) -> bool {
     }
 }
 
+pub fn is_lockfile(path: &str) -> bool {
+    let name = file_name(path);
+    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+}
+
 fn is_dependency(lower: &str) -> bool {
     let name = file_name(lower);
-    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+    is_lockfile(lower)
         || MANIFESTS.contains(&name)
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
@@ -374,7 +388,7 @@ fn is_git_or_shell(lower: &str) -> bool {
 /// archives and media. Any other file whose diff git shows as binary may be
 /// text git was told, or tricked by a NUL byte, into hiding from the
 /// reviewer.
-fn is_binary_type(lower: &str) -> bool {
+pub fn is_binary_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
@@ -780,6 +794,13 @@ mod tests {
             "vite.config.ts",
             "web/vitest.config.mjs",
             "src-tauri/tauri.conf.json",
+            "src-tauri/tauri.conf.json5",
+            "src-tauri/tauri.linux.conf.json",
+            "src-tauri/tauri.release.conf.json",
+            "src-tauri/tauri.conf.release.json",
+            "src-tauri/Tauri.toml",
+            "src-tauri/Tauri.macos.toml",
+            "desktop/tauri.conf.json",
             "app/src-tauri/capabilities/default.json",
             "bunfig.toml",
             "tsconfig.json",
@@ -799,6 +820,7 @@ mod tests {
             assert!(flag(&[&line]).is_some(), "{path}");
         }
         assert_eq!(flag(&["M\tsrc/tauri.conf.json.md"]), None);
+        assert_eq!(flag(&["M\tsrc/lib/tauri.ts", "M\tdocs/tauri.json"]), None);
     }
 
     #[test]

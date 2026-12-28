@@ -258,6 +258,36 @@ private func output(_ offset: UInt64, _ s: String) -> FakeSocket.Step {
         #expect(updates == [.error("too many sessions"), .refused(code: 4400)])
     }
 
+    /// tmux decides a teammate's size, so its messages carry the size to show.
+    @Test func aTeammatesSizeComesBeforeItsOutputOnEveryAttach() async throws {
+        let id = "ws-teammate:w1/42/3"
+        let first = FakeSocket([attached("snapshot", start: 0, end: 2), output(0, "hi"),
+                                .message(.text(#"{"type":"size","cols":90,"rows":20,"owner":null}"#)), .close(1011)])
+        // tmux was attached to again, so the offsets start over.
+        let second = FakeSocket([attached("snapshot", start: 0, end: 3), output(0, "new"),
+                                 .message(.text(#"{"type":"error","error":"that teammate is gone"}"#)), .close(4400)])
+        let opener = FakeOpener([first, second])
+        let pty = PtyConnection(baseURL: base, token: "t", sessionId: id, cols: 80, rows: 24,
+                                opener: opener, sleep: RecordingSleeper().sleeper)
+        await pty.start()
+        #expect(await collect(pty.updates) == [
+            .size(cols: 80, rows: 24, owner: 1), .reset, .output(Data("hi".utf8)),
+            .size(cols: 90, rows: 20, owner: nil), .reconnecting,
+            .size(cols: 80, rows: 24, owner: 1), .reset, .output(Data("new".utf8)),
+            .error("that teammate is gone"), .refused(code: 4400),
+        ])
+        #expect(opener.urls.count == 2)
+    }
+
+    @Test func aTeammatesRefusalFallsBackToTheCloseReason() async throws {
+        let opener = FakeOpener([FakeSocket([.close(4400, "no such pane")])])
+        let pty = PtyConnection(baseURL: base, token: "t", sessionId: "ws-teammate:w1/42/3", cols: 80, rows: 24,
+                                opener: opener, sleep: RecordingSleeper().sleeper)
+        await pty.start()
+        #expect(await collect(pty.updates) == [.error("no such pane"), .refused(code: 4400)])
+        #expect(opener.urls.count == 1)
+    }
+
     @Test func a4401SignsOut() async throws {
         let pty = PtyConnection(baseURL: base, token: "t", sessionId: "x", cols: 80, rows: 24,
                                 opener: FakeOpener([FakeSocket([.close(4401)])]), sleep: RecordingSleeper().sleeper)
@@ -336,5 +366,20 @@ private func output(_ offset: UInt64, _ s: String) -> FakeSocket.Step {
         #expect(try JSONDecoder().decode(JSONValue.self, from: Data(resize.utf8))
             == .object(["type": .string("resize"), "cols": .number(120), "rows": .number(30)]))
         #expect(sent[5] == .text(#"{"type":"focus"}"#))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aTeammateIsNeverSentAResizeOrFocus() async throws {
+        let socket = OpenSocket()
+        let pty = PtyConnection(baseURL: base, token: "t", sessionId: "ws-teammate:w1/42/3", cols: 80, rows: 24,
+                                opener: Opener(socket: socket), sleep: realSleep)
+        await pty.start()
+        await socket.waitForSends(1)
+        await pty.resize(cols: 120, rows: 30)
+        await pty.focus()
+        await pty.send(input: Data("x".utf8))
+        await socket.waitForSends(2)
+        await pty.stop()
+        #expect(socket.sent.count == 2)
+        #expect(socket.sent.last == .data(Data("x".utf8)))
     }
 }

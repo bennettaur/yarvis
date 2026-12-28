@@ -52,6 +52,7 @@ use super::usage::TurnUsage;
 use crate::AppState;
 use crate::features::activity::turn::TurnActivity;
 use crate::features::browser::tools::{BROWSER_READ_MARK, BROWSER_TOOLS, found_no_browser};
+use crate::features::code_mode;
 use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
@@ -840,6 +841,9 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     options.reviewer = reviewer;
     options.live_tools = live_tools;
     options.stand_in = stand_in;
+    // A program makes many calls from one request, so the request has to be one
+    // the user wrote and read.
+    options.code_mode = policy.typed_by_user() && code_mode::enabled(&state);
     let toolset = match assemble_agent_toolset(&state, options).await {
         Ok(toolset) => toolset,
         Err(error) => {
@@ -1318,6 +1322,7 @@ mod tests {
         let telegram = TurnPolicy::for_source(Some(MessageSource::Telegram));
         assert!(telegram.started_remotely && !telegram.unattended);
         assert!(!telegram.at_the_app());
+        assert!(telegram.typed_by_user());
         assert!(!TurnPolicy::for_source(Some(MessageSource::ScheduledTask)).at_the_app());
     }
 

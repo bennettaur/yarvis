@@ -63,7 +63,14 @@ export interface EditorTab {
   worktree?: string;
 }
 
-export type Tab = TerminalTab | DiffTab | SetupLogTab | EditorTab;
+/** The tab with the workspace's agent team. A surface has at most one. */
+export interface TeammatesTab {
+  id: string;
+  title: string;
+  kind: "teammates";
+}
+
+export type Tab = TerminalTab | DiffTab | SetupLogTab | EditorTab | TeammatesTab;
 
 /**
  * A tab bound to an externally-managed PTY session (e.g. an agent session the
@@ -186,6 +193,13 @@ export function stateAfterOpenEditor(
     ...(file.worktree ? { worktree: file.worktree } : {}),
   };
   return addTab(prev, tab);
+}
+
+/** The state after the teammates tab is asked for: selected, and opened first if need be. */
+export function stateAfterOpenTeammates(prev: SurfaceState): SurfaceState {
+  const existing = prev.tabs.find((t) => t.kind === "teammates");
+  if (existing) return selectTab(prev, existing.id);
+  return addTab(prev, { id: uid("t"), title: "Teammates", kind: "teammates" });
 }
 
 /**

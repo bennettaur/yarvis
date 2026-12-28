@@ -45,6 +45,7 @@ function defaultSettings(): Settings {
     allowedSlashCommands: null,
     defaultAllowedSlashCommands: ["compact"],
     channelMessaging: null,
+    codeMode: null,
     diskWarningFreeGb: null,
     diskCriticalFreeGb: null,
     defaultDiskWarningFreeGb: 100,

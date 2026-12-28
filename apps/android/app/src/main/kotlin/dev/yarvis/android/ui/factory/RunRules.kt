@@ -148,6 +148,34 @@ fun outcome(review: FactoryPrReview): String = when {
     else -> "reviewing"
 }
 
+/** What the review cost, to follow [outcome]. */
+fun reviewCost(review: FactoryPrReview): String = review.costUsd?.let { " · $%.2f".format(Locale.ROOT, it) }.orEmpty()
+
+private fun behaviour(what: String, path: String, line: Int?) = "$what ($path${line?.let { ":$it" }.orEmpty()})"
+
+/** What a change does that nobody asked for, leaving out what is already a finding. */
+fun minorExtras(review: FactoryPrReview): List<String> =
+    review.uncovered.orEmpty().filter { it.minor }.map { behaviour(it.behaviour, it.path, it.line) }
+
+fun minorExtrasLabel(count: Int): String = "$count minor change${if (count == 1) "" else "s"} nobody asked for"
+
+/** Each thing a change does with what asks for it, so a wrong match can be seen. [offset] is as in [findingLead]. */
+fun askedFor(review: FactoryPrReview, offset: Int): List<String> = review.covered.orEmpty().map { item ->
+    val why = item.quote?.takeIf { it.isNotEmpty() }?.let { "“$it”" } ?: "criterion ${item.criteria.joinToString(", ") { "${it + offset}" }}"
+    "${behaviour(item.behaviour, item.path, item.line)}: $why"
+}
+
+fun askedForLabel(count: Int): String =
+    if (count == 1) "1 change matched to what asked for it" else "$count changes matched to what asked for them"
+
+/** The tickets the user can report a problem with. */
+fun mergedTickets(run: FactoryRun): List<FactoryTicket> = currentTickets(run).filter { it.status == "merged" }
+
+/** The server's limit on a problem's title, which becomes the new ticket's. */
+const val MAX_PROBLEM_TITLE_CHARS = 256
+
+const val PROBLEM_QUEUED = "Queued a new run to fix it, with this work's PR and criteria in its ticket."
+
 /** Says whose words a problem's detail is, and what it is about. [subject] is its review's. */
 fun problemLead(problem: CriteriaProblem, subject: String? = null): String {
     val label = when {

@@ -9,6 +9,7 @@ import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,7 @@ data class NewWorkspaceState(
 /** The new-workspace form, with the web's and the Mac app's labels and validation. */
 class NewWorkspaceViewModel(
     private val api: WorkspacesApi,
+    private val writes: CoroutineScope,
     name: String = "",
     /** The task the form opened from. */
     task: WorkspaceTask? = null,
@@ -158,7 +160,7 @@ class NewWorkspaceViewModel(
             harness = current.pickedHarness,
         )
         _state.update { it.copy(busy = true, error = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 val created = api.createWorkspace(request)
                 _state.update { it.copy(busy = false, created = created) }

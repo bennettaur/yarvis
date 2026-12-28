@@ -19,6 +19,7 @@ pub mod channel;
 pub mod chat;
 pub mod claude_tasks;
 pub mod clipboard;
+pub mod code_mode;
 pub mod core;
 pub mod custom_providers;
 pub mod digest;
@@ -265,12 +266,15 @@ pub fn is_web_link(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
+/// Lowercase hex, two characters a byte. Hashes in this form are stored and
+/// compared, so it must not change.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// 16 random bytes as 32 hex characters, for nonces and request ids.
 pub fn random_hex() -> String {
-    rand::random::<[u8; 16]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&rand::random::<[u8; 16]>())
 }
 
 /// The longest query an OAuth callback takes. Its query is a code, a state

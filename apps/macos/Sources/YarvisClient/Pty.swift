@@ -141,6 +141,8 @@ public actor PtyConnection {
         /// Clear the screen before the next output.
         case reset
         case output(Data)
+        /// The session's size. A teammate's comes with every attach and resync
+        /// too, before the output drawn for it.
         case size(cols: UInt16, rows: UInt16, owner: UInt64?)
         case exit(code: Int?)
         /// The server refused the attach; `refused(4400)` follows.
@@ -161,6 +163,8 @@ public actor PtyConnection {
     private let cwd: String?
     private var cols: UInt16
     private var rows: UInt16
+    /// tmux decides the size, so this never asks for one.
+    private let serverSized: Bool
     private var state = PtyStreamState()
     private var socket: (any WebSocketConnection)?
     private var task: Task<Void, Never>?
@@ -178,6 +182,7 @@ public actor PtyConnection {
         self.keepAlive = keepAlive
         self.url = baseURL.webSocketURL(path: "/api/pty/\(encodePathSegment(sessionId))") ?? baseURL
         self.token = token
+        serverSized = isTeammateSession(sessionId)
         self.cols = cols
         self.rows = rows
         self.cwd = cwd
@@ -212,7 +217,7 @@ public actor PtyConnection {
     }
 
     public func resize(cols: UInt16, rows: UInt16) async {
-        guard cols > 0, rows > 0 else { return }
+        guard !serverSized, cols > 0, rows > 0 else { return }
         self.cols = cols
         self.rows = rows
         try? await socket?.send(.text(PtyClientMessage.resize(cols: cols, rows: rows).text))
@@ -220,6 +225,7 @@ public actor PtyConnection {
 
     /// Takes over the PTY size, as typing does.
     public func focus() async {
+        guard !serverSized else { return }
         try? await socket?.send(.text(PtyClientMessage.focus.text))
     }
 
@@ -237,6 +243,7 @@ public actor PtyConnection {
         connecting: while !Task.isCancelled {
             let socket = opener.open(url)
             self.socket = socket
+            var refusalGiven = false
             let activity = SocketActivity()
             let watchdog = Task { [keepAlive] in await keepAlive.watch(socket, activity: activity) }
             defer { watchdog.cancel() }
@@ -253,12 +260,18 @@ public actor PtyConnection {
                         if !bytes.isEmpty { continuation.yield(.output(bytes)) }
                     case .text(let text):
                         switch PtyServerMessage.decode(text) {
-                        case .attached(let a), .resync(let a): state.header(a)
+                        case .attached(let a), .resync(let a):
+                            state.header(a)
+                            if serverSized, let cols = a.cols, let rows = a.rows {
+                                continuation.yield(.size(cols: cols, rows: rows, owner: a.owner))
+                            }
                         case .size(let c, let r, let o): continuation.yield(.size(cols: c, rows: r, owner: o))
                         case .exit(let code):
                             exited = true
                             continuation.yield(.exit(code: code))
-                        case .error(let message): continuation.yield(.error(message))
+                        case .error(let message):
+                            refusalGiven = true
+                            continuation.yield(.error(message))
                         case .unknown: break
                         }
                     }
@@ -271,6 +284,7 @@ public actor PtyConnection {
                     continuation.finish()
                     return
                 case .stop:
+                    if serverSized, !refusalGiven, !closed.reason.isEmpty { continuation.yield(.error(closed.reason)) }
                     continuation.yield(.refused(code: closed.code))
                     continuation.finish()
                     return

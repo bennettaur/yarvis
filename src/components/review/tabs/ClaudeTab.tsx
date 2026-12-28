@@ -12,9 +12,7 @@ import TerminalPanel from "../../TerminalPanel";
 import type { TabContext } from "./types";
 
 type SessionState =
-  | { kind: "starting" }
-  | { kind: "live" }
-  | { kind: "failed"; error: DisplayError };
+  { kind: "starting" } | { kind: "live" } | { kind: "failed"; error: DisplayError };
 
 /**
  * Claude Code for the workspace, reading every PR checked out in it, for asking

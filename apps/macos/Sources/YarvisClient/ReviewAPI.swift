@@ -217,11 +217,13 @@ extension YarvisClient {
     }
 
     /// Starts a run per section. Throws only when none started or joined;
-    /// the rest come back in `failed`.
+    /// the rest come back in `failed`. `fresh` runs even where nothing a
+    /// section read has changed; unset, it is true for one section on its own.
     public func startVerification(workspaceId: String, prId: String, sections: [String],
                                   namedTickets: [String] = [], choice: VerificationRunChoice = .init(),
-                                  harness: String? = nil) async throws -> StartedVerification {
+                                  harness: String? = nil, fresh: Bool? = nil) async throws -> StartedVerification {
         var body: [String: JSONValue] = ["sections": .array(sections.map(JSONValue.string))]
+        if let fresh { body["fresh"] = .bool(fresh) }
         if !namedTickets.isEmpty { body["namedTickets"] = .array(namedTickets.map(JSONValue.string)) }
         var override: [String: JSONValue] = [:]
         if let model = choice.model { override["model"] = .string(model) }
@@ -230,6 +232,37 @@ extension YarvisClient {
         if let harness, !harness.isEmpty { body["harness"] = .string(harness) }
         return try await post(StartedVerification.self, Self.reviewPrPath(workspaceId, prId, "/verification"),
                               body: .object(body))
+    }
+
+    /// Records that the reviewer had these runs' results on screen, so a
+    /// finding left alone was passed over rather than never seen.
+    public func markVerificationViewed(workspaceId: String, prId: String, runIds: [String]) async throws {
+        _ = try await send("POST", Self.reviewPrPath(workspaceId, prId, "/verification/viewed"),
+                           body: .object(["runIds": .array(runIds.map(JSONValue.string))]))
+    }
+
+    /// Runs the shown claims' tests on the PR's base and head. `confirmRunTests`
+    /// is the user agreeing to run them without a setup script.
+    public func startClaimProof(workspaceId: String, prId: String, headSha: String, claimsRunId: String,
+                                confirmRunTests: Bool) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/claim-proofs"), body: .object([
+            "headSha": .string(headSha), "claimsRunId": .string(claimsRunId), "confirmRunTests": .bool(confirmRunTests),
+        ]))
+    }
+
+    public func cancelClaimProof(workspaceId: String, prId: String) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/claim-proofs/cancel"))
+    }
+
+    /// Dismisses a suggestion for the whole repo: one like it isn't made again.
+    public func dismissPreventionSuggestion(id: String) async throws {
+        try await send("POST", Self.sidecar("/api/prevention-suggestions/\(encodePathSegment(id))/dismiss"))
+    }
+
+    /// Opens a workspace on the PR's repo for the ticked suggestions.
+    public func startPreventionSession(workspaceId: String, prId: String, suggestionIds: [String]) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/prevention/start"),
+                       body: .object(["suggestionIds": .array(suggestionIds.map(JSONValue.string))]))
     }
 
     public func verificationEvidence(workspaceId: String, prId: String) async throws -> VerificationEvidence {
@@ -244,33 +277,50 @@ extension YarvisClient {
         try await get(VerificationRunConfig.self, Self.sidecar("/api/pr-models/verification"))
     }
 
+    // MARK: Report feedback
+
+    public func verificationFeedback(workspaceId: String, prId: String) async throws -> [ReportFeedback] {
+        struct Answer: Decodable { var feedback: [ReportFeedback] }
+        return try await get(Answer.self, Self.reviewPrPath(workspaceId, prId, "/verification/feedback")).feedback
+    }
+
+    public func saveVerificationFeedback(workspaceId: String, prId: String,
+                                         _ input: FeedbackInput) async throws -> ReportFeedback {
+        let path = Self.reviewPrPath(workspaceId, prId, "/verification/feedback")
+        return try Self.decode(ReportFeedback.self, await send("PUT", path, body: input.body))
+    }
+
     // MARK: Draft comments
 
     public func reviewDrafts(workspaceId: String, prId: String) async throws -> ReviewDrafts {
         try await get(ReviewDrafts.self, Self.reviewPrPath(workspaceId, prId, "/drafts"))
     }
 
-    public func answerReviewDraft(workspaceId: String, prId: String, draftId: String,
+    /// `draft` is the one the user saw: an accept is refused if it has changed since.
+    public func answerReviewDraft(workspaceId: String, prId: String, draft: ReviewDraft,
                                   _ answer: DraftAnswer) async throws -> ReviewDraft {
         var body: [String: JSONValue] = [:]
         switch answer {
         case .accept(let text):
             body["action"] = .string("accept")
+            body["shown"] = draft.asShown
             if let text { body["body"] = .string(text) }
         case .drop: body["action"] = .string("drop")
         case .reopen: body["action"] = .string("reopen")
         }
         return try Self.decode(ReviewDraft.self, await send(
-            "PATCH", Self.reviewPrPath(workspaceId, prId, "/drafts/\(encodePathSegment(draftId))"),
+            "PATCH", Self.reviewPrPath(workspaceId, prId, "/drafts/\(encodePathSegment(draft.id))"),
             body: .object(body)))
     }
 
     static let postDraftsTimeout: TimeInterval = 10 * 60
 
-    /// Posts every accepted draft: one review on GitHub, one thread each on Azure.
-    public func postReviewDrafts(workspaceId: String, prId: String, summary: String,
+    /// Posts every accepted draft, if they are still the ones `shown`: one
+    /// review on GitHub, one thread each on Azure.
+    public func postReviewDrafts(workspaceId: String, prId: String, shown: [ReviewDraft], summary: String,
                                  seen: SeenCommits) async throws -> PostedDrafts {
         var body = seen.fields
+        body["shown"] = .array(shown.map(\.asShown))
         if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { body["summary"] = .string(summary) }
         var req = try request("POST", Self.reviewPrPath(workspaceId, prId, "/drafts/post"), body: .object(body))
         // The server answers once every draft is up, one request each on
@@ -283,6 +333,17 @@ extension YarvisClient {
            let partial = try? JSONDecoder().decode(PostedDrafts.self, from: data) { return partial }
         try checkAuthed(data, res)
         return try Self.decode(PostedDrafts.self, data)
+    }
+
+    // MARK: Decision checks
+
+    public func decisionChecks(workspaceId: String, prId: String) async throws -> DecisionChecksState {
+        try await get(DecisionChecksState.self, Self.reviewPrPath(workspaceId, prId, "/decision-checks"))
+    }
+
+    /// Joins the run already going, if there is one. Cancelled with `cancelAgentRun`.
+    public func startDecisionChecks(workspaceId: String, prId: String) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/decision-checks"))
     }
 
     // MARK: Mutation testing
@@ -536,6 +597,7 @@ extension YarvisClient {
             "question": .string(ask.question),
         ]
         if let head = ask.headSha { body["headSha"] = .string(head) }
+        if let about = ask.about { body["about"] = .string(about) }
         return try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object(body))
     }
 
