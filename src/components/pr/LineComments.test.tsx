@@ -70,6 +70,22 @@ const right = (line: number) => ({ side: "RIGHT" as const, line });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+function Harness({
+  line,
+  side,
+  threads,
+  onComments,
+}: {
+  line: number;
+  side: DiffSide;
+  threads: ReviewThread[];
+  onComments: (comments: LineComments) => void;
+}) {
+  const comments = useLineComments(prRef, file, threads);
+  onComments(comments);
+  return createElement(LineCommentBlock, { side, line, comments });
+}
+
 /**
  * Mounts the hook behind the block that renders it, so a test can post through
  * it and then hand it a new set of threads — what a subscriber refetch does to
@@ -81,15 +97,13 @@ function mount(line: number, side: DiffSide = "RIGHT") {
   const root = createRoot(host);
   let latest: LineComments | null = null;
 
-  function Harness({ threads }: { threads: ReviewThread[] }) {
-    const comments = useLineComments(prRef, file, threads);
+  const onComments = (comments: LineComments) => {
     latest = comments;
-    return createElement(LineCommentBlock, { side, line, comments });
-  }
+  };
 
   return {
     async render(threads: ReviewThread[]) {
-      root.render(createElement(Harness, { threads }));
+      root.render(createElement(Harness, { line, side, threads, onComments }));
       await settle();
       return latest as LineComments;
     },

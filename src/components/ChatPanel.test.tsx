@@ -325,6 +325,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
+/** The panel under an overlay that opens with the setter it hands out. */
+function OverlayHost({ onSetter }: { onSetter: (set: (open: boolean) => void) => void }) {
+  const [open, setOpen] = useState(false);
+  onSetter(setOpen);
+  return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
+}
+
 describe("ChatPanel", () => {
   it("lists the existing sessions and the available providers", async () => {
     sessions = [
@@ -882,12 +889,13 @@ describe("ChatPanel", () => {
       continuous: true,
     };
     let setOverlayOpen: (open: boolean) => void = () => {};
-    function OverlayHost() {
-      const [open, setOpen] = useState(false);
-      setOverlayOpen = setOpen;
-      return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
-    }
-    const mounted = await mountForInteraction(createElement(OverlayHost));
+    const mounted = await mountForInteraction(
+      createElement(OverlayHost, {
+        onSetter: (set) => {
+          setOverlayOpen = set;
+        },
+      }),
+    );
     unmount = mounted.unmount;
 
     mounted.host.querySelector<HTMLButtonElement>('button[aria-label="Start listening"]')?.click();

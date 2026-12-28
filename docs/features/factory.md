@@ -1449,7 +1449,7 @@ from what the session says. Once a step ends, its session loses the factory
 tools. While a step is running or waiting, its session can't write memories or
 tasks, or use `ask_user`: it asks only through the factory, and a ticket can't steer
 what later sessions recall. On a public repo it can't read your memories
-or tasks either (`recall`, `list_memories`, `list_tasks`), since anyone can write the ticket. The
+or tasks either (`recall`, `list_memories`, `lookup_entity`, `list_tasks`), since anyone can write the ticket. The
 factory reads whether the repo is private when you queue the ticket. If it
 can't tell, it treats the repo as public.
 

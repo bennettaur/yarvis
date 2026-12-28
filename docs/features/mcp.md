@@ -322,8 +322,9 @@ Memory tools:
 
 | Tool | What it does |
 | --- | --- |
-| `recall` | Searches memory by meaning, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
-| `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`) |
+| `recall` | Searches memory by meaning and by the words in the query, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
+| `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`), with the [people and things it names](assistant.md#people-and-things-memories-name) |
+| `lookup_entity` | Finds a person, project, repo or other thing by name, ticket key or link, with the memories about it. A session can give one a new name when it saves a memory, but can't change who a saved name means; that is done in chat |
 | `take_note` | Stores a quick note, which feeds the daily and weekly recaps |
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |
 | `forget` | Deletes a memory |
@@ -653,8 +654,8 @@ doesn't get `remember`,
 Yarvis agent reads memory and every workspace), even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
-when the run was queued, it doesn't get `recall`, `list_memories` or `list_tasks` either,
-since anyone can write the ticket it acts on. It gets them all back once the
+when the run was queued, it doesn't get `recall`, `list_memories`, `lookup_entity` or
+`list_tasks` either, since anyone can write the ticket it acts on. It gets them all back once the
 run ends.
 
 ### Linking a pull request
@@ -798,9 +799,11 @@ after a restart.
   answers go back to the asking agent and not to type secrets.
 - It checks the `Host` header. A web page that points a name it controls at
   127.0.0.1 can't reach it.
-- Memory contents are treated as untrusted data on the way out. `recall` and
-  `list_memories` wrap each result in tags that carry a per-request nonce, and
-  name that nonce in the warning that comes with them. Content that writes its
+- Memory contents are treated as untrusted data on the way out. `recall`,
+  `list_memories`, `lookup_entity` and `remember` (which can show a memory about
+  each person or thing a name was linked to or might mean) wrap stored text in
+  tags that carry a per-request nonce, and name that nonce in the warning that
+  comes with them. Content that writes its
   own closing tag can't end the block and give the calling agent instructions.
 - Memories written through this endpoint are stamped `source: "mcp"` and
   reported that way, so a reading agent can tell what it wrote itself from

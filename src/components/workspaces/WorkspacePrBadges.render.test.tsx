@@ -38,8 +38,8 @@ describe("WorkspacePrBadges", () => {
     expect(html).toContain("✓");
   });
 
-  it("counts per state once badges would crowd out the row", async () => {
-    const prs = Array.from({ length: 9 }, (_, i) => ({
+  it("counts per state past 5 PRs", async () => {
+    const prs = Array.from({ length: 6 }, (_, i) => ({
       ...PR,
       prNumber: i + 1,
       checkRollup: i < 2 ? ("failure" as const) : ("success" as const),
@@ -47,15 +47,15 @@ describe("WorkspacePrBadges", () => {
     const html = await renderToHtml(<WorkspacePrBadges prs={prs} />);
 
     expect(html).toContain("checks failing: 2");
-    expect(html).toContain("ready to merge: 7");
+    expect(html).toContain("ready to merge: 4");
     expect(html).not.toContain("web #1 ");
   });
 
-  it("keeps one badge per PR while they still fit", async () => {
-    const prs = Array.from({ length: 8 }, (_, i) => ({ ...PR, prNumber: i + 1 }));
+  it("keeps one badge per PR up to 5", async () => {
+    const prs = Array.from({ length: 5 }, (_, i) => ({ ...PR, prNumber: i + 1 }));
     const html = await renderToHtml(<WorkspacePrBadges prs={prs} />);
 
-    expect(html).toContain("web #8 ready to merge");
+    expect(html).toContain("web #5 ready to merge");
     expect(html).not.toContain("ready to merge: ");
   });
 

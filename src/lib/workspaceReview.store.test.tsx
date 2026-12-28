@@ -81,6 +81,18 @@ afterEach(() => {
   resetReviewComments();
 });
 
+function Switcher() {
+  const [workspaceId, setWorkspaceId] = useState("ws-store-1");
+  return (
+    <div>
+      <Probe workspaceId={workspaceId} label="panel" />
+      <button type="button" onClick={() => setWorkspaceId("ws-store-2")}>
+        switch
+      </button>
+    </div>
+  );
+}
+
 describe("useReviewComments", () => {
   it("shows one workspace's comments to every view of it", async () => {
     const mounted = await mountForInteraction(
@@ -128,17 +140,6 @@ describe("useReviewComments", () => {
   // The side panel is not remounted when the user switches workspaces — the
   // prop changes in place — so the list has to follow the id, not the mount.
   it("follows a changed workspace id rather than showing the previous one", async () => {
-    function Switcher() {
-      const [workspaceId, setWorkspaceId] = useState("ws-store-1");
-      return (
-        <div>
-          <Probe workspaceId={workspaceId} label="panel" />
-          <button type="button" onClick={() => setWorkspaceId("ws-store-2")}>
-            switch
-          </button>
-        </div>
-      );
-    }
     const mounted = await mountForInteraction(<Switcher />);
     unmount = mounted.unmount;
     expect(read(mounted.host, "panel")).toBe("Note.");

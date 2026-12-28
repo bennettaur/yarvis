@@ -60,55 +60,57 @@ interface HostOptions {
  * The report with a feedback store in memory that re-renders on a save, as
  * the tab's cache does, and is keyed like the server's table.
  */
+function Host({ options, saved }: { options: HostOptions; saved: FeedbackInput[] }) {
+  const [rows, setRows] = useState<ReportFeedback[]>(options.initial ?? []);
+  const [shown, setShown] = useState(options.report ?? report);
+  options.onMount?.(setShown);
+  const actions: ReportActions = {
+    feedback: {
+      runFor: (section) => `run-${section}`,
+      get: (section, runId, itemKey) =>
+        rows.find((r) => r.section === section && r.runId === runId && r.itemKey === itemKey),
+      save: async (input) => {
+        saved.push(input);
+        if (options.failSaves) throw new Error("sidecar is down");
+        setRows((current) => {
+          const prev = current.find(
+            (r) =>
+              r.section === input.section && r.runId === input.runId && r.itemKey === input.itemKey,
+          );
+          const keep = input.verdict === undefined;
+          const row: ReportFeedback = {
+            id: prev?.id ?? String(current.length),
+            runId: input.runId,
+            section: input.section,
+            kind: input.kind,
+            itemKey: input.itemKey,
+            verdict: keep ? (prev?.verdict ?? null) : (input.verdict ?? null),
+            rating: keep ? (prev?.rating ?? null) : (input.rating ?? null),
+            reason: keep ? (prev?.reason ?? null) : (input.reason ?? null),
+            actions: [...(prev?.actions ?? []), ...(input.action ? [input.action] : [])],
+            updatedAt: "",
+          };
+          return [row, ...current.filter((r) => r !== prev)];
+        });
+      },
+    },
+    ...options.extra,
+  };
+  return reportView({
+    report: shown,
+    onOpen: { open: () => {}, canOpen: () => true },
+    actions,
+    currentSections: options.currentSections,
+    input: { mutation: options.mutation },
+  });
+}
+
 function mountReport(options: HostOptions = {}) {
   const saved: FeedbackInput[] = [];
-  function Host() {
-    const [rows, setRows] = useState<ReportFeedback[]>(options.initial ?? []);
-    const [shown, setShown] = useState(options.report ?? report);
-    options.onMount?.(setShown);
-    const actions: ReportActions = {
-      feedback: {
-        runFor: (section) => `run-${section}`,
-        get: (section, runId, itemKey) =>
-          rows.find((r) => r.section === section && r.runId === runId && r.itemKey === itemKey),
-        save: async (input) => {
-          saved.push(input);
-          if (options.failSaves) throw new Error("sidecar is down");
-          setRows((current) => {
-            const prev = current.find(
-              (r) =>
-                r.section === input.section &&
-                r.runId === input.runId &&
-                r.itemKey === input.itemKey,
-            );
-            const keep = input.verdict === undefined;
-            const row: ReportFeedback = {
-              id: prev?.id ?? String(current.length),
-              runId: input.runId,
-              section: input.section,
-              kind: input.kind,
-              itemKey: input.itemKey,
-              verdict: keep ? (prev?.verdict ?? null) : (input.verdict ?? null),
-              rating: keep ? (prev?.rating ?? null) : (input.rating ?? null),
-              reason: keep ? (prev?.reason ?? null) : (input.reason ?? null),
-              actions: [...(prev?.actions ?? []), ...(input.action ? [input.action] : [])],
-              updatedAt: "",
-            };
-            return [row, ...current.filter((r) => r !== prev)];
-          });
-        },
-      },
-      ...options.extra,
-    };
-    return reportView({
-      report: shown,
-      onOpen: { open: () => {}, canOpen: () => true },
-      actions,
-      currentSections: options.currentSections,
-      input: { mutation: options.mutation },
-    });
-  }
-  return mountForInteraction(createElement(Host)).then((mounted) => ({ ...mounted, saved }));
+  return mountForInteraction(createElement(Host, { options, saved })).then((mounted) => ({
+    ...mounted,
+    saved,
+  }));
 }
 
 const buttonsIn = (el: Element, label: string) =>

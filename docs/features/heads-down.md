@@ -233,8 +233,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   through the calendar, which lists each meeting's attached files, and needs a
   tool that can open a Google Doc, such as a Google Drive MCP server. A pass asks before
   using an MCP tool until you [allow it](#what-it-does-without-asking). Notes
-  record what every attendee said, and filing a ticket doesn't wait for your
-  approval, so turn it on only if you're happy for tickets to come from them.
+  record what every attendee said, and creating a JIRA ticket doesn't wait for
+  your approval, so turn it on only if you're happy for tickets to come from
+  them.
 - **slack-watcher**, every 30 minutes in working hours: finds Slack messages
   waiting on you. See [Slack watcher](#slack-watcher).
 - **meeting-times**, every 2 hours in working hours: for a meeting you asked it
@@ -582,7 +583,7 @@ words.
 
 To share a routine, send someone the file. **Read a routine before you add
 it.** Its body reaches every pass as your own words, with no one watching, so
-it can do anything a pass may do without asking you: file tickets, set
+it can do anything a pass may do without asking you: create JIRA tickets, set
 alarms, steer a workspace on a stream. Treat a file from someone else like a
 script they sent you. That includes its `tools`, which a pass will have
 ready, and its `config`.
@@ -931,9 +932,13 @@ away, or **Open PR** to look at the PR. Like a window that opens on its own,
 it ignores clicks and Escape for about a second, and no button has keyboard
 focus, so a click or keypress meant for the page under it can't answer it. It
 waits again whenever what it shows changes. The alert is also in the attention
-bell. If it merges through an MCP tool, or tells a workspace's session to
-merge, without announcing the merge first, you still get the alert, marked
-**Risk not assessed**.
+bell. If it merges through an MCP tool without announcing the merge first, you
+still get the alert, marked **Risk not assessed**.
+
+You also get one if it hasn't announced a merge and sends a workspace's session
+an instruction that mentions merging a PR. The instruction may only be about
+review comments, so the alert doesn't call it a merge. It says an instruction
+is being sent, shows its text, and is marked **Risk not assessed** too.
 
 ## When it needs you
 

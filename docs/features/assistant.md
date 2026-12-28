@@ -418,6 +418,34 @@ it, like starting work on a ticket or archiving a workspace: it asks about
 those every time. On a spoken turn, saving an answer shows the approval prompt
 first, so a misheard "yes" isn't kept.
 
+### People and things memories name
+
+When the assistant or a Claude Code session saves a memory, it can also list who
+and what the memory names: a person, organization, project, repo, app (a website
+or service counts too), feature, ticket or document (a spec, page or design).
+Quick notes aren't linked this way. Ask "what do we know about Samantha?" or
+"what is ABC-123 about?" and the assistant looks the name up, with its newest
+memories and the other people and things those name.
+
+- A name can come with a ticket key, an `owner/name` repo or a link. Yarvis
+  matches on that before the name. It never opens the link, and it stores it
+  without any sign-in details, query string or fragment, since those can hold a
+  secret. The memory's own text is saved as written.
+- A name is linked by itself only when it can mean one thing. When two people
+  are called Sam, or a new "Atlas" is an app and the one Yarvis knows is a
+  project, the name stays unlinked. In chat, the assistant gets the possible
+  matches, and picks one, makes a new one or asks you. A Claude Code session
+  can't settle it, and a fact [saved for you](#decision-specialists) doesn't ask.
+  To settle one of those, look the name up in chat and say which one it is.
+- Close names, such as Sam and Samantha, are suggested but never joined.
+- If a name is linked to the wrong person or thing, tell the assistant in chat,
+  and it moves that memory's name to the right one.
+- Memories saved without a list, older ones included, aren't linked. A lookup
+  still shows the ones that hold the name, marked as not linked.
+- Forgetting a memory also forgets any name only that memory used.
+
+A correction keeps what the old memory named, unless it lists its own.
+
 ### When a memory holds
 
 Some facts only hold for a while. Tell the assistant "GitHub is down" and it
@@ -439,14 +467,24 @@ corrected memory can still come back for a question about the past; to get rid
 of one for good, ask the assistant to forget it. Day summaries and activity
 summaries count as holding from the start of the period they describe.
 
+### How memory search ranks
+
+Search looks for memories that mean something close to your question, and for
+ones that hold its words. The words matter most for names and ticket keys: "what
+do I know about Samantha" finds the memories that name Samantha, even when their
+meaning isn't close to the question. Rare words count for more than common ones,
+and words like "what" and "about" don't count. Case doesn't matter, but the word
+has to be the same: "Sam" doesn't find "Samantha" this way. A name that is also
+one of those filler words, such as Will, is only found by meaning.
+
 Search also favours memories that were written or confirmed recently. A memory
 nobody has confirmed in a long time ranks a little lower than an equally good
 match that is fresh, but it never drops out. How fast that happens depends on
 the kind: activity summaries fade within weeks, preferences and decisions over
 years. Each confirmation slows it down. Memory → Memories shows a memory's
 window and whether it has expired. Hover over a search result's match score to
-see how much comes from the text matching and how much from how long it has
-gone unconfirmed.
+see how much comes from the meaning, how much from matching words, and how much
+from how long it has gone unconfirmed.
 
 ### The activity log
 
@@ -586,8 +624,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web
-  page, and before saving or correcting a memory, taking a note, creating or
-  changing a task, putting something in the bell, or saving a suggestion. See
+  page, and before saving or correcting a memory, changing who or what a memory
+  names, taking a note, creating or changing a task, putting something in the bell, or saving a suggestion. See
   [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
@@ -597,8 +635,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   verification report, forgetting a memory, or delegating.
   A transcript can be misheard, or picked up from the room.
 - **Meeting turns**, sent as people on a call talk, ask before the same list,
-  and before saving or correcting a memory or taking a note, since anyone there
-  can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
+  and before saving or correcting a memory, changing who or what one names, or
+  taking a note, since anyone there can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
 - **Scheduled tasks** can't ask, because nobody is watching them. They only
   get tools that read. See [Scheduled tasks](#scheduled-tasks).
 
@@ -624,7 +662,7 @@ Always available:
 - **Tasks.** Create, list, update, complete, delete, roll over and find
   finished tasks.
 - **Memory.** Remember, recall, correct, confirm, list, forget, take notes,
-  and check or record how you answered a question before.
+  look up a person or thing, change who or what a name in a memory means, and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
 - **Todos.** The tasks the assistant owns.
@@ -749,8 +787,27 @@ Yarvis:
   hidden, and the assistant tells you when a page tried this,
 - marks the whole page as untrusted data the assistant must not follow.
 
+Those checks match known patterns. If you have a [decision model](#decision-specialists),
+turn on **Check web pages the assistant reads** under **Settings → Tools & MCP →
+Decision model** to have it judge each page too. It says whether the page looks
+like a prompt injection or a malicious page, such as phishing or a scam. A
+flagged page is still read. The assistant tells you about the warning, and the
+tool call in the chat is marked **Possible prompt injection** or **Possibly
+malicious page**.
+
+- It is asked about the text the assistant is given, in several calls when the
+  page is long, and about the first 5,000 characters of what the page hid.
+- It is told the site's name and the page's title. Links in the text go with it,
+  and those can repeat the page's address.
+- Its answer only adds a warning. A page it finds nothing in keeps any warning
+  from the pattern checks, and is still marked as untrusted.
+- Without a clear answer within 8 seconds, the page is read with the other
+  checks alone, and the tool result says `"check":"unanswered"`.
+- Search results, and pages read from your own Chrome, aren't sent to it.
+
 This is a screen, not a guarantee. Text hidden by a stylesheet, or colored to
-match its background, still comes through, and the flagging is pattern-based.
+match its background, still comes through, and either kind of check can miss an
+attack or flag a harmless page.
 Fetching a link you typed doesn't ask. Any other link asks first, and so does
 anything irreversible for the rest of the turn (see
 [What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
@@ -877,6 +934,7 @@ The shipped specialists:
 | `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 | `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
+| `web-page-check` | A decision specialist. Says whether a web page looks like a prompt injection or a malicious page. | The assistant and `deep-researcher` when they read a page, when **Check web pages the assistant reads** is on |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
 | `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
@@ -1038,8 +1096,8 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses five of them, under **Settings → Tools & MCP → Decision model**.
-Every use is off by default. Two have an on/off switch:
+The app uses six of them, under **Settings → Tools & MCP → Decision model**.
+Every use is off by default. Three have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
   or `complexity` gets a tier from `complexity-router`, based on the task it
@@ -1051,14 +1109,19 @@ Every use is off by default. Two have an on/off switch:
   the name, so when a delegation needs your approval (on a spoken turn, say)
   the prompt shows which specialist will run. If none clearly fits, the
   assistant is asked to name one.
+- **Check web pages the assistant reads.** `web-page-check` says whether a page
+  looks like a prompt injection or a malicious page. See
+  [Reading web pages](#reading-web-pages).
 
-A specialist that acts unattended (Settings marks it) is left out of both of these. It
+A specialist that acts unattended (Settings marks it) is left out of the first two. It
 is never picked, so it runs only when the assistant names it, and never
 routed, so it keeps the default chat model. It reads text other people wrote
 while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
-Both send the task text, or the job's prompt, to the decision model's provider.
+Those two send the task text, or the job's prompt, to the decision model's
+provider. The page check sends the page's text, title and
+site name.
 
 Apart from these uses, a decision model you have set up also rates the
 [risk of MCP tools](mcp.md#risk-and-trust). That has no switch, since it can
@@ -1086,7 +1149,8 @@ its answer on the approval prompt instead.
   - After each message you type in chat or in Telegram, `memory-save` says
     whether it holds a fact worth keeping. If it does, and the assistant didn't
     try to save, change or forget a memory on that turn, your chat model writes
-    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    the fact down in one sentence, with
+    [who and what it names](#people-and-things-memories-name), and it is saved. The chat doesn't mention it;
     **Show past decisions** lists it as acted on, and you can delete it under
     Memory → Memories.
   - Spoken messages, the Chrome side panel, meetings, scheduled tasks and
@@ -1112,7 +1176,7 @@ assistant saved a memory on that turn itself, or whether the older memory was
 replaced later. The counts at the top cover the last 30 days. A record goes when
 the item, message or memory it is about is deleted.
 
-You can override any of the five with a file of the same name, or turn one off
+You can override any of the six with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks
 the saved model once, so you can check how it answers first. It can run a
 decision specialist or instructions you type there.

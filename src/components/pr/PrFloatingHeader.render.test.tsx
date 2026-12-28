@@ -78,6 +78,20 @@ const render = (d: PrDetail | null, starred = false) =>
     }),
   );
 
+/** The header on a detail that the setter it hands out replaces. */
+function DetailHost({ onSetter }: { onSetter: (set: (d: PrDetail) => void) => void }) {
+  const [d, set] = useState(detail({ viewerReview: "pending" }));
+  onSetter(set);
+  return createElement(PrFloatingHeader, {
+    pr: summary(),
+    detail: d,
+    diffHeadSha: "d".repeat(40),
+    onBack: () => {},
+    starred: false,
+    onToggleStar: async () => {},
+  });
+}
+
 describe("PrFloatingHeader merge controls", () => {
   it("shows Merge (not Enable auto-merge) once the PR is ready to merge", async () => {
     const html = await render(detail());
@@ -352,19 +366,13 @@ describe("PrFloatingHeader viewer's review", () => {
   it("shows the approval as soon as the submit succeeds, then defers to the reloaded detail", async () => {
     // Stands in for the PR cache: the test hands the header a reloaded detail.
     let setDetail: (d: PrDetail) => void = () => {};
-    function Host() {
-      const [d, set] = useState(detail({ viewerReview: "pending" }));
-      setDetail = set;
-      return createElement(PrFloatingHeader, {
-        pr: summary(),
-        detail: d,
-        diffHeadSha: "d".repeat(40),
-        onBack: () => {},
-        starred: false,
-        onToggleStar: async () => {},
-      });
-    }
-    const { host, unmount } = await mountForInteraction(createElement(Host));
+    const { host, unmount } = await mountForInteraction(
+      createElement(DetailHost, {
+        onSetter: (set) => {
+          setDetail = set;
+        },
+      }),
+    );
     const buttons = (label: string) =>
       [...host.querySelectorAll("button")].filter((b) => b.textContent === label);
 

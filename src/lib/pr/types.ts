@@ -116,11 +116,7 @@ export interface CheckItem {
  * request from a review that was submitted and then dismissed.
  */
 export type ReviewerState =
-  | "approved"
-  | "changes_requested"
-  | "commented"
-  | "pending"
-  | "dismissed";
+  "approved" | "changes_requested" | "commented" | "pending" | "dismissed";
 
 export interface Reviewer {
   login: string;

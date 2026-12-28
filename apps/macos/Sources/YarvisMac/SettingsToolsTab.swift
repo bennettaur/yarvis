@@ -70,6 +70,9 @@ private struct DecisionModelCard: View {
             feature("Pick specialists for delegated work",
                     "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
                     model.decision.pickSpecialists) { .pickSpecialists($0) }
+            feature("Check web pages the assistant reads",
+                    "When the assistant fetches a web page, the decision model says whether it looks like a prompt injection or a malicious page. A flagged page is still read, with a warning to you and the assistant. This only adds to the built-in checks, and a page it finds nothing in can still be unsafe. The page's text, title and site name are sent to the decision model, in several calls for a long page, which can take up to 8 seconds.",
+                    model.decision.checkWebPages) { .checkWebPages($0) }
             modeSetting("Keep unimportant notifications quiet",
                         "The decision model judges finished work and what the assistant reports back, such as a scheduled task's result, and one that can wait comes in without a notification. It still shows in the attention bar. Everything else always notifies, questions and approvals included. While it decides, a notification can arrive up to 8 seconds late. The item's title and text are sent to the decision model.",
                         model.decision.triageAttention) { .triageAttention($0) }

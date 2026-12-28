@@ -89,6 +89,14 @@ export type PlaybookKey = (typeof PLAYBOOK_FIELDS)[number]["key"];
 /** Only prompts with text are present. */
 export type RepoPlaybooks = Partial<Record<PlaybookKey, string>>;
 
+/** A yes/no question the decision model answers about a PR. "Yes" means it breaks the rule. */
+export interface DecisionCheck {
+  name: string;
+  question: string;
+  /** Globs from the repo's root; empty covers every changed file. */
+  paths: string[];
+}
+
 /** A repo yarvis manages a primary clone + worktrees for. */
 export interface Repo {
   id: string;
@@ -106,6 +114,7 @@ export interface Repo {
   playbooks: RepoPlaybooks;
   /** The verification sections its PRs run when none are picked; null for Yarvis's defaults. */
   verificationChecks: ReportSection[] | null;
+  decisionChecks: DecisionCheck[];
   /** How factory builds reach GitHub: the user's own login, or the GitHub App. */
   githubIdentity: GithubIdentity;
   /** The least isolation a factory build on this repo gets; null for none. */
@@ -142,6 +151,7 @@ export interface CreateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  decisionChecks?: DecisionCheck[];
   envTemplate?: string | null;
   envPath?: string | null;
   envTtlMinutes?: number | null;
@@ -156,6 +166,7 @@ export interface UpdateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  decisionChecks?: DecisionCheck[];
   githubIdentity?: GithubIdentity;
   minBuilderIsolation?: BuilderIsolation | null;
   containerBuilds?: boolean;

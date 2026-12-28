@@ -91,6 +91,7 @@ mod destructive_tools {
             // Ask once the turn has read the browsing history.
             "remember",
             "correct_memory",
+            "link_entity",
             "take_note",
             "create_task",
             "update_task",
@@ -106,6 +107,7 @@ mod destructive_tools {
             "list_tasks",
             "recall",
             "list_memories",
+            "lookup_entity",
             "list_projects",
             "get_project",
             "list_project_items",

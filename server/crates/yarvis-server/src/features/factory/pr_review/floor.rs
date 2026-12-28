@@ -307,9 +307,14 @@ fn under(lower: &str, path: &str) -> bool {
     }
 }
 
+pub fn is_lockfile(path: &str) -> bool {
+    let name = file_name(path);
+    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+}
+
 fn is_dependency(lower: &str) -> bool {
     let name = file_name(lower);
-    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+    is_lockfile(lower)
         || MANIFESTS.contains(&name)
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
@@ -374,7 +379,7 @@ fn is_git_or_shell(lower: &str) -> bool {
 /// archives and media. Any other file whose diff git shows as binary may be
 /// text git was told, or tricked by a NUL byte, into hiding from the
 /// reviewer.
-fn is_binary_type(lower: &str) -> bool {
+pub fn is_binary_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
