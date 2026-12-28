@@ -143,6 +143,7 @@ private struct RepoEditor: View {
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
         .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
+        .task { await model.loadBuiltInChecks() }
     }
 
     private var factoryIdentity: some View {
@@ -207,14 +208,24 @@ private struct RepoEditor: View {
         }
     }
 
-    /// The repo's own yes/no checks, which the decision model answers from the Verification tab.
+    /// The repo's yes/no checks, which the decision model answers from the Verification tab.
     private var decisionChecks: some View {
         let checks = model.draft?.decisionChecks ?? []
         return VStack(alignment: .leading, spacing: 6) {
             Text("DECISION CHECKS (EXPERIMENTAL)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(checks.indices, id: \.self) { i in
+            if let error = model.builtInChecksError { ErrorLine(text: "Couldn't load the built-in checks: \(error)") }
+            if let shipped = model.builtInChecks {
+                ForEach(shipped) { builtInCheck($0, saved: checks.switchedOn($0.id)) }
+                ForEach(checks.unknown(to: shipped), id: \.builtin) { check in
+                    builtInSwitch(check.name, "From a newer version of Yarvis. This one asks the question saved with it.",
+                                  isOn: !check.off) { model.draft?.decisionChecks.toggle(id: check.builtin ?? "") }
+                        .padding(8)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                }
+            }
+            ForEach(checks.indices.filter { checks[$0].builtin == nil }, id: \.self) { i in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         TextField("Check name", text: decisionCheck(i, \.name), prompt: Text("No tokens in logs"))
@@ -234,6 +245,57 @@ private struct RepoEditor: View {
             }
             Button("Add check") { model.draft?.decisionChecks.append(DecisionCheckDraft()) }.controlSize(.small)
         }
+    }
+
+    /// A check Yarvis ships, with its switch and, once on, what can be changed.
+    private func builtInCheck(_ shipped: BuiltInDecisionCheck, saved: DecisionCheckDraft?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            builtInSwitch(shipped.name, shipped.description, isOn: saved != nil) {
+                model.draft?.decisionChecks.toggle(shipped)
+            }
+            if let saved {
+                if let definition = shipped.definition {
+                    BorderedEditor(text: Binding(
+                        get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.definition ?? definition },
+                        set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }))
+                        .accessibilityLabel("\(shipped.name) definition")
+                    if saved.definition != nil {
+                        Button("Use Yarvis's definition") {
+                            model.draft?.decisionChecks.edit(shipped.id) { $0.definition = nil }
+                        }
+                        .buttonStyle(.link).font(.caption)
+                    }
+                }
+                BorderedEditor(text: Binding(
+                    get: {
+                        let check = model.draft?.decisionChecks.switchedOn(shipped.id)
+                        return check?.ownPaths == true ? check?.paths ?? "" : shipped.paths.joined(separator: "\n")
+                    },
+                    set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(own) } }),
+                    placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
+                    monospaced: true)
+                    .accessibilityLabel("\(shipped.name) paths")
+                if saved.ownPaths == true {
+                    Button("Use Yarvis's paths") {
+                        model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(nil) }
+                    }
+                    .buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+    }
+
+    private func builtInSwitch(_ name: String, _ description: String, isOn: Bool,
+                               toggle: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in toggle() })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                SettingsHint(description)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 
     /// A removed row's fields can be read once more before the list redraws.

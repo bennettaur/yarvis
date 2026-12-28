@@ -11,17 +11,41 @@ public struct DecisionCheck: Codable, Sendable, Equatable, Hashable {
     public var question: String
     /// Globs from the repo's root; empty covers every changed file.
     public var paths: [String]
+    /// The built-in check this is. The server fills in its name and question.
+    public var builtin: String?
+    /// The user's own definition; without one the built-in uses Yarvis's.
+    public var definition: String?
+    /// Whether a built-in's `paths` are the user's rather than Yarvis's. Nil for no.
+    public var ownPaths: Bool?
 
-    public init(name: String, question: String, paths: [String]) {
+    public init(name: String, question: String, paths: [String], builtin: String? = nil,
+                definition: String? = nil, ownPaths: Bool? = nil) {
         self.name = name
         self.question = question
         self.paths = paths
+        self.builtin = builtin
+        self.definition = definition
+        self.ownPaths = ownPaths
     }
 
     var json: JSONValue {
-        .object(["name": .string(name), "question": .string(question),
-                 "paths": .array(paths.map(JSONValue.string))])
+        var o: [String: JSONValue] = ["name": .string(name), "question": .string(question),
+                                      "paths": .array(paths.map(JSONValue.string))]
+        if let builtin { o["builtin"] = .string(builtin) }
+        if let definition { o["definition"] = .string(definition) }
+        if let ownPaths { o["ownPaths"] = .bool(ownPaths) }
+        return .object(o)
     }
+}
+
+/// A decision check Yarvis ships, off until turned on for a repo.
+public struct BuiltInDecisionCheck: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var description: String
+    /// The part of its question a repo can replace; nil when there is none.
+    public var definition: String?
+    public var paths: [String]
 }
 
 /// One check as the repo form edits it.
@@ -30,17 +54,68 @@ public struct DecisionCheckDraft: Sendable, Equatable {
     public var question = ""
     /// One glob per line.
     public var paths = ""
+    public private(set) var builtin: String?
+    public var definition: String?
+    public private(set) var ownPaths: Bool?
+    /// A built-in switched off in this form, kept so switching it back on loses nothing.
+    public private(set) var off = false
 
     public init() {}
+
+    init(_ shipped: BuiltInDecisionCheck) {
+        builtin = shipped.id
+        name = shipped.name
+    }
 
     public init(_ check: DecisionCheck) {
         name = check.name
         question = check.question
         paths = check.paths.joined(separator: "\n")
+        builtin = check.builtin
+        definition = check.definition
+        ownPaths = check.ownPaths
     }
 
     var check: DecisionCheck {
-        DecisionCheck(name: name, question: question, paths: paths.split(whereSeparator: \.isNewline).map(String.init))
+        DecisionCheck(name: name, question: question, paths: paths.split(whereSeparator: \.isNewline).map(String.init),
+                      builtin: builtin, definition: definition, ownPaths: ownPaths)
+    }
+
+    /// Paths of the user's own for a built-in, or nil to go back to Yarvis's.
+    public mutating func setOwnPaths(_ own: String?) {
+        paths = own ?? ""
+        ownPaths = own == nil ? nil : true
+    }
+
+    mutating func switchOnOrOff() { off.toggle() }
+}
+
+extension [DecisionCheckDraft] {
+    /// The repo's entry for a built-in check, if it is switched on.
+    public func switchedOn(_ id: String) -> DecisionCheckDraft? {
+        first { $0.builtin == id && !$0.off }
+    }
+
+    public mutating func toggle(_ shipped: BuiltInDecisionCheck) {
+        if contains(where: { $0.builtin == shipped.id }) {
+            toggle(id: shipped.id)
+        } else {
+            append(DecisionCheckDraft(shipped))
+        }
+    }
+
+    public mutating func toggle(id: String) {
+        edit(id) { $0.switchOnOrOff() }
+    }
+
+    public mutating func edit(_ id: String, _ change: (inout DecisionCheckDraft) -> Void) {
+        guard let i = firstIndex(where: { $0.builtin == id }) else { return }
+        change(&self[i])
+    }
+
+    /// Built-ins a newer Yarvis turned on. A save has to keep them, so the form shows them too.
+    public func unknown(to shipped: [BuiltInDecisionCheck]) -> [DecisionCheckDraft] {
+        filter { draft in draft.builtin != nil && !shipped.contains { $0.id == draft.builtin } }
     }
 }
 

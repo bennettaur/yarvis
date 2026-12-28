@@ -22,6 +22,9 @@ final class ReposTabModel {
     /// during a save isn't lost when the form closes.
     private(set) var savingRepo = false
     private(set) var envWarnings: [EnvTemplateWarning] = []
+    /// Nil until they are read.
+    private(set) var builtInChecks: [BuiltInDecisionCheck]?
+    private(set) var builtInChecksError: String?
 
     // MARK: Core settings
 
@@ -99,6 +102,15 @@ final class ReposTabModel {
         guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
         let found = (try? await client.checkEnvTemplate(template)) ?? []
         if !Task.isCancelled { envWarnings = found }
+    }
+
+    func loadBuiltInChecks() async {
+        do {
+            builtInChecks = try await client.builtInDecisionChecks()
+            builtInChecksError = nil
+        } catch {
+            if !Task.isCancelled { builtInChecksError = error.localizedDescription }
+        }
     }
 
     func refreshRepos() async {

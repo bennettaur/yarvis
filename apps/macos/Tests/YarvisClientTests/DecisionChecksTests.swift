@@ -64,4 +64,76 @@ import Testing
             "name": .string("Logs"), "question": .string("Any?"), "paths": .array([.string("src/**")]),
         ])]))
     }
+
+    private let lowValue = BuiltInDecisionCheck(id: "low-value-tests", name: "Low-value tests", description: "d",
+                                                definition: "Yarvis's.", paths: ["**/*.test.*"])
+
+    private func repo(_ checks: [DecisionCheck]) -> Repo {
+        var repo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u")
+        repo.decisionChecks = checks
+        return repo
+    }
+
+    private func saved(_ draft: ReposRules.Draft, _ repo: Repo) throws -> JSONValue? {
+        try ReposRules.update(draft, latest: repo).get().json["decisionChecks"]
+    }
+
+    @Test func aSaveKeepsABuiltInsOwnFields() throws {
+        let body = """
+        {"name": "Low-value tests", "question": "Q?", "paths": ["e2e/**"],
+         "builtin": "low-value-tests", "definition": "Mine.", "ownPaths": true}
+        """
+        let check = try JSONDecoder().decode(DecisionCheck.self, from: Data(body.utf8))
+        let repo = repo([check])
+        var d = ReposRules.Draft(repo)
+        #expect(try saved(d, repo) == nil)
+        d.decisionChecks.append(DecisionCheckDraft(DecisionCheck(name: "Logs", question: "Any?", paths: [])))
+        #expect(try saved(d, repo) == .array([
+            .object(["name": .string("Low-value tests"), "question": .string("Q?"), "paths": .array([.string("e2e/**")]),
+                     "builtin": .string("low-value-tests"), "definition": .string("Mine."), "ownPaths": .bool(true)]),
+            .object(["name": .string("Logs"), "question": .string("Any?"), "paths": .array([])]),
+        ]))
+    }
+
+    @Test func aBuiltInIsSwitchedOnWithNoCopyOfItsText() throws {
+        let repo = repo([])
+        var d = ReposRules.Draft(repo)
+        #expect(d.decisionChecks.switchedOn(lowValue.id) == nil)
+        d.decisionChecks.toggle(lowValue)
+        #expect(d.decisionChecks.switchedOn(lowValue.id) != nil)
+        #expect(try saved(d, repo) == .array([.object([
+            "name": .string("Low-value tests"), "question": .string(""), "paths": .array([]),
+            "builtin": .string("low-value-tests"),
+        ])]))
+    }
+
+    @Test func aBuiltInsEditsSurviveTheSwitchAndGoBackToYarviss() throws {
+        let repo = repo([DecisionCheck(name: "Low-value tests", question: "Q?", paths: [], builtin: lowValue.id)])
+        var d = ReposRules.Draft(repo)
+        d.decisionChecks.edit(lowValue.id) {
+            $0.definition = "Mine."
+            $0.setOwnPaths("e2e/**")
+        }
+        d.decisionChecks.toggle(lowValue)
+        #expect(d.decisionChecks.switchedOn(lowValue.id) == nil)
+        #expect(try saved(d, repo) == .array([]))
+        d.decisionChecks.toggle(lowValue)
+        let edited = try #require(d.decisionChecks.switchedOn(lowValue.id))
+        #expect(edited.definition == "Mine." && edited.paths == "e2e/**" && edited.ownPaths == true)
+
+        d.decisionChecks.edit(lowValue.id) {
+            $0.definition = nil
+            $0.setOwnPaths(nil)
+        }
+        // The same as it was opened, so there is nothing to send.
+        #expect(try saved(d, repo) == nil)
+    }
+
+    @Test func aBuiltInFromANewerVersionIsShownAsOne() {
+        let later = DecisionCheck(name: "Claims", question: "Any?", paths: [], builtin: "later")
+        let own = DecisionCheck(name: "Logs", question: "Any?", paths: [])
+        let on = DecisionCheck(name: lowValue.name, question: "Q?", paths: [], builtin: lowValue.id)
+        let drafts = [later, own, on].map(DecisionCheckDraft.init)
+        #expect(drafts.unknown(to: [lowValue]).map(\.name) == ["Claims"])
+    }
 }
