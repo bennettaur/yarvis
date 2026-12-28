@@ -448,16 +448,17 @@ struct ArmedWhileUnchanged<Shown: Equatable & Sendable, Content: View>: View {
 private struct ArmedAfterAppearing: ViewModifier {
     let id: String
     let delay: Duration
-    @State private var armed = false
+    /// The id the wait ended for, so a new one is disabled from its first frame.
+    @State private var armedId: String?
 
     func body(content: Content) -> some View {
         content
-            .disabled(!armed)
+            .disabled(armedId != id)
             .task(id: id) {
-                armed = false
+                armedId = nil
                 try? await Task.sleep(for: delay)
                 // A cancelled wait belongs to an earlier id.
-                if !Task.isCancelled { armed = true }
+                if !Task.isCancelled { armedId = id }
             }
     }
 }

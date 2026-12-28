@@ -138,17 +138,14 @@ final class AutomationsModel {
     }
 
     func reloadAll() {
-        Task {
-            await jobs.refresh()
-            showSavedJob()
-        }
+        Task { await readJobs() }
         reloadPassLists()
     }
 
-    /// Fills an editor with no unsaved edits from the list, so a later Save
-    /// can't undo a change made elsewhere while the page was closed.
-    private func showSavedJob() {
-        guard !saving, draft == baseline, let status = status(selectedId) else { return }
+    /// Reads the job list, and fills an editor with no unsaved edits from it,
+    /// so a later Save can't undo a change made elsewhere.
+    private func readJobs() async {
+        guard await jobs.refresh(), !saving, draft == baseline, let status = status(selectedId) else { return }
         let input = ScheduledJobInput(status.job)
         draft = input
         baseline = input
@@ -190,7 +187,7 @@ final class AutomationsModel {
     func pollWhileRunning() async {
         while !Task.isCancelled, anyRunning {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            await jobs.refresh()
+            await readJobs()
         }
     }
 
@@ -284,7 +281,7 @@ final class AutomationsModel {
 
     private func reloadJobs() async {
         listError = nil
-        await jobs.refresh()
+        await readJobs()
     }
 
     func canRunNow(_ id: String) -> Bool {

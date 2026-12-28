@@ -351,21 +351,25 @@ public final class LoadedList<Value: Sendable> {
         self.read = read
     }
 
-    public func refresh() async {
+    /// True when `value` is now what this read answered, not when it failed or a newer one took over.
+    @discardableResult
+    public func refresh() async -> Bool {
         generation += 1
         let mine = generation
         loading = true
         let result: Result<Value, Error>
         do { result = .success(try await read()) } catch { result = .failure(error) }
-        guard mine == generation else { return }
+        guard mine == generation else { return false }
         loading = false
         switch result {
         case .success(let fresh):
             value = fresh
             error = nil
+            return true
         case .failure(let failure):
             // A read dropped as its page closes isn't a failure.
             if !Task.isCancelled { error = failure.localizedDescription }
+            return false
         }
     }
 

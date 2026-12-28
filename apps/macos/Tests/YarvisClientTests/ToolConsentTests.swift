@@ -226,12 +226,12 @@ private func tool(_ name: String, server: String = "s", suggested: ToolRisk? = .
     @Test func readsEveryConsentField() async throws {
         let full = #"""
             {"id":"mcp:s:a","source":"mcp","serverId":"s","name":"a","description":"d","inputSchema":{"type":"object"},
-             "policy":"search","approval":"auto","headsDown":true,"resetChat":false,"resetHeadsDown":true,
+             "policy":"search","approval":"auto","headsDown":true,"resetChat":true,"resetHeadsDown":false,
              "suggestedRisk":"high","confirmedRisk":"read","contentHash":"v1"
             """#
         let expected = RegistryTool(id: "mcp:s:a", serverId: "s", name: "a", description: "d",
                                     inputSchema: .object(["type": .string("object")]), policy: "search", approval: "auto",
-                                    headsDown: true, resetHeadsDown: true, suggestedRisk: .high, confirmedRisk: .read, contentHash: "v1")
+                                    headsDown: true, resetChat: true, suggestedRisk: .high, confirmedRisk: .read, contentHash: "v1")
         let (list, id) = client { _ in (200, "[\(full)}]") }
         #expect(try await list.agentTools() == [expected])
         #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/mcp/tools")

@@ -166,7 +166,7 @@ extension YarvisClient {
         } catch {
             why = error.localizedDescription
         }
-        return ToolAllowError(tool: tool, message: "The call was approved, but \(tool) still asks each time: \(why)")
+        return ToolAllowError(tool: tool, message: "The call was approved, but \(showInvisible(tool)) still asks each time: \(why)")
     }
 
     public func dismissHeadsDownQuestion(id: String) async throws {

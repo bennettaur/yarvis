@@ -88,7 +88,7 @@ private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: 
 
     @Test func aPassThatIsLateComesAfterNow() {
         for state in [headsDown(next: at(-1)), headsDown(next: nil)] {
-            let row = build(streams: [watch()], state: state).first
+            let row = build(streams: [watch(wake: at(-2))], state: state).first
             #expect(row?.nextAt == now && plain(row?.next) == "after 10:00 PM")
         }
     }
@@ -230,11 +230,11 @@ private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: 
     @Test func aFailedReadKeepsTheListAndSaysWhy() async {
         let answers = Answers([.success(1), .failure(YarvisError.http(status: 500, error: "nope", detail: nil)), .success(2)])
         let list = LoadedList { try await answers.next() }
-        await list.refresh()
+        #expect(await list.refresh())
         #expect(list.value == 1 && list.error == nil && !list.loading)
-        await list.refresh()
+        #expect(await !list.refresh())
         #expect(list.value == 1 && list.error == "nope")
-        await list.refresh()
+        #expect(await list.refresh())
         #expect(list.value == 2 && list.error == nil)
     }
 
@@ -250,7 +250,7 @@ private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: 
         for await _ in started {}
         list.show(5)
         open.finish()
-        await read.value
+        #expect(await !read.value)
         #expect(list.value == 5 && !list.loading)
     }
 
