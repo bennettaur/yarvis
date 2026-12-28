@@ -336,6 +336,18 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(themeTarget(theme).item.detail == "Why here?")
     }
 
+    @Test func aThemeWithNoRiskPostsOnlyItsQuestion() {
+        var theme = ChangeTheme(title: "Retries", description: "Adds retries", risk: "none", cohesion: "core", question: "",
+                                files: [.init(path: "http.ts")])
+        theme.unmitigated = "a timeout"
+        #expect(!themeTarget(theme).canPost)
+        theme.risk = "low"
+        #expect(themeTarget(theme).canPost)
+        theme.risk = "none"
+        theme.question = "Why here?"
+        #expect(themeTarget(theme).canPost)
+    }
+
     @Test func anApproachIsWorthPostingOnlyWhenASimplerOneExists() {
         func target(_ rating: String) -> ItemTarget {
             approachTarget(VerificationApproach(rating: rating, reason: "Two paths.", alternative: "Use one.", path: nil, line: nil))

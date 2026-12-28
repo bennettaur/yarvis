@@ -335,8 +335,9 @@ export function themeTarget(theme: ChangeTheme): ItemTarget {
       line: first ? (first.lines?.start ?? 1) : undefined,
     },
     lines: first?.lines,
-    // Worth posting only when there is something to ask or add.
-    canPost: !!theme.question || !!theme.unmitigated,
+    // Worth posting only when there is something to ask or add. The page shows
+    // what's not covered only for a theme with a risk.
+    canPost: !!theme.question || (theme.risk !== "none" && !!theme.unmitigated),
     risk: theme.risk !== "none",
     ratings: RISK_RATINGS,
   };
