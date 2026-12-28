@@ -700,7 +700,7 @@ async fn offers_the_tools_to_a_session_with_no_workspace() {
 }
 
 /// The real Yarvis agent, on a fake chat provider saved as the medium tier.
-mod yarvis_agent {
+pub(crate) mod yarvis_agent {
     use axum::body::Bytes;
     use axum::http::header;
     use axum::response::IntoResponse;
@@ -754,10 +754,13 @@ mod yarvis_agent {
         (format!("http://{addr}/v1"), bodies)
     }
 
-    #[tokio::test]
-    async fn runs_the_task_on_the_configured_tier_with_the_context_fenced() {
-        let api = Api::new().await;
-        let (base_url, bodies) = fake_provider("CI is green on PR 12.").await;
+    /// Saves a [`fake_provider`] answering `reply` as the model of `tier`.
+    pub(crate) async fn use_fake_model(
+        api: &Api,
+        tier: &'static str,
+        reply: &'static str,
+    ) -> Bodies {
+        let (base_url, bodies) = fake_provider(reply).await;
         let row = create_custom_provider(
             &api.state.settings,
             CustomProviderInput {
@@ -786,14 +789,19 @@ mod yarvis_agent {
             .settings
             .with_section_async::<Value, _, _>("complexityModels", move |_| {
                 (
-                    SectionUpdate::Save(
-                        json!({ "medium": { "provider": provider, "model": "m1" } }),
-                    ),
+                    SectionUpdate::Save(json!({ tier: { "provider": provider, "model": "m1" } })),
                     (),
                 )
             })
             .await
             .unwrap();
+        bodies
+    }
+
+    #[tokio::test]
+    async fn runs_the_task_on_the_configured_tier_with_the_context_fenced() {
+        let api = Api::new().await;
+        let bodies = use_fake_model(&api, "medium", "CI is green on PR 12.").await;
         save_offload_config(
             &api.state,
             OffloadConfig {

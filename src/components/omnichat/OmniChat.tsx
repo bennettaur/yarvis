@@ -8,6 +8,7 @@ import { OMNI_CHAT_SESSION_KEY } from "../../lib/omniChat";
 import { collectContext, formatContext } from "../../lib/omniChatContext";
 import { useChatThread } from "../../lib/useChatThread";
 import { REASONING_HINT, useReasoningPreference } from "../../lib/useReasoningPreference";
+import { useThrottledText } from "../../lib/useThrottledText";
 import { useVoice } from "../../lib/useVoice";
 import ArtifactPane from "../artifacts/ArtifactPane";
 import ChatComposer from "../ChatComposer";
@@ -90,6 +91,8 @@ export default function OmniChat({
 
   const [input, setInput] = useState("");
   const [headsDownMode, setHeadsDownMode] = useState(false);
+  // Voice takes every delta; only the markdown on screen is paced.
+  const shownStreaming = useThrottledText(streaming);
   // The overlay stays mounted while hidden, so `open` is what says it's on screen.
   // Heads-down mode hides the thread and the mic controls, so it counts as hidden.
   const voice = useVoice({
@@ -118,7 +121,7 @@ export default function OmniChat({
   useEffect(() => {
     if (!open || headsDownMode) return;
     threadRef.current?.scrollTo(0, threadRef.current.scrollHeight);
-  }, [open, headsDownMode, messages, streaming, activity]);
+  }, [open, headsDownMode, messages, shownStreaming, activity]);
 
   // Esc hides the overlay; the conversation keeps running in the background.
   useEffect(() => {
@@ -228,7 +231,7 @@ export default function OmniChat({
         approvals={approvals}
         visible={open}
         onRespond={(id, approved) => void respondApproval(id, approved)}
-        onAlwaysAllow={(a) => void alwaysAllow(a)}
+        onAlwaysAllow={(a, headsDownToo) => void alwaysAllow(a, headsDownToo)}
       />
 
       {headsDownMode ? (
@@ -241,7 +244,7 @@ export default function OmniChat({
           >
             <ChatMessages
               messages={messages}
-              streaming={streaming}
+              streaming={shownStreaming}
               busy={busy}
               thinking={thinking}
               activity={activity}
@@ -314,6 +317,7 @@ export default function OmniChat({
       {/* Wider and a fixed height while an artifact is open, so the pane has room beside the thread. */}
       <div
         ref={panelRef}
+        {...(open ? { role: "dialog", "aria-label": "Omni Chat" } : {})}
         className={`relative z-10 flex flex-col rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-100 shadow-2xl ${
           artifactPane.openId
             ? "h-[80vh] w-[1400px] max-w-[95vw]"

@@ -1,4 +1,5 @@
 use sqlx::Row;
+use yarvis_server::features::jobs::digest_scope::WorkspaceFolders;
 use yarvis_server::features::pr::workspace::{
     PrWorkspaceError, PrWorkspaceOptions, PrWorkspaceResult, start_workspace_for_pr,
 };
@@ -54,6 +55,11 @@ async fn creates_a_workspace_on_the_pull_requests_branch_and_starts_provisioning
     assert_eq!(wr.repo_id, repo);
     assert_eq!(wr.branch, "topic");
     assert!(wr.existing_branch);
+    // The transcript digest leaves these out, and knows them by their slug.
+    let folders = WorkspaceFolders::load(api.db(), api.state.workspaces.root())
+        .await
+        .unwrap();
+    assert!(!folders.contains(std::path::Path::new(&detail.root_path)));
     // Linked now, before provisioning or any poll.
     let pr = sqlx::query(
         "SELECT pr_number, head_branch, last_polled_at IS NULL AS unpolled

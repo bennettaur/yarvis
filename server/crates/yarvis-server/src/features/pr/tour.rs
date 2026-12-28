@@ -1166,6 +1166,7 @@ pub async fn generate_tour(
         StopCondition::StepCount(STEP_BUDGET),
         StopCondition::HasToolCall(SUBMIT_TOOL.into()),
     ];
+    exploration.prompt_cache = true;
     exploration.cancel = options.cancel.clone();
     let explored = match generate_text(exploration).await {
         Ok(result) => Some(result),
@@ -1399,6 +1400,13 @@ mod tests {
         let result = run(&model, fake_source()).await.unwrap();
         assert_eq!(model.calls(), 1);
         assert_eq!(result.steps, vec![stored("step1.ts")]);
+    }
+
+    #[tokio::test]
+    async fn asks_for_prompt_caching_while_exploring() {
+        let model = submitting(|_| json!([step("a.ts")]));
+        run(&model, fake_source()).await.unwrap();
+        assert!(request(&model, 0).prompt_cache);
     }
 
     // A model can emit two calls in one step; a later one overwriting the

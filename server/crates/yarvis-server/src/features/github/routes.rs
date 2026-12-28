@@ -504,6 +504,7 @@ async fn submit_review(
                 pr.number,
                 review.event,
                 review.body.as_deref(),
+                review.seen.head_sha.as_deref(),
             )
             .await?;
         let pr_ref = pr.pr_ref();

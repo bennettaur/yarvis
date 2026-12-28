@@ -1,12 +1,14 @@
 //! The reviewer's feedback on a verification report, item by item: whether an
 //! item was right, why it wasn't, and what they did with it (posted it, added
-//! it to the workspace, asked about it). The weekly review reflection reads it
-//! back to see which checks help and which are noise, so the reason is the
+//! it to the workspace, asked about it). The verification reports count it
+//! to show which checks help and which are noise, so the reason is the
 //! reviewer's own words and the item is stored as the report showed it.
+
+use std::collections::HashSet;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State as AxumState};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -15,26 +17,36 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::agent_context::clip;
+use super::drafts::agreed_drafts;
 use super::routes_support::{fail, pr_ids};
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
+use super::verification::answer::Severity;
 use super::verification::{ReportSection, VERIFICATION_RUN_KIND, run_sections};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::parse_uuid;
+use crate::features::{json_body, parse_uuid};
 
 /// The parts of a report a reviewer can give feedback on.
-pub const FEEDBACK_KINDS: [&str; 10] = [
+pub const FEEDBACK_KINDS: [&str; 15] = [
     "summary",
     "mustRead",
     "mustReadFlag",
     "theme",
     "claim",
     "gap",
+    "unclaimed",
     "change",
     "concern",
     "finding",
     "approach",
+    "verdict",
+    "riskLevel",
+    "impact",
+    MUTATION_KIND,
 ];
+
+/// Mutation testing's result: its run is in `mutation_runs`, not a verification run.
+const MUTATION_KIND: &str = "mutation";
 
 pub const FEEDBACK_VERDICTS: [&str; 3] = ["accepted", "rejected", "rerated"];
 /// What the reviewer did with an item. Each is kept once, with when it was
@@ -50,15 +62,13 @@ const MAX_INPUT_CHARS: usize = 20_000;
 /// Short enough for the unique index, which refuses entries past ~2.7 kB.
 const MAX_ITEM_KEY_CHARS: usize = 1000;
 
-/// Most rows a reflection reads in one window, so its prompt stays a size a
-/// model can weigh.
-pub const MAX_FEEDBACK_READ: i64 = 200;
-
-/// One change to an item's feedback. `verdict` present (`Some(None)` clears
-/// it) sets the verdict, rating and reason together; `action` adds what the
+/// One change to an item's feedback. `verdict` present (`Some(None)` clears it)
+/// sets the verdict, rating and reason together; `action` adds what the
 /// reviewer did, once. Either or both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedbackInput {
+    /// The verification run that wrote `section`, or for a `mutation` item,
+    /// the mutation run.
     pub run_id: Uuid,
     pub section: ReportSection,
     pub kind: String,
@@ -205,6 +215,7 @@ struct FeedbackRow {
     reason: Option<String>,
     actions: sqlx::types::Json<Vec<FeedbackAction>>,
     updated_at: Timestamp,
+    verdict_at: Option<Timestamp>,
 }
 
 /// A feedback row as it is read back. `item` is the report's text, which a
@@ -247,7 +258,7 @@ impl From<FeedbackRow> for ReportFeedback {
 }
 
 const FEEDBACK_COLUMNS: &str = "id, ref_key, run_id, section, kind, item_key, item, verdict, \
-     rating, reason, actions, updated_at";
+     rating, reason, actions, updated_at, verdict_at";
 
 /// Checks the run is one of this PR's verification runs and wrote `section`,
 /// so feedback can't be filed against a check that never ran, and returns the
@@ -283,6 +294,21 @@ async fn verified_run_head(
         .map(str::to_string))
 }
 
+/// The head a mutation run of this PR tested. A 400 when it isn't one, or has no result.
+async fn mutation_run_head(db: &PgPool, ref_key: &str, run_id: Uuid) -> ReviewResult<String> {
+    sqlx::query_scalar(
+        "SELECT head_sha FROM mutation_runs \
+         WHERE id = $1 AND ref_key = $2 AND status = 'succeeded' AND summary IS NOT NULL",
+    )
+    .bind(run_id)
+    .bind(ref_key)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| {
+        ReviewWorkspaceError::bad_request("not a finished mutation run of this pull request")
+    })
+}
+
 /// Records feedback on one item, creating its row or updating the one already there.
 pub async fn save_feedback(
     db: &PgPool,
@@ -292,7 +318,11 @@ pub async fn save_feedback(
     now: Timestamp,
 ) -> ReviewResult<ReportFeedback> {
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
-    let head_sha = verified_run_head(db, &pr.ref_key, input.run_id, input.section).await?;
+    let head_sha = if input.kind == MUTATION_KIND {
+        Some(mutation_run_head(db, &pr.ref_key, input.run_id).await?)
+    } else {
+        verified_run_head(db, &pr.ref_key, input.run_id, input.section).await?
+    };
     let mut tx = db.begin().await?;
     // Inserted first so there is always a row to lock: two first saves at
     // once (a post and a verdict, say) would otherwise both insert, and one fail.
@@ -324,11 +354,12 @@ pub async fn save_feedback(
     .await?;
 
     // The rating and reason belong to the verdict, so clearing it clears them.
-    let (verdict, rating, reason) = match &input.verdict {
+    let (verdict, rating, reason, verdict_at) = match &input.verdict {
         None => (
             existing.verdict.clone(),
             existing.rating.clone(),
             existing.reason.clone(),
+            existing.verdict_at,
         ),
         Some(verdict) => (
             verdict.clone(),
@@ -340,9 +371,15 @@ pub async fn save_feedback(
                 .reason
                 .clone()
                 .filter(|r| verdict.is_some() && !r.is_empty()),
+            verdict.is_some().then_some(now),
         ),
     };
     let mut actions = existing.actions.0.clone();
+    // Done again after rejecting the item, it says something new: they changed their mind.
+    if let Some(rejected_at) = verdict_at.filter(|_| verdict.as_deref() == Some("rejected")) {
+        let since = rejected_at.to_js_string();
+        actions.retain(|a| Some(&a.action) != input.action.as_ref() || a.at >= since);
+    }
     if let Some(action) = &input.action
         && !actions.iter().any(|a| &a.action == action)
     {
@@ -353,7 +390,8 @@ pub async fn save_feedback(
     }
     let row: FeedbackRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE verification_feedback SET verdict = $2, rating = $3, reason = $4, \
-         actions = $5, item = $6, updated_at = $7 WHERE id = $1 RETURNING {FEEDBACK_COLUMNS}"
+         actions = $5, item = $6, updated_at = $7, verdict_at = $8 \
+         WHERE id = $1 RETURNING {FEEDBACK_COLUMNS}"
     )))
     .bind(existing.id)
     .bind(verdict)
@@ -362,6 +400,7 @@ pub async fn save_feedback(
     .bind(sqlx::types::Json(&actions))
     .bind(&input.item)
     .bind(now)
+    .bind(verdict_at)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -385,36 +424,156 @@ pub async fn feedback_for_pr(
     Ok(rows.into_iter().map(ReportFeedback::from).collect())
 }
 
-/// What a reflection reads: feedback since a date, and whether the list was cut.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct FeedbackSince {
-    pub feedback: Vec<ReportFeedback>,
-    pub truncated: bool,
+/// Whether the reviewer agreed with an item, from the verdict they gave it or what
+/// they did with it, whichever came last. `None` when neither says. A rejection stands when
+/// `verdict_at` is missing, as on older rows.
+pub fn agreed_by_feedback(
+    verdict: Option<&str>,
+    verdict_at: Option<Timestamp>,
+    rating: Option<&str>,
+    actions: &[FeedbackAction],
+) -> Option<bool> {
+    let mut agreeing = actions.iter().filter(|a| agrees(a));
+    match verdict {
+        Some("rejected") => Some(verdict_at.is_some_and(|at| {
+            let since = at.to_js_string();
+            agreeing.any(|a| a.at >= since)
+        })),
+        Some("rerated") => Some(rating != Some("none")),
+        Some(_) => Some(true),
+        None => agreeing.next().is_some().then_some(true),
+    }
 }
 
-/// The feedback given since `since`, newest first, on every PR. A row whose
-/// verdict was cleared and that records no action says nothing, so it is
-/// left out.
-pub async fn feedback_since(
-    db: &PgPool,
-    since: Timestamp,
-    limit: i64,
-) -> sqlx::Result<FeedbackSince> {
-    let mut rows: Vec<FeedbackRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {FEEDBACK_COLUMNS} FROM verification_feedback WHERE updated_at >= $1 \
-         AND (verdict IS NOT NULL OR jsonb_array_length(actions) > 0) \
-         ORDER BY updated_at DESC LIMIT $2"
+/// Whether doing this with an item says it is right.
+fn agrees(action: &FeedbackAction) -> bool {
+    action.action == "posted-pr" || action.action == "added-workspace"
+}
+
+/// What the reviewer said of the findings, gaps and concerns on any of a PR's reports.
+#[derive(Debug, Default)]
+pub struct ItemAnswers {
+    /// What they agreed with, by their feedback or by accepting the comment drafted from it.
+    pub agreed: Vec<Agreed>,
+    pub rejected: Vec<Rejected>,
+}
+
+/// A draft's row keeps neither the run it came from nor when it was accepted.
+#[derive(Debug, Clone)]
+pub struct Agreed {
+    pub item: Value,
+    pub run_id: Option<String>,
+    pub at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rejected {
+    pub id: Uuid,
+    pub run_id: String,
+    pub section: String,
+    pub kind: String,
+    pub item_key: String,
+    pub item: Value,
+    pub reason: Option<String>,
+    pub at: Timestamp,
+    /// The reviewer also did something with it, and an older row doesn't say which came last.
+    #[serde(skip)]
+    pub undated: bool,
+    /// The runs whose findings were on the page then, this one's included.
+    #[serde(skip)]
+    pub page: HashSet<String>,
+    /// How each finding of this title that the reviewer rejected on that page was rated. Empty
+    /// when they may have left one, since a later finding may be that one.
+    #[serde(skip)]
+    pub covers: Vec<Option<Severity>>,
+    /// The other checks' copies of it on that page, which its card named, with their runs.
+    #[serde(skip)]
+    pub copies: Vec<(String, Value)>,
+}
+
+pub async fn item_answers(db: &PgPool, ref_key: &str) -> sqlx::Result<ItemAnswers> {
+    let rows: Vec<FeedbackRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {FEEDBACK_COLUMNS} FROM verification_feedback \
+         WHERE ref_key = $1 AND kind IN ('finding', 'gap', 'concern')"
     )))
-    .bind(since)
-    .bind(limit + 1)
+    .bind(ref_key)
     .fetch_all(db)
     .await?;
-    let truncated = rows.len() as i64 > limit;
-    rows.truncate(limit.max(0) as usize);
-    Ok(FeedbackSince {
-        feedback: rows.into_iter().map(ReportFeedback::from).collect(),
-        truncated,
-    })
+    let drafts = agreed_drafts(db, ref_key).await?;
+    let mut answers = ItemAnswers {
+        agreed: drafts
+            .into_iter()
+            .map(|item| Agreed {
+                item,
+                run_id: None,
+                at: None,
+            })
+            .collect(),
+        rejected: Vec::new(),
+    };
+    for row in rows {
+        // An older row only has when it last changed.
+        let at = row.verdict_at.unwrap_or(row.updated_at);
+        let verdict = row.verdict.as_deref();
+        let agreed = agreed_by_feedback(
+            verdict,
+            row.verdict_at,
+            row.rating.as_deref(),
+            &row.actions.0,
+        );
+        if agreed == Some(true) {
+            let acted = row.actions.0.iter().filter(|a| agrees(a));
+            let acted = acted.filter_map(|a| Timestamp::parse(&a.at)).max();
+            let said = verdict.filter(|v| *v != "rejected").map(|_| at);
+            answers.agreed.push(Agreed {
+                item: row.item,
+                run_id: Some(row.run_id.to_string()),
+                at: acted.max(said),
+            });
+        } else if verdict == Some("rejected") {
+            answers.rejected.push(Rejected {
+                id: row.id,
+                run_id: row.run_id.to_string(),
+                section: row.section,
+                kind: row.kind,
+                item_key: row.item_key,
+                item: row.item,
+                reason: row.reason,
+                at,
+                undated: row.verdict_at.is_none() && !row.actions.0.is_empty(),
+                page: HashSet::new(),
+                covers: Vec::new(),
+                copies: Vec::new(),
+            });
+        }
+    }
+    Ok(answers)
+}
+
+/// Records, once per run, when the reviewer first had these runs' results on
+/// screen, so an item nobody touched can be told from one nobody saw. Kept per
+/// run because a check can finish after the commit's report was first opened.
+/// A run that isn't this PR's is left alone.
+pub async fn mark_viewed(
+    db: &PgPool,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    run_ids: &[Uuid],
+    now: Timestamp,
+) -> ReviewResult<()> {
+    let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    sqlx::query(
+        "UPDATE agent_runs SET meta = meta || jsonb_build_object('viewedAt', $1::text) \
+         WHERE id = ANY($2) AND kind = $3 AND meta->>'refKey' = $4 AND NOT meta ? 'viewedAt'",
+    )
+    .bind(now.to_js_string())
+    .bind(run_ids)
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(&pr.ref_key)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -423,10 +582,12 @@ pub async fn feedback_since(
 
 /// The feedback routes, merged into `review_workspaces::routes::router`.
 pub fn router() -> Router<AppState> {
-    Router::new().route(
-        "/{id}/prs/{pr_id}/verification/feedback",
-        get(list_route).put(save_route),
-    )
+    Router::new()
+        .route(
+            "/{id}/prs/{pr_id}/verification/feedback",
+            get(list_route).put(save_route),
+        )
+        .route("/{id}/prs/{pr_id}/verification/viewed", post(viewed_route))
 }
 
 /// The reviewer's feedback on the PR's report items, newest first.
@@ -439,6 +600,32 @@ async fn list_route(
         .await
         .map_err(fail)?;
     Ok(Json(json!({ "feedback": feedback })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewedInput {
+    run_ids: Vec<Uuid>,
+}
+
+/// Records that the reviewer has seen these runs' results.
+async fn viewed_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let input: ViewedInput = json_body(&body)?;
+    mark_viewed(
+        state.db.pool()?,
+        id,
+        pr_id,
+        &input.run_ids,
+        Timestamp::now(),
+    )
+    .await
+    .map_err(fail)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Records the reviewer's verdict on one report item, or what they did with it.
@@ -454,4 +641,52 @@ async fn save_route(
         .await
         .map_err(fail)?;
     Ok(Json(json!(saved)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_says_agreed_rejected_or_nothing() {
+        let agreed = |verdict, rating| agreed_by_feedback(verdict, None, rating, &[]);
+        assert_eq!(agreed(Some("accepted"), None), Some(true));
+        assert_eq!(agreed(Some("rejected"), None), Some(false));
+        assert_eq!(agreed(Some("rerated"), Some("low")), Some(true));
+        assert_eq!(agreed(Some("rerated"), Some("none")), Some(false));
+        let did = |action: &str| {
+            let action = FeedbackAction {
+                action: action.into(),
+                at: "2026-03-01T09:00:00Z".into(),
+            };
+            agreed_by_feedback(None, None, None, &[action])
+        };
+        assert_eq!(did("posted-pr"), Some(true));
+        assert_eq!(did("asked"), None);
+    }
+
+    #[test]
+    fn posting_an_item_after_rejecting_it_agrees_with_it() {
+        let rejected_at = Timestamp::parse("2026-03-01T09:00:00Z");
+        let after = |rejected_at, action: &str, at: &str| {
+            let action = FeedbackAction {
+                action: action.into(),
+                at: at.into(),
+            };
+            agreed_by_feedback(Some("rejected"), rejected_at, None, &[action])
+        };
+        let did = |action, at| after(rejected_at, action, at);
+        assert_eq!(did("posted-pr", "2026-03-01T09:05:00.000Z"), Some(true));
+        assert_eq!(
+            did("added-workspace", "2026-03-01T09:05:00.000Z"),
+            Some(true)
+        );
+        assert_eq!(did("asked", "2026-03-01T09:05:00.000Z"), Some(false));
+        assert_eq!(did("posted-pr", "2026-03-01T08:55:00.000Z"), Some(false));
+        // An older row doesn't say when it was rejected.
+        assert_eq!(
+            after(None, "posted-pr", "2026-03-01T09:05:00.000Z"),
+            Some(false)
+        );
+    }
 }

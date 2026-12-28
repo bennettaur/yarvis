@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Checks how well past verification verdicts held up. For each PR merged in
- * the window it reads the verdict its last trusted report gave and how it was
- * approved, then counts the ones a later PR reverted or fixed as a
+ * the window it reads the verdict its last trusted report gave, then counts the ones a later PR reverted or fixed as a
  * regression. A verdict tier with escapes is a sign its thresholds are too
  * loose; one with none over many merges is a candidate for loosening.
  *
@@ -15,14 +14,7 @@
 
 import { parseArgs } from "node:util";
 import { run } from "./exec.ts";
-import {
-  type ApprovalReview,
-  MAINTAINER_ASSOCIATIONS,
-  type MergePath,
-  mergePath,
-  parseTrusted,
-} from "./gate.ts";
-import { parseSignedReport, REPORT_MARKER, type ReportData } from "./report.ts";
+import { parseReport, REPORT_MARKER, type ReportData } from "./report.ts";
 
 export interface MergedPr {
   number: number;
@@ -35,7 +27,6 @@ export interface Outcome {
   pr: MergedPr;
   /** The newest trusted report's data, or `null` if the PR had none. */
   report: ReportData | null;
-  path: MergePath;
   /** PRs that reverted it or fixed a regression it caused. */
   escapedVia: number[];
 }
@@ -72,7 +63,7 @@ export function latestReport(comments: ReportComment[], trusted: number[]): Repo
     (c) => c.body.includes(REPORT_MARKER) && c.authorId !== null && trusted.includes(c.authorId),
   );
   const latest = reports[reports.length - 1];
-  return latest ? (parseSignedReport(latest.body)?.data ?? null) : null;
+  return latest ? parseReport(latest.body) : null;
 }
 
 interface Tally {
@@ -134,12 +125,6 @@ export function summarize(outcomes: Outcome[], days: number): string {
       ),
     ),
   );
-  lines.push(
-    ...table(
-      "By how it was approved",
-      tally(measured, (o) => o.path),
-    ),
-  );
   const withModel = measured.flatMap((o) =>
     o.report?.model ? [{ ...o, model: o.report.model }] : [],
   );
@@ -151,7 +136,7 @@ export function summarize(outcomes: Outcome[], days: number): string {
     lines.push("### Escapes", "");
     for (const o of escaped) {
       const via = o.escapedVia.map((n) => `#${n}`).join(", ");
-      lines.push(`- #${o.pr.number} ${o.pr.title}: ${verdictOf(o)}, ${o.path}, fixed by ${via}`);
+      lines.push(`- #${o.pr.number} ${o.pr.title}: ${verdictOf(o)}, fixed by ${via}`);
     }
   }
   return lines.join("\n");
@@ -169,7 +154,6 @@ const MERGED_PRS_QUERY = `query($q: String!, $endCursor: String) {
         # Each verify run posts a fresh report comment, so the latest report
         # is among the last 100 comments.
         comments(last: 100) { nodes { body author { ... on User { databaseId } } } }
-        reviews(last: 100) { nodes { state body authorAssociation author { __typename } } }
       }
     }
   }
@@ -181,14 +165,6 @@ interface SearchNode {
   body: string;
   headRefOid: string;
   comments: { nodes: { body: string; author: { databaseId?: number } | null }[] };
-  reviews: {
-    nodes: {
-      state: string;
-      body: string;
-      authorAssociation: string;
-      author: { __typename: string } | null;
-    }[];
-  };
 }
 
 export function outcomeFor(node: SearchNode, trusted: number[], escapedVia: number[]): Outcome {
@@ -197,16 +173,6 @@ export function outcomeFor(node: SearchNode, trusted: number[], escapedVia: numb
     report: latestReport(
       node.comments.nodes.map((c) => ({ body: c.body, authorId: c.author?.databaseId ?? null })),
       trusted,
-    ),
-    path: mergePath(
-      node.reviews.nodes.map(
-        (r): ApprovalReview => ({
-          state: r.state,
-          body: r.body,
-          byBot: r.author?.__typename === "Bot",
-          byMaintainer: MAINTAINER_ASSOCIATIONS.includes(r.authorAssociation),
-        }),
-      ),
     ),
     escapedVia,
   };
@@ -227,11 +193,10 @@ if (import.meta.main) {
     "--jq",
     ".nameWithOwner",
   ]).stdout.trim();
-  // The workflow's default trusted list, for running this locally without the variable.
-  const trusted = parseTrusted(process.env.VERIFY_TRUSTED_USER_IDS ?? "2670128");
+  // Numeric GitHub user IDs, since a login freed by a rename can be taken.
+  const trusted = (process.env.VERIFY_TRUSTED_USER_IDS ?? "2670128").split(",").map(Number);
 
-  // One query per 50 PRs, with their comments and reviews, rather than two
-  // REST calls per PR: a long window would otherwise eat the rate limit.
+  // One query per 50 PRs, with their comments, rather than a REST call per PR: a long window would otherwise eat the rate limit.
   const pages = JSON.parse(
     run("gh", [
       "api",

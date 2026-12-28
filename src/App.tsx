@@ -25,6 +25,7 @@ import AppShell from "./components/shell/AppShell";
 import {
   AgentFieldPanel,
   AlarmsPanel,
+  AutomationsPanel,
   CalendarView,
   Dashboard,
   FactoryPanel,
@@ -32,7 +33,7 @@ import {
   MemoryPanel,
   OmniView,
   preloadPagesWhenIdle,
-  ScheduledJobsPanel,
+  ReflectPanel,
   SessionsPanel,
   SettingsPanel,
   VoicePanel,
@@ -106,7 +107,13 @@ export default function App() {
   } = useAttentionBarOpen();
   const dialogs = useAnswerDialogs();
   const { questionItem, headsDownItem, permissionItem } = dialogs;
-  const { wip, loading: wipLoading } = useWip(attentionBarOpen);
+  const {
+    wip,
+    unavailable: wipUnavailable,
+    error: wipError,
+    loading: wipLoading,
+    refresh: refreshWip,
+  } = useWip(attentionBarOpen);
   // A PR another view (workspaces, omni) has asked us to open. PrsPanel reads
   // this on mount/change, selects the PR, and we clear it. One-shot, not
   // persisted — refreshing the app drops it.
@@ -129,6 +136,9 @@ export default function App() {
   const [requestedReview, setRequestedReview] = useState<OpenReviewRequest | null>(null);
   // An issue the attention/WIP panel asked us to open. IssuesPanel consumes it.
   const [requestedIssue, setRequestedIssue] = useState<IssueSummary | null>(null);
+  // A verification report a bell item asked us to open. ReflectPanel consumes it.
+  const [requestedReport, setRequestedReport] = useState<string | null>(null);
+  const clearRequestedReport = useCallback(() => setRequestedReport(null), []);
   // A factory run a bell item asked us to open. FactoryPanel consumes it.
   const [requestedFactoryRun, setRequestedFactoryRun] = useState<string | null>(null);
   const clearRequestedFactoryRun = useCallback(() => setRequestedFactoryRun(null), []);
@@ -371,6 +381,10 @@ export default function App() {
           setRequestedFactoryRun(target.runId);
           setTab("factory");
           break;
+        case "verification-report":
+          setRequestedReport(target.reportId);
+          setTab("reflect");
+          break;
         case "artifact":
           handleOpenArtifact(target.id);
           break;
@@ -519,8 +533,11 @@ export default function App() {
             onCollapse={() => setAttentionBarOpen(false)}
             onOpenAttention={openAttentionItem}
             wip={wip}
+            wipUnavailable={wipUnavailable}
+            wipError={wipError}
             wipLoading={wipLoading}
             onOpenWip={openWipItem}
+            onRefreshWip={refreshWip}
             onOpenAlarms={() => {
               setTab("alarms");
               collapseIfCoveringPage();
@@ -574,6 +591,7 @@ export default function App() {
               onRequestConsumed={() => setRequestedWorkspace(null)}
               requestedNew={requestedNewWorkspace}
               onNewRequestConsumed={() => setRequestedNewWorkspace(null)}
+              onOpenFactoryRun={(runId) => navigateTo({ type: "factory", runId })}
             />
           ) : tab === "prs" ? (
             // PRs owns its scroll so the PR detail view can pin a static header
@@ -588,6 +606,13 @@ export default function App() {
           ) : tab === "review" ? (
             // Review lays out its own nav, tabs and scroll panes, like Workspaces.
             <ReviewPanel requested={requestedReview} onRequestConsumed={clearRequestedReview} />
+          ) : tab === "reflect" ? (
+            // Reflect scrolls its list and its report apart.
+            <ReflectPanel
+              requestedReportId={requestedReport}
+              onRequestConsumed={clearRequestedReport}
+              onOpen={navigateTo}
+            />
           ) : tab === "field" ? (
             // Full bleed: the field draws edge to edge and has no scroll.
             <AgentFieldPanel
@@ -610,11 +635,11 @@ export default function App() {
             />
           ) : (
             <div className="h-full overflow-y-auto p-6">
-              {tab === "tasks" && <TasksPanel />}
+              {tab === "tasks" && <TasksPanel onOpenWip={openWipItem} />}
               {tab === "memory" && <MemoryPanel />}
               {tab === "calendar" && <CalendarView />}
               {tab === "alarms" && <AlarmsPanel />}
-              {tab === "jobs" && <ScheduledJobsPanel />}
+              {tab === "jobs" && <AutomationsPanel />}
               {tab === "sessions" && <SessionsPanel />}
               {tab === "heads-down" && <HeadsDownPanel />}
               {tab === "factory" && (

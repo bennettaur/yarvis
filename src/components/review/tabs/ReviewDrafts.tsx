@@ -114,7 +114,11 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
   const accepted = draft.status === "accepted";
 
   return (
-    <div className="my-1 rounded border border-dashed border-violet-700 bg-violet-950/20 p-2 text-xs">
+    <div
+      data-review-item={draft.id}
+      tabIndex={-1}
+      className="my-1 rounded border border-dashed border-violet-700 bg-violet-950/20 p-2 text-xs outline-none ring-inset ring-sky-400 focus-within:ring-2"
+    >
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <span className="rounded bg-violet-900/60 px-1.5 py-0.5 font-medium text-violet-200">
           Draft
@@ -197,6 +201,7 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
                 disabled={actions.busy}
                 onClick={() => void actions.answer(draft, { action: "accept" })}
                 className={BUTTON}
+                data-review-control="accept"
               >
                 Accept
               </button>
@@ -212,6 +217,7 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
                 })
               }
               className={BUTTON}
+              data-review-control="edit"
             >
               Edit
             </button>
@@ -220,6 +226,7 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
               disabled={actions.busy}
               onClick={() => void actions.answer(draft, { action: "drop" })}
               className={BUTTON}
+              data-review-control="drop"
             >
               Drop
             </button>
@@ -263,6 +270,7 @@ export function DraftLine({
       <button
         type="button"
         aria-expanded={open}
+        data-review-drafts={drafts.map((d) => d.id).join(" ")}
         onClick={() => setOpen((o) => !o)}
         style={{ height: DRAFT_ROW_HEIGHT }}
         className="flex w-full items-center gap-2 overflow-hidden border-l-2 border-dashed border-violet-700 bg-violet-950/20 px-2 text-left text-xs hover:bg-violet-950/40"

@@ -172,6 +172,11 @@ function DiffEditor({
     if (!diff || !held || !revealLine) return;
     const editor = diff.getModifiedEditor();
     editor.revealLineInCenter(revealLine);
+    // Monaco unfolds a hidden line only when the cursor moves to it, so asking
+    // again for the line the cursor is on moves it away first.
+    if (editor.getPosition()?.lineNumber === revealLine) {
+      editor.setPosition({ lineNumber: revealLine === 1 ? 2 : revealLine - 1, column: 1 });
+    }
     editor.setPosition({ lineNumber: revealLine, column: 1 });
     // `revealKey` is read by its change alone.
     void revealKey;

@@ -19,7 +19,7 @@ use yarvis_llm::registry::ProviderContext;
 use yarvis_llm::system_one::{NoulCriteria, NoulQuestion};
 
 use super::policy::{MergeTarget, only_pr_named, workspace_key};
-use crate::features::chat::tool_review::{SYSTEM_ONE_CONFIDENCE, log_reason, serialize_args};
+use crate::features::chat::tool_review::{SYSTEM_ONE_CONFIDENCE, clean_reason, serialize_args};
 use crate::features::fencing::{fence, new_nonce};
 use crate::features::mcp::chat_tools::ReviewCall;
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
@@ -147,7 +147,7 @@ fn system_one_check() -> SystemOneDecision<CommentVerdict> {
             let objects = probabilities.get(OBJECTS).copied().unwrap_or(1.0);
             let clearly_none = 1.0 - objects >= SYSTEM_ONE_CONFIDENCE;
             CommentVerdict {
-                reason: format!("System One: objects {objects:.2}"),
+                reason: format!("Probability: objects {objects:.2}"),
                 objects: !clearly_none,
             }
         }),
@@ -215,7 +215,7 @@ pub async fn comments_object(
         Ok(verdict) => tracing::info!(
             "[auto-approve] {}: comments object={object} {}",
             call.id,
-            log_reason(&verdict.reason)
+            clean_reason(&verdict.reason)
         ),
         Err(error) => tracing::warn!(
             "[auto-approve] {}: comment check failed, asking the user: {}",

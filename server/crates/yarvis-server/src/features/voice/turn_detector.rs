@@ -27,7 +27,7 @@ use super::processes::{
     speech_child_env,
 };
 use crate::settings::SettingsStore;
-use yarvis_llm::error::redact_secrets;
+use yarvis_llm::error::LineRedactor;
 
 /// The server script, shipped inside the binary.
 pub const TURN_SERVER_SCRIPT: &str = include_str!("../../../assets/voice/turn_server.py");
@@ -147,6 +147,7 @@ struct Inner {
     port: Option<u16>,
     token: String,
     log: Vec<String>,
+    redactor: LineRedactor,
     error: Option<String>,
 }
 
@@ -160,7 +161,7 @@ impl Inner {
             return;
         }
         // Served to clients: a uv error can echo an index URL with its credentials.
-        self.log.push(redact_secrets(line));
+        self.log.push(self.redactor.redact(line));
         if self.log.len() > LOG_TAIL_LINES {
             let extra = self.log.len() - LOG_TAIL_LINES;
             self.log.drain(..extra);
@@ -224,6 +225,7 @@ impl TurnDetector {
             }
             inner.port = None;
             inner.log.clear();
+            inner.redactor = LineRedactor::default();
             inner.error = None;
             inner.token = (self.deps.new_token)();
             inner.next_id += 1;
@@ -325,7 +327,7 @@ impl TurnDetector {
             let Some(inner) = inner.upgrade() else { return };
             match event {
                 ChildEvent::Stdout(chunk) => {
-                    for line in split_lines(&partial_out, &chunk) {
+                    for line in split_lines(&partial_out, &chunk, &['\n']) {
                         let mut inner = lock(&inner);
                         match ready_port(&line) {
                             Some(port) if inner.is_current(id) => inner.port = Some(port),
@@ -335,7 +337,7 @@ impl TurnDetector {
                     }
                 }
                 ChildEvent::Stderr(chunk) => {
-                    for line in split_lines(&partial_err, &chunk) {
+                    for line in split_lines(&partial_err, &chunk, &['\n']) {
                         let mut inner = lock(&inner);
                         if inner.latest == id {
                             inner.append(&line);
@@ -398,17 +400,20 @@ fn report(inner: &mut Inner, deps: &TurnDetectorDeps, error: &str) {
     (deps.report)(error, &inner.log[start..]);
 }
 
-/// Splits a stream into lines, holding back a line that hasn't ended yet.
-fn split_lines(partial: &Mutex<String>, chunk: &[u8]) -> Vec<String> {
+/// Splits a stream into lines at any of `ends`, holding back a line that
+/// hasn't ended yet.
+pub(super) fn split_lines(partial: &Mutex<String>, chunk: &[u8], ends: &[char]) -> Vec<String> {
     let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
+    // The held-back text has no line end, so only the chunk is searched.
+    let held = partial.len();
     partial.push_str(&String::from_utf8_lossy(chunk));
-    let Some(end) = partial.rfind('\n') else {
+    let Some(end) = partial[held..].rfind(ends).map(|at| held + at) else {
         return Vec::new();
     };
     let rest = partial.split_off(end + 1);
     let lines = partial
-        .trim_end_matches('\n')
-        .split('\n')
+        .trim_end_matches(ends)
+        .split(ends)
         .map(str::to_string)
         .collect();
     *partial = rest;
@@ -817,6 +822,23 @@ mod tests {
             h.detector.status().log,
             ["Traceback (most recent call last):"]
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_private_key_out_of_the_log_and_forgets_it_on_restart() {
+        let h = detector();
+        h.detector.start();
+        h.child(0)
+            .stderr("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n");
+        assert_eq!(
+            h.detector.status().log,
+            ["[redacted-token]", "[redacted-token]"]
+        );
+        h.child(0).close(1);
+
+        h.detector.start();
+        h.child(1).stderr("ready\n");
+        assert_eq!(h.detector.status().log, ["ready"]);
     }
 
     #[tokio::test]

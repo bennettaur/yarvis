@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::anthropic::{default_max_tokens, effective_tool_choice, thinking_and_output_config};
-use super::system_texts;
+use super::{ClaudeVersion, system_texts};
 use crate::aws::{BedrockAuth, EventMessage, EventStreamDecoder, SignRequest, sign, uri_encode};
 use crate::effort::ReasoningEffort;
 use crate::error::{ApiError, LlmError};
@@ -403,7 +403,7 @@ fn request_body<'a>(config: &'a BedrockConfig, request: &'a ModelRequest) -> Bod
             }),
         }
     }
-    if request.prompt_cache {
+    if request.prompt_cache && takes_cache_points(&config.model_id) {
         if !system.is_empty() {
             system.push(CACHE_POINT);
         }
@@ -446,6 +446,12 @@ fn request_body<'a>(config: &'a BedrockConfig, request: &'a ModelRequest) -> Bod
         additional_model_request_fields: (!additional.is_empty())
             .then_some(Value::Object(additional)),
     }
+}
+
+/// Converse takes cache points only on some models, so they go only to Claude 4
+/// and later: Claude 3 ids don't parse.
+fn takes_cache_points(model_id: &str) -> bool {
+    ClaudeVersion::parse(model_id).is_some()
 }
 
 fn is_claude(model_id: &str) -> bool {
@@ -903,6 +909,39 @@ mod tests {
         let sent = body("us.anthropic.claude-opus-4-7", &request);
         assert_eq!(sent["toolConfig"]["toolChoice"], json!({"auto": {}}));
         assert!(sent["additionalModelRequestFields"]["thinking"].is_object());
+    }
+
+    #[test]
+    fn marks_the_system_prompt_and_the_last_message_for_caching_on_claude() {
+        let request = ModelRequest {
+            system: Some("Be brief.".into()),
+            tools: vec![weather()],
+            prompt_cache: true,
+            ..after_a_tool_call()
+        };
+        let point = json!({"cachePoint": {"type": "default"}});
+        let sent = body("us.anthropic.claude-sonnet-4-6", &request);
+        assert_eq!(sent["system"], json!([{"text": "Be brief."}, point]));
+        let messages = sent["messages"].as_array().unwrap();
+        assert_eq!(messages[2]["content"][1], point);
+        assert_eq!(sent.to_string().matches("cachePoint").count(), 2);
+    }
+
+    #[test]
+    fn sends_no_cache_points_to_a_model_not_known_to_take_them() {
+        let request = ModelRequest {
+            system: Some("Be brief.".into()),
+            prompt_cache: true,
+            ..after_a_tool_call()
+        };
+        for model in [
+            "amazon.nova-pro-v1:0",
+            "meta.llama3-3-70b-instruct-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            let sent = body(model, &request).to_string();
+            assert!(!sent.contains("cachePoint"), "{model}: {sent}");
+        }
     }
 
     #[test]

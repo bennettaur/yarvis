@@ -10,7 +10,7 @@ import YarvisClient
 @MainActor @Observable
 final class ReposTabModel {
     private let settings: SettingsModel
-    private var client: YarvisClient { settings.client }
+    var client: YarvisClient { settings.client }
 
     // MARK: Repos
 
@@ -18,6 +18,9 @@ final class ReposTabModel {
     var draft: ReposRules.Draft?
     private(set) var reposError: String?
     var deleting: Repo?
+    /// One save at a time. The card is disabled meanwhile, so an edit made
+    /// during a save isn't lost when the form closes.
+    private(set) var savingRepo = false
     private(set) var envWarnings: [EnvTemplateWarning] = []
 
     // MARK: Core settings
@@ -112,22 +115,24 @@ final class ReposTabModel {
     func cancelEdit() { draft = nil }
 
     func saveDraft() async {
-        guard let d = draft else { return }
-        switch ReposRules.input(d) {
-        case .failure(let refusal):
-            reposError = refusal.message
-        case .success(let input):
-            do {
-                if let id = d.id {
-                    try await client.updateRepo(id: id, input)
-                } else {
-                    try await client.createRepo(input)
-                }
-                await refreshRepos()
-                draft = nil
-            } catch {
-                reposError = error.localizedDescription
+        guard !savingRepo, let d = draft else { return }
+        savingRepo = true
+        defer { savingRepo = false }
+        do {
+            if let id = d.id {
+                try await client.saveRepo(
+                    id: id, d,
+                    code: { [app = settings.app] in await app.askForCode(refusal: $0) },
+                    maybeStored: { self.draft?.recordMaybeStored($0) })
+            } else {
+                try await client.createRepo(try ReposRules.input(d).get())
             }
+            await refreshRepos()
+            draft = nil
+        } catch {
+            // The save may have gone through with its answer lost.
+            await refreshRepos()
+            reposError = error.localizedDescription
         }
     }
 

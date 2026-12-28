@@ -79,34 +79,17 @@ describe("latestReport", () => {
 });
 
 describe("outcomeFor", () => {
-  const review = (body: string, botAuthor: boolean, authorAssociation = "NONE") => ({
-    state: "APPROVED",
-    body,
-    authorAssociation,
-    author: { __typename: botAuthor ? "Bot" : "User" },
-  });
-  const node = (reviews: ReturnType<typeof review>[]) => ({
+  const node = {
     number: 1,
     title: "PR 1",
     body: "",
     headRefOid: "head",
     comments: { nodes: [{ body: reportBody(data("auto")), author: { databaseId: 7 } }] },
-    reviews: { nodes: reviews },
-  });
+  };
 
-  it("reads the trusted report and the bot's approval", () => {
-    const outcome = outcomeFor(node([review("Auto-approved: passed.", true)]), [7], []);
-    expect(outcome.report?.verdict).toBe("auto");
-    expect(outcome.path).toBe("auto");
-  });
-
-  it("doesn't take a person's review as the bot's, whatever it says", () => {
-    expect(outcomeFor(node([review("Auto-approved: passed.", false)]), [7], []).path).toBe("none");
-  });
-
-  it("counts a maintainer's approval, but not an outsider's", () => {
-    expect(outcomeFor(node([review("LGTM", false, "OWNER")]), [7], []).path).toBe("human");
-    expect(outcomeFor(node([review("LGTM", false, "NONE")]), [7], []).path).toBe("none");
+  it("reads the report only when a trusted user posted it", () => {
+    expect(outcomeFor(node, [7], []).report?.verdict).toBe("auto");
+    expect(outcomeFor(node, [8], []).report).toBeNull();
   });
 });
 
@@ -114,7 +97,6 @@ describe("summarize", () => {
   const outcome = (o: Partial<Outcome>): Outcome => ({
     pr: pr(1),
     report: data("auto"),
-    path: "auto",
     escapedVia: [],
     ...o,
   });
@@ -124,18 +106,18 @@ describe("summarize", () => {
       [
         outcome({}),
         outcome({ pr: pr(2), escapedVia: [9] }),
-        outcome({ pr: pr(3), report: data("agent"), path: "/approve" }),
+        outcome({ pr: pr(3), report: data("agent") }),
       ],
       30,
     );
     expect(text).toContain("| auto | 2 | 1 | 50% |");
     expect(text).toContain("| agent | 1 | 0 | 0% |");
-    expect(text).toContain("- #2 PR 2: auto, auto, fixed by #9");
+    expect(text).toContain("- #2 PR 2: auto, fixed by #9");
   });
 
   it("leaves the reverts and fixes themselves out of the tallies", () => {
     const text = summarize(
-      [outcome({ escapedVia: [9] }), outcome({ pr: pr(9), report: null, path: "human" })],
+      [outcome({ escapedVia: [9] }), outcome({ pr: pr(9), report: null })],
       30,
     );
     expect(text).toContain("| auto | 1 | 1 | 100% |");

@@ -25,7 +25,7 @@ pub use sessions::{
     PlanInfo, ProjectInfo, SessionFileInfo, cc_project_dir_for, default_claude_home, get_plan,
     get_transcript, latest_session_file, list_plans, list_projects, list_session_files,
     list_sessions, read_context_use, read_session_activity, read_session_activity_by_id,
-    recent_history,
+    recent_history, session_cwd,
 };
 
 use super::QueryPairs;

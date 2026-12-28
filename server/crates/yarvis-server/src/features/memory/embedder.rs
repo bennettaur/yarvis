@@ -293,6 +293,9 @@ pub async fn choose_embedder(state: &AppState) -> Result<Embedder, EmbedderError
 pub async fn choose_embedder_and_config(
     state: &AppState,
 ) -> Result<(Embedder, Option<EmbeddingsConfig>), EmbedderError> {
+    if state.memory.offline_embeddings {
+        return Ok((Embedder::Hash, None));
+    }
     let (config, root) = tokio::join!(
         get_embeddings_config(&state.settings),
         state.secrets.read_root_async(),

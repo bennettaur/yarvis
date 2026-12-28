@@ -115,7 +115,15 @@ private let ghSummaryJSON = #"""
 
     @Test func filtersAreCreatedAndDeletedByTheirRoutes() async throws {
         let (c, id) = client(200, #"{"id":"f1","name":"Mine","scope":"mine","project":null,"createdAt":"c"}"#)
-        try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
+        let azure = try await c.createAzureFilter(name: "Mine", scope: .mine, project: nil)
+        #expect(azure == AzureFilter(id: "f1", name: "Mine", scope: .mine, project: nil, createdAt: "c"))
+        let (gh, ghId) = client(200, #"{"id":"f2","name":"Bugs","query":"is:pr label:bug","createdAt":"c"}"#)
+        let github = try await gh.createGithubFilter(name: "Bugs", query: "is:pr label:bug")
+        #expect(github.id == "f2")
+        #expect(github.query == "is:pr label:bug")
+        let (ghReq, ghBody) = try last(ghId)
+        #expect(path(ghReq) == "/api/sidecar/api/github/filters")
+        #expect(ghBody == .object(["name": .string("Bugs"), "query": .string("is:pr label:bug")]))
         let (req, body) = try last(id)
         #expect(path(req) == "/api/sidecar/api/azure/filters")
         #expect(body == .object(["name": .string("Mine"), "scope": .string("mine"), "project": .null]))
@@ -149,18 +157,27 @@ private let ghSummaryJSON = #"""
         #expect(set.incomplete)
         // GitHub's list already carries the patch, so a diff asks nothing.
         let before = StubProtocol.recorded(id).count
-        #expect(try await c.prFileDiff(gh, file: set.files[0]) == set.files[0])
+        #expect(try await c.prFileDiff(gh, file: set.files[0], sha: set.headSha) == set.files[0])
         #expect(StubProtocol.recorded(id).count == before)
     }
 
-    @Test func azureFilesAreAListAndEachPatchIsAskedFor() async throws {
-        let (c, id) = client(200, #"[{"filename":"src/a b.ts","status":"edit","additions":0,"deletions":0,"patch":null}]"#)
+    @Test func azureFilesNameTheirHeadAndEachPatchIsAskedForAtIt() async throws {
+        let file = #"{"filename":"src/a b.ts","status":"edit","additions":0,"deletions":0,"patch":null}"#
+        let (c, id) = client(200, #"{"headSha":"abc","files":[\#(file)],"incomplete":true}"#)
         let set = try await c.prFiles(az)
-        #expect(set.headSha == nil)
-        #expect(!set.incomplete)
-        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/files")
-        _ = try? await c.prFileDiff(az, file: set.files[0])
-        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/file?path=src%2Fa%20b%2Ets")
+        #expect(set.headSha == "abc")
+        #expect(set.incomplete)
+        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/files?withHead=true")
+        _ = try? await c.prFileDiff(az, file: set.files[0], sha: set.headSha)
+        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/file?path=src%2Fa%20b%2Ets&ref=abc")
+
+        // A server that doesn't know `withHead` yet.
+        let (older, _) = client(200, "[\(file)]")
+        let bare = try await older.prFiles(az)
+        #expect(bare.headSha == nil)
+        #expect(bare.outdatedServer == true)
+        #expect(set.outdatedServer == nil)
+        #expect(bare.files == set.files)
     }
 
     @Test func aFileIsReadWholeAtACommit() async throws {

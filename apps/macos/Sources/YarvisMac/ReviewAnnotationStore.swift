@@ -9,6 +9,9 @@ struct ReviewAsk: Equatable {
     var endLine: Int
     /// The lines as shown, sent with the question.
     var selection: String
+    /// The commit the lines were read at, taken when they were picked: a refresh
+    /// can move the PR on while the question is written.
+    var headSha: String?
 }
 
 /// One PR's writes from its code tabs that the provider hasn't echoed yet,
@@ -50,6 +53,15 @@ final class ReviewAnnotationStore {
         return (out, replies.filter { $0.threadId == thread.id && replyIsPending($0, threads: byId) })
     }
 
+    /// The text of each open reply box, by thread. Kept here because a thread
+    /// that turns outdated moves to another part of the page.
+    var replyDrafts: [String: String] = [:]
+
+    /// Whether a comment or reply box is open in the diff of `path`, or anywhere when it is nil.
+    func isWriting(in path: String? = nil, threads: [PrThread]) -> Bool {
+        hasOpenCommentBox(in: path, composing: Set(composers.keys), replying: Set(replyDrafts.keys), threads: threads)
+    }
+
     /// Forgets writes the server now agrees with, so a later change made
     /// elsewhere (someone reopening the thread) isn't masked by them.
     func settle(_ threads: [PrThread]) {
@@ -83,15 +95,12 @@ final class ReviewAnnotationStore {
     /// because they aren't part of the diff.
     private(set) var movedToFile: [String: CommentTarget] = [:]
 
-    /// Opens the composer on a line, or with `extend` grows an open one on
-    /// the same side to reach it.
-    func openComposer(path: String, side: DiffSide, line: Int, extend: Bool = false) {
+    /// Opens the composer on the action's lines, or grows an open one on the
+    /// same side to reach them.
+    func openComposer(path: String, for action: CodeLineAction) {
         movedToFile[path] = nil
-        if extend, let current = composers[path], current.side == side {
-            composers[path] = extendTarget(current, to: line)
-        } else {
-            composers[path] = CommentTarget(side: side, line: line)
-        }
+        composers[path] = composerTarget(composers[path], side: action.side, lines: action.startLine...action.endLine,
+                                         extend: action.extend)
     }
 
     func closeComposer(path: String) { composers[path] = nil }
@@ -110,6 +119,7 @@ final class ReviewAnnotationStore {
     }
 
     func submitComment(_ pr: any PrProviderSource, path: String, target: CommentTarget, body: String) async throws {
+        if let refusal = pr.reviewRefusal { throw ReviewRefused(errorDescription: refusal) }
         let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
                                    startLine: target.startLine)
         let result = try await pr.client.postPrComment(pr.ref, comment, seen: pr.seen)
@@ -123,6 +133,11 @@ final class ReviewAnnotationStore {
         composers[path] = nil
         pr.loadDetail(force: true)
     }
+
+    // MARK: Draft comments
+
+    /// Shared by the PR's diff tabs, since each can post every draft of it.
+    let draftActions = ReviewDraftActions()
 
     // MARK: Questions
 
@@ -140,13 +155,17 @@ final class ReviewAnnotationStore {
     func submitAsk(_ context: ReviewTabContext, question: String) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let target = asking, !trimmed.isEmpty else { return }
+        guard let headSha = target.headSha else {
+            insightError = "The commit these lines were read at isn't known. Close the question and ask it again."
+            return
+        }
         askPending = true
         insightError = nil
         defer { askPending = false }
         do {
             let created = try await context.client.askAboutLines(context.pr.ref, AskAboutLines(
                 path: target.path, startLine: target.startLine, endLine: target.endLine,
-                selection: target.selection, question: trimmed))
+                selection: target.selection, question: trimmed, headSha: headSha))
             context.pr.setInsights([created] + (context.pr.insights.value ?? []))
             if asking == target { asking = nil }
         } catch {

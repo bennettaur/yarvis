@@ -1,6 +1,10 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
+import * as opener from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
-import { clearResourceCache } from "../../lib/resourceCache";
+import type { TokenUsage } from "../../lib/headsDown";
+import { clearResourceCache, invalidate } from "../../lib/resourceCache";
+import { AUTO_OPEN_ARMING_MS } from "../../lib/useArmed";
+import { PromptToolApi, promptTool } from "../../test/promptTool";
 import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import type { LivePass } from "./useLivePass";
@@ -42,6 +46,7 @@ const APPROVAL = {
   options: ["approve", "deny"],
   action: "mcp:slack:post_message",
   toolArgs: { channel: "#billing-reviews", text: "Could someone review this?" },
+  toolHash: "tool-v1",
 };
 
 const STREAM = {
@@ -92,6 +97,24 @@ const WATCH = {
   watchEveryMinutes: 180,
   expiresAt: "2026-10-26T10:00:00.000Z",
   links: [],
+};
+
+const OTHER_STREAM = {
+  ...STREAM,
+  id: "s3",
+  title: "Alex's tickets",
+  status: "waiting-on-others",
+  nextAction: null,
+  links: [],
+};
+
+const SHIP = {
+  repo: "acme/api",
+  number: 12,
+  url: "https://github.com/acme/api/pull/12",
+  stage: "merge",
+  stages: {},
+  log: [],
 };
 
 const PASS = {
@@ -157,6 +180,58 @@ const CONVERSATION = {
     },
     { type: "pass-end", pass: PASS },
     { type: "question", question: APPROVAL },
+  ],
+};
+
+const QUIET_WEEK = {
+  start: "2026-10-12",
+  passes: 0,
+  failedPasses: 0,
+  idlePasses: 0,
+  calls: 0,
+  invalidCalls: 0,
+  questions: 0,
+  repeatQuestions: 0,
+  answers: 0,
+  medianAnswerSeconds: null as number | null,
+  modelApproved: 0,
+  modelAsked: 0,
+  modelApprovedAnswered: 0,
+  modelApprovedDenied: 0,
+  streamsClosed: 0,
+  tokens: 0 as number | null,
+};
+const SCORECARD = {
+  weeks: [
+    { ...QUIET_WEEK, streamsClosed: 2, passes: 1, tokens: null },
+    {
+      ...QUIET_WEEK,
+      start: "2026-10-19",
+      passes: 40,
+      failedPasses: 2,
+      idlePasses: 10,
+      calls: 300,
+      invalidCalls: 3,
+      questions: 12,
+      repeatQuestions: 3,
+      answers: 8,
+      medianAnswerSeconds: 5400,
+      modelApproved: 5,
+      modelAsked: 3,
+      modelApprovedAnswered: 4,
+      modelApprovedDenied: 1,
+      streamsClosed: 6,
+      tokens: 4_000_000,
+    },
+  ],
+  tools: [
+    {
+      tool: "mcp:slack:post_message",
+      weeks: [
+        { answered: 0, denied: 0 },
+        { answered: 4, denied: 1 },
+      ],
+    },
   ],
 };
 
@@ -268,16 +343,12 @@ const ROUTINES = {
   maxRoutinesPerPass: 1,
 };
 
-/** What the routines list and its reload answer; null makes that call fail, "hang" never answers. */
+/** What the routines list answers; null makes it fail. */
 let routinesAnswer: unknown = ROUTINES;
-let reloadAnswer: unknown = ROUTINES;
 const DEFAULT_MODEL = { provider: "anthropic", model: "claude-haiku-5-5", source: "default" };
 /** The model the page state names; null for none available. */
 let stateModel: unknown = DEFAULT_MODEL;
 let passesAnswer: unknown[] = [PASS, FAILED_PASS];
-
-/** What adding, turning on or off, or deleting a routine answers; null makes it fail. */
-let routineWriteAnswer: unknown = ROUTINES;
 
 const PROVIDERS = [
   {
@@ -302,13 +373,28 @@ let reviewStream: unknown = { maxReady: 5, slots: [], backlog: [] };
 
 /** The run the page loads; a test may replace it. */
 let currentRun: typeof RUN | null = RUN;
-let passCounts = { passesToday: 4, maxPassesPerDay: null as number | null };
+let passCounts = {
+  passesToday: 4,
+  maxPassesPerDay: null as number | null,
+  usageToday: null as TokenUsage | null,
+};
 
 /** Writes the page made, in order, with their bodies. */
 const writes: { method: string; path: string; body: unknown }[] = [];
 let streamsAnswer: unknown[] = [STREAM, WATCH];
 /** Why sending a message or comment fails; null lets it through. */
 let messageError: string | null = null;
+/** Why answering a question, or allowing a tool, fails; null lets it through. */
+let answerError: string | null = null;
+let allowError: string | null = null;
+let questionsAnswer: unknown[] = [QUESTION, APPROVAL];
+let allowedToolsAnswer: unknown[] = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+/** The PR head the safe-to-ship route answers; null makes the read fail. */
+let safeHead: string | null = "abc1234def";
+/** Why marking safe to ship is refused; null lets it through. */
+let markError: string | null = null;
+/** What a safe-to-ship request, named as "METHOD path", waits for before it answers. */
+const shipGates = new Map<string, Promise<void>>();
 
 let conversationAnswer: unknown = CONVERSATION;
 /** Paths the page read, in order. */
@@ -325,6 +411,8 @@ async function* frameStream(signal?: AbortSignal | null): AsyncGenerator<string>
     signal.addEventListener("abort", () => resolve(), { once: true });
   });
 }
+
+const toolApi = new PromptToolApi(promptTool("mcp:slack:post_message"));
 
 stubSidecarApi({
   // Stubbed directly: the real streamSSE calls the real sidecarFetch, not the
@@ -346,21 +434,24 @@ stubSidecarApi({
     if (method !== "GET") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
       writes.push({ method, path, body });
-      if (path === "/api/heads-down/routines/reload") {
-        if (reloadAnswer === "hang") return new Promise<Response>(() => {});
-        return reloadAnswer ? json(reloadAnswer) : json({ error: "disk on fire" }, 500);
-      }
-      if (path === "/api/heads-down/routines" || path.startsWith("/api/heads-down/routines/")) {
-        return routineWriteAnswer ? json(routineWriteAnswer) : json({ error: "name taken" }, 400);
-      }
       if (path === "/api/heads-down/config") return json(body);
       if (path.startsWith("/api/heads-down/allowed-tools/")) return json({ ok: true });
+      if (path === "/api/mcp/tools/consent" && allowError) return json({ error: allowError }, 500);
+      const ofTool = toolApi.answer(path, init);
+      if (ofTool) return ofTool;
+      if (path.endsWith("/answer") && answerError) return json({ error: answerError }, 409);
       if (path === "/api/heads-down/messages" && messageError) {
         return json({ error: messageError }, 400);
+      }
+      await shipGates.get(`${method} ${path}`);
+      if (method === "POST" && path.endsWith("/safe-to-ship") && markError) {
+        return json({ error: markError }, 409);
       }
       return json({ ...QUESTION, status: "answered" });
     }
     reads.push(path);
+    const ofTool = toolApi.answer(path, init);
+    if (ofTool) return ofTool;
     if (path === "/api/heads-down/conversation") return json(conversationAnswer);
     if (path === "/api/heads-down/passes/p1") return json({ pass: PASS, messages: PASS_MESSAGES });
     if (path === "/api/heads-down") {
@@ -373,10 +464,15 @@ stubSidecarApi({
         ...passCounts,
       });
     }
-    if (path === "/api/heads-down/questions") return json([QUESTION, APPROVAL]);
+    if (path === "/api/heads-down/questions") return json(questionsAnswer);
     if (path === "/api/work-streams") return json(streamsAnswer);
+    if (path.endsWith("/safe-to-ship")) {
+      await shipGates.get(`GET ${path}`);
+      return safeHead ? json({ headSha: safeHead }) : json({ error: "couldn't read the PR" }, 400);
+    }
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
+    if (path === "/api/heads-down/scorecard") return json(SCORECARD);
     if (path === "/api/heads-down/messages") return json([]);
     if (path === "/api/heads-down/config") return json(savedConfig);
     if (path.startsWith("/api/chat/providers")) return json(PROVIDERS);
@@ -394,13 +490,10 @@ stubSidecarApi({
       ]);
     }
     if (path === "/api/heads-down/routines") {
-      if (routinesAnswer === "hang") return new Promise<Response>(() => {});
       return routinesAnswer ? json(routinesAnswer) : json({ error: "disk on fire" }, 500);
     }
     if (path === "/api/review-prep/stream") return json(reviewStream);
-    if (path === "/api/heads-down/allowed-tools") {
-      return json([{ id: "mcp:slack:read_channel", name: "read_channel" }]);
-    }
+    if (path === "/api/heads-down/allowed-tools") return json(allowedToolsAnswer);
     // The live stream, and anything else: fail rather than hand a caller the
     // wrong shape. The page reconnects later, which the test
     // ends before.
@@ -409,17 +502,16 @@ stubSidecarApi({
 });
 
 const { default: HeadsDownPanel } = await import("./HeadsDownPanel");
-const { nextOccurrence } = await import("../../lib/headsDown");
+const { HEADS_DOWN_CACHE_KEYS, nextOccurrence, prCommitUrl } = await import("../../lib/headsDown");
 const { applyPassEvent, newLivePass } = await import("./useLivePass");
 const { linkLabel, ShipStages } = await import("./StreamList");
-const { routineStatus } = await import("./RoutineList");
-const { onOpenWorkspace } = await import("../../lib/nav");
+const { onOpenPlace, onOpenWorkspace } = await import("../../lib/nav");
 
 /** Mounted pages, unmounted after each test even when it fails part-way. */
 const mounted: (() => void)[] = [];
 
-async function mount() {
-  const view = await mountForInteraction(createElement(HeadsDownPanel));
+async function mount(armingMs = 0) {
+  const view = await mountForInteraction(createElement(HeadsDownPanel, { armingMs }));
   mounted.push(view.unmount);
   return view.host;
 }
@@ -429,16 +521,22 @@ afterEach(() => {
   clearResourceCache();
   writes.length = 0;
   messageError = null;
+  answerError = null;
+  allowError = null;
+  toolApi.tool = promptTool("mcp:slack:post_message");
+  questionsAnswer = [QUESTION, APPROVAL];
+  allowedToolsAnswer = [{ id: "mcp:slack:read_channel", name: "read_channel" }];
+  safeHead = "abc1234def";
+  markError = null;
+  shipGates.clear();
   reads.length = 0;
   conversationAnswer = CONVERSATION;
   streamsAnswer = [STREAM, WATCH];
   streamFrames = [];
   savedConfig = CONFIG;
   currentRun = RUN;
-  passCounts = { passesToday: 4, maxPassesPerDay: null };
+  passCounts = { passesToday: 4, maxPassesPerDay: null, usageToday: null };
   routinesAnswer = ROUTINES;
-  reloadAnswer = ROUTINES;
-  routineWriteAnswer = ROUTINES;
   stateModel = DEFAULT_MODEL;
   passesAnswer = [PASS, FAILED_PASS];
   reviewStream = { maxReady: 5, slots: [], backlog: [] };
@@ -474,6 +572,13 @@ async function openTab(host: HTMLElement, label: string) {
   tab.click();
 }
 
+/** Waits for the step that asks before marking a PR safe to ship. */
+async function markDialog(host: HTMLElement): Promise<HTMLElement> {
+  const find = () => host.querySelector<HTMLElement>('[role="alertdialog"]');
+  await waitFor(() => find() !== null, "the confirm step");
+  return find() as HTMLElement;
+}
+
 function buttonNamed(host: HTMLElement, label: string): HTMLButtonElement {
   const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label);
   if (!button) throw new Error(`no button "${label}"`);
@@ -490,8 +595,9 @@ describe("HeadsDownPanel", () => {
     expect(text).toContain("Where should I ask for review?");
     expect(text).toContain("Waiting on you");
     expect(text).toContain("pr: Add invoices · CI passing");
-    expect(text).toContain("Watching for: Alex merged acme/billing#41 · checks every 3h · until");
-    expect(text).not.toContain("Watching for: null");
+    // Automations lists the watches and routines; here they are only counted.
+    expect(text).not.toContain(WATCH.title);
+    expect(text).toContain("Also on: 3 routines and 1 watch. Next pass runs meeting-alarms.");
     expect(text).toContain("Asked where to request review.");
     expect(text).toContain("Approved on its own");
     expect(text).toContain("Posts the review request the user asked for");
@@ -502,10 +608,39 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Passes today: 4");
     for (const unmount of mounted.splice(0)) unmount();
     clearResourceCache();
-    passCounts = { passesToday: 40, maxPassesPerDay: 40 };
+    passCounts = { passesToday: 40, maxPassesPerDay: 40, usageToday: null };
     const limited = await mount();
     await waitForText(limited, "Passes today: 40 of 40");
     expect(limited.textContent).toContain("Reached today's pass limit");
+  });
+
+  it("shows what passes used, with a cost only where the price is known", async () => {
+    const usage = {
+      inputTokens: 1_100_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 900_000,
+      costUsd: 0.84,
+      models: ["claude-haiku-5-5"],
+      steps: 12,
+      firstTokenMs: 1240,
+      toolsOffered: 48,
+    };
+    passCounts = { ...passCounts, usageToday: { ...usage, inputTokens: 3_100_000 } };
+    passesAnswer = [
+      { ...PASS, usage, callCount: 5 },
+      { ...FAILED_PASS, usage: { ...usage, costUsd: null } },
+    ];
+    const host = await mount();
+    await waitForText(host, "Passes today: 4 · 3.2M tokens · ~$0.84");
+    expect(host.textContent).toContain("Passes today: 4 · 3.2M tokens · ~$0.84");
+    const [priced, unpriced] = [
+      ...host.querySelectorAll('[title^="1.1M in (900K from cache), 100K out"]'),
+    ];
+    expect(priced?.getAttribute("title")).toEndWith(
+      "\nclaude-haiku-5-5: 12 steps, up to 48 tools offered, first token within 1.2s",
+    );
+    expect(priced?.textContent).toBe("· 1.2M tokens · ~$0.84");
+    expect(unpriced?.textContent).toBe("· 1.2M tokens");
   });
 
   it("shows the review stream: what holds a slot, with its risk, and the backlog", async () => {
@@ -533,8 +668,8 @@ describe("HeadsDownPanel", () => {
 
   it("leaves the review stream out until review prep has a PR", async () => {
     const host = await mount();
-    // The routine count on its tab comes from the same load as everything else.
-    await waitForText(host, "Routines3");
+    // The routine count comes from the same load as everything else.
+    await waitForText(host, "3 routines");
     expect(host.textContent).not.toContain("Review stream");
   });
 
@@ -573,6 +708,33 @@ describe("HeadsDownPanel", () => {
     await waitForText(host, "Pass number 5.");
     const selected = host.querySelector('[role="tab"][aria-selected="true"]');
     expect(selected?.textContent).toStartWith("History");
+  });
+
+  it("shows the weekly scorecard on History once asked, with counts beside rates", async () => {
+    const host = await mount();
+    await openTab(host, "History");
+    await waitForText(host, "Show week by week");
+    expect(reads).not.toContain("/api/heads-down/scorecard");
+    buttonNamed(host, "Show week by week").click();
+    await waitForText(host, "Work streams done");
+    const headings = [...host.querySelectorAll('[aria-label="Weekly scorecard"] th')];
+    expect(headings.map((h) => h.textContent)).toEqual(["Week of", "Oct 12", "This week"]);
+    const rows = [...host.querySelectorAll("tbody tr")].map((r) =>
+      [...r.children].map((c) => c.textContent),
+    );
+    expect(rows).toEqual([
+      ["Passes", "1", "40"],
+      ["Failed", "0 of 1 (0%)", "2 of 40 (5%)"],
+      ["Changed nothing", "0 of 1 (0%)", "10 of 40 (25%)"],
+      ["Invalid tool calls", "–", "3 of 300 (1%)"],
+      ["Asked you again", "–", "3 of 12 (25%)"],
+      ["Your usual time to answer", "–", "1h 30m (8 answered)"],
+      ["Decision model approved", "–", "5 of 8 (63%)"],
+      ["You denied those", "–", "1 of 4 (25%)"],
+      // The first week's tokens aren't all known, so it gets no rate.
+      ["Work streams done", "2", "6 (1.5 per 1M tokens)"],
+      ["post_message", "–", "1 of 4 (25%)"],
+    ]);
   });
 
   it("shows what the user and Yarvis said in order, with tool calls folded until opened", async () => {
@@ -663,6 +825,16 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("You ·");
   });
 
+  it("shows an approval retired after the user gave it as dismissed", async () => {
+    const question = { ...APPROVAL, status: "dismissed", choice: "approve", answeredBy: "user" };
+    conversationAnswer = { ...CONVERSATION, entries: [{ type: "question", question }] };
+    const host = await mount();
+    await openTab(host, "Conversation");
+    await waitForText(host, "Yarvis asked for approval");
+    expect(host.querySelector('[role="log"]')?.textContent).toContain("Dismissed");
+    expect(host.textContent).not.toContain("You answered");
+  });
+
   it("says a reply waits for the next run while heads-down mode is off", async () => {
     conversationAnswer = { run: null, entries: [], truncated: false };
     const host = await mount();
@@ -671,209 +843,28 @@ describe("HeadsDownPanel", () => {
     expect(host.textContent).toContain("Heads-down mode is off, so this waits for the next run.");
   });
 
-  it("puts the routines, history and settings on their own tabs", async () => {
+  it("puts the history and settings on their own tabs", async () => {
     const host = await mount();
     await waitForText(host, "Work streams");
-    expect(host.textContent).not.toContain("meeting-alarms");
     expect(host.textContent).not.toContain("Always on");
-    // Routines that are on are counted on the tab.
     const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-    expect(tabs).toEqual(["Overview", "Conversation", "Routines3", "History2", "Settings"]);
-    await openTab(host, "Routines");
-    expect(host.textContent).toContain("meeting-alarms");
+    expect(tabs).toEqual(["Overview", "Conversation", "History2", "Settings"]);
+    await openTab(host, "Settings");
     expect(host.textContent).not.toContain("Work streams");
   });
 
-  it("lists the routines with where each stands, and a file that failed to load", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    const row = (name: string) =>
-      [...host.querySelectorAll("li")].find((li) =>
-        li.querySelector(".font-mono")?.textContent?.startsWith(name),
-      );
-    const text = (name: string) => row(name)?.textContent ?? "";
-
-    expect(host.textContent).toContain("Next pass runs: meeting-alarms.");
-    expect(host.textContent).toContain("Up to 1 per pass");
-    expect(text("meeting-alarms")).toContain("every 3h");
-    expect(text("meeting-alarms")).toContain("Runs on the next pass");
-    expect(text("meeting-alarms")).not.toContain("yours");
-    expect(text("standup")).toContain("yoursevery 1d, working hours");
-    expect(text("standup")).toContain("Due in 22 hours");
-    expect(text("triage")).toContain("every 45m, skip at night");
-    expect(text("triage")).toContain("Due, waiting for a free slot");
-    expect(text("meeting-notes")).toContain("Off: ships turned off");
-    expect(host.textContent).toContain("Off (1)");
-    expect(host.textContent).toContain("On (3)");
-    expect(host.textContent).toContain("x.md: 'every' is required");
-    expect(host.textContent).toContain("/home/me/.yarvis/routines");
-    // Details stay folded until opened.
-    expect(text("triage")).not.toContain("Read the channels.");
-
-    row("triage")?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
-    await waitForText(host, "Read the channels.");
-    expect(text("triage")).toContain("Tools: slack_read_channel, post_message");
-    expect(text("triage")).toContain("channels: #eng, #ops");
-    expect(text("triage")).toContain("handle: @sam");
-    expect(text("triage")).toContain("Not done in the last 30 days");
-    expect(text("triage")).toContain("/home/me/.yarvis/routines/triage.md");
-  });
-
-  it("says when heads-down mode is off, since no routine runs then", async () => {
-    currentRun = null as never;
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    expect(host.textContent).toContain("Heads-down mode is off, so no routine runs");
-  });
-
-  it("turns a routine on and off, and deletes the user's own file once confirmed", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-notes");
-    const row = (name: string) =>
-      [...host.querySelectorAll("li")].find((li) =>
-        li.querySelector(".font-mono")?.textContent?.startsWith(name),
-      ) as HTMLElement;
-
-    buttonNamed(row("meeting-notes"), "Turn on").click();
-    await waitForWrite("PUT", "/api/heads-down/routines/meeting-notes/enabled");
-    expect(writes).toContainEqual({
-      method: "PUT",
-      path: "/api/heads-down/routines/meeting-notes/enabled",
-      body: { enabled: true },
-    });
-    // One change at a time: the buttons wait for the one in flight.
-    await waitFor(() => !buttonNamed(row("standup"), "Turn off").disabled, "buttons free");
-    buttonNamed(row("standup"), "Turn off").click();
-    await waitForWrite("PUT", "/api/heads-down/routines/standup/enabled");
-    expect(writes).toContainEqual({
-      method: "PUT",
-      path: "/api/heads-down/routines/standup/enabled",
-      body: { enabled: false },
-    });
-
-    await waitFor(() => !buttonNamed(row("standup"), "Turn off").disabled, "buttons free");
-    row("standup").querySelector<HTMLButtonElement>("button[aria-expanded]")?.click();
-    await waitForText(host, "Delete file");
-    buttonNamed(row("standup"), "Delete file").click();
-    await waitForText(host, "Yes, delete");
-    expect(writes.some((w) => w.method === "DELETE")).toBe(false);
-    buttonNamed(row("standup"), "Yes, delete").click();
-    await waitForWrite("DELETE", "/api/heads-down/routines/standup");
-    expect(writes).toContainEqual({
-      method: "DELETE",
-      path: "/api/heads-down/routines/standup",
-      body: null,
-    });
-  });
-
-  it("adds a one-off routine, and shows why one was refused", async () => {
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-    buttonNamed(host, "Add routine").click();
-    await waitFor(() => host.querySelector('[aria-label="Routine name"]') !== null, "the form");
-
-    const field = <T extends HTMLElement>(label: string) => {
-      const el = host.querySelector<T>(`[aria-label="${label}"]`);
-      if (!el) throw new Error(`no field ${label}`);
-      return el;
-    };
-    const type = (label: string, value: string) => {
-      const el = field<HTMLInputElement | HTMLTextAreaElement>(label);
-      const proto = Object.getPrototypeOf(el);
-      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    type("Routine name", "check-release");
-    type("Routine description", "Checks the release channel");
-    type("Routine tools", "slack_read_channel, ");
-    type("Routine instructions", "Tell me what shipped.");
-    const once = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')][1];
-    once?.click();
-    await waitFor(() => once?.checked === true, "once picked");
-
-    routineWriteAnswer = null;
-    buttonNamed(host, "Save routine").click();
-    await waitForText(host, "name taken");
-    expect(writes).toContainEqual({
-      method: "POST",
-      path: "/api/heads-down/routines",
-      body: {
-        name: "check-release",
-        description: "Checks the release channel",
-        once: true,
-        tools: ["slack_read_channel"],
-        body: "Tell me what shipped.",
-      },
-    });
-
-    routineWriteAnswer = ROUTINES;
-    buttonNamed(host, "Save routine").click();
-    await waitFor(() => host.querySelector('[aria-label="Routine name"]') === null, "form closed");
-  });
-
-  it("reloads the routine files, and says when that fails", async () => {
-    reloadAnswer = {
-      ...ROUTINES,
-      routines: [...ROUTINES.routines, { ...ROUTINES.routines[1], name: "focus-time" }],
-    };
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "meeting-alarms");
-
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "focus-time");
-    expect(host.textContent).toContain("focus-time");
-    expect(writes).toContainEqual({
-      method: "POST",
-      path: "/api/heads-down/routines/reload",
-      body: null,
-    });
-
-    reloadAnswer = null;
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "disk on fire");
-    expect(host.textContent).toContain("disk on fire");
-
-    // A reload that works clears the last one's error.
-    reloadAnswer = ROUTINES;
-    buttonNamed(host, "Reload files").click();
-    await settle(20);
-    expect(host.textContent).not.toContain("disk on fire");
-
-    // One reload at a time: the button waits for the one running.
-    reloadAnswer = "hang";
-    buttonNamed(host, "Reload files").click();
-    await settle(20);
-    expect(buttonNamed(host, "Reload files").disabled).toBe(true);
-  });
-
-  it("says the routines are loading until they arrive", async () => {
-    routinesAnswer = "hang";
-    const host = await mount();
-    await waitForText(host, "Heads down since");
-    await openTab(host, "Routines");
-    const section = [...host.querySelectorAll("section")].find((s) =>
-      s.textContent?.startsWith("Routines"),
-    );
-    expect(section?.textContent).toContain("Loading…");
-    expect(section?.textContent).not.toContain("Couldn't load");
-  });
-
-  it("says when the routines couldn't load, and retries from the reload button", async () => {
+  it("links to Automations for the routines and watches, and says when they couldn't load", async () => {
     routinesAnswer = null;
-    const host = await mount();
-    await openTab(host, "Routines");
-    await waitForText(host, "Couldn't load the routines");
-    expect(host.textContent).toContain("Couldn't load the routines");
-    expect(host.textContent).not.toContain("Loading…");
-
-    buttonNamed(host, "Reload files").click();
-    await waitForText(host, "meeting-alarms");
-    expect(host.textContent).not.toContain("Couldn't load the routines");
+    const places: unknown[] = [];
+    const stop = onOpenPlace((place) => places.push(place));
+    try {
+      const host = await mount();
+      await waitForText(host, "Couldn't load the routines");
+      buttonNamed(host, "See them in Automations").click();
+      expect(places).toEqual([{ kind: "tab", tab: "jobs" }]);
+    } finally {
+      stop();
+    }
   });
 
   it("names the workspaces it mentions by id and opens them on click", async () => {
@@ -939,17 +930,146 @@ describe("HeadsDownPanel", () => {
   it("can allow an MCP tool for heads-down mode from its approval, and approves the call", async () => {
     const host = await mount();
     expect(host.textContent).toContain('"channel": "#billing-reviews"');
+    await waitForText(host, "Untrusted server");
     buttonNamed(host, "Always allow this tool in heads-down mode").click();
     await settle();
 
     expect(writes).toEqual([
+      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
       {
         method: "PUT",
-        path: "/api/heads-down/allowed-tools/mcp%3Aslack%3Apost_message",
-        body: { allowed: true },
+        path: "/api/mcp/tools/consent",
+        body: {
+          tools: [{ id: "mcp:slack:post_message", contentHash: "tool-v1" }],
+          headsDown: true,
+        },
       },
-      { method: "POST", path: "/api/heads-down/questions/q2/answer", body: { choice: "approve" } },
     ]);
+  });
+
+  it("allows nothing when the approval is refused", async () => {
+    answerError = "already answered";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "already answered");
+
+    expect(host.textContent).toContain("already answered");
+    expect(writes.map((w) => w.method)).toEqual(["POST"]);
+  });
+
+  it("says when the call was approved but the tool still asks", async () => {
+    allowError = "disk full";
+    const host = await mount();
+    buttonNamed(host, "Always allow this tool in heads-down mode").click();
+    await waitForText(host, "disk full");
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "The call was approved, but mcp:slack:post_message still asks each time",
+    );
+
+    // Allowed from somewhere else, so the warning is no longer true.
+    allowedToolsAnswer = [{ id: "mcp:slack:post_message", name: "post_message" }];
+    invalidate(HEADS_DOWN_CACHE_KEYS.allowedTools);
+    await waitFor(() => host.querySelector('[role="alert"]') === null, "the warning to go");
+  });
+
+  it("holds a question's buttons when its words change under the same id", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitFor(() => !option().disabled, "arming");
+
+    questionsAnswer = [{ ...QUESTION, question: "Where should I post the outage?" }, APPROVAL];
+    invalidate(HEADS_DOWN_CACHE_KEYS.questions);
+    await waitForText(host, "Where should I post the outage?");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "the question to arm again");
+  });
+
+  it("holds every card's buttons when one card's tool tags change", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    await waitForText(host, "Untrusted server");
+    await waitFor(() => !option().disabled, "arming");
+
+    buttonNamed(host, "Confirm").click();
+    await waitForText(host, "confirmed");
+    expect(option().disabled).toBe(true);
+    await waitFor(() => !option().disabled, "arming again");
+  });
+
+  it("holds every stream's buttons when one card's comment box opens or closes", async () => {
+    streamsAnswer = [STREAM, OTHER_STREAM];
+    const host = await mount(300);
+    const labelled = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const other = () => labelled("Drop Alex's tickets");
+    await waitFor(() => other()?.disabled === false, "arming");
+
+    labelled("Add a comment on Ship the billing PR")?.click();
+    await waitForText(host, "Send comment");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming with the box open");
+
+    buttonNamed(host, "Cancel").click();
+    await waitFor(() => !host.textContent?.includes("Send comment"), "the box to close");
+    expect(other()?.disabled).toBe(true);
+    await waitFor(() => other()?.disabled === false, "arming again");
+  });
+
+  it("holds the stream buttons when a stream's Not before line goes away", async () => {
+    const wakeAt = Date.now() + 60 * 60_000;
+    streamsAnswer = [{ ...STREAM, wakeAt: new Date(wakeAt).toISOString() }, WATCH];
+    const host = await mount(300);
+    const drop = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Drop Ship"]');
+    await waitFor(() => drop()?.disabled === false, "arming");
+    expect(host.textContent).toContain("Not before");
+
+    setSystemTime(new Date(wakeAt + 1_000));
+    try {
+      invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+      await waitFor(() => !host.textContent?.includes("Not before"), "the line to go");
+      expect(drop()?.disabled).toBe(true);
+      await waitFor(() => drop()?.disabled === false, "arming again");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  it("never shows an error above buttons that are still live", async () => {
+    answerError = "already answered";
+    const host = await mount(300);
+    const approve = () => buttonNamed(host, "Approve this call");
+    await waitFor(() => !approve().disabled, "arming");
+
+    // Looks as soon as the page changes, before a later render could catch up.
+    let liveWithError: boolean | null = null;
+    const observer = new MutationObserver(() => {
+      if (liveWithError === null && host.textContent?.includes("already answered")) {
+        liveWithError = !approve().disabled;
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true, characterData: true });
+    buttonNamed(host, "#billing-reviews").click();
+    await waitFor(() => liveWithError !== null, "the error");
+    observer.disconnect();
+    expect(liveWithError as boolean | null).toBe(false);
+    await waitFor(() => !approve().disabled, "arming again");
+  });
+
+  it("holds the question and work stream buttons until the page has stayed the same", async () => {
+    const host = await mount(300);
+    const option = () => buttonNamed(host, "#billing-reviews");
+    const drop = () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Drop Ship the billing PR"]');
+    await waitFor(() => !option().disabled && drop()?.disabled === false, "arming");
+
+    streamsAnswer = [{ ...STREAM, waitingOn: "Sam" }, WATCH];
+    invalidate(HEADS_DOWN_CACHE_KEYS.streams);
+    await waitForText(host, "Waiting on: Sam");
+    expect(drop()?.disabled).toBe(true);
+    // The streams sit under the cards, so the cards didn't move.
+    expect(option().disabled).toBe(false);
+    await waitFor(() => drop()?.disabled === false, "the streams to arm again");
   });
 });
 
@@ -969,7 +1089,7 @@ describe("HeadsDownPanel waking", () => {
   });
 
   it("can't wake past the daily pass limit", async () => {
-    passCounts = { passesToday: 4, maxPassesPerDay: 4 };
+    passCounts = { passesToday: 4, maxPassesPerDay: 4, usageToday: null };
     const host = await mount();
     await waitForText(host, "Wake up now");
     expect(buttonNamed(host, "Wake up now").disabled).toBe(true);
@@ -1077,7 +1197,11 @@ describe("HeadsDownPanel pausing", () => {
     const read = { ...comment, id: "m2", body: "Not Alex", seenAt: "2026-10-19T10:01:00.000Z" };
     streamsAnswer = [
       { ...STREAM, comments: [comment, read] },
-      { ...WATCH, pausedAt: "2026-10-19T09:00:00.000Z", comments: [{ ...comment, id: "m3" }] },
+      {
+        ...OTHER_STREAM,
+        pausedAt: "2026-10-19T09:00:00.000Z",
+        comments: [{ ...comment, id: "m3" }],
+      },
     ];
     const host = await mount();
     await waitForText(host, "Not Alex");
@@ -1118,26 +1242,46 @@ describe("HeadsDownPanel pausing", () => {
   });
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
-    const ship = {
-      repo: "acme/api",
-      number: 12,
-      url: "https://github.com/acme/api/pull/12",
-      stage: "merge",
-      stages: {},
-      log: [],
-    };
-    streamsAnswer = [{ ...STREAM, ship }];
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
     let host = await mount();
     await waitForText(host, "Mark safe to ship");
-    buttonNamed(host, "Mark safe to ship").click();
+    const mark = buttonNamed(host, "Mark safe to ship");
+    expect(mark.parentElement?.textContent).toContain("acme/api#12");
+    expect(mark.getAttribute("aria-label")).toBe(
+      "Mark Ship the billing PR safe to ship, acme/api#12",
+    );
+    mark.click();
+    const dialog = await markDialog(host);
+    expect(dialog.textContent).toContain("Mark acme/api#12 safe to ship at abc1234?");
+    expect(dialog.textContent).toContain(
+      "Lets heads-down mode merge and deploy this commit without asking.",
+    );
+    expect(buttonNamed(dialog, "View commit abc1234")).toBeDefined();
+    const confirm = buttonNamed(dialog, "Mark safe to ship");
+    expect(confirm.disabled).toBe(true);
+    expect(writes).toEqual([]);
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    confirm.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/work-streams/s1/safe-to-ship",
+        body: { headSha: "abc1234def" },
+      },
+    ]);
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
 
     for (const unmount of mounted.splice(0)) unmount();
     clearResourceCache();
     streamsAnswer = [
       {
         ...STREAM,
-        ship: { ...ship, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
+        ship: { ...SHIP, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
       },
     ];
     host = await mount();
@@ -1146,6 +1290,125 @@ describe("HeadsDownPanel pausing", () => {
     expect(host.textContent).not.toContain("Mark safe to ship");
     buttonNamed(host, "Unmark").click();
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
+  });
+
+  it("closes the confirm step when the PR moved, and reads the head again on the next press", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    markError = "The PR has a newer commit";
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    safeHead = "def5678abc";
+    confirm.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(host.textContent).toContain("The PR has a newer commit");
+    expect(writes).toHaveLength(1);
+
+    buttonNamed(host, "Mark safe to ship").click();
+    expect((await markDialog(host)).textContent).toContain("safe to ship at def5678?");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("opens the commit from the confirm step, and marks nothing when the user cancels", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    const dialog = await markDialog(host);
+    const openUrl = spyOn(opener, "openUrl");
+    try {
+      buttonNamed(dialog, "View commit abc1234").click();
+      expect(openUrl).toHaveBeenCalledWith(`${SHIP.url}/commits/abc1234def`);
+    } finally {
+      openUrl.mockRestore();
+    }
+    buttonNamed(dialog, "Cancel").click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(writes).toEqual([]);
+  });
+
+  it("shows one confirm step when two PRs are marked at once", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    for (const button of host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="safe to ship"]',
+    )) {
+      button.click();
+    }
+    const dialogs = () => [...host.querySelectorAll('[role="alertdialog"]')];
+    await waitFor(
+      () => dialogs().some((d) => d.textContent?.includes("Mark acme/api#13 safe to ship")),
+      "the second PR's confirm step",
+    );
+    expect(dialogs()).toHaveLength(1);
+  });
+
+  it("keeps another PR's confirm step open when an earlier mark finishes", async () => {
+    streamsAnswer = [
+      { ...STREAM, ship: SHIP },
+      { ...STREAM, id: "s2", title: "Ship the search PR", ship: { ...SHIP, number: 13 } },
+    ];
+    markError = "The PR has a newer commit";
+    const readSecond = Promise.withResolvers<void>();
+    const markFirst = Promise.withResolvers<void>();
+    shipGates.set("GET /api/work-streams/s2/safe-to-ship", readSecond.promise);
+    shipGates.set("POST /api/work-streams/s1/safe-to-ship", markFirst.promise);
+    const host = await mount();
+    await waitForText(host, "acme/api#13");
+    const [first, second] = host.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label*="safe to ship"]',
+    );
+    first?.click();
+    second?.click();
+    const confirm = buttonNamed(await markDialog(host), "Mark safe to ship");
+    await waitFor(
+      () => !confirm.disabled,
+      "the confirm button to arm",
+      AUTO_OPEN_ARMING_MS + 5_000,
+    );
+    confirm.click();
+    await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+    readSecond.resolve();
+    const dialog = () => host.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    await waitFor(() => dialog().includes("acme/api#13"), "the second PR's confirm step");
+    markFirst.resolve();
+    await waitForText(host, "The PR has a newer commit");
+    await waitFor(() => first?.disabled === false, "the first card to finish");
+    expect(dialog()).toContain("acme/api#13");
+  });
+
+  it("asks nothing when the PR's head can't be read", async () => {
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
+    safeHead = null;
+    const host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    await waitFor(() => host.textContent?.includes("couldn't read the PR") === true, "the error");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("links a commit only when the sha is hex", () => {
+    expect(prCommitUrl(SHIP.url, "abc1234def")).toBe(`${SHIP.url}/commits/abc1234def`);
+    const azureRepo = "https://dev.azure.com/acme/My%20Shop/_git/web";
+    expect(prCommitUrl(`${azureRepo}/pullrequest/3`, "abc1234def")).toBe(
+      `${azureRepo}/commit/abc1234def`,
+    );
+    const namedLikeAzure = "https://github.com/acme/pullrequest/pull/3";
+    expect(prCommitUrl(namedLikeAzure, "abc1234def")).toBe(`${namedLikeAzure}/commits/abc1234def`);
+    expect(prCommitUrl(SHIP.url, "../abc")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "abc/../evil")).toBeNull();
+    expect(prCommitUrl(SHIP.url, "")).toBeNull();
   });
 
   it("shows a ship stream's review gate, met or overridden", async () => {
@@ -1567,27 +1830,3 @@ describe("ShipStages", () => {
 });
 
 afterAll(resetSidecarApi);
-
-describe("routineStatus", () => {
-  const base = {
-    ...ROUTINE_BASE,
-    name: "x",
-    description: "x",
-    everyMinutes: 60,
-    body: "x",
-  } as never;
-  const status = (over: Record<string, unknown>) =>
-    routineStatus({ ...(base as object), ...over } as never).label;
-
-  it("says why a routine waits, or that it's done", () => {
-    expect(status({ heldBy: "working-hours" })).toBe("Waits for working hours");
-    expect(status({ heldBy: "night-shift" })).toBe("Skipped during night shift");
-    expect(
-      status({ heldBy: "retry", dueAt: new Date(Date.now() + 30 * 60_000).toISOString() }),
-    ).toBe("Didn't finish last time; tries again in 30 minutes");
-    expect(status({ enabled: false, source: "user" })).toBe("Off in your file");
-    expect(status({ enabled: false, source: "builtin", switchedTo: false })).toBe("Turned off");
-    expect(status({ enabled: false, source: "builtin" })).toBe("Off: ships turned off");
-    expect(status({ once: true, dueAt: null })).toBe("Done");
-  });
-});

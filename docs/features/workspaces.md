@@ -145,6 +145,10 @@ Repositories → Playbooks**:
 - **Tooling**: the tools to use in the repo and what each is for, such as
   CLIs, internal dashboards and MCP servers by name. The factory's briefs
   carry it too.
+- **Test environment**: what to test a change against and how, such as a URL, how
+  to get a test user and how to seed data. Factory builders try the change there
+  before they report it done. Builders that are locked down or in a container
+  can't reach a URL.
 - **Container setup**: a shell script run as root when the repo's
   [container image](factory.md#container-builders) is built. It shows only
   for a repo that builds in a container.
@@ -558,6 +562,14 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+The list is grouped by repo, and workspaces that share several repos get a
+group of their own. Once the list has a workspace a
+[factory](factory.md) run made, **Group by** appears above it. Pick **Factory
+run** to put each run's planning and build workspaces under one heading, newest
+run first. The heading is the ticket's title and its issue number, and clicking
+it opens the run's page. Workspaces that belong to no run stay grouped by repo
+below. This browser remembers the choice.
+
 A workspace with a linked pull request shows its number after the name, such as
 `#123`, both in the list and in the open workspace's header. With several, a PR
 on the workspace's own branch comes first, then an open one, then a merged one.
@@ -570,13 +582,15 @@ straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A factory build that runs in a container shows **In container**: its
-code is in the container, not on this Mac, so the workspace has no files,
-changes or worktrees column, and you can't start a session in it (see
-[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
-same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
-an approved PR still reads as failing. Hover a badge to see the repo, PR number
-and state.
+to it. A workspace with more than 8 shows a count for each state instead, such
+as `✗ 2  ◆ 30`. A factory build that runs in a container shows **In
+container**: its code is in the container, not on this Mac, so the workspace has
+no files, changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A
+repo can have several PRs: one per layer of a stack, an earlier PR on the same
+branch, or one linked by number. The badge shows whatever needs acting on first,
+so a red build on an approved PR still reads as failing. Hover a badge to see
+the repo, PR number and state, or a count's state name.
 
 | Badge | Meaning |
 | --- | --- |
@@ -608,7 +622,8 @@ Badges come from a background PR poll, paced to stay under your GitHub and
 Azure DevOps rate limits:
 
 - Every linked PR that isn't merged refreshes every 15 minutes, even while
-  Yarvis is in the background. For GitHub, all of them are read in one request.
+  Yarvis is in the background. Merged PRs are not read again. GitHub PRs are
+  read 25 to a request. Azure DevOps PRs are read one at a time.
 - While you're in a workspace with Yarvis in front of you, its PRs refresh
   about once a minute, or every 15 minutes once merged or closed. Its branches
   are also searched about once a minute, which is how a new PR gets picked up.
@@ -1386,6 +1401,30 @@ coding agents, verification reports that are ready, things Yarvis flagged for
 you to do, and notes it left you are in the bell too. Work that is only in
 progress, such as a guided review you're partway through, is in the bar's
 **In progress** list instead.
+
+### In progress
+
+The **In progress** list shows what you have in flight. Choose its sources under
+**Settings → Work in progress**:
+
+- your open pull requests on GitHub and Azure DevOps, and the ones you starred
+- guided reviews you haven't read to the end
+- issues you started work on from Yarvis, JIRA and Azure Boards tickets assigned
+  to you and in progress, GitHub issues with a label you choose, and starred
+  issues
+- tasks due today, overdue or marked in progress
+- active workspaces
+
+One piece of work shows once. A pull request's ticket, task and workspace sit
+under it when they are linked to the same workspace; similar titles are never
+enough. Without a pull request, the ticket leads, then the task. Click any of them to open it.
+
+A service you haven't set up is left out. One that couldn't be read is named
+above the list, so you know something may be missing. What JIRA, Azure DevOps
+and GitHub's label searches said is kept for four minutes, so opening the list
+often doesn't use up their rate limits. Press **Refresh** under the list to ask them again at once.
+
+### The attention bar
 
 The bar sits beside the page, so you can leave it open and watch items come in
 while you work. Press the bell again, or **»** in the bar, to collapse it when

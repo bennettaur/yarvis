@@ -126,6 +126,15 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(prGlanceTooltip(pr) == "api #7 checks failing")
     }
 
+    @Test func listRowPrsAreCountedByStateMostPressingFirst() {
+        let pr = { (state: String, rollup: String) in
+            WorkspaceSummaryPr(repoName: "web", prNumber: 1, prState: state, isDraft: false,
+                               mergeable: nil, checkRollup: rollup, reviewDecision: nil)
+        }
+        #expect(prGlanceCounts([pr("merged", "success"), pr("open", "failure"), pr("merged", "success")])
+            == [PrGlanceCount(glance: .checksFailing, count: 1), PrGlanceCount(glance: .merged, count: 2)])
+    }
+
     @Test func prGlanceCountsCoverEveryStateMostPressingFirst() {
         let counts = prGlanceCounts([
             WorkspaceRepoPr(prNumber: 1, prState: "closed"), WorkspaceRepoPr(prNumber: 2, prState: "merged"),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type CreateRepoInput,
@@ -23,7 +23,6 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
-import { setRequireSignedApproval } from "../lib/securityKeys";
 import {
   AVAILABLE_BUILDER_ISOLATION,
   BUILDER_ISOLATION_LABEL,
@@ -50,11 +49,21 @@ interface Draft {
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
   containerBuilds: boolean;
+  /** One path per line. */
+  protectedPaths: string;
   envTemplate: string;
   envPath: string;
   /** As typed; "" keeps the file until archive. */
   envTtlMinutes: string;
   requireSignedApproval: boolean;
+  /** The setting when this form opened. A save sends only a change from it, so
+   *  an old form can't undo a change made elsewhere. Null when a change was
+   *  sent and its answer was lost, so the next save sends the setting again. */
+  signedApprovalBefore: boolean | null;
+  /** The clone URL when this form opened, or null, as for `signedApprovalBefore`. */
+  cloneUrlBefore: string | null;
+  /** Whether the repo built as the app when this form opened. */
+  openedOnApp: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -68,6 +77,7 @@ function blankDraft(): Draft {
   return {
     name: "",
     cloneUrl: "",
+    cloneUrlBefore: "",
     setupScript: "",
     runScript: "",
     pullIssues: false,
@@ -80,10 +90,13 @@ function blankDraft(): Draft {
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
+    protectedPaths: "",
     envTemplate: "",
     envPath: "",
     envTtlMinutes: "",
     requireSignedApproval: false,
+    signedApprovalBefore: false,
+    openedOnApp: false,
   };
 }
 
@@ -93,6 +106,7 @@ function draftFromRepo(r: Repo): Draft {
     id: r.id,
     name: r.name,
     cloneUrl: r.cloneUrl,
+    cloneUrlBefore: r.cloneUrl,
     setupScript: r.setupScript ?? "",
     runScript: r.runScript ?? "",
     pullIssues: r.pullIssues,
@@ -105,10 +119,13 @@ function draftFromRepo(r: Repo): Draft {
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
+    protectedPaths: (r.protectedPaths ?? []).join("\n"),
     envTemplate: r.envTemplate ?? "",
     envPath: r.envPath ?? "",
     envTtlMinutes: r.envTtlMinutes?.toString() ?? "",
     requireSignedApproval: r.requireSignedApproval ?? false,
+    signedApprovalBefore: r.requireSignedApproval ?? false,
+    openedOnApp: r.githubIdentity === "app",
   };
 }
 
@@ -156,6 +173,10 @@ export default function ReposSection() {
   const [editingId, setEditingId] = useState<string | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
+  // One save at a time, with the form held still, so an edit made during a
+  // save isn't lost when the form closes.
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -186,6 +207,9 @@ export default function ReposSection() {
   }, []);
 
   const saveDraft = useCallback(async () => {
+    if (savingNow.current) return;
+    savingNow.current = true;
+    setSaving(true);
     try {
       if (!draft.cloneUrl.trim()) {
         setError("A clone URL is required.");
@@ -220,26 +244,36 @@ export default function ReposSection() {
       };
       if (draft.id) {
         const id = draft.id;
+        const urlChanged = draft.cloneUrlBefore !== payload.cloneUrl;
         // Only a repo on the app identity can require signatures.
-        const requireSignedApproval = draft.githubIdentity === "app" && draft.requireSignedApproval;
-        const saved = repos.find((r) => r.id === id);
-        const signingChanged = (saved?.requireSignedApproval ?? false) !== requireSignedApproval;
-        // The server refuses these two changes while signatures are required.
-        // Otherwise the requirement changes last, so a failed save keeps it.
-        const offFirst =
-          signingChanged &&
-          !requireSignedApproval &&
-          (draft.githubIdentity !== "app" || payload.cloneUrl !== saved?.cloneUrl);
-        if (offFirst) await setRequireSignedApproval(id, false);
-        await updateRepo(id, {
-          ...payload,
-          githubIdentity: draft.githubIdentity,
-          minBuilderIsolation: draft.minBuilderIsolation || null,
-          containerBuilds: draft.containerBuilds,
-        });
-        if (signingChanged && !offFirst) {
-          await setRequireSignedApproval(id, requireSignedApproval);
-        }
+        const onApp = draft.githubIdentity === "app";
+        const requireSignedApproval = onApp && draft.requireSignedApproval;
+        // The box shows only for a repo on the app, so on one that never was,
+        // the setting isn't this form's to change.
+        const settingShown = onApp || draft.openedOnApp || draft.signedApprovalBefore === null;
+        const signingChanged = settingShown && draft.signedApprovalBefore !== requireSignedApproval;
+        await updateRepo(
+          id,
+          {
+            ...payload,
+            cloneUrl: urlChanged ? payload.cloneUrl : undefined,
+            githubIdentity: draft.githubIdentity,
+            minBuilderIsolation: draft.minBuilderIsolation || null,
+            containerBuilds: draft.containerBuilds,
+            protectedPaths: draft.protectedPaths.split("\n"),
+            ...(signingChanged ? { requireSignedApproval } : {}),
+          },
+          () => {
+            setDraft((d) => {
+              if (d.id !== id) return d;
+              return {
+                ...d,
+                cloneUrlBefore: urlChanged ? null : d.cloneUrlBefore,
+                signedApprovalBefore: signingChanged ? null : d.signedApprovalBefore,
+              };
+            });
+          },
+        );
       } else {
         await createRepo(payload);
       }
@@ -253,12 +287,14 @@ export default function ReposSection() {
       setEditingId(null);
       setDraft(blankDraft());
     } catch (e) {
-      // Part of the save may have gone through, and the next one compares
-      // against this list.
+      // The save may have gone through with its answer lost.
       await refresh();
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
     }
-  }, [draft, refresh, repos]);
+  }, [draft, refresh]);
 
   const remove = useCallback(
     async (id: string) => {
@@ -298,30 +334,32 @@ export default function ReposSection() {
 
       {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
 
-      {isEditing && (
-        <DraftEditor
-          draft={draft}
-          setDraft={setDraft}
-          onSave={() => void saveDraft()}
-          onCancel={cancelEdit}
-        />
-      )}
+      <fieldset disabled={saving} className="min-w-0">
+        {isEditing && (
+          <DraftEditor
+            draft={draft}
+            setDraft={setDraft}
+            onSave={() => void saveDraft()}
+            onCancel={cancelEdit}
+          />
+        )}
 
-      <div className="space-y-3">
-        {repos.length === 0 && !isEditing && (
-          <p className="text-xs text-zinc-500">No repositories registered.</p>
-        )}
-        {repos.map((r) =>
-          editingId === r.id ? null : (
-            <RepoCard
-              key={r.id}
-              repo={r}
-              onEdit={() => beginEdit(r)}
-              onDelete={() => void remove(r.id)}
-            />
-          ),
-        )}
-      </div>
+        <div className="space-y-3">
+          {repos.length === 0 && !isEditing && (
+            <p className="text-xs text-zinc-500">No repositories registered.</p>
+          )}
+          {repos.map((r) =>
+            editingId === r.id ? null : (
+              <RepoCard
+                key={r.id}
+                repo={r}
+                onEdit={() => beginEdit(r)}
+                onDelete={() => void remove(r.id)}
+              />
+            ),
+          )}
+        </div>
+      </fieldset>
     </section>
   );
 }
@@ -505,7 +543,7 @@ function DraftEditor({
             </select>
             <span className="mt-1 block normal-case tracking-normal text-zinc-500">
               A factory build on this repo never runs less isolated than this, whatever its line
-              says. Only the host builder exists so far.
+              says. Container builders can't be picked yet.
             </span>
           </Labeled>
         )}
@@ -525,6 +563,22 @@ function DraftEditor({
               </span>
             </span>
           </label>
+        )}
+        {draft.id && (
+          <Labeled label="Protected paths">
+            <textarea
+              aria-label="Protected paths"
+              value={draft.protectedPaths}
+              rows={3}
+              placeholder={"src/billing\ndb/schema.sql"}
+              onChange={(e) => setDraft((d) => ({ ...d, protectedPaths: e.target.value }))}
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 font-mono text-sm outline-none focus:border-zinc-500"
+            />
+            <span className="mt-1 block normal-case tracking-normal text-zinc-500">
+              One file or folder per line, from the repo's root. A factory PR that changes one
+              always waits for you, whatever its reviewer says.
+            </span>
+          </Labeled>
         )}
         {draft.trackerProvider === "azure-boards" && (
           <>

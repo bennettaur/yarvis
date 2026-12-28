@@ -2,8 +2,9 @@
 
 Your task message gives REVIEW_CONTEXT, a directory holding:
 
-- `pr.md`: the PR's title, description, CI checks and review comments, and,
-  for some checks, the tickets the PR is for, with their latest comments.
+- `pr.md`: the PR's title and description, and, for the checks that weigh
+  them, its CI checks, its review comments, and the tickets the PR is for, with
+  their latest comments.
 - `index.md`: every changed file, with its status, its added and removed line
   counts, and its patch: a path relative to REVIEW_CONTEXT
   (`patches/<repo path>.diff`), the patch's length in lines and its size. A

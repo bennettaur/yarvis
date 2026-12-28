@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { buildFileTree, type FileTreeFile } from "../../lib/fileTree";
 import { usePrDetail, usePrFiles } from "../../lib/pr/cache";
-import type { PrFile, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { PrFile, PrFileSet, PrRef, ReviewThread } from "../../lib/pr/types";
+import type { Resource } from "../../lib/resourceCache";
 import FileTreeRows, { treeRowPaddingLeft } from "../files/FileTreeRows";
 import LoadingIndicator from "../LoadingIndicator";
 import CopyFileLinkButton from "./CopyFileLinkButton";
 import CopyPathButton from "./CopyPathButton";
-import { JUMP_TO_FILE_EVENT, prFileAnchorId } from "./shared";
+import { askFileDiff, JUMP_TO_FILE_EVENT } from "./shared";
 
 const STATUS_LETTER: Record<string, { letter: string; color: string }> = {
   added: { letter: "A", color: "text-emerald-400" },
@@ -28,12 +29,17 @@ const STATUS_LETTER: Record<string, { letter: string; color: string }> = {
  */
 export default function PrFileList({
   prRef,
+  files,
   prUrl = "",
   onCollapse,
   viewed,
   onToggleViewed,
+  selected: hostSelected,
+  onSelect,
 }: {
   prRef: PrRef;
+  /** The files as the host read them, so the list stays on the diffs' commit. Read here when left out. */
+  files?: Resource<PrFileSet>;
   /** The PR's web URL; empty drops the per-file links — see {@link CopyFileLinkButton}. */
   prUrl?: string;
   /** When set, renders a button in the header to collapse the whole panel. */
@@ -41,15 +47,20 @@ export default function PrFileList({
   /** Paths the viewer has marked viewed. */
   viewed: Set<string>;
   onToggleViewed: (path: string) => void;
+  /** The picked file, for a host that also moves it from the keyboard. Kept here when left out. */
+  selected?: string | null;
+  onSelect?: (path: string) => void;
 }) {
-  const fileSet = usePrFiles(prRef);
+  const ownFiles = usePrFiles(files ? null : prRef);
+  const fileSet = files ?? ownFiles;
   const { error, loading } = fileSet;
   const data = fileSet.data?.files;
-  // Review threads for the per-file comment counts, and the head commit the file
-  // links are pinned to. Beside the diffs this is already subscribed; a standalone
-  // Omni widget pays one detail fetch so its counts show too.
+  // Review threads for the per-file comment counts. Beside the diffs this is
+  // already subscribed; a standalone Omni widget pays one detail fetch so its
+  // counts show too.
   const detail = usePrDetail(prRef);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [ownSelected, setOwnSelected] = useState<string | null>(null);
+  const selected = hostSelected === undefined ? ownSelected : hostSelected;
 
   // Hoisted above the early returns to keep hook order stable.
   const viewedCount = useMemo(
@@ -62,15 +73,15 @@ export default function PrFileList({
   );
   const tree = useMemo(() => (data ? buildFileTree(data, (f) => f.filename) : []), [data]);
 
-  if (error) return <p className="text-sm text-red-400">{error}</p>;
+  // With files on screen the diffs beside them say why a reload failed.
+  if (error && !data) return <p className="text-sm text-red-400">{error}</p>;
   if (loading || !data) return <LoadingIndicator label="Loading files…" />;
   if (data.length === 0) return <p className="text-sm text-zinc-600">No file changes.</p>;
 
   const onClick = (path: string) => {
-    setSelected(path);
-    document
-      .getElementById(prFileAnchorId(prRef, path))
-      ?.dispatchEvent(new Event(JUMP_TO_FILE_EVENT));
+    setOwnSelected(path);
+    onSelect?.(path);
+    askFileDiff(prRef, path, JUMP_TO_FILE_EVENT);
   };
 
   return (
@@ -104,7 +115,7 @@ export default function PrFileList({
               onToggleViewed={onToggleViewed}
               prRef={prRef}
               prUrl={prUrl}
-              headSha={fileSet.data?.headSha ?? detail.data?.headSha ?? ""}
+              headSha={fileSet.data?.headSha ?? ""}
               commentCount={commentCounts.get(node.file.filename) ?? 0}
             />
           )}

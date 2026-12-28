@@ -1,7 +1,11 @@
 import { CheckIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PendingApproval } from "../lib/chat";
+import { effectiveRisk } from "../lib/mcp";
 import { AUTO_OPEN_ARMING_MS } from "../lib/useArmed";
+import { usePromptTool } from "../lib/usePromptTool";
+import DecisionReviewNote from "./DecisionReviewNote";
+import PromptToolTags from "./PromptToolTags";
 import { Button } from "./ui/button";
 
 /** How long a newly promoted call is immune to the keyboard shortcuts (ms). */
@@ -31,8 +35,11 @@ export default function ToolApprovalBar({
 }: {
   approvals: PendingApproval[];
   onRespond: (id: string, approved: boolean) => void;
-  /** Records standing consent for the tool, then approves this call. */
-  onAlwaysAllow?: (approval: PendingApproval) => void;
+  /**
+   * Records standing consent for the tool, in chat and, when `headsDownToo`, in
+   * heads-down mode. Then approves this call.
+   */
+  onAlwaysAllow?: (approval: PendingApproval, headsDownToo?: boolean) => void | Promise<void>;
   /**
    * False while the host is mounted but this bar isn't on screen — a hidden
    * Omni Chat or Chat tab keeps streaming, and its shortcuts must not answer for it.
@@ -40,7 +47,8 @@ export default function ToolApprovalBar({
   visible?: boolean;
   /**
    * False for a copy floating over other pages, where the user's focus is on
-   * something else and a stray `A` must not approve a call.
+   * something else and a stray `A` must not approve a call. Such a copy
+   * doesn't offer heads-down consent either.
    */
   shortcuts?: boolean;
 }) {
@@ -48,6 +56,8 @@ export default function ToolApprovalBar({
   const [armed, setArmed] = useState(false);
   const current = approvals[0];
   const shortcutsLive = visible && shortcuts;
+  const mcpTool = current?.toolId?.startsWith("mcp:") ? current.toolId : null;
+  const prompt = usePromptTool(visible ? mcpTool : null, current?.contentHash);
 
   // Also re-arms on coming back into view: a call that arrived while the host
   // was hidden would otherwise be answerable the instant it first appears.
@@ -90,7 +100,17 @@ export default function ToolApprovalBar({
   useEffect(() => setShowArgs(Boolean(current?.reason)), [current?.id]);
 
   if (!current) return null;
-  const canRemember = onAlwaysAllow && current.toolId?.startsWith("mcp:");
+  // Not offered once the tool is known to differ from the one asked about.
+  const canRemember = onAlwaysAllow && mcpTool && (prompt.current || prompt.tool === undefined);
+  // A refusal is reported in the chat, which a floating copy is away from. The
+  // tool read again says here that it changed.
+  const remember = async (headsDownToo?: boolean) => {
+    const saving = onAlwaysAllow?.(current, headsDownToo);
+    if (!saving) return;
+    await saving;
+    prompt.reload();
+  };
+  const highRisk = prompt.tool ? effectiveRisk(prompt.tool) === "high" : false;
   // A URL is the part of a fetch worth judging, since its query string can carry
   // data out, so it is shown in full rather than behind the arguments toggle.
   const url = (current.args as { url?: unknown } | null | undefined)?.url;
@@ -152,10 +172,23 @@ export default function ToolApprovalBar({
             <Button
               variant="outline"
               size="xs"
-              onClick={() => onAlwaysAllow?.(current)}
-              title="Approve this call and skip the prompt for this tool on future typed turns (not spoken ones)."
+              onClick={() => void remember()}
+              title="Approve this call and skip the prompt for this tool on future typed turns (not spoken ones). Heads-down mode still asks."
             >
-              Always allow
+              Always allow in chat
+            </Button>
+          )}
+          {/* The floating copy has no chat around it to judge the tool by, and
+              nobody watches heads-down mode, so only the chat itself offers this.
+              A high-risk tool asks there whatever is allowed. */}
+          {canRemember && shortcuts && !highRisk && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => void remember(true)}
+              title="Approve this call, and let both your typed chat turns and heads-down mode call this tool without asking."
+            >
+              Always allow in chat and heads-down
             </Button>
           )}
           <Button
@@ -172,6 +205,7 @@ export default function ToolApprovalBar({
           </Button>
         </div>
       </div>
+      <PromptToolTags prompt={prompt} />
       {typeof url === "string" && (
         <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
       )}
@@ -188,6 +222,7 @@ export default function ToolApprovalBar({
           {current.reason}
         </p>
       )}
+      <DecisionReviewNote review={current.decisionReview} />
       {showArgs && (
         <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-950/70 p-2 text-xs text-zinc-400">
           {JSON.stringify(current.args, null, 2)}

@@ -102,6 +102,9 @@ pub struct Repo {
     pub min_builder_isolation: Option<String>,
     /// Whether the repo builds and tests on Linux, which `container` needs.
     pub container_builds: bool,
+    /// Files and folders, from the repo's root, whose changes a person always
+    /// looks at before a factory PR ships.
+    pub protected_paths: Vec<String>,
     /// `KEY=op://…` and `KEY=value` lines, made into an env file on request;
     /// see `env_template.rs`. What a reference points to is never here.
     pub env_template: Option<String>,
@@ -297,6 +300,17 @@ pub struct WorkspaceSummaryPr {
     pub review_decision: Option<String>,
 }
 
+/// The factory run a workspace was made for, as the list names it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFactoryRun {
+    pub id: Uuid,
+    /// The run's ticket title. An issue's is text from outside Yarvis.
+    pub title: String,
+    /// The issue's number; `None` for a ticket written in Yarvis.
+    pub source_number: Option<i32>,
+}
+
 /// A workspace list row: everything on the workspace except the pending
 /// kick-off brief and harness. The brief holds a whole ticket body and is
 /// wanted only by the one workspace being opened, and this list is polled for
@@ -328,6 +342,8 @@ pub struct WorkspaceSummary {
     pub last_active_at: Option<Timestamp>,
     /// See [`Workspace::code_in_container`].
     pub code_in_container: bool,
+    /// The factory run that plans or builds a ticket in this workspace.
+    pub factory_run: Option<WorkspaceFactoryRun>,
 }
 
 /// A workspace the PR view can link back to, keyed by a cached PR match.

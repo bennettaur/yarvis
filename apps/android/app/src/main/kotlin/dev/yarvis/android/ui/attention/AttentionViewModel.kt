@@ -5,8 +5,6 @@ import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.AgentQuestion
 import dev.yarvis.android.api.AttentionApi
 import dev.yarvis.android.api.AttentionItem
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
 import dev.yarvis.android.api.QuestionAnswer
@@ -29,8 +27,6 @@ sealed interface ItemDetail {
     data class Permissions(val requests: List<PermissionRequest>) : ItemDetail
 
     data class Questions(val questions: List<AgentQuestion>) : ItemDetail
-
-    data class HeadsDown(val question: HeadsDownQuestion?) : ItemDetail
 
     /** Nothing to answer here; the user can mark it read or dismiss it. */
     data object Info : ItemDetail
@@ -79,7 +75,6 @@ class AttentionViewModel(
                 when {
                     item.isClaudePermission -> ItemDetail.Permissions(api.permissions(item.sessionKey!!))
                     item.kind == "question" -> ItemDetail.Questions(api.questionsFor(item))
-                    item.headsDownQuestionId != null -> ItemDetail.HeadsDown(api.headsDownQuestion(item.headsDownQuestionId!!))
                     else -> ItemDetail.Info
                 }
             } catch (e: CancellationException) {
@@ -97,8 +92,9 @@ class AttentionViewModel(
 
     /**
      * Opens [item] from the list. An item with somewhere to go in the app is
-     * marked read and its destination returned for the caller to navigate to;
-     * anything else opens in the sheet and this returns null.
+     * marked read, unless it waits for an answer there, and its destination
+     * returned for the caller to navigate to; anything else opens in the sheet
+     * and this returns null.
      */
     fun open(item: AttentionItem): AttentionDestination? {
         val destination = attentionDestination(item)
@@ -106,6 +102,7 @@ class AttentionViewModel(
             openItem(item)
             return null
         }
+        if (staysUntilAnswered(item)) return destination
         repository.forgetItem(item.id)
         viewModelScope.launch { reportingFailure("Couldn't mark it read") { api.setAttentionStatus(item.id, "read") } }
         return destination
@@ -161,22 +158,9 @@ class AttentionViewModel(
         }
     }
 
-    fun answerHeadsDown(question: HeadsDownQuestion, answer: HeadsDownAnswer) = runExclusive {
-        api.answerHeadsDown(question.id, answer)
-        _opened.value?.item?.let { repository.forgetItem(it.id) }
-        close()
-    }
-
-    fun dismissHeadsDown(question: HeadsDownQuestion) = runExclusive {
-        api.dismissHeadsDown(question.id)
-        _opened.value?.item?.let { repository.forgetItem(it.id) }
-        close()
-    }
-
     /** Takes the item off the list. An unanswered question still waits for an answer. */
     fun dismiss(item: AttentionItem) = runExclusive {
-        api.setAttentionStatus(item.id, "dismissed")
-        repository.forgetItem(item.id)
+        repository.dismissItem(item.id)
         if (_opened.value?.item?.id == item.id) close()
     }
 

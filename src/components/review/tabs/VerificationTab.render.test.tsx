@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import { onOpenWorkspace } from "../../../lib/nav";
 import { type RunChoice, VERIFICATION_SETTINGS_KEY } from "../../../lib/pr/models";
 import type { NewComment, SeenCommits } from "../../../lib/pr/types";
-import { invalidate, primeCache } from "../../../lib/resourceCache";
+import { cachedFetch, invalidate, primeCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { changedFilesKey } from "../../../lib/reviewWorkspaces/cache";
-import type { FeedbackInput, ReportFeedback } from "../../../lib/reviewWorkspaces/feedback";
+import {
+  type FeedbackInput,
+  feedbackItemKey,
+  type ReportFeedback,
+} from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import {
   type ChecklistItem,
@@ -13,20 +18,24 @@ import {
   type ChecklistThemeId,
   DEFAULT_SECTIONS,
   type EvidenceItem,
+  type PreventionSuggestion,
   REPORT_SECTIONS,
   type ReportSection,
   type VerificationChecklist,
   type VerificationEvidence,
+  type VerificationFinding,
   type VerificationReport,
   type VerificationSize,
 } from "../../../lib/reviewWorkspaces/verification";
 import type { CreateReviewCommentInput } from "../../../lib/workspaceReview";
 import { clipboardWrites, resetClipboardWrites } from "../../../test/clipboard";
+import { fakeIntersectionObserver } from "../../../test/intersectionObserver";
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../../test/reviewCommentsApi";
 import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
-import { evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
+import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
+import { draftsKey, evidenceKey, mutationKey, treeKey, verificationKey } from "./reviewData";
 import type { TabContext, TabSpec } from "./types";
 import VerificationTab, { findingPoster, resultVerdict } from "./VerificationTab";
 
@@ -106,7 +115,9 @@ beforeEach(() => {
 let unmount = () => {};
 afterEach(() => {
   unmount();
+  resetPrApi();
   resetReviewApi();
+  resetSidecarApi();
 });
 
 const check = { status: "pass" as const, findings: [] };
@@ -213,7 +224,7 @@ const button = (host: Element, label: string) =>
 
 /** The checklist row for a section, by its label. */
 const row = (host: HTMLElement, label: string) =>
-  [...host.querySelectorAll("li")].find((li) =>
+  [...host.querySelectorAll('section[aria-label="Checklist"] li')].find((li) =>
     [...li.querySelectorAll("span")].some((s) => s.textContent === label),
   ) as HTMLElement;
 
@@ -221,13 +232,26 @@ const row = (host: HTMLElement, label: string) =>
  * Types into a text field through the prototype's value setter, since React's
  * value tracker swallows the change event when the property is assigned directly.
  */
-function typeInto(input: HTMLInputElement, value: string): void {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 const pick = (host: HTMLElement, label: string) =>
   host.querySelector(`input[aria-label="Pick ${label}"]`) as HTMLInputElement;
+
+const recurring = (over: Partial<PreventionSuggestion> = {}): PreventionSuggestion => ({
+  id: "s1",
+  kind: "lint-rule",
+  change: "Ban Date.now() in jobs/",
+  findings: [{ section: "tests", title: "Reads the clock", path: "src/a.ts", line: null }],
+  check: { name: "bun run check", path: "package.json", line: 12 },
+  pastCases: [],
+  falseAlarms: [],
+  started: false,
+  workspaceId: null,
+  ...over,
+});
 
 describe("VerificationTab", () => {
   it("groups the checks by theme and says what each one's result found", async () => {
@@ -251,6 +275,387 @@ describe("VerificationTab", () => {
     expect(button(row(host, "Test quality"), "Re-run")).toBeDefined();
     expect(text).toContain("Adds a cache in front of the user lookup.");
     expect(text).toContain("No test for eviction");
+  });
+
+  it("offers what would stop a finding from recurring, until it is dismissed", async () => {
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: {
+        status: "issues",
+        findings: [{ title: "Reads the clock", detail: "d", severity: "high", path: "src/a.ts" }],
+      },
+    };
+    const state = checklist({ items: answered(report), report });
+    const dismissed: string[] = [];
+    let refuse = true;
+    stubReviewApi({
+      dismissPreventionSuggestion: async (id) => {
+        if (refuse) throw new Error("the server is down");
+        dismissed.push(id);
+        reread = state;
+      },
+    });
+    const host = await mount({
+      ...state,
+      prevention: [
+        recurring({
+          falseAlarms: [{ path: "src/clock.ts", line: 4 }],
+          pastCases: [3, 5, 5].map((number) => ({
+            pr: { provider: "github", owner: "acme", repo: "web", number },
+            title: `Clock in job ${number}`,
+            path: null,
+            line: null,
+          })),
+        }),
+      ],
+      preventionCostUsd: 0.12,
+    });
+    const line = () =>
+      [...host.querySelectorAll("summary")].find((s) =>
+        s.textContent?.startsWith("Stop this recurring"),
+      );
+    expect(line()?.textContent).toBe(
+      "Stop this recurring with a lint rule: Ban Date.now() in jobs/ · seen on 2 other PRs · 1 likely false alarm · runs in bun run check",
+    );
+    const text = textOf(line()?.parentElement?.innerHTML ?? "");
+    for (const said of ["#3 Clock in job 3", "src/clock.ts:4", "package.json:12"]) {
+      expect(text).toContain(said);
+    }
+    // Once, with what the checks cost.
+    expect(host.textContent?.split("$0.12")).toHaveLength(2);
+    expect(text).not.toContain("$0.12");
+
+    button(host, "Dismiss")?.click();
+    await waitFor(() => !!host.textContent?.includes("the server is down"));
+    expect(line()).toBeDefined();
+    refuse = false;
+    button(host, "Dismiss")?.click();
+    await waitFor(() => line() === undefined);
+    expect(dismissed).toEqual(["s1"]);
+  });
+
+  it("sends the ticked suggestions to one session, then links to its workspace", async () => {
+    const titles = ["Reads the clock", "Drops the error", "Sleeps in a test"];
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: {
+        status: "issues",
+        findings: titles.map((title) => ({ title, detail: "d", severity: "high" })),
+      },
+    };
+    const about = (title: string) => ({
+      change: `Ban what ${title}`,
+      findings: [{ section: "tests", title, path: null, line: null }],
+    });
+    const [s1, s2, s3] = titles.map((t, i) => recurring({ id: `s${i + 1}`, ...about(t) }));
+    const state = checklist({ items: answered(report), report });
+    const sent: unknown[] = [];
+    let refuse = true;
+    stubReviewApi({
+      startPreventionSession: async (...args) => {
+        sent.push(args);
+        if (refuse) {
+          // Another window dismissed the second.
+          reread = { ...state, prevention: [s1, s3] };
+          throw new Error("one of these was already dismissed");
+        }
+        const inSession = { started: true, workspaceId: "w9" };
+        reread = {
+          ...state,
+          prevention: [
+            { ...s1, ...inSession },
+            { ...s3, started: true },
+          ],
+        };
+      },
+    });
+    const host = await mount({
+      ...state,
+      prevention: [s1, s2, s3],
+      preventionUnlimitedTools: true,
+    });
+    const ticks = () => [
+      ...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Send to a session"]'),
+    ];
+    const start = (n: number) => button(host, `Start a session with ${n}`);
+    expect(ticks()).toHaveLength(3);
+    expect(host.textContent).not.toContain("Start a session");
+    expect(host.textContent).not.toContain("can't limit its tools");
+
+    ticks()[0].click();
+    ticks()[1].click();
+    await waitFor(() => start(2) !== undefined);
+    expect(host.textContent).toContain("can't limit its tools");
+    start(2)?.click();
+    await waitFor(() => start(1)?.disabled === false, "the dismissed one to drop out");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "one of these was already dismissed",
+    );
+    expect(ticks().map((t) => t.checked)).toEqual([true, false]);
+
+    refuse = false;
+    start(1)?.click();
+    await waitFor(() => button(host, "Open workspace") !== undefined);
+    expect(sent).toEqual([
+      ["ws", "pr1", ["s1", "s2"]],
+      ["ws", "pr1", ["s1"]],
+    ]);
+    expect(host.textContent).not.toContain("Start a session");
+    expect(ticks()).toHaveLength(0);
+    // Only the one whose start was cut short, so it has no workspace.
+    expect(
+      [...host.querySelectorAll("button")].filter((b) => b.textContent === "Dismiss"),
+    ).toHaveLength(1);
+
+    const opened: string[] = [];
+    const stop = onOpenWorkspace(({ id }) => opened.push(id));
+    button(host, "Open workspace")?.click();
+    stop();
+    expect(opened).toEqual(["w9"]);
+  });
+
+  /** What a section or row of the page says, by its accessible name. */
+  const area = (host: Element, label: string) =>
+    textOf(host.querySelector(`section[aria-label="${label}"]`)?.innerHTML ?? "");
+  const foldTitles = (host: Element) =>
+    [...host.querySelectorAll("summary")].map((s) => s.textContent);
+
+  it("opens the checks and gives no verdict before anything has run", async () => {
+    const host = await mount(checklist());
+    expect(host.querySelector("h2")?.textContent).toBe("Can't tell yet");
+    expect(area(host, "Not covered")).toContain("No check has run on this PR yet.");
+    expect(row(host, "Bugs").closest("details")?.open).toBe(true);
+  });
+
+  it("lists a repo's never-run check, weak mutation testing and a stale count", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "mixed", survived: 2, valid: 8 },
+      } as MutationRun,
+    };
+    const items = answered(goodReport);
+    const host = await mount({
+      ...checklist({
+        items: {
+          ...items,
+          tests: { latest: run(), result: run({ headSha: older, current: false }) },
+        },
+        report: goodReport,
+      }),
+      defaultSections: ["playbookVerify"],
+    });
+    await waitFor(
+      () => area(host, "Needs an answer").includes("missed 2 deliberate bugs of 8"),
+      "the mutation result",
+    );
+    expect(area(host, "Not covered")).toContain("Playbook verification");
+    const checks = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.startsWith("Checks and scores"),
+    ) as HTMLDetailsElement;
+    expect(checks.querySelector("summary")?.textContent).toContain(
+      `(${Object.keys(items).length - 1} of `,
+    );
+    expect(checks.open).toBe(false);
+    button(host, "Go to the checks")?.click();
+    expect(checks.open).toBe(true);
+  });
+
+  it("leaves a rejected low finding under low findings when the server didn't fold it for that", async () => {
+    invalidate("");
+    const finding = { title: "Mocks the cache", detail: "d", severity: "low" as const };
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: { status: "issues", findings: [finding] },
+    };
+    feedbackRows = [
+      {
+        id: "f1",
+        runId: run().id,
+        section: "tests",
+        kind: "finding",
+        itemKey: feedbackItemKey("finding", finding),
+        verdict: "rejected",
+        rating: null,
+        reason: "no",
+        actions: [],
+        updatedAt: "",
+      },
+    ];
+    const host = await mount(checklist({ items: answered(report), report }));
+    await waitFor(() => foldTitles(host).includes("Low findings (1)"), "the fold");
+    expect(foldTitles(host).join()).not.toContain("You rejected");
+  });
+
+  const earlier = (runId: string, title: string) => {
+    const item = { title, detail: "d", rating: "medium", path: "src/cache.test.ts", line: 4 };
+    const itemKey = feedbackItemKey("finding", item);
+    return { runId, section: "tests" as const, kind: "finding" as const, itemKey, item };
+  };
+  const rejectedBefore = {
+    reason: "The cache is real here.",
+    answers: [earlier("old-2", "Mocks the cache"), earlier("old-1", "Mocks a cache")],
+  };
+  const folding = {
+    folded: true as const,
+    rejectedBefore: { ...rejectedBefore, folds: true as const },
+  };
+  const again = {
+    title: "Mocks the cache",
+    detail: "d",
+    severity: "medium" as const,
+    path: "src/cache.test.ts",
+    line: 9,
+  };
+  const withTests = (finding: VerificationFinding) => {
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: { status: "issues", findings: [finding] },
+    };
+    return checklist({ items: answered(report), report });
+  };
+
+  it("folds a finding the reviewer rejected before with their reason, and undoes every rejection of it", async () => {
+    invalidate("");
+    const host = await mount(withTests({ ...again, ...folding }));
+    const title = "You rejected this before (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.startsWith("You rejected"),
+    );
+    expect(fold?.textContent).toContain("The cache is real here.");
+    // The title says it once.
+    expect(fold?.textContent?.split("You rejected this before")).toHaveLength(2);
+    for (const label of ["Post to PR", "Bring back", "Reject…"]) {
+      expect(fold?.textContent).not.toContain(label);
+    }
+    expect(textOf(row(host, "Test quality").innerHTML)).toContain("1 rejected");
+
+    reread = withTests(again);
+    button(host, "Undo")?.click();
+    await waitFor(() => !foldTitles(host).join().includes("You rejected"), "it back in view");
+    expect(savedFeedback).toEqual(rejectedBefore.answers.map((a) => ({ ...a, verdict: null })));
+    expect(area(host, "Needs an answer")).toContain("Mocks the cache");
+  });
+
+  it("leaves a finding that may not fold in view, saying it was rejected before", async () => {
+    invalidate("");
+    const host = await mount(withTests({ ...again, severity: "high", rejectedBefore }));
+    const shown = () => area(host, "Needs an answer");
+    await waitFor(() => shown().includes("You rejected this before"), "the note");
+    expect(shown()).toContain("The cache is real here.");
+    expect(button(host, "Reject…")).toBeDefined();
+    expect(button(host, "Post to PR")).toBeDefined();
+    expect(foldTitles(host).join()).not.toContain("You rejected");
+  });
+
+  it("offers to bring back what the second opinion folded, with a rejection of one like it noted", async () => {
+    invalidate("");
+    const noted = { folded: true as const, rejectedBefore: { reason: "No cache.", answers: [] } };
+    const host = await mount(withTests({ ...again, ...noted }));
+    const title = "Disproved by the second opinion (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    expect(host.textContent).toContain("You rejected one like this before");
+    expect(host.textContent).toContain("No cache.");
+    expect(button(host, "Bring back")).toBeDefined();
+    // The rejection is of another finding, so there is nothing here to take back.
+    expect(button(host, "Undo")).toBeUndefined();
+  });
+
+  it("asks the server what folds once a finding is rejected, with no second opinion", async () => {
+    invalidate("");
+    const host = await mount(withTests(again));
+    await waitFor(() => !!button(host, "Reject…"), "the finding");
+    button(host, "Reject…")?.click();
+    const box = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Why"]');
+    await waitFor(() => !!box(), "the reason box");
+    typeInto(box() as HTMLTextAreaElement, "Not a mock.");
+    await waitFor(() => button(host, "Save rejection")?.disabled === false, "save enabled");
+    reread = withTests({ ...again, ...folding });
+    button(host, "Save rejection")?.click();
+    await waitFor(() => foldTitles(host).includes("You rejected this before (1)"), "the fold");
+  });
+
+  const disproved = {
+    title: "Mocks the cache",
+    detail: "d",
+    severity: "medium" as const,
+    path: "src/cache.test.ts",
+    line: 4,
+    secondOpinion: {
+      verdict: "disagree" as const,
+      reason: "It uses the real one.",
+      path: "src/cache.test.ts",
+      line: 9,
+      quote: "const cache = new Cache();",
+    },
+  };
+  const reportWith = (folded?: true): VerificationReport => ({
+    ...goodReport,
+    tests: { status: "issues", findings: [{ ...disproved, folded }] },
+    secondOpinion: {
+      ...check,
+      unjudged: 0,
+      ranOn: { harness: "claude", model: "opus" },
+      sameModelSections: [],
+      tally: { agree: 0, disagree: 1, unsure: 0, outdated: 0 },
+    },
+  });
+  const withDisproved = (folded?: true) => {
+    const report = reportWith(folded);
+    return checklist({ items: answered(report), report });
+  };
+
+  it("folds what the second opinion disproved with its reason, and brings one back on request", async () => {
+    invalidate("");
+    const host = await mount(withDisproved(true));
+    const title = "Disproved by the second opinion (1)";
+    await waitFor(() => foldTitles(host).includes(title), "the fold");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.includes("Disproved"),
+    );
+    expect(fold?.textContent).toContain("It uses the real one.");
+    expect(fold?.textContent).toContain("src/cache.test.ts:9");
+    expect(fold?.textContent).toContain("const cache = new Cache();");
+    expect(fold?.textContent).not.toContain("Post to PR");
+    expect(fold?.textContent).not.toContain("Reject…");
+
+    // As a diff open beside this tab holds them.
+    const drafts = draftsKey(pr.id, pr.headSha, withDisproved(true));
+    primeCache(drafts, "read while it was folded");
+    reread = withDisproved();
+    button(host, "Bring back")?.click();
+    await waitFor(() => !foldTitles(host).join().includes("Disproved"), "the finding in view");
+    expect(savedFeedback.map((f) => [f.section, f.verdict])).toEqual([["tests", "accepted"]]);
+    expect(await cachedFetch(drafts, async () => "read again")).toBe("read again");
+    expect(host.querySelector('section[aria-label="Needs an answer"]')?.textContent).toContain(
+      "Mocks the cache",
+    );
+  });
+
+  it("puts a finding back in view once a review the reviewer had ticked it for is sent", async () => {
+    invalidate("");
+    stubPrApi({ applyReviewAction: async () => {}, postPrComment: async () => ({ ok: true }) });
+    const host = await mount(withDisproved());
+    button(host, "Request changes")?.click();
+    const box = () =>
+      host.querySelector('input[aria-label="Include Mocks the cache"]') as HTMLInputElement | null;
+    await waitFor(() => !!box(), "the draft");
+    box()?.click();
+    reread = withDisproved(true);
+    invalidate(verificationKey(pr.id));
+    const isFolded = () => foldTitles(host).join().includes("Disproved");
+    await waitFor(isFolded, "the fold");
+
+    reread = withDisproved();
+    button(host, "Request changes (1)")?.click();
+    await waitFor(() => !isFolded(), "the finding in view");
+    expect(savedFeedback.map((f) => [f.runId, f.section, f.action])).toEqual([
+      [withDisproved().items.find((i) => i.section === "tests")?.result?.id, "tests", "posted-pr"],
+    ]);
   });
 
   it("copies the whole report as Markdown", async () => {
@@ -290,7 +695,9 @@ describe("VerificationTab", () => {
     expect(testRow).toContain("Last run failed");
     expect(testRow).toContain("Pass");
     expect(testRow).toContain("older head (ggggggg)");
-    expect(textOf(host.innerHTML)).toContain("Test quality · older head");
+    const gaps = textOf(host.querySelector('section[aria-label="Not covered"]')?.innerHTML ?? "");
+    expect(gaps).toContain("Last run failed (budget exceeded): Test quality.");
+    expect(gaps).toContain("Checked at ggggggg, but the PR is now at hhhhhhh: Test quality.");
   });
 
   // Its line numbers are for the head it read, which may be different code now.
@@ -342,13 +749,41 @@ describe("VerificationTab", () => {
         report: mixed,
       }),
     );
-    expect(textOf(checks.innerHTML)).toContain("Test quality · older head");
+    expect(textOf(checks.innerHTML)).toContain("Test qualityolder head");
     const posts = [...checks.querySelectorAll("button")].filter(
       (b) => b.textContent === "Post to PR",
     );
     // The one left is the current check's finding, not the older head's.
     expect(posts).toHaveLength(1);
     expect(posts[0]?.closest("li")?.textContent).toContain("Misses the delete path");
+  });
+
+  it("asks a follow-up at the head the report read, and shows why it was refused", async () => {
+    let asked: Record<string, unknown> | null = null;
+    stubSidecarApi({
+      sidecarFetch: async (_path: string, init?: RequestInit) => {
+        asked = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ error: "New commits were pushed" }), { status: 409 });
+      },
+    });
+    const report: VerificationReport = {
+      ...goodReport,
+      quality: {
+        status: "issues",
+        findings: [
+          { title: "Long name", detail: "d", severity: "medium", path: "src/a.ts", line: 4 },
+        ],
+      },
+    };
+    const host = await mount(checklist({ items: answered(report), report }));
+    button(host, "Ask a follow-up")?.click();
+    const box = () => host.querySelector<HTMLInputElement>('[aria-label="Follow-up question"]');
+    await waitFor(() => box() !== null, "the question box");
+    typeInto(box() as HTMLInputElement, "Is this real?");
+    await waitFor(() => button(host, "Ask")?.disabled === false, "ask enabled");
+    button(host, "Ask")?.click();
+    await waitFor(() => textOf(host.innerHTML).includes("New commits were pushed"), "the refusal");
+    expect(asked).toMatchObject({ path: "src/a.ts", startLine: 4, headSha: HEAD });
   });
 
   it("shows the verdicts saved on the run the report shows, and saves new ones against it", async () => {
@@ -378,15 +813,15 @@ describe("VerificationTab", () => {
         updatedAt: "",
       },
     ];
-    const host = await mount(
-      checklist({
-        items: {
-          ...answered(report),
-          risk: { latest: run({ id: "r-risk" }), result: run({ id: "r-risk" }) },
-        },
-        report,
-      }),
-    );
+    // A saved verdict re-reads the checklist, which hasn't changed.
+    reread = checklist({
+      items: {
+        ...answered(report),
+        risk: { latest: run({ id: "r-risk" }), result: run({ id: "r-risk" }) },
+      },
+      report,
+    });
+    const host = await mount(reread);
     const item = (title: string) =>
       [...host.querySelectorAll("li")]
         .reverse()
@@ -460,6 +895,82 @@ describe("VerificationTab", () => {
     expect(startedSections[0]).toContain("risk");
     expect(startedSections[0]).not.toContain("performance");
     expect(startedSections[0]).not.toContain("summary");
+  });
+
+  it("says which commit a kept result is from, and runs the check anyway from its row", async () => {
+    let fresh: boolean | undefined;
+    stubReviewApi({
+      startVerification: async (_ws, _pr, _sections, _tickets, _override, _harness, anyway) => {
+        fresh = anyway;
+        return { runs: [{ section: "risk", runId: "r9", existing: false }], failed: [] };
+      },
+    });
+    const kept = run({ headSha: older, reusedFrom: older });
+    const host = await mount(checklist({ items: { risk: { latest: kept, result: kept } } }));
+    const riskRow = textOf(row(host, "Risk").innerHTML);
+    expect(riskRow).toContain("reused from ggggggg");
+    expect(riskRow).not.toContain("older head");
+    button(row(host, "Risk"), "Run anyway")?.click();
+    await waitFor(() => fresh !== undefined, "the start");
+    expect(fresh).toBe(true);
+  });
+
+  it("says which picked checks weren't run and offers to run them anyway", async () => {
+    const sent: { sections: readonly ReportSection[]; fresh?: boolean }[] = [];
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections, _tickets, _override, _harness, fresh) => {
+        sent.push({ sections, fresh });
+        const reused = (section: ReportSection) => !fresh && section !== "bugs";
+        return {
+          runs: sections.map((section) => ({
+            section,
+            runId: "r",
+            existing: reused(section),
+            ...(reused(section) && { reused: true }),
+          })),
+          failed: [],
+        };
+      },
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    const kept = (sent[0]?.sections ?? []).filter((s) => s !== "bugs");
+    expect(textOf(host.innerHTML)).toContain(
+      `${kept.length} checks not run: nothing they read has changed.`,
+    );
+    button(host, "Run anyway")?.click();
+    await waitFor(() => sent.length === 2, "the second start");
+    expect(sent[0]?.fresh).toBe(false);
+    expect(sent[1]).toEqual({ sections: kept, fresh: true });
+    await waitFor(() => !textOf(host.innerHTML).includes("not run: nothing"), "the note to go");
+  });
+
+  it("drops the note on kept checks once the PR moves to another commit", async () => {
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections) => ({
+        runs: sections.map((section) => ({ section, runId: "r", existing: true, reused: true })),
+        failed: [],
+      }),
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    reread = { ...checklist(), headSha: "e".repeat(40) };
+    invalidate(verificationKey(pr.id));
+    await waitFor(() => button(host, "Run anyway") === undefined, "the note to go");
+  });
+
+  it("reads the drafts again once a result holds at the PR's commit", () => {
+    const at = (current: boolean) =>
+      draftsKey(pr.id, HEAD, checklist({ items: { risk: { result: run({ current }) } } }));
+    expect(at(true)).not.toBe(at(false));
   });
 
   it("runs one check from its row and shows it running once the checklist is read again", async () => {
@@ -625,29 +1136,33 @@ describe("VerificationTab", () => {
     expect(pick(host, "Performance").checked).toBe(false);
   });
 
-  it("re-reads the checklist while a check runs, and stops once none is", async () => {
+  it("re-reads the checklist until the second opinion that follows the checks has ended", async () => {
     let reads = 0;
     const report: VerificationReport = { mustRead: [], tests: check };
+    const done = { tests: { latest: run(), result: run() } };
+    const second = run({ status: "running", live: true });
     stubReviewApi({
       verificationChecklist: async () => {
         reads++;
-        return checklist({ items: { tests: { latest: run(), result: run() } }, report });
+        if (reads < 3) return { ...checklist({ items: done, report }), secondOpinionPending: true };
+        if (reads > 3) return checklist({ items: done, report });
+        const items = { ...done, secondOpinion: { latest: second } };
+        return { ...checklist({ items, report }), secondOpinionPending: true };
       },
     });
     const host = await mount(
       checklist({ items: { tests: { latest: run({ status: "running", live: true }) } } }),
     );
-    // Past one polling interval, the row shows the run's result.
-    await waitFor(
-      () => textOf(row(host, "Test quality").innerHTML).includes("Pass"),
-      "the finished check",
-      8_000,
-    );
+    const says = (text: string) => textOf(row(host, "Second opinion").innerHTML).includes(text);
+    await waitFor(() => says("Starts when the checks finish"), "the pending second opinion", 8_000);
+    // Nothing runs on the first two reads, and it still shows up on the third.
+    await waitFor(() => says("Running"), "the second opinion", 12_000);
+    await waitFor(() => says("Not run"), "the read after it ended", 8_000);
     const settled = reads;
-    // Nothing is running any more, so another interval passes with no read.
+    // Nothing more is to come, so another interval passes with no read.
     await new Promise((resolve) => setTimeout(resolve, 3_500));
     expect(reads).toBe(settled);
-  }, 15_000);
+  }, 35_000);
 
   it("shows what each check's last run cost", async () => {
     const host = await mount(
@@ -680,7 +1195,7 @@ describe("VerificationTab", () => {
     expect(notices).toContain(
       "1 file is bulk (a lockfile, or generated, vendored or minified code)",
     );
-    // Nothing asks first: picking the checks is the budget.
+    // Nothing asks first: the user picks which checks run.
     button(row(host, "Risk"), "Run")?.click();
     await waitFor(() => started.length > 0, "the run to start");
     expect(textOf(host.innerHTML)).not.toContain("Run anyway");
@@ -735,6 +1250,19 @@ describe("findingPoster", () => {
     expect(posted).toEqual([{ comment: { path: "src/cache.ts", line: 12, body: quoted }, seen }]);
   });
 
+  it("refuses while the PR is still being cloned", async () => {
+    let posts = 0;
+    stubPrApi({
+      postPrComment: async () => {
+        posts++;
+        return { ok: true };
+      },
+    });
+    const poster = findingPoster(pr.ref, { headSha: null }, null);
+    await expect(poster.toPr(finding, "Tests")).rejects.toThrow("still being fetched");
+    expect(posts).toBe(0);
+  });
+
   it("passes on where GitHub put the comment", async () => {
     stubPrApi({ postPrComment: async () => ({ ok: true, placement: "file" }) });
     expect(await findingPoster(pr.ref, seen, null).toPr(finding, "Tests")).toBe("file");
@@ -779,6 +1307,20 @@ describe("findingPoster", () => {
 describe("resultVerdict", () => {
   const finding = (severity: "high" | "medium" | "low") => ({ title: "t", detail: "d", severity });
   const base: VerificationReport = { mustRead: [] };
+
+  it("leaves what the second opinion disproved out of a check's count", () => {
+    const folded = { ...finding("medium"), folded: true as const };
+    const bugs = (...findings: (typeof folded | ReturnType<typeof finding>)[]) =>
+      resultVerdict("bugs", { ...base, bugs: { status: "issues", findings } });
+    expect(bugs(folded, finding("medium"))).toEqual({ text: "1 finding", tone: "warn" });
+    expect(bugs(folded)).toEqual({ text: "1 disproved", tone: "good" });
+    const noted = { ...folded, rejectedBefore: { reason: "no", answers: [] } };
+    const rejected = {
+      ...folded,
+      rejectedBefore: { ...noted.rejectedBefore, folds: true as const },
+    };
+    expect(bugs(noted, rejected)).toEqual({ text: "1 disproved, 1 rejected", tone: "good" });
+  });
 
   it("sums up a second opinion, which is clean only when it settled everything", () => {
     const second = (
@@ -941,6 +1483,63 @@ describe("resultVerdict", () => {
         },
         { text: "1 of 1 verified", tone: "warn" },
       ],
+      ...(
+        [
+          [["tested", "tested"], [], { text: "2 tested", tone: "good" }],
+          // Nothing was run or tested, so it isn't a clean result.
+          [["tested", "argued"], [], { text: "1 tested, 1 argued", tone: "muted" }],
+          [
+            ["tested"],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "1 tested, 1 not covered by a claim", tone: "muted" },
+          ],
+          [
+            [],
+            [{ behaviour: "b", path: "a.ts" }],
+            { text: "No claims, 1 not covered by a claim", tone: "muted" },
+          ],
+        ] as const
+      ).map(
+        ([supports, unclaimed, chip]) =>
+          [
+            "claims",
+            {
+              ...base,
+              claims: {
+                items: supports.map((support) => ({
+                  claim: "a",
+                  source: "title",
+                  status: "verified" as const,
+                  support,
+                  evidence: "",
+                })),
+                gaps: [],
+                unclaimed: [...unclaimed],
+              },
+            },
+            chip,
+          ] as [ReportSection, VerificationReport, typeof chip],
+      ),
+      [
+        "claims",
+        {
+          ...base,
+          claims: {
+            items: [
+              {
+                claim: "a",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "",
+                proof: { outcome: "failed", reason: "r", current: true },
+              },
+            ],
+            gaps: [],
+          },
+        },
+        { text: "1 of 1 verified", tone: "warn" },
+      ],
       [
         "claims",
         { ...base, claims: { items: [], gaps: [] } },
@@ -1098,6 +1697,33 @@ describe("evidence from CI, scanners and bots", () => {
     expect(row(mounted.host, "Test quality")).toBeDefined();
   });
 
+  it("takes feedback on a mutation result that needs no answer, beside it in the checklist", async () => {
+    invalidate("");
+    mutationState = {
+      ...mutationState,
+      run: {
+        id: "m1",
+        status: "succeeded",
+        isCurrentHead: true,
+        summary: { verdict: "strong", killed: 9, survived: 0, uncovered: 0, valid: 9 },
+      } as MutationRun,
+    };
+    const host = await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    const inRow = () => button(row(host, "Mutation testing"), "Agree");
+    await waitFor(() => !!inRow(), "the question");
+    inRow()?.click();
+    await waitFor(
+      () => textOf(row(host, "Mutation testing").innerHTML).includes("You agreed"),
+      "the answer",
+    );
+    expect(savedFeedback[0]).toMatchObject({
+      runId: "m1",
+      section: "tests",
+      kind: "mutation",
+      item: { rating: "strong" },
+    });
+  });
+
   it("shows mutation testing with the checks, and opens its tab to run it", async () => {
     const opened: unknown[] = [];
     mutationState = {
@@ -1176,6 +1802,51 @@ describe("evidence from CI, scanners and bots", () => {
     expect(button(row(host, "Flow diagram"), "Open")).toBeUndefined();
   });
 
+  it("folds proved claims behind a count, with the way to run their tests again", async () => {
+    const claims = (outcome: "proved" | "unchanged" | null) => ({
+      items: [
+        {
+          claim: "Caches lookups",
+          source: "title",
+          status: "verified" as const,
+          support: "tested" as const,
+          evidence: "e",
+          test: { path: "a.test.ts", line: 2 },
+          proofTest: { name: "caches", reason: "r", slow: false, keepsBehaviour: false },
+          ...(outcome && { proof: { outcome, reason: "why", current: true } }),
+        },
+      ],
+      gaps: [],
+      unclaimed: [],
+    });
+    const state = (outcome: "proved" | "unchanged" | null) =>
+      checklist({
+        items: { claims: { latest: run(), result: run() } },
+        report: { ...goodReport, claims: claims(outcome) },
+      });
+    primeCache(mutationKey(pr.id), mutationState);
+    const summaries = (host: HTMLElement) =>
+      [...host.querySelectorAll("summary")].map((s) => s.textContent);
+    const before = summaries(await mount(state(null)));
+    expect(before).toContain("Claim ledger (1 tested)");
+    expect(before).toContain("1 claim has a test that could prove it");
+    unmount();
+    const host = await mount({
+      ...state("proved"),
+      claimProof: { id: "p1", status: "succeeded", error: null, current: true },
+    });
+    expect(summaries(host)).toContain("Claim ledger (1 proved)");
+    expect(summaries(host)).toContain("Proved (1)");
+    const ledger = [...host.querySelectorAll("details")].find((d) =>
+      d.querySelector("summary")?.textContent?.startsWith("Claim ledger"),
+    );
+    expect(ledger?.textContent).toContain("Run the claims' tests again");
+    unmount();
+    const same = summaries(await mount(state("unchanged")));
+    expect(same).toContain("Claim ledger (1 unchanged)");
+    expect(same).toContain("Unchanged (1)");
+  });
+
   it("says why mutation testing can't run yet", async () => {
     mutationState = { ...mutationState, blocked: { reason: "Run setup first" } };
     primeCache(mutationKey(pr.id), mutationState);
@@ -1235,10 +1906,62 @@ describe("the decision panel on the tab", () => {
     );
     expect(textOf(host.innerHTML)).toContain("Changes needed");
     button(host, "Request changes")?.click();
-    await waitFor(() => textOf(host.innerHTML).includes("No eviction test"), "the draft");
-    const draft = [...host.querySelectorAll("li")].find((li) =>
-      textOf(li.innerHTML).includes("No eviction test"),
-    ) as HTMLElement;
+    await waitFor(
+      () => !!host.querySelector('input[type="checkbox"][aria-label^="Include"]'),
+      "the draft",
+    );
+    const draft = host
+      .querySelector('input[aria-label="Include No eviction test"]')
+      ?.closest("li") as HTMLElement;
     expect(textOf(draft.innerHTML)).toContain("in the summary");
+  });
+});
+
+describe("recording that the report was seen", () => {
+  let observer: ReturnType<typeof fakeIntersectionObserver>;
+  let marked: string[][] = [];
+
+  beforeEach(() => {
+    marked = [];
+    observer = fakeIntersectionObserver();
+    stubReviewApi({
+      markResultsViewed: async (_ws, _pr, runIds) => {
+        marked.push(runIds);
+      },
+    });
+  });
+  afterEach(() => {
+    observer.restore();
+    Reflect.deleteProperty(document, "hidden");
+  });
+
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  it("names each run once, bar the diagram's, when the tab comes into view", async () => {
+    const items = {
+      ...answered(goodReport),
+      tests: { latest: run({ id: "r2" }), result: run({ id: "r2" }) },
+      flow: { latest: run({ id: "r3" }), result: run({ id: "r3" }) },
+    };
+    await mount(checklist({ items, report: goodReport }));
+    expect(marked).toEqual([]);
+    observer.show(true);
+    await waitFor(() => marked.length > 0, "the record");
+    expect(marked.map((ids) => [...ids].sort())).toEqual([["r1", "r2"]]);
+  });
+
+  it("doesn't count a hidden window until it is shown", async () => {
+    await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    setHidden(true);
+    observer.show(true);
+    // Long enough for a wrong record to land: nothing else changes to wait on.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(marked).toEqual([]);
+    setHidden(false);
+    await waitFor(() => marked.length > 0, "the record");
+    expect(marked).toEqual([["r1"]]);
   });
 });
