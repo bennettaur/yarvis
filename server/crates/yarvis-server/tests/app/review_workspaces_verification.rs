@@ -134,6 +134,14 @@ fn report() -> Value {
         "improvements": pass(),
         "quality": { "status": "issues", "findings": [at("b is never read", 2)] },
         "approach": { "rating": "no-simpler", "reason": "Fits.", "alternative": "" },
+        "flow": {
+            "title": "How a is read", "explanation": "e",
+            "nodes": [
+                { "id": "read a", "kind": "function", "file": "src/a.ts", "line": 1, "endLine": 1 },
+                { "id": "caller", "kind": "function", "file": "src/elsewhere.ts", "line": 1, "endLine": 1 },
+            ],
+            "edges": [{ "from": "caller", "to": "read a", "kind": "calls" }],
+        },
         "repoVerify": {
             "status": "issues",
             "findings": [at("Breaks the repo's export rule", 1)],
@@ -4404,6 +4412,25 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
         tripwires[2],
         json!({ "kind": "binary", "path": "image.bin", "note": "binary file: no diff to review" })
     );
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn highlights_the_flow_diagrams_steps_on_lines_the_pr_changes() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.release();
+    let (status, _) = v.verify_sections(&ws, &pr, &["flow"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.wait_for_result(&ws, &pr, "flow").await;
+    let flow = v.checklist(&ws, &pr).await["report"]["flow"].clone();
+    let changed: Vec<(&str, bool)> = flow["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n["changed"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(changed, [("read a", true), ("caller", false)]);
     v.finish().await;
 }
 

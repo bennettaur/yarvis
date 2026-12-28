@@ -23,13 +23,23 @@ struct ReviewFlowGraphSection: View {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "expanded" : "collapsed")
             if open {
-                Text("Drawn by the review agent from what it read in this pull request. It can be incomplete or wrong, and its labels come from code the author wrote.")
-                    .font(.caption).foregroundStyle(.secondary)
-                ReviewFlowGraphView(layout: FlowGraphLayout(graph))
-                    .frame(height: 360)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+                ReviewFlowGraphFigure(graph: graph)
             }
         }
+    }
+}
+
+/// An agent's graph of a pull request's flow, drawn, with what a reader should
+/// know before trusting it.
+struct ReviewFlowGraphFigure: View {
+    let graph: PrGuideGraph
+
+    var body: some View {
+        Text("Drawn by the review agent from what it read in this pull request. It can be incomplete or wrong, and its labels come from code the author wrote.")
+            .font(.caption).foregroundStyle(.secondary)
+        ReviewFlowGraphView(layout: FlowGraphLayout(graph))
+            .frame(height: 360)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
     }
 }
 

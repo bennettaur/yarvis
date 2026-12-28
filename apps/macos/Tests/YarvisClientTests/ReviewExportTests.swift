@@ -101,6 +101,15 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(verificationReportMarkdown(input(report: report), nonce: "n").contains("`````mermaid\nflowchart LR"))
     }
 
+    @Test func writesAFlowsGraphAsMermaid() {
+        var report = VerificationReport()
+        let nodes = [PrGraphNode(id: "route", kind: "endpoint"), PrGraphNode(id: "store", kind: "table", file: "src/store.ts")]
+        report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "", graph: PrGuideGraph(nodes: nodes, edges: []))
+        let markdown = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(markdown.contains("```mermaid\nflowchart LR\n  n0[\"route · endpoint\"]"))
+        #expect(markdown.contains("their file is missing or cut short: `store`."))
+    }
+
     @Test func listsCIEntriesAndSaysWhenThereAreNone() {
         #expect(verificationReportMarkdown(input(), nonce: "n").contains("## CI, scanners and bots\n\nNo results for this commit."))
         let ev = EvidenceItem(id: "ci-checks", theme: "t", label: "CI checks", description: "", summary: "1 failed", tone: "bad",

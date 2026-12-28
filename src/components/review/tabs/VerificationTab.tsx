@@ -193,7 +193,7 @@ export function resultVerdict(
     }
     case "flow":
       if (!report.flow) return null;
-      return report.flow.mermaid
+      return report.flow.graph || report.flow.mermaid
         ? { text: "Drawn", tone: "muted" }
         : { text: "Not drawn", tone: "muted" };
     case "secondOpinion": {

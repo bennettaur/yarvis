@@ -97,6 +97,32 @@ private let notesReport: VerificationReport = {
         #expect(resultVerdict(section: "approach", report: report) == ReportChip("Much simpler way", .bad))
         report.flow = VerificationFlow(title: "", explanation: "", mermaid: "")
         #expect(resultVerdict(section: "flow", report: report) == ReportChip("Not drawn", .muted))
+        report.flow?.graph = PrGuideGraph(nodes: [], edges: [])
+        #expect(resultVerdict(section: "flow", report: report) == ReportChip("Drawn", .muted))
+    }
+
+    @Test func decodesAFlowsGraphAndAnOlderReportsMermaid() throws {
+        let graph = #"""
+            {"title": "t", "explanation": "e", "mermaid": "", "graph": {
+              "nodes": [
+                {"id": "upload()", "kind": "function", "file": "src/a.ts", "line": 4, "endLine": 9, "changed": true},
+                {"id": "Failed?", "kind": "decision", "changed": false}
+              ],
+              "edges": [{"from": "upload()", "to": "Failed?", "kind": "calls"}]
+            }}
+            """#
+        let flow = try JSONDecoder().decode(VerificationFlow.self, from: Data(graph.utf8))
+        #expect(flow.graph == PrGuideGraph(
+            nodes: [
+                PrGraphNode(id: "upload()", kind: "function", file: "src/a.ts", line: 4, endLine: 9, changed: true),
+                PrGraphNode(id: "Failed?", kind: "decision", changed: false),
+            ],
+            edges: [PrGraphEdge(from: "upload()", to: "Failed?", kind: "calls")]))
+
+        let older = #"{"title": "t", "explanation": "e", "mermaid": "flowchart TD"}"#
+        let olderFlow = try JSONDecoder().decode(VerificationFlow.self, from: Data(older.utf8))
+        #expect(olderFlow.graph == nil)
+        #expect(olderFlow.mermaid == "flowchart TD")
     }
 
     @Test func suggestsTheDefaultSectionsWithNoCurrentResultAndNoRun() {

@@ -1,20 +1,38 @@
 import Foundation
 
-// Layout for the guided review's flow graph, drawn natively.
+// Layout for an agent's flow graph, drawn natively.
+
+/// The graph's edges without the ones that close a loop, such as a retry back
+/// to an earlier step. An edge with an end outside the graph is left out too.
+private func forwardEdges(_ graph: PrGuideGraph) -> [PrGraphEdge] {
+    let ids = Set(graph.nodes.map(\.id))
+    let leaving = Dictionary(grouping: graph.edges.filter { ids.contains($0.from) && ids.contains($0.to) }, by: \.from)
+    var forward: [PrGraphEdge] = []
+    var onRoute = Set<String>()
+    var done = Set<String>()
+    func visit(_ id: String) {
+        onRoute.insert(id)
+        for edge in leaving[id] ?? [] where !onRoute.contains(edge.to) {
+            forward.append(edge)
+            if !done.contains(edge.to) { visit(edge.to) }
+        }
+        onRoute.remove(id)
+        done.insert(id)
+    }
+    for node in graph.nodes where !done.contains(node.id) { visit(node.id) }
+    return forward
+}
 
 /// Each node's column: the longest hop count from a node nothing points at.
-/// Edges are relaxed up to one pass per node, and no node goes past the last
-/// column a graph this size could need, so a cycle stops rather than going
-/// round. An edge with an end outside the graph is ignored.
+/// An edge that closes a loop doesn't count, since a loop has no longest route.
 public func nodeColumns(_ graph: PrGuideGraph) -> [String: Int] {
     var column = Dictionary(graph.nodes.map { ($0.id, 0) }, uniquingKeysWith: { a, _ in a })
-    let lastColumn = graph.nodes.count - 1
-    let edges = graph.edges.filter { column[$0.from] != nil && column[$0.to] != nil }
+    let edges = forwardEdges(graph)
     for _ in graph.nodes {
         var moved = false
         for edge in edges {
             let next = column[edge.from]! + 1
-            if next > column[edge.to]! && next <= lastColumn {
+            if next > column[edge.to]! {
                 column[edge.to] = next
                 moved = true
             }
@@ -75,9 +93,10 @@ public struct FlowGraphLayout: Sendable, Equatable {
 }
 
 /// Model-written text kept to one line, so a newline in a name can't push the
-/// real path down and put a made-up one in its place.
+/// real path down and put a made-up one in its place. Format characters go
+/// too: a bidi override can make a path read as another one.
 func oneLine(_ text: String) -> String {
-    text.unicodeScalars.split(whereSeparator: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
+    text.unicodeScalars.filter { $0.properties.generalCategory != .format }.split(whereSeparator: { $0.properties.isWhitespace || $0.properties.generalCategory == .control })
         .map { String(String.UnicodeScalarView($0)) }.joined(separator: " ")
 }
 
@@ -91,4 +110,35 @@ public func flowNodeLabel(_ node: PrGraphNode) -> (title: String, location: Stri
     }
     let location = file.map { f in lines.map { "\(f):\($0)" } ?? f }
     return ("\(oneLine(node.id)) · \(oneLine(node.kind))", location)
+}
+
+/// The steps in a file whose diff the server didn't have in full, so they may
+/// have changed unseen.
+public func uncheckedSteps(_ graph: PrGuideGraph) -> [String] {
+    graph.nodes.filter { $0.file != nil && $0.changed == nil }.map { oneLine($0.id) }
+}
+
+/// The graph as a Mermaid flowchart, for a report exported as Markdown. Ids
+/// are generated, and the characters that could end a label, or start markup
+/// or a `%%{…}%%` directive (which Mermaid reads even inside quotes), are
+/// written as Mermaid's character codes, so model-written text stays text.
+public func graphMermaid(_ graph: PrGuideGraph) -> String {
+    func escaped(_ text: String) -> String {
+        text.unicodeScalars.map { "#&\"<>`\\%{}".unicodeScalars.contains($0) ? "#\($0.value);" : String($0) }.joined()
+    }
+    let layout = FlowGraphLayout(graph)
+    var lines = ["flowchart LR"]
+    lines += layout.boxes.map { box in
+        let label = [box.title, box.location].compactMap { $0 }.map(escaped).joined(separator: "<br/>")
+        return "  n\(box.index)[\"\(label)\"]"
+    }
+    lines += layout.arrows.map { arrow in
+        "  n\(arrow.from) -->\(arrow.label.isEmpty ? "" : "|\"\(escaped(arrow.label))\"|") n\(arrow.to)"
+    }
+    let changed = layout.boxes.filter(\.changed).map { "n\($0.index)" }
+    if !changed.isEmpty {
+        lines.append("  classDef changed fill:#a5d8ff,stroke:#1971c2,color:#1e1e1e")
+        lines.append("  class \(changed.joined(separator: ",")) changed")
+    }
+    return lines.joined(separator: "\n")
 }

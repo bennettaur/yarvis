@@ -12,6 +12,7 @@
  * report or seem to come after it.
  */
 
+import { toMermaid, uncheckedSteps } from "../pr/flowDiagram";
 import { type Assessment, SUGGESTION_LABEL } from "./decision";
 import { rejectionNote } from "./feedback";
 import type { MutationRun } from "./mutation";
@@ -377,8 +378,14 @@ function approachSection(approach: VerificationApproach | undefined): string | n
 function flowSection(flow: VerificationFlow | undefined): string | null {
   if (!flow) return null;
   const parts = [`## Flow diagram: ${oneLine(flow.title)}`, quoted(flow.explanation)];
-  if (flow.mermaid) parts.push(fenced(flow.mermaid, "mermaid"));
-  else if (flow.tooLarge) parts.push("The diagram was too large and was dropped.");
+  const mermaid = flow.graph ? toMermaid(flow.graph) : flow.mermaid;
+  if (mermaid) parts.push(fenced(mermaid, "mermaid"));
+  const unchecked = flow.graph ? uncheckedSteps(flow.graph) : [];
+  if (unchecked.length > 0) {
+    parts.push(
+      `Not checked, because the diff of their file is missing or cut short: ${unchecked.map(code).join(", ")}.`,
+    );
+  } else if (flow.tooLarge) parts.push("The diagram was too large and was dropped.");
   return parts.filter(Boolean).join("\n\n");
 }
 

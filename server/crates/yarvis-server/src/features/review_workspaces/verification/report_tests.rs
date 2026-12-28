@@ -3,9 +3,10 @@
 
 use serde_json::{Value, json};
 
-use super::answer::{MAX_MERMAID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
+use super::answer::{FLOW_ID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
 use super::report::*;
 use super::{REPORT_SECTIONS, ReportSection, default_sections, section_parts};
+use crate::features::pr::graph::MAX_DIAGRAM_NODES;
 
 fn limits_for(sections: Vec<ReportSection>) -> ReportLimits {
     ReportLimits {
@@ -458,7 +459,14 @@ fn refuses_values_outside_its_enums_and_missing_sections() {
 }
 
 fn flow() -> Value {
-    json!({ "title": "How uploads retry", "explanation": "e", "mermaid": "flowchart TD\n a --> b" })
+    json!({
+        "title": "How uploads retry", "explanation": "e",
+        "nodes": [
+            { "id": "upload()", "kind": "function", "file": "src/a.ts", "line": 4, "endLine": 9 },
+            { "id": "Failed?", "kind": "decision", "file": null, "line": null, "endLine": null },
+        ],
+        "edges": [{ "from": "upload()", "to": "Failed?", "kind": "calls" }],
+    })
 }
 
 #[test]
@@ -468,7 +476,7 @@ fn asks_for_only_the_picked_sections_and_drops_any_it_wasnt_asked_for() {
     let mut keys: Vec<&String> = parsed.keys().collect();
     keys.sort();
     assert_eq!(keys, ["flow", "tests"]);
-    assert_eq!(parsed["flow"], flow());
+    assert_eq!(parsed["flow"]["title"], "How uploads retry");
     assert!(fails(&picked, report_with(json!({}))));
     // Only the picked sections are required of the answer.
     let mut required: Vec<String> =
@@ -533,31 +541,107 @@ fn keeps_the_simpler_way_only_when_the_rating_says_there_is_one() {
     );
 }
 
-#[test]
-fn drops_a_diagram_too_long_to_render_rather_than_cutting_it() {
-    let picked = limits_for(vec![ReportSection::Flow]);
-    let parsed = parse_with(
-        &picked,
-        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": "x".repeat(MAX_MERMAID_CHARS + 1) } }),
-    )
-    .0;
-    assert_eq!(parsed["flow"]["mermaid"], "");
-    assert_eq!(parsed["flow"]["tooLarge"], true);
+/// A flow answer as the report keeps it, checked against a diff that changes `src/a.ts` 5-6 and
+/// has only part of `src/cut.ts`, where it changes line 1.
+fn checked_flow(nodes: Value, edges: Value) -> Value {
+    let picked = ReportLimits {
+        checkout_dir: Some("/tmp/co".into()),
+        ..limits_for(vec![ReportSection::Flow])
+    };
+    let answer = json!({ "title": "t", "explanation": "e", "nodes": nodes, "edges": edges });
+    let mut flow = parse_with(&picked, json!({ "flow": answer })).0["flow"].clone();
+    let changed = [
+        ("src/a.ts".to_string(), vec![(5, 6)]),
+        ("src/cut.ts".to_string(), vec![(1, 1)]),
+    ];
+    let partial = ["src/cut.ts".to_string()];
+    mark_changed_steps(&mut flow, &changed.into(), &partial.into()).unwrap();
+    flow
 }
 
 #[test]
-fn keeps_a_diagram_right_at_the_limit_trimmed() {
-    // With its trailing newline the answer is exactly MAX_MERMAID_CHARS long.
-    let mermaid = format!("flowchart TD\n{}", "x".repeat(MAX_MERMAID_CHARS - 14));
-    let picked = limits_for(vec![ReportSection::Flow]);
-    let parsed = parse_with(
-        &picked,
-        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": format!("{mermaid}\n") } }),
-    )
-    .0;
+fn doesnt_call_a_step_unchanged_when_its_files_diff_is_cut_short() {
+    let flow = checked_flow(
+        json!([
+            { "id": "seen", "kind": "function", "file": "src/cut.ts", "line": 1 },
+            { "id": "unseen", "kind": "function", "file": "src/cut.ts", "line": 900 },
+        ]),
+        json!([]),
+    );
+    let nodes = &flow["graph"]["nodes"];
+    assert_eq!(nodes[0]["changed"], true);
+    assert_eq!(nodes[1].get("changed"), None);
+}
+
+#[test]
+fn marks_a_flows_steps_changed_by_the_diff_never_by_the_agents_word() {
+    let flow = checked_flow(
+        json!([
+            { "id": "claimed", "kind": "function", "file": "src/a.ts", "line": 20, "changed": true },
+            { "id": "upload()", "kind": "function", "file": "/tmp/co/src/a.ts", "line": 4, "endLine": 9 },
+            { "id": "Failed?", "kind": "decision", "file": null, "line": null, "endLine": null },
+        ]),
+        json!([
+            { "from": "claimed", "to": "upload()", "kind": "calls" },
+            { "from": "upload()", "to": "Failed?", "kind": "yes" },
+        ]),
+    );
     assert_eq!(
-        parsed["flow"],
-        json!({ "title": "t", "explanation": "e", "mermaid": mermaid })
+        flow,
+        json!({
+            "title": "t", "explanation": "e", "mermaid": "",
+            "graph": {
+                "nodes": [
+                    { "id": "claimed", "kind": "function", "file": "src/a.ts", "line": 20, "changed": false },
+                    {
+                        "id": "upload()", "kind": "function", "file": "src/a.ts", "line": 4,
+                        "endLine": 9, "changed": true,
+                    },
+                    { "id": "Failed?", "kind": "decision", "changed": false },
+                ],
+                "edges": [
+                    { "from": "claimed", "to": "upload()", "kind": "calls" },
+                    { "from": "upload()", "to": "Failed?", "kind": "yes" },
+                ],
+            },
+        })
+    );
+}
+
+#[test]
+fn keeps_the_changed_steps_of_a_flow_with_too_many() {
+    let mut nodes: Vec<Value> = (0..MAX_DIAGRAM_NODES)
+        .map(|i| json!({ "id": format!("step {i}"), "kind": "function" }))
+        .collect();
+    nodes.push(json!({ "id": "last", "kind": "function", "file": "src/a.ts", "line": 5 }));
+    let flow = checked_flow(json!(nodes), json!([]));
+    let kept = flow["graph"]["nodes"].as_array().unwrap();
+    assert_eq!(kept.len(), MAX_DIAGRAM_NODES);
+    assert_eq!(kept.last().unwrap()["id"], "last");
+}
+
+#[test]
+fn cuts_a_long_step_name_the_same_way_where_an_arrow_names_it() {
+    let long = "x".repeat(FLOW_ID_CHARS + 50);
+    let flow = checked_flow(
+        json!([{ "id": long, "kind": "function" }, { "id": "b", "kind": "function" }, { "id": " ", "kind": "k" }]),
+        json!([{ "from": long, "to": "b", "kind": "calls" }, { "from": "", "to": "b", "kind": "calls" }]),
+    );
+    let nodes = flow["graph"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(
+        nodes[0]["id"].as_str().unwrap().chars().count(),
+        FLOW_ID_CHARS
+    );
+    assert_eq!(flow["graph"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(flow["graph"]["edges"][0]["from"], nodes[0]["id"]);
+}
+
+#[test]
+fn keeps_no_graph_when_there_is_no_flow_to_draw() {
+    assert_eq!(
+        checked_flow(json!([]), json!([])),
+        json!({ "title": "t", "explanation": "e", "mermaid": "" })
     );
 }
 
@@ -569,7 +653,7 @@ fn strips_a_section_it_didnt_ask_for_unread_so_a_malformed_one_cant_fail_the_run
         json!({
             "summary": "s",
             "mustRead": [],
-            "flow": { "title": "t", "explanation": "e", "mermaid": "flowchart TD\n a --> b" },
+            "flow": flow(),
             "tests": { "status": "ok", "findings": "not a list" },
             "risk": { "level": "extreme" },
         }),
@@ -1648,7 +1732,7 @@ fn moves_a_whole_pr_sections_answer_into_place() {
         combine_section_answers(ReportSection::Summary, std::slice::from_ref(&summary), &[]),
         summary
     );
-    let flow = json!({ "title": "t", "explanation": "e", "mermaid": "flowchart TD" });
+    let flow = flow();
     assert_eq!(
         combine_section_answers(ReportSection::Flow, std::slice::from_ref(&flow), &[]),
         json!({ "flow": flow })

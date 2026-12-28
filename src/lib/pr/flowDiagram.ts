@@ -1,5 +1,5 @@
 /**
- * Lays out a guide's code graph as a left-to-right flow diagram.
+ * Lays out an agent's graph as a left-to-right flow diagram.
  *
  * The output is Excalidraw's element skeleton format, kept as plain data here
  * so the layout can be tested without loading Excalidraw itself, which needs a
@@ -14,7 +14,7 @@ import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/data/tran
  * way `guide.ts` mirrors the step types.
  */
 
-/** A piece of code the guide agent recorded while exploring the change. */
+/** What an agent recorded: a piece of code, or a step in a flow. */
 export interface PrGraphNode {
   id: string;
   kind: string;
@@ -22,7 +22,7 @@ export interface PrGraphNode {
   line?: number;
   endLine?: number;
   summary?: string;
-  /** True when the pull request changes this code. */
+  /** Whether the pull request changes this code. Left out when the server couldn't tell. */
   changed?: boolean;
 }
 
@@ -63,24 +63,45 @@ export const LABEL_FONT_FAMILY = 2;
 const ADAPTIVE_RADIUS = 3;
 
 /**
+ * The graph's edges without the ones that close a loop, such as a retry back
+ * to an earlier step. An edge with an end outside the graph is left out too.
+ */
+function forwardEdges(graph: PrGuideGraph): PrGraphEdge[] {
+  const leaving = new Map(graph.nodes.map((n) => [n.id, [] as PrGraphEdge[]]));
+  for (const edge of graph.edges) {
+    if (leaving.has(edge.to)) leaving.get(edge.from)?.push(edge);
+  }
+  const forward: PrGraphEdge[] = [];
+  const onRoute = new Set<string>();
+  const done = new Set<string>();
+  const visit = (id: string) => {
+    onRoute.add(id);
+    for (const edge of leaving.get(id) ?? []) {
+      if (onRoute.has(edge.to)) continue;
+      forward.push(edge);
+      if (!done.has(edge.to)) visit(edge.to);
+    }
+    onRoute.delete(id);
+    done.add(id);
+  };
+  for (const node of graph.nodes) if (!done.has(node.id)) visit(node.id);
+  return forward;
+}
+
+/**
  * Each node's column: how many hops it sits from the outermost code that calls
  * into it, taking the longest route so a node always lands to the right of
- * everything that reaches it.
- *
- * A cycle has no longest route, so relaxing stops after one pass per node, and
- * no node goes past the last column an acyclic graph could need. That places
- * every node of an acyclic graph, and in a cyclic one it leaves the cycle's
- * nodes in some column rather than pushing them ever further right.
+ * everything that reaches it. An edge that closes a loop doesn't count, since
+ * a loop has no longest route.
  */
 export function nodeColumns(graph: PrGuideGraph): Map<string, number> {
   const column = new Map(graph.nodes.map((n) => [n.id, 0]));
-  const lastColumn = graph.nodes.length - 1;
-  const edges = graph.edges.filter((e) => column.has(e.from) && column.has(e.to));
+  const edges = forwardEdges(graph);
   for (let pass = 0; pass < graph.nodes.length; pass++) {
     let moved = false;
     for (const edge of edges) {
       const next = (column.get(edge.from) ?? 0) + 1;
-      if (next > (column.get(edge.to) ?? 0) && next <= lastColumn) {
+      if (next > (column.get(edge.to) ?? 0)) {
         column.set(edge.to, next);
         moved = true;
       }
@@ -91,14 +112,26 @@ export function nodeColumns(graph: PrGuideGraph): Map<string, number> {
 }
 
 /**
+ * Model-written text kept to one line, so a newline in a name can't push the
+ * real path down and put a made-up one in its place. Format characters go too:
+ * a bidi override can make a path read as another one.
+ */
+const oneLine = (text: string) =>
+  text
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+
+/** The steps in a file whose diff the server didn't have in full, so they may have changed unseen. */
+export const uncheckedSteps = (graph: PrGuideGraph): string[] =>
+  graph.nodes.filter((n) => n.file && n.changed === undefined).map((n) => oneLine(n.id));
+
+/**
  * The box text: the node's name and kind, then its full path and lines. The
  * name is model-written, so the path sits under it where the reader can check
  * one against the other.
  */
 function boxLabel(node: PrGraphNode): string {
-  // Model-written text kept to one line each, so a newline in a name can't
-  // push the real path down and put a made-up one in its place.
-  const oneLine = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
   const file = node.file && oneLine(node.file);
   const lines =
     node.line && node.endLine && node.endLine > node.line
@@ -106,6 +139,36 @@ function boxLabel(node: PrGraphNode): string {
       : node.line;
   const location = file && lines ? `${file}:${lines}` : file;
   return [`${oneLine(node.id)} · ${oneLine(node.kind)}`, location].filter(Boolean).join("\n");
+}
+
+/**
+ * The graph as a Mermaid flowchart, for a report exported as Markdown. Ids are
+ * generated, and the characters that could end a label, or start markup or a
+ * `%%{…}%%` directive (which Mermaid reads even inside quotes), are written as
+ * Mermaid's character codes, so model-written text stays text.
+ */
+export function toMermaid(graph: PrGuideGraph): string {
+  const quoted = (text: string) => {
+    const escaped = text.replace(/[#&"<>`\\%{}]/g, (c) => `#${c.charCodeAt(0)};`);
+    return `"${escaped.replace(/\n/g, "<br/>")}"`;
+  };
+  const ids = new Map(graph.nodes.map((node, index) => [node.id, `n${index}`]));
+  const lines = graph.nodes.map((node) => `  ${ids.get(node.id)}[${quoted(boxLabel(node))}]`);
+  for (const edge of graph.edges) {
+    const from = ids.get(edge.from);
+    const to = ids.get(edge.to);
+    if (!from || !to) continue;
+    const label = oneLine(edge.kind);
+    lines.push(`  ${from} -->${label ? `|${quoted(label)}|` : ""} ${to}`);
+  }
+  const changed = graph.nodes.filter((n) => n.changed).map((n) => ids.get(n.id));
+  if (changed.length > 0) {
+    lines.push(
+      `  classDef changed fill:${CHANGED_STYLE.backgroundColor},stroke:${CHANGED_STYLE.strokeColor},color:#1e1e1e`,
+      `  class ${changed.join(",")} changed`,
+    );
+  }
+  return ["flowchart LR", ...lines].join("\n");
 }
 
 /**
@@ -161,7 +224,7 @@ export function toExcalidrawSkeleton(graph: PrGuideGraph): ExcalidrawElementSkel
       strokeColor: ARROW_COLOR,
       start: { id: start.id },
       end: { id: end.id },
-      label: { text: edge.kind, fontSize: 12, fontFamily: LABEL_FONT_FAMILY },
+      label: { text: oneLine(edge.kind), fontSize: 12, fontFamily: LABEL_FONT_FAMILY },
     });
   }
   return elements;
