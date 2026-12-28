@@ -7,6 +7,7 @@ import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.ShapingApi
 import dev.yarvis.android.api.ShapingDetail
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,12 @@ data class ShapingRunState(
 }
 
 /** A shaping run: its session and the requirements doc it is writing. */
-class ShapingRunViewModel(private val api: ShapingApi, private val pty: PtyApi, private val runId: String) : ViewModel() {
+class ShapingRunViewModel(
+    private val api: ShapingApi,
+    private val pty: PtyApi,
+    private val runId: String,
+    private val writes: CoroutineScope,
+) : ViewModel() {
     private val _state = MutableStateFlow(ShapingRunState())
     val state: StateFlow<ShapingRunState> = _state.asStateFlow()
 
@@ -148,7 +154,7 @@ class ShapingRunViewModel(private val api: ShapingApi, private val pty: PtyApi, 
     private fun act(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
             } catch (e: CancellationException) {

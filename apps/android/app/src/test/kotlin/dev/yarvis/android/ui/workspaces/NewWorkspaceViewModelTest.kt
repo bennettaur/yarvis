@@ -5,6 +5,7 @@ import dev.yarvis.android.api.AgentConfig
 import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.WorkspaceTask
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -28,7 +29,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `it loads the repos and open tasks`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
 
         assertEquals(listOf("api", "web"), vm.state.value.repos.map { it.name })
@@ -38,7 +39,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `a blank name is refused before anything is sent`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         vm.setName("   ")
         vm.create()
 
@@ -48,7 +49,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `ticking a repo loads its branches once, and a failure can be retried`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
 
         vm.toggle("r1")
@@ -70,7 +71,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `submit sends the trimmed name, ticked repos in list order, their picked branches and the task`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("  rename the API ")
         vm.toggle("r2")
@@ -93,7 +94,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `a typed branch is sent trimmed, even for a repo whose list failed to load`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("x")
         vm.toggle("r2")
@@ -114,7 +115,7 @@ class NewWorkspaceViewModelTest {
     fun `a branch typed while the list loads is kept and sent`() = runTest {
         val gate = CompletableDeferred<Unit>()
         api.branchesGate = gate
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("x")
         vm.toggle("r1")
@@ -133,7 +134,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `a blank branch field asks for a new branch`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("x")
         vm.toggle("r1")
@@ -147,7 +148,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `a scratch workspace sends no repos and no branches`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("explore")
 
@@ -159,7 +160,7 @@ class NewWorkspaceViewModelTest {
 
     @Test
     fun `the create request carries the harness the picker settled on`() = runTest {
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("explore")
         vm.pickHarness("pi")
@@ -175,7 +176,7 @@ class NewWorkspaceViewModelTest {
     fun `a form opened from a task starts with its name and link, and sends startWork only when asked`() = runTest {
         for (startWork in listOf(false, true)) {
             api.calls.clear()
-            val vm = NewWorkspaceViewModel(api, name = "Ship it", task = WorkspaceTask("t1", "Ship it"), startWork = startWork)
+            val vm = NewWorkspaceViewModel(api, testWrites(), name = "Ship it", task = WorkspaceTask("t1", "Ship it"), startWork = startWork)
             advanceUntilIdle()
             assertEquals("Ship it", vm.state.value.name)
             assertEquals("t1", vm.state.value.taskId)
@@ -193,7 +194,7 @@ class NewWorkspaceViewModelTest {
     fun `the task a form opened from can be seen and unlinked when the task list doesn't have it`() = runTest {
         val task = WorkspaceTask("t9", "Fix login")
         api.tasksFailure = IOException("offline")
-        val failed = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        val failed = NewWorkspaceViewModel(api, testWrites(), name = "Task t9", task = task)
         advanceUntilIdle()
         assertEquals(listOf(task), failed.state.value.tasks)
 
@@ -203,7 +204,7 @@ class NewWorkspaceViewModelTest {
         assertEquals("create:${NewWorkspace("Task t9", repoIds = emptyList())}", api.calls.single { it.startsWith("create") })
 
         api.tasksFailure = null
-        val loaded = NewWorkspaceViewModel(api, name = "Task t9", task = task)
+        val loaded = NewWorkspaceViewModel(api, testWrites(), name = "Task t9", task = task)
         advanceUntilIdle()
         assertEquals(listOf("t9", "t1"), loaded.state.value.tasks.map { it.id })
     }
@@ -213,7 +214,7 @@ class NewWorkspaceViewModelTest {
         api.config = AgentConfig(
             harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),
         )
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
 
         assertEquals(2, vm.state.value.agentConfig.harnesses.size)
@@ -224,7 +225,7 @@ class NewWorkspaceViewModelTest {
     @Test
     fun `a config that cannot be read leaves the picker off`() = runTest {
         api.configFailure = IllegalStateException("boom")
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
 
         // The empty config has no harnesses, which hides the picker.
@@ -235,7 +236,7 @@ class NewWorkspaceViewModelTest {
     @Test
     fun `a failed create shows why and can be sent again`() = runTest {
         api.createFailure = IOException("name taken")
-        val vm = NewWorkspaceViewModel(api)
+        val vm = NewWorkspaceViewModel(api, testWrites())
         advanceUntilIdle()
         vm.setName("x")
 
