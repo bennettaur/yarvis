@@ -322,7 +322,7 @@ Memory tools:
 
 | Tool | What it does |
 | --- | --- |
-| `recall` | Searches memory by meaning, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
+| `recall` | Searches memory by meaning and by the words in the query, now or `asOf` a past time. Each result says whether it is `current`, `upcoming` or `expired` |
 | `remember` | Stores a durable fact, optionally valid only for a while (`validFor: "PT1H"`) |
 | `take_note` | Stores a quick note, which feeds the daily and weekly recaps |
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |

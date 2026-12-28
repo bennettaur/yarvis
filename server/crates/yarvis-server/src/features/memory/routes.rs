@@ -178,9 +178,11 @@ async fn search_route(
         10
     };
     let embedder = choose_embedder(&state).await?;
-    let results = store(&state)?
-        .search(&embedder, q, limit, &MemorySearchOptions::default())
-        .await?;
+    let options = MemorySearchOptions {
+        match_words: true,
+        ..MemorySearchOptions::default()
+    };
+    let results = store(&state)?.search(&embedder, q, limit, &options).await?;
     Ok(Json(results))
 }
 

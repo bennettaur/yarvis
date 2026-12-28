@@ -588,7 +588,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         def(
             "list_memories",
             "List memories",
-            "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning.".into(),
+            "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning, or by a word in it such as a name.".into(),
             with_purpose(input_schema::<ListMemoriesArgs>()),
             READ_ONLY,
             Needs::Nothing,
