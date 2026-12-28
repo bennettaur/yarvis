@@ -78,7 +78,7 @@ const REDACTIONS: [RegExp, string][] = [
   // follow another in the same run. The letter check keeps the git exception off
   // `andré.git@host`, whose run starts after the `é`.
   [
-    /(?<![A-Za-z0-9._%+-])(?!(?<![\p{L}\p{M}\p{N}_])[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+/gu,
+    /(?<![A-Za-z0-9._%+-])(?!(?<![\p{L}\p{M}\p{N}_])[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2}[A-Za-z]*\b)+/gu,
     "[email]",
   ],
   // The user's name in a home directory path.

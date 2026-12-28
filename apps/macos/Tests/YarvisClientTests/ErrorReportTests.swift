@@ -80,6 +80,11 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         #expect(!ErrorReport.redactSecrets("\(run)\nCookie: id=abc123def456").contains("abc123def456"))
     }
 
+    @Test func removesAnEmailAfterAHugeOne() {
+        let huge = "a@b." + String(repeating: "c", count: 1_000_000)
+        #expect(ErrorReport.redactSecrets("\(huge) me@example.com") == "[email] [email]")
+    }
+
     @Test(arguments: [
         ("a GitHub app token", "ghs_"), ("a GitHub fine-grained token", "github_pat_"), ("a Slack token", "xoxb-"),
         ("an AWS key", "AKIA"), ("a Google key", "AIza"), ("a GitLab token", "glpat-"),

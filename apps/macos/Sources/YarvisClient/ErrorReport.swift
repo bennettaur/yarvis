@@ -50,7 +50,7 @@ public enum ErrorReport {
         Rule(#"(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?[\s]*[:=][\s]*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
         // `(?<!\w)` keeps the git remote exception off an address like `andré.git@host`,
         // whose run of address characters starts after the `é`.
-        Rule(#"(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)+"#, "[email]"),
+        Rule(#"(?<![A-Za-z0-9._%+-])(?!(?<!\w)[.%+-]*git@)(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2}[A-Za-z]*\b)+"#, "[email]"),
         Rule(#"(/Users/|/home/|[A-Z]:\\Users\\)[^/\\\s]+"#, "$1[user]"),
     ]
 
