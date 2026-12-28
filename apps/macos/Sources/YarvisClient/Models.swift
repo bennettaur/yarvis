@@ -224,6 +224,9 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     /// `mcp:<serverId>:<tool>` for an MCP tool, the bare name for a built-in.
     public var toolId: String?
+    /// The tool's definition when the call was made, sent back to allow only
+    /// that one. Nil for a built-in.
+    public var contentHash: String?
     public var name: String
     /// The MCP server's name, empty for a built-in.
     public var server: String?
@@ -232,6 +235,11 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var reason: String?
     /// Nil when the decision model wasn't asked.
     public var decisionReview: DecisionReview?
+
+    /// The MCP tool it would call, which the user can allow for good.
+    public var mcpTool: String? {
+        toolId.flatMap { $0.hasPrefix("mcp:") ? $0 : nil }
+    }
 
     /// A delegated run that asks to read the user's signed-in browser.
     public var readsBrowser: Bool {

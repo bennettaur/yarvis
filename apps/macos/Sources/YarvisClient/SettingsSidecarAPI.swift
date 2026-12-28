@@ -410,20 +410,6 @@ public struct GithubDeviceFlowStatus: Codable, Sendable, Equatable {
 
 // MARK: MCP
 
-/// What a tool's registry row says about it (`GET /api/mcp/tools`).
-public struct RegistryTool: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    /// `builtin` or `mcp`.
-    public var source: String
-    public var serverId: String?
-    public var name: String
-    public var description: String
-    /// `always`, `search` or `disabled`.
-    public var policy: String
-    /// `ask` or `auto`.
-    public var approval: String
-}
-
 /// Where an outside MCP client connects to Yarvis, and with what token.
 public struct McpEndpoint: Codable, Sendable, Equatable {
     public var url: String
@@ -789,19 +775,6 @@ extension YarvisClient {
     /// Forgets a server's OAuth tokens and client registration.
     public func disconnectMcpOAuth(id: String) async throws {
         try await send("POST", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))/oauth/disconnect"))
-    }
-
-    public func agentTools() async throws -> [RegistryTool] {
-        try await get([RegistryTool].self, Self.sidecar("/api/mcp/tools"))
-    }
-
-    /// Sets a tool's policy, its approval, or both; nil leaves a field as it is.
-    public func setToolSettings(id: String, policy: String? = nil, approval: String? = nil) async throws -> RegistryTool {
-        var body: [String: JSONValue] = [:]
-        if let policy { body["policy"] = .string(policy) }
-        if let approval { body["approval"] = .string(approval) }
-        return try Self.decode(RegistryTool.self, await send("PATCH", Self.sidecar("/api/mcp/tools/\(encodePathSegment(id))"),
-                                                             body: .object(body)))
     }
 
     public func mcpEndpoint() async throws -> McpEndpoint {

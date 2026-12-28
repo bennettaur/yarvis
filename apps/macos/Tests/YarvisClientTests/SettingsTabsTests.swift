@@ -230,13 +230,13 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                  "options": .array([.object(["value": .string("a")])])]))
     }
 
-    @Test func setsOnlyTheToolFieldGiven() async throws {
-        let (c, id) = client(200, #"{"id":"mcp:s:t","source":"mcp","serverId":"s","name":"t","description":"","policy":"always","approval":"auto"}"#)
-        let tool = try await c.setToolSettings(id: "mcp:s:t", approval: "auto")
-        #expect(tool.approval == "auto")
+    @Test func setsAToolsPolicyOnly() async throws {
+        let (c, id) = client(200, #"{"id":"mcp:s/1:t","policy":"search","approval":"auto"}"#)
+        #expect(try await c.setToolPolicy(id: "mcp:s/1:t", "search") == "search")
         let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s:t") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s%2F1:t") == true)
+        #expect(bodyJSON(body) == .object(["policy": .string("search")]))
     }
 
     @Test func createsAnMcpServer() async throws {
@@ -460,17 +460,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
 }
 
 @Suite struct ToolsRulesTests {
-    private func tool(_ id: String, _ source: String, server: String? = nil, approval: String = "ask") -> RegistryTool {
-        RegistryTool(id: id, source: source, serverId: server, name: id, description: "", policy: "always", approval: approval)
-    }
-
     @Test func groupsBuiltinsThenEachServer() {
-        let groups = ToolsRules.groups([tool("a", "mcp", server: "s2"), tool("b", "builtin"), tool("c", "mcp", server: "s1", approval: "auto"),
-                                        tool("d", "mcp", server: "s2", approval: "auto")],
-                                       servers: [McpServer(id: "s2", name: "Linear")])
+        let linear = McpServer(id: "s2", name: "Linear", trusted: true)
+        let groups = ToolsRules.groups([RegistryTool(id: "a", serverId: "s2", name: "a", headsDown: true, confirmedRisk: .read),
+                                        RegistryTool(id: "b", source: "builtin", name: "b", approval: "auto"),
+                                        RegistryTool(id: "c", serverId: "s1", name: "c", approval: "auto"),
+                                        RegistryTool(id: "d", serverId: "s2", name: "d", approval: "auto")],
+                                       servers: [linear])
         #expect(groups.map(\.title) == ["Built-in", "Linear", "Unknown server"])
-        #expect(groups[1].autoCount == 1 && !groups[1].allAuto)
-        #expect(groups[2].allAuto && groups[2].isMcp && !groups[0].isMcp)
+        #expect(groups[0].allowances.isEmpty && !groups[0].isMcp && groups[2].isMcp)
+        #expect(groups[1].allowances == ["1 allowed in chat", "1 allowed in heads-down", "1 run as confirmed read"])
+        #expect(groups[1].server == linear && groups[2].server == nil)
         #expect(ToolsRules.groups([], servers: []).isEmpty)
     }
 

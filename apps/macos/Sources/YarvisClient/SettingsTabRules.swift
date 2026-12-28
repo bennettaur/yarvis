@@ -328,37 +328,166 @@ public enum ToolsRules {
         "disabled": "Hidden from the agent entirely.",
     ]
 
-    public static let approvalHints: [String: String] = [
-        "ask": "Asks you before every call to this tool.",
-        "auto": "Runs without asking, on turns you typed rather than spoke.",
-    ]
+    private static let ratingHint = "Runs without asking whatever is set here, because you confirmed it only reads and you trust its server. Change its risk to have it ask."
+
+    public static func chatHint(_ tool: RegistryTool, server: McpServer?) -> String {
+        if tool.approval == "auto" { return "Chat runs it without asking, on turns you typed rather than spoke." }
+        return tool.runsByRating(on: server) ? ratingHint : "Chat asks you before every call to this tool."
+    }
+
+    public static func headsDownHint(_ tool: RegistryTool, server: McpServer?) -> String {
+        if tool.runsByRating(on: server), !tool.headsDown { return ratingHint }
+        if tool.effectiveRisk == .high {
+            return "Heads-down mode always asks before a high-risk tool, even when it is allowed here."
+        }
+        if tool.headsDown {
+            return "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours."
+        }
+        return "Heads-down mode asks you before every call to this tool."
+    }
+
+    public enum RiskFilter: Hashable, Sendable {
+        case any, risk(ToolRisk), unconfirmed
+
+        public static let all: [RiskFilter] = [.any] + ToolRisk.allCases.map(RiskFilter.risk) + [.unconfirmed]
+
+        public var label: String {
+            switch self {
+            case .any: return "Any risk"
+            case .risk(let risk): return risk.label
+            case .unconfirmed: return "Not confirmed"
+            }
+        }
+
+        func matches(_ tool: RegistryTool) -> Bool {
+            switch self {
+            case .any: return true
+            case .risk(let risk): return tool.effectiveRisk == risk
+            case .unconfirmed: return ToolsRules.isUnconfirmed(tool)
+            }
+        }
+    }
+
+    /// The app suggested a rating the user hasn't confirmed.
+    public static func isUnconfirmed(_ tool: RegistryTool) -> Bool {
+        tool.suggestedRisk != nil && tool.confirmedRisk == nil
+    }
+
+    /// What the tool list is narrowed to.
+    public struct ToolFilter: Sendable, Equatable {
+        public var search = ""
+        /// Nil for every server and the built-ins.
+        public var serverId: String?
+        public var risk = RiskFilter.any
+
+        public init(search: String = "", serverId: String? = nil, risk: RiskFilter = .any) {
+            self.search = search
+            self.serverId = serverId
+            self.risk = risk
+        }
+
+        private var wanted: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        public var isOn: Bool { !wanted.isEmpty || serverId != nil || risk != .any }
+
+        func matches(_ tool: RegistryTool) -> Bool {
+            (serverId == nil || tool.serverId == serverId) && risk.matches(tool)
+                && (wanted.isEmpty || "\(tool.name)\n\(tool.description)".lowercased().contains(wanted))
+        }
+    }
 
     public struct ToolGroup: Sendable, Equatable, Identifiable {
+        public var id: String
         public var title: String
         public var tools: [RegistryTool]
-        /// MCP groups can set every tool's approval at once; built-ins can't.
+        /// Only MCP tools have consent to set; a built-in's prompt depends on how the turn was composed.
         public var isMcp: Bool
-        public var id: String { title }
+        /// Nil for the built-ins, and for a server that is no longer listed.
+        public var server: McpServer?
 
-        public var allAuto: Bool { tools.allSatisfy { $0.approval == "auto" } }
-        /// Shown in the header so a collapsed group still says which tools skip the prompt.
-        public var autoCount: Int { tools.filter { $0.source == "mcp" && $0.approval == "auto" }.count }
+        /// Shown in the header, so a collapsed group still says which tools skip the prompt.
+        public var allowances: [String] {
+            guard isMcp else { return [] }
+            let inChat = tools.filter { $0.approval == "auto" }.count
+            let inHeadsDown = tools.filter(\.headsDown).count
+            let byRating = tools.filter { $0.runsByRating(on: server) }.count
+            return [(inChat, "allowed in chat"), (inHeadsDown, "allowed in heads-down"), (byRating, "run as confirmed read")]
+                .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        }
     }
 
     /// Built-ins first, then one group per MCP server in the order its first
     /// tool appears. Empty groups are dropped.
-    public static func groups(_ tools: [RegistryTool], servers: [McpServer]) -> [ToolGroup] {
-        let names = Dictionary(servers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        var groups = [ToolGroup(title: "Built-in", tools: tools.filter { $0.source == "builtin" }, isMcp: false)]
+    public static func groups(_ tools: [RegistryTool], servers: [McpServer], filter: ToolFilter = ToolFilter()) -> [ToolGroup] {
+        let byId = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let shown = tools.filter(filter.matches)
         var order: [String] = []
         var byServer: [String: [RegistryTool]] = [:]
-        for t in tools where t.source == "mcp" {
+        for t in shown where t.isMcp {
             guard let sid = t.serverId else { continue }
             if byServer[sid] == nil { order.append(sid) }
             byServer[sid, default: []].append(t)
         }
-        groups += order.map { ToolGroup(title: names[$0] ?? "Unknown server", tools: byServer[$0] ?? [], isMcp: true) }
-        return groups.filter { !$0.tools.isEmpty }
+        let builtins = ToolGroup(id: "builtin", title: "Built-in", tools: shown.filter { !$0.isMcp }, isMcp: false)
+        return ([builtins] + order.map {
+            ToolGroup(id: "mcp:\($0)", title: byId[$0]?.name ?? "Unknown server", tools: byServer[$0] ?? [], isMcp: true,
+                      server: byId[$0])
+        }).filter { !$0.tools.isEmpty }
+    }
+
+    /// The ticked tools, each with the hash it had when ticked, so one that
+    /// changes under the selection drops out of it.
+    public struct ToolSelection: Sendable, Equatable {
+        private var hashes: [String: String] = [:]
+
+        public init() {}
+
+        public func contains(_ tool: RegistryTool) -> Bool { hashes[tool.id] == tool.contentHash }
+
+        public mutating func set(_ tools: [RegistryTool], _ on: Bool) {
+            for tool in tools { hashes[tool.id] = on ? tool.contentHash : nil }
+        }
+
+        /// The ticked tools in `groups`. One the filter hides isn't acted on.
+        public func picked(in groups: [ToolGroup]) -> [RegistryTool] {
+            groups.filter(\.isMcp).flatMap(\.tools).filter(contains)
+        }
+    }
+
+    /// What the bulk buttons set, in the order they show.
+    public static let bulkActions: [(label: String, consent: ToolConsent)] = [
+        ("Allow in chat", ToolConsent(chat: "auto")),
+        ("Allow in heads-down", ToolConsent(headsDown: true)),
+        ("Allow in both", ToolConsent(chat: "auto", headsDown: true)),
+        ("Ask everywhere", ToolConsent(chat: "ask", headsDown: false)),
+    ]
+
+    /// The tools that went back to asking because their server changed them.
+    public static func resetTools(_ tools: [RegistryTool]) -> [RegistryTool] {
+        tools.filter { $0.resetChat || $0.resetHeadsDown }
+    }
+
+    public static func wasAllowedIn(_ tool: RegistryTool) -> String {
+        if tool.resetChat && tool.resetHeadsDown { return "chat and heads-down" }
+        return tool.resetChat ? "chat" : "heads-down"
+    }
+
+    /// Settles the reset tools, setting each kind of consent only on the tools that lost it.
+    public static func resetDecision(_ tools: [RegistryTool], allow: Bool) -> [ToolChange] {
+        let chat = tools.filter(\.resetChat)
+        let headsDown = tools.filter(\.resetHeadsDown)
+        return [ToolChange.consent(chat, ToolConsent(chat: allow ? "auto" : "ask")),
+                ToolChange.consent(headsDown, ToolConsent(headsDown: allow))].filter { !$0.tools.isEmpty }
+    }
+
+    public static func resetTitle(_ count: Int) -> String {
+        "\(count == 1 ? "1 tool asks" : "\(count) tools ask") again, because the server changed what it says the tool does or takes."
+    }
+
+    /// Nil when every tool was changed.
+    public static func skippedLine(_ names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return "Not changed, because they or their suggested risk changed, or the server removed them, since this list was read: "
+            + "\(names.map(showInvisible).joined(separator: ", ")). Check them in the list and try again."
     }
 
     /// The `claude mcp add` line that registers Yarvis's own endpoint by hand.

@@ -634,6 +634,13 @@ private var utc: Calendar {
         ]))
     }
 
+    @Test func alwaysAllowCanCoverChatToo() async throws {
+        let (c, id) = answering([:])
+        #expect(try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q", inChatToo: true) == nil)
+        #expect(recorded(id)[1].body?["chat"] == .string("auto"))
+        #expect(recorded(id)[1].body?["headsDown"] == .bool(true))
+    }
+
     @Test func aToolThatChangedSinceIsNotAllowedAndSaysSo() async throws {
         let (c, _) = answering([:], allowed: "[]")
         let error = try await c.approveAndAlwaysAllow("mcp:gh:merge", hash: "v1", questionId: "q")

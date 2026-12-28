@@ -151,29 +151,22 @@ extension YarvisClient {
     }
 
     /// Approves an MCP tool's call, then lets heads-down mode call the tool
-    /// without asking. In that order, so a refused answer allows nothing.
+    /// without asking, and chat as well when `inChatToo`. In that order, so a refused answer allows nothing.
     /// Allows only the definition `hash` names, the one the user was asked about.
     /// Returns why the tool still asks when only the second step failed.
-    public func approveAndAlwaysAllow(_ tool: String, hash: String, questionId: String) async throws -> ToolAllowError? {
+    public func approveAndAlwaysAllow(_ tool: String, hash: String, questionId: String,
+                                      inChatToo: Bool = false) async throws -> ToolAllowError? {
         try await answerHeadsDownQuestion(id: questionId, choice: "approve")
         let why: String
         do {
-            if try await allowInHeadsDown(tool, hash: hash) { return nil }
+            let outcome = try await setToolsConsent([ShownTool(id: tool, contentHash: hash)],
+                                                    ToolConsent(chat: inChatToo ? "auto" : nil, headsDown: true))
+            if !outcome.updated.isEmpty { return nil }
             why = "it or its suggested risk changed after this prompt was shown, or the server removed it."
         } catch {
             why = error.localizedDescription
         }
         return ToolAllowError(tool: tool, message: "The call was approved, but \(tool) still asks each time: \(why)")
-    }
-
-    /// False when nothing was allowed: the tool is gone, or no longer the definition `hash` names.
-    private func allowInHeadsDown(_ tool: String, hash: String) async throws -> Bool {
-        struct Outcome: Decodable { var updated: [String] }
-        let outcome = try Self.decode(Outcome.self, await send(
-            "PUT", Self.sidecar("/api/mcp/tools/consent"),
-            body: .object(["tools": .array([.object(["id": .string(tool), "contentHash": .string(hash)])]),
-                           "headsDown": .bool(true)])))
-        return !outcome.updated.isEmpty
     }
 
     public func dismissHeadsDownQuestion(id: String) async throws {

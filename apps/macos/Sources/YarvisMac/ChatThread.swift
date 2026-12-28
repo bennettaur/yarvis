@@ -16,7 +16,7 @@ final class ChatThread: Identifiable {
     let id: String
     /// Weak because a turn's task can outlive the page after a sign-out.
     private weak var chat: ChatModel?
-    private let client: YarvisClient
+    let client: YarvisClient
 
     private(set) var sessionId: String?
     private(set) var messages: [ChatMessage] = []
@@ -315,7 +315,11 @@ final class ChatThread: Identifiable {
 
     // MARK: Approvals
 
+    /// Calls whose "always allow" is being saved. They can't be answered meanwhile.
+    private(set) var remembering: Set<String> = []
+
     func answer(_ request: ToolApprovalRequest, approved: Bool) {
+        guard !remembering.contains(request.id) else { return }
         streaming.answered(request.id)
         flush()
         guard let app = chat?.app else { return }
@@ -330,26 +334,30 @@ final class ChatThread: Identifiable {
         }
     }
 
-    /// Approves this call and stops asking about the tool. The call is
-    /// approved even when saving the preference fails, since the user said yes.
-    func alwaysAllow(_ request: ToolApprovalRequest) {
-        guard let toolId = request.toolId, toolId.hasPrefix("mcp:") else { return answer(request, approved: true) }
-        streaming.answered(request.id)
-        flush()
-        guard let app = chat?.app else { return }
+    /// Stops asking about the tool, in heads-down mode too when `headsDownToo`,
+    /// then approves this call. A tool that changed since the prompt keeps the
+    /// call waiting, since the user decided about another definition. When only
+    /// the saving failed, the call still goes ahead.
+    func alwaysAllow(_ request: ToolApprovalRequest, headsDownToo: Bool = false) {
+        guard request.mcpTool != nil else { return answer(request, approved: true) }
+        guard let app = chat?.app, remembering.insert(request.id).inserted else { return }
         Task {
+            var refused: String?
             do {
-                try await app.withFreshCode { [client] in try await client.alwaysAllowMcpTool(toolId) }
+                refused = try await app.withFreshCode { [client] in
+                    try await client.alwaysAllow(request, headsDownToo: headsDownToo)
+                }
             } catch {
                 self.error = TurnFailure(message: "Approved this call, but \"always allow\" wasn't saved: "
                     + error.localizedDescription)
             }
-            do {
-                _ = try await app.withFreshCode { [client] in
-                    try await client.answerToolApproval(id: request.id, approved: true)
-                }
-            } catch {
-                self.error = TurnFailure(error)
+            remembering.remove(request.id)
+            PromptToolModel.Reloads.shared.bump()
+            if let refused {
+                self.error = TurnFailure(message: refused)
+            } else if streaming.approvals.contains(where: { $0.id == request.id }) {
+                // The turn may have been stopped while the preference was saved.
+                answer(request, approved: true)
             }
         }
     }
