@@ -19,6 +19,7 @@ struct ReviewDiagramTab: View {
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .recordsViewed(context, runIds: pr.checklist.value?.report?.flow == nil ? [] : [item?.result?.id].compactMap { $0 })
         .onAppear { pr.loadChecklist() }
         .reviewPoll(context, while: running) { pr.loadChecklist(force: true) }
     }

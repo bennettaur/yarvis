@@ -16,9 +16,9 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Automations, Sessions, Heads down, Factory,
-Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
-bar on the right, opened from the toolbar bell.
+Reflect, Issues, Memory, Calendar, Alarms, Automations, Sessions, Heads down,
+Factory, Voice and Agent Field), Dashboard and Settings at the bottom, and the
+attention bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
 connection's sockets and tasks before replacing its models. The shortcut
@@ -53,13 +53,9 @@ Native:
   (`OmniChatContext.swift`).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
-  0.21 does (`OmniSpec.swift`), except that an array index more than one
-  past the end drops the patch (an `add` appends) instead of padding the
-  array. The web uses 0.24, which keeps the line breaks in the prose,
-  replaces a null on a patch's path instead of dropping the patch, and
-  drops an `add` past the end of an array. Props resolve
-  `$state`, `$bindState` and `$template` against the spec's state;
-  `visible`, `repeat` and `$cond` aren't supported, and `$item`,
+  0.24, the web's version, does (`OmniSpec.swift`). Props resolve
+  `$state`, `$bindState`, `$cond` and `$template` against the spec's state;
+  `visible` and `repeat` aren't supported, and `$item`,
   `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
   on the web outside `repeat`. The layout widgets, the four calendar
   views, Tasks, Memory, PullRequests, Sessions, Alarms, Settings (the
@@ -94,13 +90,20 @@ Native:
   indicator reads `/api/workspaces/agent-activity` every 5 seconds while the
   page is visible, as the web does, and the header's session details
   (`WorkspaceSessions`) read `/api/workspaces/live-sessions` beside it.
+  Teammates reads `/api/workspaces/{id}/teammates` every 3 seconds while its
+  tab shows, and attaches each id over `/api/pty/{id}`. `PtyConnection` never
+  sends `resize` or `focus` for one (`isTeammateSession`) and reports the
+  size from `attached`, `resync` and `size`; `ServerSizedTerminalView` keeps
+  those columns and rows, with the text scaled by `terminalFontSizeToFit`.
+  `TerminalController` drops all input while the view isn't its key window's
+  first responder. A `4400` shows its reason and ends the connection.
 - Tasks: the open and recently done tasks of the user, Yarvis or both
   (`/api/tasks`, one read per owner and status), grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, reopening, deleting, and
   opening the New workspace form for a task. Deleting one of Yarvis's tasks
-  asks first; the web deletes it on the first click. Today is the UTC date, as
-  the web's `todayIso` takes it.
+  asks first; the web deletes it on the first click. Today is the local day, as
+  the web's `localDay` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -178,6 +181,12 @@ Native:
   banner reads it again on `mergeabilityRecheckDelay`'s schedule
   (3s doubling to a minute, six reads) rather than the web's single
   recheck.
+- Reflect: `/api/verification-reports` and its `/{id}/opened`, `/comments`,
+  `/suggestions`, `/session` and `/settings` routes (`ReflectAPI.swift`),
+  drawn by `ReflectView`. A report whose suggestions are still running is
+  read again every 3 seconds. The Verification and Diagram tabs send the run
+  ids they show to `POST …/verification/viewed` once they are on screen in a
+  visible window (`recordsViewed`), as the web's `useMarkViewed` does.
 - Issues: the GitHub, JIRA and Azure Boards views, their detail views
   and Start work, over the shared `/api/issues/:provider` routes,
   `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
@@ -369,8 +378,10 @@ Native:
   item or a group, and opening. Viewing a workspace marks its items read,
   except questions and permission prompts. The category filter, grouping
   and risk order are `arrangeAttention`, and the bell counts
-  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
-  (`WipAPI.swift`); its PR and issue rows open natively through
+  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip/overview`
+  (`WipAPI.swift`), one copy (`WipModel`) shared with the Tasks page, which
+  leaves the tasks out with `wipWithoutTasks`. The sidebar's dots are
+  `attentionWaitingByPage`. The list's PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`
   (items the decision model kept quiet don't),
