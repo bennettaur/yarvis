@@ -541,6 +541,15 @@ class YarvisClient(
         rest.postEmpty("${factoryRunPath(runId)}/tickets/${encode(ticketId)}/retry")
     }
 
+    override suspend fun reportFactoryProblem(runId: String, ticketId: String, problem: FactoryProblem) {
+        rest.post(
+            "${factoryRunPath(runId)}/tickets/${encode(ticketId)}/problem",
+            problem,
+            FactoryProblem.serializer(),
+            Unit.serializer(),
+        )
+    }
+
     override suspend fun moveFactoryRun(id: String, up: Boolean) {
         rest.post("${factoryRunPath(id)}/move", FactoryMove(if (up) "up" else "down"), FactoryMove.serializer(), Unit.serializer())
     }
@@ -571,6 +580,8 @@ class YarvisClient(
         rest.put("$FACTORY/config", config, FactoryConfig.serializer(), FactoryConfig.serializer())
 
     override suspend fun factorySettings(): FactorySettings = core("get_settings", FactorySettings.serializer())
+
+    override suspend fun factoryTiming(): FactoryTiming = rest.get("$FACTORY/timing", FactoryTiming.serializer())
 
     override suspend fun factoryFeedSkips(): List<FactoryFeedSkip> =
         rest.get("$FACTORY/feed-skips", FactoryFeedSkipList.serializer()).skips

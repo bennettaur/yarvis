@@ -111,9 +111,15 @@ internal fun LazyListScope.requestCards(
     inputs: Map<String, RequestInput>,
     answerer: RequestAnswerer,
     serverUrl: String,
+    /** How many wait, when [requests] is only the one being worked on. */
+    waiting: Int = requests.size,
+    controls: @Composable () -> Unit = {},
 ) {
     if (requests.isEmpty()) return
-    item(key = "requests:$section") { Heading("Waiting on you (${requests.size})") }
+    item(key = "requests:$section") {
+        Heading("Waiting on you ($waiting)")
+        controls()
+    }
     items(requests, key = { "request:${it.request.id}" }) { shown ->
         val id = shown.request.id
         RequestCard(

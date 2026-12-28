@@ -122,3 +122,19 @@ fun commitToApprove(request: FactoryRequest, run: FactoryRun?): String? {
 fun reviewedAt(sha: String): String = "Reviewed at ${sha.take(7)}"
 
 const val COMMIT_UNKNOWN = "This card doesn't show which commit it approves yet, so nothing was sent. Reload and try again."
+
+/** Going through the open requests one at a time: the one on screen, and those passed over. */
+data class RequestWalk(val current: String, val skipped: Set<String> = emptySet()) {
+    fun skip(requests: List<FactoryRequest>): RequestWalk? = walkThrough(requests, skipped + current)
+
+    /**
+     * The walk after a re-read. It stays on its request while that is open, so
+     * another coming first doesn't swap it out while the user is answering.
+     */
+    fun after(requests: List<FactoryRequest>): RequestWalk? =
+        if (requests.any { it.id == current }) this else walkThrough(requests, skipped)
+}
+
+/** A walk on the first request not in [skipped]. Null when none is left, which brings the whole list back. */
+fun walkThrough(requests: List<FactoryRequest>, skipped: Set<String> = emptySet()): RequestWalk? =
+    requests.firstOrNull { it.id !in skipped }?.let { RequestWalk(it.id, skipped) }
