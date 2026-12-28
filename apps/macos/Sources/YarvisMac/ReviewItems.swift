@@ -139,6 +139,18 @@ private struct ReviewItemAnchorView: NSViewRepresentable {
     }
 }
 
+private struct ReviewItemOutline: View {
+    let items: ReviewItems
+    let id: ReviewItemID
+
+    var body: some View {
+        if items.focused == id {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 extension View {
     /// Makes this a stop for the review shortcuts, outlined while it has the
     /// focus. `controls` holds only the buttons it shows enabled, and `tab` is
@@ -146,19 +158,35 @@ extension View {
     func reviewItem(_ id: ReviewItemID, in items: ReviewItems, tab: String,
                     controls: [ReviewItemControl: () -> Void] = [:]) -> some View {
         background(ReviewItemAnchorView(items: items, id: id, tab: tab, controls: controls))
-            .overlay {
-                if items.focused == id {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
-                        .allowsHitTesting(false)
-                }
-            }
+            .overlay { ReviewItemOutline(items: items, id: id) }
     }
 
-    /// A stop in the report. `key` is the item's place in its section.
-    func reviewFinding(_ ctx: ReviewReportContext, _ key: String) -> some View {
-        let prId = ctx.context.pr.prId
-        return reviewItem(.finding("\(prId):\(key)"), in: ctx.context.workspace.items,
-                          tab: ReviewTabSpec(kind: .verification, prId: prId).id)
+    /// A stop in the report, taking its buttons from the `ReviewItemActions` in it.
+    func reviewFinding(_ ctx: ReviewReportContext) -> some View { modifier(ReviewFindingStop(ctx: ctx)) }
+}
+
+/// The buttons a report item's actions show enabled, passed up to its stop.
+struct ReviewItemControls: PreferenceKey {
+    static var defaultValue: [ReviewItemControl: () -> Void] { [:] }
+    static func reduce(value: inout [ReviewItemControl: () -> Void], nextValue: () -> [ReviewItemControl: () -> Void]) {
+        value.merge(nextValue()) { first, _ in first }
+    }
+}
+
+private struct ReviewFindingStop: ViewModifier {
+    let ctx: ReviewReportContext
+    /// One change can be listed twice, so what an item says can't name its stop.
+    @State private var id = UUID().uuidString
+
+    func body(content: Content) -> some View {
+        let items = ctx.context.workspace.items
+        let tab = ReviewTabSpec(kind: .verification, prId: ctx.context.pr.prId).id
+        content
+            .backgroundPreferenceValue(ReviewItemControls.self) {
+                ReviewItemAnchorView(items: items, id: .finding(id), tab: tab, controls: $0)
+            }
+            // Outside the row, which has no padding of its own.
+            .overlay { ReviewItemOutline(items: items, id: .finding(id)).padding(-5) }
     }
 }
 
@@ -252,6 +280,8 @@ extension ReviewWorkspaceModel {
         }
         guard let action = view.controls[control] else { return }
         if control == .drop, case .draft(let draftId) = id { keepPlace(of: draftId, prId: tab.prId) }
+        // It may leave the list, so the next step goes on from where it was.
+        if case .finding = id { items.lastFinding = (tab.id, id, items.findings(in: tab.id).firstIndex(of: id)) }
         if control == .edit { items.typeInto = id }
         action()
     }

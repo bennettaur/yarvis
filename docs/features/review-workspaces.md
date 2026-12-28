@@ -1817,9 +1817,8 @@ are left out: they have no line, so drop them from the **Draft comments** bar.
 No shortcut posts a comment or submits a review. Option+O puts you at the
 Decision, where Tab reaches **Approve** and **Request changes**.
 
-In the native Mac app, findings have no buttons for Option+A, X and R yet, so
-those work only on drafts, and Option+O scrolls to the Decision without moving
-the keyboard there.
+In the native Mac app, Option+O shows the Decision without moving the keyboard
+there.
 
 In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
 cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See

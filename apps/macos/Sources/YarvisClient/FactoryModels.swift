@@ -202,14 +202,14 @@ public struct FactoryPrReview: Codable, Sendable, Equatable, Identifiable {
     public var costUsd: Double?
 }
 
-/// One thing a PR's code does, as the reviewer's readers saw it.
-public struct SeenBehaviour: Codable, Sendable, Equatable {
+/// One thing a PR's code does, as readers who weren't told what it is for saw it.
+public struct SeenBehaviour: Codable, Sendable, Equatable, Hashable {
     public var behaviour: String
     public var path: String
     public var line: Int?
     /// Too small to hold the PR up.
     public var minor: Bool?
-    /// Numbers of the ticket's criteria that ask for it.
+    /// Numbers of the ticket's criteria that ask for it, in a factory review.
     public var criteria: [Int]?
     /// The words of the ticket or the user that ask for it.
     public var quote: String?

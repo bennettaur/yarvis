@@ -312,6 +312,14 @@ Native:
     session per workspace), the connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
     commits.
+  - Verification is one page laid out as on the web: the verdict and why it
+    isn't ready, what needs an answer (worst first), what to read, what isn't
+    covered, then folds for the rest, with the checks and scores last. Items
+    can be posted to the PR or added to the connected workspace, asked
+    about, and answered with "Was this right?". Approve and Request changes
+    stay at the bottom of the tab. Not there yet: running a claim's test,
+    suggestions for stopping a problem from recurring, and saying that a
+    result was reused from an older commit.
   - Diffs and files are native views, split or unified, with syntax
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
@@ -329,24 +337,24 @@ Native:
   - Ctrl-Tab and Cmd-Option-Left/Right step through tabs, Cmd-W closes
     the review tab rather than the window, Cmd-\ moves a tab to the
     other side, and Option-J/K step through changed files. Option-N/P
-    step through draft comments, or the report's items on the
-    Verification tab, and outline the one they reach. Option-A, X and R
-    accept, drop and reword an outlined draft, Option-V marks a file viewed
-    and opens the next, and Option-O goes to the Decision. The tab layout is
-    saved per workspace and server.
+    step through draft comments, or the report's items on the Verification
+    tab, and outline the one they reach. Option-A, X and R accept, drop
+    and reword an outlined draft, or agree with, reject and rerate a
+    finding, Option-V marks a file viewed and opens the next, and Option-O
+    goes to the Decision. The tab layout is saved per workspace and
+    server.
   - The verification Flow diagram is drawn natively. One from an older
     report is drawn by Mermaid in a web view that loads nothing remote,
     holds no token, runs only its own two scripts and opens no links.
     Mermaid is there in a `make-app.sh` build made after `bun install` at
     the repo root; otherwise the tab shows the Mermaid source.
-  - Not as on the web: report items have no Agree, Reject or Change rating
-    buttons, so Option-A, X and R do nothing on them. Images in descriptions and comments show as
-    their alt text, not the picture, and the guided review's graph and
-    the verification Flow diagram have no image export. Merge and Enable auto-merge ask first, naming the
-    commit they're pinned to (merging past branch rules also names each
-    rule, as on the web), and while the provider is still working
-    out mergeability the PR is read again for a few minutes, less often
-    each time, rather than once.
+  - Not as on the web: images in descriptions and comments show as their
+    alt text, not the picture, and the guided review's graph and the
+    verification Flow diagram have no image export. Merge and Enable
+    auto-merge ask first, naming the commit they're pinned to (merging
+    past branch rules also names each rule, as on the web), and while the
+    provider is still working out mergeability the PR is read again for a
+    few minutes, less often each time, rather than once.
 - **Reflect.** The reports on how the verification checks are doing, newest
   first, with a dot on one not opened yet. The gear sets when they are made
   and has Make one now. A report has the checks table (click a check for its

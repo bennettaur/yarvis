@@ -603,7 +603,7 @@ public enum ReposRules {
     public static let reportSections: [(key: String, label: String)] = [
         ("summary", "Summary and must-read files"),
         ("changeMap", "Change map"),
-        ("claims", "Claims"),
+        ("claims", "Claim ledger"),
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
         ("security", "Security"),

@@ -162,8 +162,16 @@ Native:
   read again. Edits in progress are in `ReviewDraftEdits`, by draft id, so
   they last until you sign out or the app quits. A posted draft's `sourceKey` is how Request
   changes leaves out its finding (`postedAsDraft`). The shortcuts for drafts
-  and findings go through `ReviewItems`: a view marked `.reviewItem` is a stop,
-  and hands over the buttons a key may press. The Verification tab's decision checks are
+  and findings go through `ReviewItems`: a view marked `.reviewItem` or
+  `.reviewFinding` is a stop, and hands over the buttons a key may press. What
+  the Verification tab shows where is decided in
+  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests
+  (all but suggestions for stopping a recurring problem and which results
+  were reused), so a rule changed there is changed here. "Was this right?" and what was done
+  with an item are `GET` and `PUT …/prs/{prId}/verification/feedback`
+  (`ReviewFeedback.swift`); an item's key must match the web's
+  `JSON.stringify` byte for byte, or one app wouldn't show the other's
+  answers. The tab's decision checks are
   `GET` and `POST …/prs/{prId}/decision-checks`, read again every few seconds
   while a run is going and cancelled through `POST /api/agent-runs/{id}/cancel`
   (`DecisionChecks.swift`). The verification Flow diagram and the guide's
