@@ -25,6 +25,7 @@ import dev.yarvis.android.ui.factory.showInvisible
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val PREFIX = "yarvis://artifact/"
 private const val TAB_PREFIX = "yarvis://tab/"
@@ -73,12 +74,21 @@ sealed interface LinkAction {
  */
 fun linkAction(href: String, untrusted: Boolean): LinkAction {
     val scheme = href.substringBefore(':', "").lowercase()
-    if (scheme == "https" || scheme == "http") return if (untrusted) LinkAction.AskToBrowse(href) else LinkAction.Browse(href)
+    if (scheme == "https" || scheme == "http") {
+        if (!untrusted) return LinkAction.Browse(href)
+        return if (linkHost(href) != null) LinkAction.AskToBrowse(href) else LinkAction.Ignore
+    }
     if (untrusted) return LinkAction.Ignore
     return parseArtifactLink(href)?.let(LinkAction::OpenArtifact)
         ?: parseAppPlace(href)?.let(LinkAction::OpenPlace)
         ?: LinkAction.Ignore
 }
+
+/**
+ * The site a web link really goes to, read as a browser reads it: in
+ * `https://google.com@evil.example` that is `evil.example`. Null when it has none.
+ */
+fun linkHost(url: String): String? = url.toHttpUrlOrNull()?.host
 
 private val LINKING_TOOLS = setOf("create_artifact", "update_artifact", "create_diagram", "update_diagram")
 private val TOOLS_WITH_ID = setOf("get_artifact", "update_artifact", "update_diagram")
@@ -105,9 +115,9 @@ fun artifactOf(call: ToolActivity): String? {
  */
 @Composable
 fun ModelLinks(
+    untrusted: Boolean,
     onOpenArtifact: ((String) -> Unit)?,
     onOpenPlace: ((AppPlace) -> Unit)? = null,
-    untrusted: Boolean = false,
     openInApp: (String) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
@@ -151,7 +161,7 @@ private fun OpenLinkDialog(url: String, onOpen: () -> Unit, onDismiss: () -> Uni
         title = { Text("Open this link?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("It's from an untrusted artifact, and goes to:")
+                Text("It's from an untrusted artifact, and goes to ${linkHost(url)}:")
                 Text(showInvisible(url), fontFamily = FontFamily.Monospace)
             }
         },

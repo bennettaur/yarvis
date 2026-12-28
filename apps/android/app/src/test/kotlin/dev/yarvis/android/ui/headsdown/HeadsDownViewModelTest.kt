@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.headsdown
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.FakeAttentionApi
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ChatEvent
@@ -26,6 +27,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -50,10 +52,11 @@ class HeadsDownViewModelTest {
     private val api = FakeHeadsDownApi()
     private val attentionApi = FakeAttentionApi()
     private val signingOut = MutableStateFlow(false)
+    private val writes by lazy { testWrites() }
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, signingOut, testWrites(), workspaces)
+        return HeadsDownViewModel(api, repository, signingOut, writes, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -175,6 +178,30 @@ class HeadsDownViewModelTest {
 
         assertTrue(api.calls.none { it.startsWith("allow:") })
         assertEquals(1, api.calls.size)
+    }
+
+    @Test
+    fun `allowing a tool finishes after the page is left`() = runTest {
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.allowTool(toolApproval("q1"))
+        vm.viewModelScope.cancel()
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(api.calls.any { it.startsWith("allow:") })
+    }
+
+    @Test
+    fun `an answer cut off by signing out does nothing more`() = runTest {
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.allowTool(toolApproval("q1"))
+        writes.cancel()
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(api.calls.none { it.startsWith("allow:") })
     }
 
     @Test

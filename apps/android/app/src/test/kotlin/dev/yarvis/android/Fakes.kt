@@ -16,6 +16,7 @@ import dev.yarvis.android.api.QuestionAnswer
 import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatModelPrefs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,7 +72,11 @@ class FakeChatApi : ChatApi {
         requests += request
         return turnEvents.receiveAsFlow()
     }
+    /** While set, an answer waits on it before it is sent, as one waiting for a code does. */
+    var approvalGate: CompletableDeferred<Unit>? = null
+
     override suspend fun answerToolApproval(toolCallId: String, approved: Boolean) {
+        approvalGate?.await()
         approvalError?.let { throw it }
         approvalAnswers += toolCallId to approved
     }

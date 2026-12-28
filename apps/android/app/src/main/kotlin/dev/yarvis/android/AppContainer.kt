@@ -57,6 +57,13 @@ class SignedInSession(
      * left, and none is sent once the user signs out, even one waiting for a fresh code.
      */
     val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Ends everything the user had started, so nothing is sent after they tap Sign out. */
+    fun startSigningOut() {
+        signingOut.value = true
+        writes.cancel()
+        chatTurns.stopAll()
+    }
 }
 
 sealed interface AuthState {
@@ -188,8 +195,7 @@ class AppContainer(private val context: Context) {
         val session = (auth.value as? AuthState.SignedIn)?.session ?: return
         if (revoking === session) return
         revoking = session
-        session.signingOut.value = true
-        session.writes.cancel()
+        session.startSigningOut()
         // Close the streams first so they don't reconnect on the 4401. The guard is what
         // keeps that 4401, or a 401, from signing out a second time.
         session.attention.stop()

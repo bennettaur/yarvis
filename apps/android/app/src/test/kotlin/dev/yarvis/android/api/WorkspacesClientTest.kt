@@ -341,7 +341,7 @@ class WorkspacesClientTest {
                 """{"teammates":[
                     {"id":"ws-teammate:$workspaceId/4242/3","name":"tester","scrolledInTmux":true,"work":"testing","lastAction":"cargo test","model":"opus"},
                     {"id":"ws-teammate:$workspaceId/4242/4","name":null,"scrolledInTmux":false,"work":null,"lastAction":null,"model":null}
-                ],"tmuxMissing":false}""",
+                ],"tmuxMissing":true}""",
             ),
         )
 
@@ -350,6 +350,6 @@ class WorkspacesClientTest {
         assertEquals("/api/sidecar/api/workspaces/$workspaceId/teammates", server.next().url.encodedPath)
         assertEquals(Teammate("ws-teammate:$workspaceId/4242/3", "tester", true, "testing", "cargo test", "opus"), team.teammates[0])
         assertEquals(Teammate("ws-teammate:$workspaceId/4242/4"), team.teammates[1])
-        assertFalse(team.tmuxMissing)
+        assertTrue(team.tmuxMissing)
     }
 }

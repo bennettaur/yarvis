@@ -254,7 +254,7 @@ private fun Requirements(detail: ShapingDetail, state: ShapingRunState, viewMode
                 if (detail.doc.hash != null) OutlinedButton(onClick = viewModel::startEdit) { Text("Edit") }
             }
             // The old text stays up while a change is parsed, so the reader keeps their place as the session writes.
-            ModelLinks(onOpenArtifact = null) { Markdown(rememberMarkdownState(content, retainState = true)) }
+            ModelLinks(untrusted = false, onOpenArtifact = null) { Markdown(rememberMarkdownState(content, retainState = true)) }
         } else {
             Muted(noDoc(detail))
         }

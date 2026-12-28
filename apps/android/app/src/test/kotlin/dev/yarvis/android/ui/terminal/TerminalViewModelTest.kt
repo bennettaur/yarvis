@@ -392,9 +392,11 @@ class TerminalViewModelTest {
         vm.onBinary("x")
         assertTrue(api.last.sent.isEmpty())
 
+        // The key bar is only ever the user's own tap.
+        vm.press(ExtraKey.Tab)
         vm.onTap()
         vm.onInput("y")
-        assertEquals(listOf("y"), api.last.sent)
+        assertEquals(listOf("\t", "y"), api.last.sent)
     }
 
     @Test

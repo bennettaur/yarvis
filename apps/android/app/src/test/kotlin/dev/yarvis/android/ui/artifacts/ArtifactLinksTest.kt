@@ -42,6 +42,13 @@ class ArtifactLinksTest {
     }
 
     @Test
+    fun `the site shown is the one the browser goes to`() {
+        assertEquals("evil.example", linkHost("https://google.com%2Fsignin@evil.example/x"))
+        assertEquals("evil.example", linkHost("https://evil.example\\@google.com"))
+        assertEquals(LinkAction.Ignore, linkAction("https://", untrusted = true))
+    }
+
+    @Test
     fun `other schemes, and pages this app doesn't have, do nothing`() {
         val hrefs = listOf(
             "intent://x#Intent;end", "file:///etc/hosts", "javascript:alert(1)", "tel:1", "relative",

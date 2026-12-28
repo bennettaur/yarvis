@@ -62,10 +62,11 @@ Factory. It does eight things:
 - **Artifacts**: the documents and diagrams the assistant wrote, as in the web's
   Memory → Artifacts. Open one to read it, delete one, or tick several and
   delete them together. Deleting always asks first. An open artifact follows the
-  assistant's changes, and **Open beside chat** shows it over a chat instead. Diagrams can be panned and zoomed, but not saved as an
-  image, and are drawn without Excalidraw's sketchy lines and hatching. The web
-  cuts off what sticks out of a frame, and the app shows it. A diagram with an
-  extreme number of dashes has some lines drawn solid.
+  assistant's changes, and **Open beside chat** shows it over a chat instead.
+  Diagrams can be panned and zoomed, but not saved as an image, and are drawn
+  without Excalidraw's sketchy lines and hatching. The web cuts off what sticks
+  out of a frame, and the app shows it. A diagram with an extreme number of
+  dashes has some lines drawn solid.
 - **Factory**: the software factory, with the web's labels and rules. Queue a
   GitHub issue or a description, answer what it's waiting on you for, pause it,
   and see the board, with each line's runs listed under their stage. A run's
@@ -212,8 +213,8 @@ devices list, so you can revoke it there.
   Opening, tapping or typing in a terminal takes over the PTY's size, so the
   shell draws for the phone rather than for another client's window.
   A teammate's terminal (`ws-teammate:`) is the exception: tmux decides its size,
-  so the page scales its text to the size the server sends, and the app sends no
-  size, and no input until the terminal is tapped.
+  so the page scales its text to the size the server sends, and the app never
+  resizes it, or sends any input until the terminal is tapped.
   `assets/terminal/README.md` says how to update the vendored xterm.js.
 - Markdown is rendered with
   [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer).

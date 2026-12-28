@@ -425,7 +425,7 @@ private fun MessageBubble(
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
-            if (content.isNotEmpty()) ModelLinks(onOpenArtifact, onOpenPlace) { Markdown(content = content) }
+            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { Markdown(content = content) }
         }
     }
 }
@@ -469,22 +469,22 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 "Allow ${approval.name}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
                 style = MaterialTheme.typography.titleSmall,
             )
+            if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
+                Text(
+                    "This chat has read text other people wrote. Check that this is something you want.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             // The answers take their height first, so they stay on screen however long this is.
             key(approval.id) {
+                val scroll = rememberScrollState()
                 Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f, fill = false).verticalScroll(scroll),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
                     approval.decisionReview?.let { Text(it.label, style = MaterialTheme.typography.bodySmall) }
-                    if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
-                        Text(
-                            "This chat has read text other people wrote. Check that this is something you want.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    // The arguments are always shown: they are what the call will do, and the reason is only the model's claim.
+                    // Above the reason, which is only the model's claim and could be long enough to push them out of view.
                     approval.args?.toString()?.let { args ->
                         val long = args.length > ARGS_PREVIEW_CHARS
                         Text(
@@ -494,6 +494,14 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                         )
                         if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
                     }
+                    approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
+                }
+                if (scroll.canScrollForward) {
+                    Text(
+                        "Scroll to read the rest",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -144,7 +144,7 @@ private fun Content(artifact: Artifact, onOpenArtifact: (String) -> Unit, onOpen
     when {
         artifact.isDiagram -> DiagramView(artifact.content)
         artifact.content.isBlank() -> Note("Nothing written yet.")
-        else -> ModelLinks(onOpenArtifact, onOpenPlace, untrusted = artifact.untrusted) {
+        else -> ModelLinks(artifact.untrusted, onOpenArtifact, onOpenPlace) {
             // The old text stays up while a change is parsed, so the reader keeps their place.
             val markdown = rememberMarkdownState(artifact.content, retainState = true)
             val parsed by markdown.state.collectAsStateWithLifecycle()
