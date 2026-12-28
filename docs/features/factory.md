@@ -699,7 +699,7 @@ cut short.
     `.devcontainer/`, `.vscode/tasks.json`, `vite.config.*`,
     `vitest.config.*`, `tsconfig*.json`, `bunfig.toml`, `conftest.py`,
     `justfile`, `Taskfile.yml`, `docker-compose*.yml`, `CMakeLists.txt`,
-    `*.bzl`, and `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`);
+    `*.bzl`, and Tauri's config files and `src-tauri/capabilities/`);
   - dependency manifests, lockfiles and toolchain pins (mise and
     `.tool-versions`, `.nvmrc`, `.python-version` among them);
   - deleted or renamed tests;
