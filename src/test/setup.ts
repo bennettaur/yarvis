@@ -49,6 +49,15 @@ await import("./coreApi");
 // in the run, and a suite importing `ReviewWorkspaceView` loads every review
 // tab. Whichever such suite ran first would leave the tabs calling the real
 // clients, past any stub a later suite set.
+await import("./sidecarApi");
 await import("./reviewWorkspacesApi");
+await import("./reviewCommentsApi");
 
 mock.module("@tauri-apps/plugin-notification", () => notificationPlugin);
+
+// Monaco needs a real browser. In happy-dom it loads, but its page-wide click
+// and key listeners outlive the suite that opened an editor and throw in later
+// ones. Failing the load shows the editor's error state instead.
+mock.module("../components/review/editor/runtime", () => {
+  throw new Error("Monaco doesn't run in tests");
+});

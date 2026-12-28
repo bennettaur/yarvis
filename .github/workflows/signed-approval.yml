@@ -43,7 +43,7 @@ jobs:
       # Nothing is installed: the script uses only what Bun ships with.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
           # A cache any other job on main can write must not supply the program
           # that holds the token.
           no-cache: true

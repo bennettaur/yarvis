@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { type BaselineResult, parseJunit, runBaseline } from "./baseline.ts";
+import { type BaselineResult, parseJunit, runBaseline, UNHANDLED_ERROR } from "./baseline.ts";
 import {
   type DiffCoverage,
   diffCoverage,
@@ -129,7 +129,9 @@ export function collectCoverage(root: string, out: string, paths: string[]) {
     attempted.add(suite);
     const lcov = join(dir, "lcov.info");
     // bun writes lcov even when a preload crashes, so only a JUnit report that lists tests counts.
-    const ranTests = existsSync(junit) && parseJunit(readFileSync(junit, "utf8"), suite).length > 0;
+    const ranTests =
+      existsSync(junit) &&
+      parseJunit(readFileSync(junit, "utf8"), suite).some((test) => test.name !== UNHANDLED_ERROR);
     if (!existsSync(lcov) || !ranTests) return;
     hits.push(parseLcov(readFileSync(lcov, "utf8"), suite, root));
     suites.push(name);
