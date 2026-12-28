@@ -42,6 +42,18 @@ describe("openMicrophone", () => {
     return asked;
   }
 
+  it("records from the picked microphone when it is connected", async () => {
+    const asked: unknown[] = [];
+    stubMediaDevices({
+      getUserMedia: async ({ audio }: { audio: { deviceId?: { exact: string } } }) => {
+        asked.push(audio.deviceId?.exact);
+        return `stream of ${audio.deviceId?.exact}`;
+      },
+    });
+    expect(await openMicrophone("usb")).toBe("stream of usb" as unknown as MediaStream);
+    expect(asked).toEqual(["usb"]);
+  });
+
   it("falls back to Chrome's default when the picked one isn't connected", async () => {
     const asked = refuseNamed("OverconstrainedError");
     expect(await openMicrophone("usb")).toBe("default stream" as unknown as MediaStream);

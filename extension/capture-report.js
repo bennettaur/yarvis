@@ -16,34 +16,42 @@ export function loudness(samples) {
 
 /**
  * What one capture has received so far. `tabPeak` and `microphonePeak` are the
- * loudest level seen, and `microphone` is its name, or null when it is left out.
+ * loudest level seen, `microphoneLabel` is null when the microphone is left out,
+ * and `textTurns` counts the turns that came back with words in them.
  */
 export function createCaptureStats() {
   return {
     samples: 0,
     tabPeak: 0,
-    microphone: null,
+    microphoneLabel: null,
     microphonePeak: 0,
     speechStarts: 0,
-    turns: 0,
+    textTurns: 0,
   };
 }
 
 /** Why a capture produced no text, or null when it did. */
 export function explainNoText(stats) {
-  if (stats.turns > 0) return null;
+  if (stats.textTurns > 0) return null;
   if (stats.samples === 0)
     return "Chrome didn't pass on any sound, so nothing was heard. Reload the extension and try again.";
   if (stats.speechStarts > 0)
-    return "Yarvis heard speech, but speech to text found no words in it. Check Settings → Voice in Yarvis.";
+    return "Something sounded like speech, but no words came back. If people were talking, check Settings → Voice in Yarvis.";
 
-  const usesMicrophone = stats.microphone !== null;
+  const usesMicrophone = stats.microphoneLabel !== null;
+  const tabSilent = stats.tabPeak < SILENT_LEVEL;
   const microphoneSilent = usesMicrophone && stats.microphonePeak < SILENT_LEVEL;
-  const microphoneNote = `Your microphone (${stats.microphone}) was silent. Pick the one your meeting uses, then try again.`;
-  if (stats.tabPeak < SILENT_LEVEL && (microphoneSilent || !usesMicrophone))
-    return usesMicrophone
-      ? `Only silence came in. ${microphoneNote}`
-      : "Only silence came in from the tab. Tick Include my microphone to add your side.";
-  const heard = "Sound came in, but no speech was detected in it.";
-  return microphoneSilent ? `${heard} ${microphoneNote}` : heard;
+  const allSilent = tabSilent && (microphoneSilent || !usesMicrophone);
+  const parts = [
+    allSilent ? "Only silence came in." : "Sound came in, but no speech was detected in it.",
+  ];
+  if (tabSilent)
+    parts.push(
+      "The tab was silent. If others were talking, check you pressed Listen on their tab.",
+    );
+  if (microphoneSilent)
+    parts.push(
+      `Your microphone (${stats.microphoneLabel}) was silent. Pick the one your meeting uses, then try again.`,
+    );
+  return parts.join(" ");
 }

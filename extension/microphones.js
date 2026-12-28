@@ -1,5 +1,6 @@
 // Which microphone the side panel records from. A meeting has its own picker, so
-// the one it uses is often not Chrome's default.
+// the one it uses is often not Chrome's default. The app's src/lib/microphone.ts
+// does the same; the extension is loaded from its own folder, so it can't share it.
 
 /** The microphones to choose from. Empty until Chrome has allowed the extension to use one. */
 export async function listMicrophones() {

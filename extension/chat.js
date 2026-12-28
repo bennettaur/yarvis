@@ -33,11 +33,11 @@ const listenMicrophone = document.getElementById("listen-microphone");
 const listenContinuous = document.getElementById("listen-continuous");
 const listenStatus = document.getElementById("listen-status");
 const listenNote = document.getElementById("listen-note");
-const microphonePick = document.getElementById("listen-microphone-pick");
+const microphoneSelect = document.getElementById("listen-microphone-pick");
 const levelBars = document.getElementById("listen-levels");
-const tabLevel = document.getElementById("level-tab");
-const microphoneLevel = document.getElementById("level-microphone");
-const microphoneLevelRow = document.getElementById("level-microphone-row");
+const tabMeter = document.getElementById("level-tab");
+const microphoneMeter = document.getElementById("level-microphone");
+const microphoneMeterRow = document.getElementById("level-microphone-row");
 
 const NEW_CHAT = "";
 const STOPPED = Symbol("stopped");
@@ -413,10 +413,10 @@ function renderListening() {
   listenButton.textContent = listenState ? "Stop listening" : "Listen to this tab";
   listenButton.disabled = listenState === "finishing" || (listenState !== null && !listener);
   listenMicrophone.disabled = listenState !== null;
-  microphonePick.disabled = listenState !== null;
-  microphonePick.hidden = !listenMicrophone.checked || microphonePick.length === 0;
+  microphoneSelect.disabled = listenState !== null;
+  microphoneSelect.hidden = !listenMicrophone.checked || microphoneSelect.length === 0;
   levelBars.hidden = listenState !== "listening" && listenState !== "hearing";
-  microphoneLevelRow.hidden = !listenMicrophone.checked;
+  microphoneMeterRow.hidden = !listenMicrophone.checked;
   // A capture belongs to the app it started on.
   instanceSelect.disabled = busy || listenState !== null;
   const queued = heldTurns.length + queuedMessages.length;
@@ -432,18 +432,23 @@ function setListenState(next) {
   renderListening();
 }
 
+/** Normal speech rarely passes ~0.3, so it is scaled up or the bars barely move. */
+const LEVEL_GAIN = 3;
+
 function showLevels({ tab, microphone }) {
-  // Normal speech rarely passes ~0.3, so scale it up or the bars barely move.
-  tabLevel.value = Math.min(1, tab * 3);
-  microphoneLevel.value = Math.min(1, (microphone ?? 0) * 3);
+  tabMeter.value = Math.min(1, tab * LEVEL_GAIN);
+  microphoneMeter.value = Math.min(1, (microphone ?? 0) * LEVEL_GAIN);
 }
 
 async function renderMicrophones() {
   const microphones = await listMicrophones();
   const options = microphones.map(({ id, label }) => new Option(label || "Microphone", id));
   if (options.length > 0) options.unshift(new Option("Chrome's default microphone", ""));
-  microphonePick.replaceChildren(...options);
-  microphonePick.value = microphones.some(({ id }) => id === microphoneId) ? microphoneId : "";
+  // Kept as a choice, since it is used again once it is plugged back in.
+  if (options.length > 0 && microphoneId && !microphones.some(({ id }) => id === microphoneId))
+    options.push(new Option("Your pick (not connected, using the default)", microphoneId));
+  microphoneSelect.replaceChildren(...options);
+  microphoneSelect.value = microphoneId;
   renderListening();
 }
 
@@ -546,8 +551,8 @@ listenMicrophone.addEventListener("change", () => {
   saveListenOptions();
   renderListening();
 });
-microphonePick.addEventListener("change", () => {
-  microphoneId = microphonePick.value;
+microphoneSelect.addEventListener("change", () => {
+  microphoneId = microphoneSelect.value;
   saveListenOptions();
 });
 navigator.mediaDevices.addEventListener("devicechange", renderMicrophones);

@@ -41,13 +41,12 @@ async function openTab(tabId) {
 /** Logged to the panel's console, to tell a source that sends nothing from one that isn't heard. */
 function describeTrack(stream) {
   const track = stream.getAudioTracks()[0];
-  if (!track) return "no audio track";
   const { label, muted, enabled, readyState } = track;
   return { label, muted, enabled, readyState, settings: track.getSettings() };
 }
 
 /** Returns a function that gives the source's current loudness, 0..1. */
-function meter(source) {
+function createLoudnessReader(source) {
   const analyser = new AnalyserNode(source.context, { fftSize: 2048 });
   source.connect(analyser);
   const samples = new Float32Array(analyser.fftSize);
@@ -59,7 +58,7 @@ function meter(source) {
 
 /**
  * Opens the sources and calls `onSamples` with 16 kHz mono samples of them mixed,
- * and `onLevels` with how loud each one is. `microphone` is null when it is left out.
+ * and `onLevels` with how loud each one is, the microphone's null when it is left out.
  */
 async function openCapture(options) {
   const { tabId, includeMicrophone, microphoneId, onSamples, onLevels, onEnded } = options;
@@ -100,13 +99,13 @@ async function openCapture(options) {
     // A node with no path to the output may never be processed.
     const mute = new GainNode(speech, { gain: 0 });
     capture.connect(mute).connect(speech.destination);
-    const [tabLevel, microphoneLevel] = streams.map((stream) => {
+    const [readTab, readMicrophone] = streams.map((stream) => {
       const source = speech.createMediaStreamSource(stream);
       source.connect(capture);
-      return meter(source);
+      return createLoudnessReader(source);
     });
     levelTimer = setInterval(
-      () => onLevels({ tab: tabLevel(), microphone: microphoneLevel?.() ?? null }),
+      () => onLevels({ tab: readTab(), microphone: readMicrophone?.() ?? null }),
       LEVEL_INTERVAL_MS,
     );
     console.info("[listen] capturing", {
@@ -128,19 +127,19 @@ async function openCapture(options) {
     close();
     throw error;
   }
-  return { close, microphone: microphone?.getAudioTracks()[0]?.label || null };
+  const microphoneLabel = microphone && (microphone.getAudioTracks()[0].label || "unnamed");
+  return { close, microphoneLabel };
 }
 
 /**
  * Starts listening. Rejects when the sound can't be captured; after that,
- * `onEnd` is called once, with a message when it wasn't the user who stopped.
+ * `onEnd` is called once, with a message when it failed or no text came of it.
  *
  * `ask(op, fields, onEvent)` and `cancel(id)` are the panel's requests to the
  * server. `onState` gets "listening", "hearing" or "finishing", and `onTurn`
  * the text of each turn. `onLevels` gets `{ tab, microphone }` loudness, 0..1,
  * about ten times a second. `onWarning` says that something was missed; the
- * capture goes on unless its tab or microphone is what stopped. A capture the
- * user stopped before any text came of it ends with a message saying why.
+ * capture goes on unless its tab or microphone is what stopped.
  */
 export async function listenToTab(options) {
   const { tabId, includeMicrophone, microphoneId, ask, cancel } = options;
@@ -182,7 +181,7 @@ export async function listenToTab(options) {
     },
   });
 
-  if (includeMicrophone) stats.microphone = capture.microphone ?? "unnamed";
+  stats.microphoneLabel = capture.microphoneLabel;
 
   const end = (message) => {
     if (ended) return;
@@ -198,7 +197,7 @@ export async function listenToTab(options) {
     if (event?.type === "speech_start") stats.speechStarts += 1;
     // A turn that was only noise comes back empty.
     if (event?.type === "turn" && event.text) {
-      stats.turns += 1;
+      stats.textTurns += 1;
       onTurn(event.text);
     } else if (event?.type === "warning") onWarning(event.message);
     else if (event?.type === "error") end(event.message);

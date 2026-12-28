@@ -18,12 +18,12 @@ describe("explainNoText", () => {
   const stats = (fields: Partial<CaptureStats>) => ({
     ...createCaptureStats(),
     samples: 16_000,
-    microphone: "Studio Display",
+    microphoneLabel: "Studio Display",
     ...fields,
   });
 
   it("says nothing when the capture produced text", () => {
-    expect(explainNoText(stats({ turns: 1, speechStarts: 1 }))).toBeNull();
+    expect(explainNoText(stats({ textTurns: 1, speechStarts: 1 }))).toBeNull();
   });
 
   it("tells no samples apart from silent ones", () => {
@@ -39,18 +39,25 @@ describe("explainNoText", () => {
     expect(tabOnly).toContain(note);
   });
 
+  it("says the tab was silent when only the microphone was heard", () => {
+    const micOnly = explainNoText(stats({ microphonePeak: 0.2 }));
+    expect(micOnly).toContain("no speech was detected");
+    expect(micOnly).toContain("The tab was silent.");
+    expect(micOnly).not.toContain("Your microphone");
+  });
+
   it("doesn't blame a microphone that was heard or left out", () => {
-    expect(explainNoText(stats({ microphonePeak: 0.2 }))).toBe(
+    expect(explainNoText(stats({ microphonePeak: 0.2, tabPeak: 0.2 }))).toBe(
       "Sound came in, but no speech was detected in it.",
     );
-    const leftOut = explainNoText(stats({ microphone: null }));
-    expect(leftOut).toContain("Only silence came in from the tab");
-    expect(leftOut).not.toContain("was silent");
+    const leftOut = explainNoText(stats({ microphoneLabel: null }));
+    expect(leftOut).toContain("Only silence came in. The tab was silent.");
+    expect(leftOut).not.toContain("microphone");
   });
 
   it("points at speech to text when speech was heard", () => {
     expect(explainNoText(stats({ speechStarts: 2, microphonePeak: 0.2 }))).toContain(
-      "speech to text found no words",
+      "no words came back",
     );
   });
 });

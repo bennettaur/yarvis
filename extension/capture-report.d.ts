@@ -1,10 +1,10 @@
 export interface CaptureStats {
   samples: number;
   tabPeak: number;
-  microphone: string | null;
+  microphoneLabel: string | null;
   microphonePeak: number;
   speechStarts: number;
-  turns: number;
+  textTurns: number;
 }
 export function loudness(samples: Float32Array): number;
 export function createCaptureStats(): CaptureStats;
