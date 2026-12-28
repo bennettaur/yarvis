@@ -215,7 +215,15 @@ describe("a problem several sections reported", () => {
       mustRead: [],
       bugs: {
         status: "issues",
-        findings: [{ ...at, title: "Null read", severity: "low", ...folding }],
+        findings: [
+          {
+            ...at,
+            title: "Null read",
+            severity: "low",
+            ...folding,
+            sessionAnswer: { answer: "disagree", reason: "Set at startup" },
+          },
+        ],
       },
       security: {
         status: "issues",
@@ -233,6 +241,7 @@ describe("a problem several sections reported", () => {
     expect(before).toMatch(/> You rejected one like this before$/m);
     expect(after).toContain("Null read");
     expect(after).toContain("  > Your reason: Never null");
+    expect(after).toContain("  > Coding session disagrees: Set at startup");
     expect(md).not.toContain("Disproved by the second opinion");
   });
 

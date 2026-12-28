@@ -155,7 +155,7 @@ impl Drop for Checkout {
 
 /// A short hash for a key.
 fn hash_of(parts: &[&str]) -> String {
-    let mut hash = format!("{:x}", Sha256::digest(parts.join("\n").as_bytes()));
+    let mut hash = crate::features::hex(&Sha256::digest(parts.join("\n").as_bytes()));
     hash.truncate(24);
     hash
 }

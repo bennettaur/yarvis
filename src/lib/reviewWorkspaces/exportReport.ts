@@ -443,7 +443,7 @@ function foldedSection(report: VerificationReport, heading: string): string | nu
         entry(
           `[${f.severity}] ${label}: ${f.title}`,
           `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-          [f.detail, opinionLine(f.secondOpinion), rejectionLine(f)],
+          [f.detail, opinionLine(f.secondOpinion), sessionLine(f.sessionAnswer), rejectionLine(f)],
         ),
       ),
   );

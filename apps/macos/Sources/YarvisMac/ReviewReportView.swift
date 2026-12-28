@@ -708,8 +708,8 @@ private struct ReviewClaimRow: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             if !claim.evidence.isEmpty { Text(verbatim: claim.evidence).font(.caption) }
-            if let proof = claim.proof, proof.current { Text(verbatim: proof.reason).font(.caption) }
             if let answer = claim.sessionAnswer { ReviewSessionNote(answer: answer) }
+            if let proof = claim.proof, proof.current { Text(verbatim: proof.reason).font(.caption) }
             ForEach(Array((claim.behaviours ?? []).enumerated()), id: \.offset) { _, b in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: "Covers: \(b.behaviour)").font(.caption).foregroundStyle(.secondary)
