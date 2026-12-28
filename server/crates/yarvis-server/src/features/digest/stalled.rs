@@ -1,7 +1,7 @@
 //! Reminders about work the user started and left: a review they opened and
 //! never commented on or signed off, a prepared review they never opened, a
 //! heads-down question nobody answered. What counts as left comes from
-//! `find_dangling_work`, which marks the items that can stall with when they
+//! `find_waiting_work`, which marks the items that can stall with when they
 //! started waiting; this only decides when to remind.
 //!
 //! A reminder goes out once an item has waited its category's threshold, and
@@ -19,7 +19,7 @@ use futures_util::FutureExt;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::service::{DanglingKind, DanglingWork, FindDanglingOptions, find_dangling_work};
+use super::service::{DanglingKind, DanglingWork, find_waiting_work};
 use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, raised_session_key, resolve_raised_attention,
 };
@@ -108,7 +108,6 @@ fn from_provider(kind: &str) -> bool {
     [
         DanglingKind::ReviewInProgress,
         DanglingKind::ReviewRequested,
-        DanglingKind::MyPr,
     ]
     .iter()
     .any(|k| k.as_str() == kind)
@@ -358,12 +357,11 @@ pub fn stalled_work_job() -> JobDefinition {
                     return Ok(skipped("outside working hours"));
                 }
                 let db = ctx.state.db.pool().map_err(|e| e.to_string())?;
-                let options = FindDanglingOptions::default();
                 let result = run_stalled_work_reminders(
                     db,
                     &stalled,
                     ctx.now,
-                    find_dangling_work(&ctx.state, &options),
+                    find_waiting_work(&ctx.state),
                 )
                 .await?;
                 Ok(JobResult {

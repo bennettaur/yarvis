@@ -52,10 +52,15 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 19] = [
+const REVIEW_AGENTS: [(&str, &str); 21] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
+    ("claims-lister", review_file!("agents/claims-lister.md")),
+    (
+        "behaviour-reader",
+        review_file!("agents/behaviour-reader.md"),
+    ),
     ("claims-verifier", review_file!("agents/claims-verifier.md")),
     ("intent-reviewer", review_file!("agents/intent-reviewer.md")),
     (
@@ -149,6 +154,11 @@ static YARVIS_REVIEW: LazyLock<PluginFiles> = LazyLock::new(|| {
             REREVIEW_INPUTS_AND_TRUST,
             REREVIEW_INPUTS_AND_TRUST_MARKER,
         ),
+    ));
+    // Its inputs are no other agent's, so its trust rules are in its own file.
+    files.push((
+        "agents/prevention-suggester.md".into(),
+        review_file!("agents/prevention-suggester.md").into(),
     ));
     files
 });
@@ -278,9 +288,11 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 19] = [
+    const SECTION_AGENTS: [&str; 21] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
+        "yarvis-review:claims-lister",
+        "yarvis-review:behaviour-reader",
         "yarvis-review:claims-verifier",
         "yarvis-review:risk-reviewer",
         "yarvis-review:intent-reviewer",
@@ -358,7 +370,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 20);
+        assert_eq!(agents, 23);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));
@@ -456,11 +468,10 @@ mod tests {
     #[test]
     fn lets_every_agent_a_run_starts_as_its_main_thread_give_a_structured_answer() {
         let copy = write_plugin_copy(PluginName::YarvisReview, None).unwrap();
-        for agent in SECTION_AGENTS
-            .iter()
-            .copied()
-            .chain(["yarvis-review:rereviewer"])
-        {
+        for agent in SECTION_AGENTS.iter().copied().chain([
+            "yarvis-review:rereviewer",
+            "yarvis-review:prevention-suggester",
+        ]) {
             let name = agent.split_once(':').unwrap().1;
             let file = read(&copy.dir.join(format!("agents/{name}.md")));
             let tools: Vec<&str> = file

@@ -1,9 +1,6 @@
 import SwiftUI
 import YarvisClient
 
-/// How often to see whether the In progress list is due a reload.
-private let wipCheckInterval: Duration = .seconds(60)
-
 /// The attention bar.
 struct AttentionView: View {
     let model: AttentionModel
@@ -69,13 +66,7 @@ struct AttentionView: View {
             }
             AttentionWipSection(model: model)
         }
-        .task {
-            model.reloadWip()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: wipCheckInterval) } catch { return }
-                if NSApp.isActive { model.reloadWipIfStale() }
-            }
-        }
+        .task { await model.wip.follow() }
     }
 
     /// Narrows the list to one category and turns category grouping on or

@@ -1,5 +1,11 @@
 import { memo, useState } from "react";
-import { getPass, type HeadsDownPass, type PassMessage } from "../../lib/headsDown";
+import {
+  describeUsage,
+  getPass,
+  type HeadsDownPass,
+  type PassMessage,
+  usageDetail,
+} from "../../lib/headsDown";
 import { useThrottledText } from "../../lib/useThrottledText";
 import { useWorkspaceNames, type WorkspaceNames } from "../../lib/workspaceMentions";
 import Markdown from "../Markdown";
@@ -76,6 +82,12 @@ function PassRow({
           <span>{new Date(pass.startedAt).toLocaleString()}</span>
           {pass.error && <span className="text-xs text-red-400">failed</span>}
           {calls && <span className="text-xs text-zinc-500">{calls}</span>}
+          {pass.usage && (
+            <span className="text-xs text-zinc-500" title={usageDetail(pass.usage)}>
+              {calls && "· "}
+              {describeUsage(pass.usage)}
+            </span>
+          )}
         </div>
         {sleep && <p className="mt-0.5 text-xs text-zinc-500">{sleep}</p>}
       </button>

@@ -78,6 +78,8 @@ export interface Settings {
   /** Experimental: whether the assistant may message workspace sessions over a
    *  Claude Code channel and read their replies; null means off. */
   channelMessaging: boolean | null;
+  /** Experimental: whether the assistant may run programs it writes; null means off. */
+  codeMode: boolean | null;
   /** Free space, in GB, below which the attention bell warns; null means the
    *  default, 0 turns the warning off. */
   diskWarningFreeGb: number | null;
@@ -115,6 +117,12 @@ export interface FactoryLineFeeder {
   labels: string[];
 }
 
+/** Where a line's tickets are also filed: as issues in each ticket's own repo,
+ *  or as work items in an Azure Boards project. */
+export type FactoryTracker =
+  | { kind: "github" }
+  | { kind: "azureBoards"; project: string; itemType: string; areaPath?: string };
+
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
@@ -125,8 +133,8 @@ export interface FactoryLine {
   repos: string[];
   /** The harness its builder sessions start with. */
   harness: string;
-  /** Only `ask` for now: the user merges every PR. */
-  merge: "ask";
+  /** `auto`: the factory merges a PR once its review and CI pass. */
+  merge: "ask" | "auto";
   /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */
   inFlight: { limit: number; mode: FactoryLineInFlightMode };
   /** How many questions refine may ask the user, across the run. */
@@ -137,8 +145,23 @@ export interface FactoryLine {
   /** Run gate A: `ask` waits for the user to approve the criteria, `auto`
    *  starts the build once they are written. */
   gateA: "auto" | "ask";
-  /** Whether the criteria checker reviews refine's criteria. */
+  /** When the planner splits the work into tickets, one PR each. The server
+   *  treats a missing value as `whenTooBig`. */
+  breakdown?: "whenTooBig" | "always";
+  /** Run gate B: whether the user approves the tickets before the build. A
+   *  missing value follows `gateA`. */
+  gateB?: "auto" | "ask";
+  /** Whether the criteria checker reviews the criteria and the tickets. */
   criteriaReview: "on" | "skip";
+  /** Whether a checker reads the merged code once every ticket of a run with
+   *  several has merged. The server treats a missing value as `on`. */
+  finalCheck?: "on" | "skip";
+  /** Run gate C: whether the user signs such a run off. The server treats a
+   *  missing value as `auto`. */
+  gateC?: "auto" | "ask";
+  /** Where the line's tickets are also filed. The server treats a missing
+   *  value as nowhere. */
+  tracker?: FactoryTracker | null;
   /** How many times the checker may send the criteria back before the
    *  user decides at gate A. */
   criteriaReviewRounds: number;
@@ -299,6 +322,10 @@ export const setAllowedSlashCommands = (commands: string[]) =>
 export const setChannelMessaging = (enabled: boolean) =>
   core<Settings>("set_channel_messaging", { enabled });
 
+/** Turns code mode on or off, from the next chat turn. Turning it on is refused, with the reason,
+ * where the server can't run Monty. */
+export const setCodeMode = (enabled: boolean) => core<Settings>("set_code_mode", { enabled });
+
 /** Sets the free-space thresholds in GB; `null` clears one back to its default.
  * Rejects a critical threshold above the warning one. Read on each launch and
  * each watchdog run, so no restart is needed. */
@@ -386,3 +413,40 @@ export const setSecretBackend = (
   vault: string | null,
   item: string | null,
 ) => withFreshCode(() => core<BackendSwitch>("set_secret_backend", { backend, vault, item }));
+
+/** The harnesses a line may name: the built-in one and those the assistant may start. */
+export function lineHarnessChoices(settings: Settings): { id: string; name: string }[] {
+  const builtin = {
+    id: BUILTIN_HARNESS_ID,
+    name: settings.agentName ?? settings.defaultAgentName,
+  };
+  const stored = (settings.agentHarnesses ?? [])
+    .filter((h) => h.assistantMayUse || h.id === settings.defaultAgentHarness)
+    .map((h) => ({ id: h.id, name: h.name || h.id }));
+  return [builtin, ...stored];
+}
+
+/** A line as **Add line** starts it, with an id none of `taken` has. */
+export function newFactoryLine(taken: FactoryLine[]): FactoryLine {
+  let n = taken.length + 1;
+  while (taken.some((l) => l.id === `line-${n}`)) n += 1;
+  return {
+    id: `line-${n}`,
+    name: "",
+    priority: "normal",
+    repos: [],
+    harness: BUILTIN_HARNESS_ID,
+    merge: "ask",
+    inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
+    fixRounds: 2,
+    feeder: null,
+    confirmFed: true,
+    builderIsolation: "host",
+    containerCredential: "apiKey",
+  };
+}

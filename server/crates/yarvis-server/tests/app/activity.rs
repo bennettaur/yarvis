@@ -5,13 +5,15 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures_util::StreamExt;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::sync::broadcast::Receiver;
 use tower::ServiceExt;
 use yarvis_server::app;
+use yarvis_server::features::activity::sessions::WorkKind;
 use yarvis_server::features::activity::{ActivityEvent, ActivityOrigin, ActivityType};
+use yarvis_server::features::attention::permissions::{NewPermissionRequest, PermissionDecision};
 use yarvis_server::features::session_router;
 
 use crate::common::features::Api;
@@ -184,6 +186,87 @@ mod activity_ingest {
             )
             .unwrap();
         assert_eq!(seen.last_action.as_deref(), Some("Read README.md"));
+    }
+
+    fn bash_request(session_key: &str) -> NewPermissionRequest {
+        NewPermissionRequest {
+            session_key: session_key.into(),
+            workspace_id: None,
+            workspace_name: None,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::Map::new(),
+            cwd: None,
+            permission_mode: None,
+            last_reply: None,
+            last_prompt: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_idle_notification_ends_the_turn_unless_a_permission_prompt_is_open() {
+        let api = Api::without_db().await;
+        let key = session_key(WORKSPACE_ID);
+        let session = "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc";
+        let work = || {
+            let sessions = &api.state.activity.sessions;
+            sessions.snapshot(&key, session).unwrap().work
+        };
+        let idle = json!({
+            "hook_event_name": "Notification",
+            "session_id": session,
+            "notification_type": "idle_prompt",
+        });
+        ingest(&api, &pre_tool_use()).await;
+
+        let store = &api.state.attention_permissions;
+        let request = bash_request(&key);
+        let parked = store.park(request.clone()).unwrap();
+        ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Research));
+        // A Stop is the turn's real end, whatever is still held.
+        ingest(
+            &api,
+            &json!({ "hook_event_name": "Stop", "session_id": session }),
+        )
+        .await;
+        assert_eq!(work(), Some(WorkKind::Idle));
+
+        let allow = PermissionDecision::Allow {
+            updated_input: None,
+        };
+        assert!(store.decide(&parked.info.id, allow));
+        ingest(&api, &pre_tool_use()).await;
+        let handed_back = store.park(request).unwrap();
+        assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
+        ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Research));
+
+        store.settle(&key, Some(("Bash", &serde_json::Map::new())));
+        ingest(&api, &idle).await;
+        assert_eq!(work(), Some(WorkKind::Idle));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_forgets_prompts_handed_back_but_not_held_ones() {
+        let api = Api::without_db().await;
+        let key = session_key(WORKSPACE_ID);
+        let store = &api.state.attention_permissions;
+        let request = bash_request(&key);
+        let handed_back = store.park(request.clone()).unwrap();
+        assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
+        let mut failure = json!({
+            "hook_event_name": "StopFailure",
+            "session_id": "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc",
+            "agent_id": "sub-1",
+        });
+        ingest(&api, &failure).await;
+        assert!(store.waiting_sessions().contains(&key), "a subagent's");
+        failure.as_object_mut().unwrap().remove("agent_id");
+        ingest(&api, &failure).await;
+        assert!(!store.waiting_sessions().contains(&key));
+        let _held = store.park(request).unwrap();
+        ingest(&api, &failure).await;
+        assert!(store.has_pending(&key));
     }
 }
 

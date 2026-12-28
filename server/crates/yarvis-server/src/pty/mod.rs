@@ -4,7 +4,8 @@
 //! server, independent of any client. Clients attach by a stable id over
 //! `/api/pty/{id}` ([`ws`]) and get the scrollback plus every byte after it,
 //! so switching tabs, reloading the page, or watching from a second device
-//! doesn't touch the shell. The features type into them only through
+//! doesn't touch the shell. An agent team's teammates are the exception: their
+//! terminals belong to tmux ([`tmux`]). The features type into sessions only through
 //! [`PtyManager::send_session_instruction`] and
 //! [`PtyManager::send_session_slash_command`].
 //!
@@ -20,6 +21,7 @@ mod locked;
 pub mod process;
 mod review;
 pub mod session;
+pub mod tmux;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -43,8 +45,8 @@ use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
-pub(crate) use env::session_token;
 use env::{harness_token, session_env, shared_cargo_target_dir, ssh_auth_sock};
+pub(crate) use env::{hmac_sha256_hex, session_token};
 pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
@@ -222,6 +224,9 @@ pub struct PtyOptions {
     /// The pause between an agent send's text and its Enter. See
     /// [`INSTRUCTION_SUBMIT_DELAY`].
     pub submit_delay: Duration,
+    /// `TMUX_TMPDIR` for finding agent teams' tmux servers. `None` means the
+    /// server's own.
+    pub tmux_tmpdir: Option<PathBuf>,
 }
 
 impl Default for PtyOptions {
@@ -233,6 +238,16 @@ impl Default for PtyOptions {
             client_queue: CLIENT_QUEUE,
             send_timeout: Duration::from_secs(10),
             submit_delay: INSTRUCTION_SUBMIT_DELAY,
+            tmux_tmpdir: None,
+        }
+    }
+}
+
+impl PtyOptions {
+    fn limits(&self) -> Limits {
+        Limits {
+            scrollback_cap: self.scrollback_cap,
+            client_queue: self.client_queue,
         }
     }
 }
@@ -253,6 +268,7 @@ struct Inner {
     server_ssh_agent: RwLock<Option<PathBuf>>,
     session: SessionAccess,
     options: PtyOptions,
+    teams: tmux::Teams,
     next_client: AtomicU64,
     /// See [`PtyManager::set_free_space_check`].
     free_space_check: AtomicBool,
@@ -354,8 +370,14 @@ impl PtyManager {
         session: SessionAccess,
         options: PtyOptions,
     ) -> Self {
+        let teams = tmux::Teams::new(
+            options.path.clone(),
+            options.tmux_tmpdir.clone(),
+            options.limits(),
+        );
         Self {
             inner: Arc::new(Inner {
+                teams,
                 sessions: Mutex::new(HashMap::new()),
                 settings,
                 secrets,
@@ -400,6 +422,11 @@ impl PtyManager {
             .server_ssh_agent
             .write()
             .unwrap_or_else(|e| e.into_inner()) = socket;
+    }
+
+    /// The terminals of agent teams' split-pane teammates.
+    pub fn teams(&self) -> &tmux::Teams {
+        &self.inner.teams
     }
 
     pub(crate) fn next_client_id(&self) -> u64 {
@@ -689,10 +716,7 @@ impl PtyManager {
                 initial_command: spec.initial_command.clone(),
                 agent: spec.agent.as_ref().map(|a| a.identity.clone()),
                 cwd: spec.cwd.clone().filter(|d| !d.is_empty()),
-                limits: Limits {
-                    scrollback_cap: self.inner.options.scrollback_cap,
-                    client_queue: self.inner.options.client_queue,
-                },
+                limits: self.inner.options.limits(),
                 on_exit: Box::new(move |session, code| {
                     // The builder's gh socket and proxy go with its shell.
                     drop(listeners);
@@ -725,6 +749,9 @@ impl PtyManager {
         // only borrows the spec.
         let listeners = spec.listeners.take();
         refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
+        if id.starts_with(tmux::TEAMMATE_PREFIX) {
+            return Err("a teammate's terminal can't be started from here".into());
+        }
         // Checked before spawning, not after, so a flood of attaches doesn't
         // briefly hold more shells than the cap allows.
         {
@@ -868,6 +895,12 @@ impl PtyManager {
     /// sessions and where the platform can't report a process group.
     pub fn is_busy(&self, id: &str) -> bool {
         self.get(id).is_some_and(|s| s.foreground_pid().is_some())
+    }
+
+    /// Whether process `pid` is in the group holding session `id`'s
+    /// foreground. `None` when there is no such session, or it can't be told.
+    pub fn in_foreground(&self, id: &str, pid: i32) -> Option<bool> {
+        self.get(id)?.in_foreground(pid)
     }
 
     /// The harness the live session `id` was launched with, or `None` when no

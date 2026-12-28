@@ -1,10 +1,13 @@
 package dev.yarvis.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +21,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -47,12 +52,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -63,20 +69,39 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.ReferenceLinkHandler
+import com.mikepenz.markdown.model.ReferenceLinkHandlerImpl
+import com.mikepenz.markdown.model.markdownAnimations
+import com.mikepenz.markdown.model.rememberMarkdownState
+import dev.yarvis.android.api.ArtifactsApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
+import dev.yarvis.android.ui.artifacts.AppPlace
+import dev.yarvis.android.ui.artifacts.ArtifactPane
+import dev.yarvis.android.ui.artifacts.ModelLinks
+import dev.yarvis.android.ui.artifacts.artifactOf
+import dev.yarvis.android.ui.factory.showInvisible
+import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
+import dev.yarvis.android.ui.headsdown.rememberArmed
+import dev.yarvis.android.ui.tools.PromptTool
+import dev.yarvis.android.ui.tools.PromptToolTags
+import dev.yarvis.android.ui.tools.ToolRisk
+import dev.yarvis.android.ui.voice.VoiceControls
+import dev.yarvis.android.ui.voice.VoiceSession
+import dev.yarvis.android.ui.voice.VoiceStatus
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -187,70 +212,102 @@ private fun DeleteChatDialog(deletion: ChatDeletion, onDelete: () -> Unit, onDis
 }
 
 @Composable
-fun ChatThreadScreen(viewModel: ChatThreadViewModel, modifier: Modifier = Modifier) {
+fun ChatThreadScreen(
+    viewModel: ChatThreadViewModel,
+    voice: VoiceSession,
+    artifacts: ArtifactsApi,
+    onOpenPlace: (AppPlace) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val promptTools by viewModel.promptTools.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
-    val pending = state.pendingMessage
-    val itemCount = state.messages.size + (if (pending != null) 1 else 0) + (if (turn != null) 1 else 0)
+    val messages = state.shownMessages
+    val itemCount = messages.size + (if (turn != null) 1 else 0)
     FollowBottom(listState, itemCount, streamedLength = state.streaming?.length)
 
     // The parent consumes its own insets, so this is the only place the keyboard is padded for.
     Column(modifier.fillMaxSize().imePadding()) {
         ModelChip(state, viewModel::chooseModel)
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (itemCount == 0 && !state.loading) {
-                Text(
-                    "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.messages) { message -> MessageBubble(message.role, message.content, message.toolCalls) }
-                if (pending != null) item { MessageBubble("user", pending, emptyList()) }
-                if (turn != null) {
-                    item {
-                        if (turn.running) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                    MessageBubble("assistant", turn.reply, turn.activity)
+        // Measured after the composer and the voice controls, so a long approval can't push them off screen.
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            // Grouped so the approval bar gets its height first and the status takes its own from the messages.
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (itemCount == 0 && !state.loading) {
+                        Text(
+                            "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
+                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    LazyColumn(
+                        state = listState,
+                        // Covered by an open artifact, so a screen reader shouldn't read it.
+                        modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(messages) { message ->
+                            MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
+                        }
+                        if (turn != null) {
+                            item {
+                                if (turn.running) {
+                                    WaitingLine(turn)
+                                } else {
+                                    FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                                 }
-                                WaitingLine(turn)
                             }
-                        } else {
-                            FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
+                        }
+                    }
+                    // Over the messages only, so the user can keep talking and answer approvals while reading.
+                    state.openArtifact?.let { id ->
+                        BackHandler(onBack = viewModel::closeArtifact)
+                        Surface(Modifier.fillMaxSize()) {
+                            ArtifactPane(artifacts, id, viewModel::openArtifact, onOpenPlace, onClose = viewModel::closeArtifact)
                         }
                     }
                 }
+                VoiceStatus(voice)
             }
-        }
-        (state.error ?: state.notice)?.let { text ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text,
-                    color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
+            (state.error ?: state.notice)?.let { text ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text,
+                        color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::dismissMessage) { Text("OK") }
+                }
+            }
+            state.approvals.firstOrNull()?.let { approval ->
+                ToolApprovalBar(
+                    approval = approval,
+                    waiting = state.approvals.size - 1,
+                    prompt = approval.mcpTool?.let { promptTools[it] ?: PromptTool() },
+                    enabled = state.allowing != approval.id,
+                    onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
+                    onAlwaysAllow = { headsDownToo -> viewModel.alwaysAllow(approval, headsDownToo) },
+                    onRisk = { risk -> approval.mcpTool?.let { viewModel.promptTools.setRisk(it, risk) } },
+                    onTrust = { trusted -> approval.mcpTool?.let { viewModel.promptTools.setTrusted(it, trusted) } },
                 )
-                TextButton(onClick = viewModel::dismissMessage) { Text("OK") }
             }
         }
-        state.approvals.firstOrNull()?.let { approval ->
-            ToolApprovalBar(
-                approval = approval,
-                waiting = state.approvals.size - 1,
-                onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
-            )
-        }
-        Composer(running = state.running, onSend = viewModel::send, onStop = viewModel::stop)
+        Composer(
+            running = state.running,
+            onSend = { viewModel.send(it) },
+            onStop = {
+                // Otherwise the rest of a reply the user stopped would still be read out.
+                voice.silenceReply()
+                viewModel.stop()
+            },
+        )
+        VoiceControls(voice)
     }
 }
 
@@ -258,13 +315,20 @@ fun ChatThreadScreen(viewModel: ChatThreadViewModel, modifier: Modifier = Modifi
  * Keeps the newest item in view, but only while the user is already at the
  * bottom, so reading back up isn't yanked down. Whether they are is decided
  * when a scroll of theirs ends, since growing content alone moves the bottom away.
+ *
+ * A chunk's text is laid out some time after it arrives, once it is parsed. So
+ * while a reply streams, the list follows its height as well as its length.
  */
 @Composable
 private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLength: Int?) {
     var follow by remember { mutableStateOf(true) }
+    val streaming by rememberUpdatedState(streamedLength != null)
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) {
+        var wasScrolling = true
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, moreBelow) ->
+            val scrollEnded = wasScrolling && !scrolling
+            wasScrolling = scrolling
+            if (scrollEnded) {
                 val layout = listState.layoutInfo
                 val last = layout.visibleItemsInfo.lastOrNull()
                 follow = isNearBottom(
@@ -275,12 +339,15 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
                     slack = NEAR_BOTTOM_PX,
                 )
             }
+            // Launched, so a drag that interrupts the scroll doesn't end this collector too.
+            if (!scrolling && moreBelow && follow && streaming) launch { listState.scrollBy(PAST_THE_END_PX) }
         }
     }
     LaunchedEffect(itemCount, streamedLength) {
         if (!follow || itemCount == 0) return@LaunchedEffect
-        if (streamedLength != null) {
-            // An animation per chunk would stutter, so a streaming reply jumps; scrollBy stops at the end.
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        if (jumpsToEnd(streaming = streamedLength != null, itemCount = itemCount, lastVisibleIndex = lastVisible)) {
+            // scrollBy stops at the end.
             listState.scrollToItem(itemCount - 1)
             listState.scrollBy(PAST_THE_END_PX)
         } else {
@@ -356,9 +423,16 @@ private fun ModelChip(state: ThreadState, onChoose: (String, String) -> Unit) {
 
 /** The user's messages are bubbles on the right; replies take the full width, without a card. */
 @Composable
-private fun MessageBubble(role: String, content: String, toolCalls: List<ToolActivity>) {
+private fun MessageBubble(
+    role: String,
+    content: String,
+    toolCalls: List<ToolActivity>,
+    spoken: Boolean,
+    onOpenArtifact: (String) -> Unit,
+    onOpenPlace: (AppPlace) -> Unit,
+) {
     if (role == "user") {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -366,18 +440,35 @@ private fun MessageBubble(role: String, content: String, toolCalls: List<ToolAct
             ) {
                 Text(content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
+            if (spoken) {
+                Text("spoken", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls)
-            if (content.isNotEmpty()) WebLinksOnly { Markdown(content = content) }
+            if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
+            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { StreamedMarkdown(content) }
         }
     }
 }
 
+/**
+ * Markdown that may still be growing. The text already shown stays up while the
+ * longer version is parsed. The default link handler is made afresh for each
+ * [content], since it never forgets the links of the text before.
+ */
+@Composable
+internal fun StreamedMarkdown(content: String, referenceLinkHandler: ReferenceLinkHandler = remember(content) { ReferenceLinkHandlerImpl() }) {
+    Markdown(
+        rememberMarkdownState(content, retainState = true, referenceLinkHandler = referenceLinkHandler),
+        // The default animates each size change, which clips a new line until the animation catches up.
+        animations = markdownAnimations(animateTextSize = { this }),
+    )
+}
+
 /** One compact line per tool call; tapping it shows the result. */
 @Composable
-private fun ToolActivityList(calls: List<ToolActivity>) {
+internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (call in calls) {
             var expanded by rememberSaveable(call.id) { mutableStateOf(false) }
@@ -388,7 +479,7 @@ private fun ToolActivityList(calls: List<ToolActivity>) {
                 else -> "…"
             }
             Text(
-                "$mark ${call.name}" + (call.durationMs?.let { " · ${it}ms" } ?: ""),
+                "$mark ${call.name}" + (call.durationMs?.let { " · ${it}ms" } ?: "") + (pageFlag(call)?.let { " · ⚠ $it" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.clickable { expanded = !expanded },
@@ -396,22 +487,58 @@ private fun ToolActivityList(calls: List<ToolActivity>) {
             if (expanded && call.result != null) {
                 Text(call.result, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
+            if (expanded) {
+                artifactOf(call)?.let { id -> TextButton(onClick = { onOpenArtifact(id) }) { Text("Open artifact") } }
+            }
         }
     }
 }
 
+/**
+ * Whether what a waiting call will do can't be read: some of it is [hidden] below the scroll, and what shows is less
+ * than one [line] of text. A short window with the keyboard up can leave that little. All in pixels.
+ */
+internal fun isOutOfSight(hidden: Int, visible: Int, line: Int): Boolean = hidden > 0 && visible < line
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
+private fun ToolApprovalBar(
+    approval: PendingApproval,
+    waiting: Int,
+    /** Null for a call that has no rating, such as a built-in's. */
+    prompt: PromptTool?,
+    enabled: Boolean,
+    onAnswer: (Boolean) -> Unit,
+    onAlwaysAllow: (headsDownToo: Boolean) -> Unit,
+    onRisk: (ToolRisk) -> Unit,
+    onTrust: (Boolean) -> Unit,
+) {
+    // The next approval takes this one's place, and reading its tool adds and moves controls,
+    // so a second tap could answer a call nobody has read.
+    val armed = rememberArmed(approval.id to prompt?.copy(busy = false), QUESTION_ARMING_MS)
     // Approving a new specialist approves its whole file, so none of it starts hidden.
     var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
+    val scroll = key(approval.id) { rememberScrollState() }
+    val line = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.roundToPx() }
+    val canApprove = armed && enabled && !isOutOfSight(hidden = scroll.maxValue, visible = scroll.viewportSize, line = line)
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
+            // An MCP server picks the tool's name. It comes last and is cut when long, so it can't push the server
+            // or the answers off screen, or name another server in its place.
+            if (approval.server.isNotEmpty()) {
+                Text(
+                    "Server: ${showInvisible(approval.server)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                "Allow ${approval.name}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
+                (if (waiting > 0) "(+$waiting waiting) " else "") + "Allow ${showInvisible(approval.name).replace('\n', ' ')}?",
                 style = MaterialTheme.typography.titleSmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-            approval.reason?.let { Text("The assistant says: $it", style = MaterialTheme.typography.bodySmall) }
             if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
                 Text(
                     "This chat has read text other people wrote. Check that this is something you want.",
@@ -419,44 +546,53 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            // The arguments are always shown: they are what the call will do, and the reason is only the model's claim.
-            approval.args?.toString()?.let { args ->
-                val long = args.length > ARGS_PREVIEW_CHARS
-                Text(
-                    if (long && !expanded) args.take(ARGS_PREVIEW_CHARS) + "…" else args,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
-                if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
+            // The answers take their height first, so they stay on screen however long this is.
+            key(approval.id) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(scroll),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // First, so the line that has to show before approving is of the call. The review and the reason
+                    // are a model's claims, and could be long enough to push it out of view.
+                    approval.args?.toString()?.let(::showInvisible)?.let { args ->
+                        val long = args.length > ARGS_PREVIEW_CHARS
+                        Text(
+                            if (long && !expanded) args.take(ARGS_PREVIEW_CHARS) + "…" else args,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
+                    }
+                    approval.decisionReview?.let { Text(showInvisible(it.label), style = MaterialTheme.typography.bodySmall) }
+                    approval.reason?.let { Text("The assistant says: ${showInvisible(it)}", style = MaterialTheme.typography.bodySmall) }
+                    if (prompt != null) PromptToolTags(prompt, armed, onRisk, onTrust)
+                    if (prompt?.canRemember == true) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(false) }) { Text("Always allow in chat") }
+                            // Heads-down mode asks about a high-risk tool whatever is allowed.
+                            if (prompt.tool?.risk != ToolRisk.High.value) {
+                                OutlinedButton(enabled = canApprove, onClick = { onAlwaysAllow(true) }) { Text("Always allow in chat and heads-down") }
+                            }
+                        }
+                    }
+                }
+                if (scroll.maxValue != Int.MAX_VALUE && scroll.canScrollForward) {
+                    Text(
+                        "Scroll to read the rest",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OutlinedButton(onClick = { onAnswer(false) }) { Text("Deny") }
-                Button(onClick = { onAnswer(true) }) { Text("Approve") }
+                OutlinedButton(enabled = armed && enabled, onClick = { onAnswer(false) }) { Text("Deny") }
+                Button(enabled = canApprove, onClick = { onAnswer(true) }) { Text("Approve") }
             }
         }
     }
 }
 
 private const val ARGS_PREVIEW_CHARS = 600
-
-/**
- * Replies are model-written, so their links may open only as web pages, never
- * as another app's deep link or an intent: URI.
- */
-@Composable
-private fun WebLinksOnly(content: @Composable () -> Unit) {
-    val system = LocalUriHandler.current
-    val handler = remember(system) {
-        object : UriHandler {
-            override fun openUri(uri: String) {
-                val scheme = uri.substringBefore(':', "").lowercase()
-                if (scheme == "https" || scheme == "http") system.openUri(uri)
-            }
-        }
-    }
-    CompositionLocalProvider(LocalUriHandler provides handler, content = content)
-}
-
 
 @Composable
 private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {

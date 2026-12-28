@@ -29,12 +29,23 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
     }
 
     @Test func savesTheJobConfigWithPut() async throws {
-        let (c, id) = client(200, #"{"config":{"ccDigestEnabled":true,"ccDigestProjectDirs":["-Users-me-x"]}}"#)
-        let saved = try await c.saveJobConfig(JobConfig(ccDigestEnabled: true, ccDigestProjectDirs: ["-Users-me-x"]))
+        let (c, id) = client(200, #"{"config":{"ccDigestEnabled":true,"ccDigestProjectDirs":["-Users-me-x"],"ccDigestAllWorkspaces":true}}"#)
+        let saved = try await c.saveJobConfig(
+            JobConfig(ccDigestEnabled: true, ccDigestProjectDirs: ["-Users-me-x"], ccDigestAllWorkspaces: true))
+        #expect(saved.ccDigestAllWorkspaces == true)
         #expect(saved.ccDigestProjectDirs == ["-Users-me-x"])
         let r = try sent(id)
         #expect(r.method == "PUT" && r.path == "/api/sidecar/api/jobs/config")
-        #expect(r.body == .object(["ccDigestEnabled": .bool(true), "ccDigestProjectDirs": .array([.string("-Users-me-x")])]))
+        #expect(r.body == .object(["ccDigestEnabled": .bool(true), "ccDigestProjectDirs": .array([.string("-Users-me-x")]),
+                                   "ccDigestAllWorkspaces": .bool(true)]))
+    }
+
+    @Test func theAllWorkspacesChoiceIsSentOnlyWhenTheServerHasIt() async throws {
+        for (choice, sentValue) in [(Bool?.none, JSONValue?.none), (false, .bool(false))] {
+            let (c, id) = client(200, #"{"config":{"ccDigestEnabled":true,"ccDigestProjectDirs":[]}}"#)
+            _ = try await c.saveJobConfig(JobConfig(ccDigestEnabled: true, ccDigestProjectDirs: [], ccDigestAllWorkspaces: choice))
+            #expect(try sent(id).body?["ccDigestAllWorkspaces"] == sentValue)
+        }
     }
 
     @Test func readsJobsAndTheirConfig() async throws {

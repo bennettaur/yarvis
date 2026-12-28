@@ -1,36 +1,38 @@
 import SwiftUI
 import YarvisClient
 
-/// The suggested decision with its reasons, and the forms that act on it.
+/// Approve, or request changes with comments drafted from the report. It stays
+/// at the bottom of the page, so it is in reach wherever the reviewer is.
+/// Nothing goes to the PR until they submit.
 struct ReviewDecisionPanel: View {
     let context: ReviewTabContext
     let model: ReviewVerificationModel
-    let assessment: ReviewAssessment
+    /// What the page above shows, for what approving would pass over.
+    let page: ReviewPage
     let report: VerificationReport?
     let evidence: [EvidenceItem]?
-    let currentSections: Set<String>
+    let maxHeight: CGFloat
 
     private enum Mode: String, CaseIterable {
         case approve = "Approve"
         case requestChanges = "Request changes"
-        case reviewDeeper = "Review deeper"
     }
 
     @State private var mode: Mode?
+    @State private var formHeight: CGFloat = 0
 
     private var pr: ReviewPrModel { context.pr }
 
     var body: some View {
-        let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections)
-        let postedIds = model.postedIds(head: pr.pr.headSha ?? "")
-        let busy = model.deciding
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Chip(text: assessment.suggestion.label, color: suggestionColor)
-                if let intent = report?.changeMap?.intent ?? report?.summary {
-                    Text(intent).font(.callout).lineLimit(2).textSelection(.enabled)
+            if mode != nil {
+                ScrollView {
+                    form.padding(1).background(GeometryReader { Color.clear.preference(key: FormHeight.self, value: $0.size.height) })
                 }
-                Spacer()
+                .frame(height: min(formHeight, max(80, maxHeight - 60)))
+                .onPreferenceChange(FormHeight.self) { formHeight = $0 }
+            }
+            HStack(spacing: 8) {
                 ForEach(Mode.allCases, id: \.self) { m in
                     Toggle(m.rawValue, isOn: Binding(get: { mode == m }, set: { on in
                         model.clearDecisionMessages()
@@ -39,85 +41,55 @@ struct ReviewDecisionPanel: View {
                     .toggleStyle(.button)
                 }
             }
-            reasons
-            switch mode {
-            case .approve?:
-                ReviewApproveForm(assessment: assessment, busy: busy) { model.approve($0, pr: pr) { mode = nil } }
-            case .requestChanges?:
-                ReviewRequestChangesForm(drafts: drafts, posted: postedIds, busy: busy) {
-                    model.requestChanges($0, summary: $1, pr: pr) { mode = nil }
-                }
-            case .reviewDeeper?: whereToLookList
-            case nil: EmptyView()
-            }
             if let error = model.decisionError { ReviewErrorText(error) }
             if let done = model.decisionDone { Text(done).font(.callout).foregroundStyle(.green) }
         }
-        .padding(12)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 900, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Decision")
+        .reviewItem(.decision(pr.prId), in: context.workspace.items,
+                    tab: ReviewTabSpec(kind: .verification, prId: pr.prId).id)
     }
 
-    private var suggestionColor: Color {
-        switch assessment.suggestion {
-        case .approve: return .green
-        case .requestChanges: return .red
-        case .reviewDeeper: return .orange
-        case .runChecks: return .secondary
-        }
-    }
-
-    @ViewBuilder private var reasons: some View {
-        if assessment.blockers.isEmpty && assessment.concerns.isEmpty && assessment.notRun.isEmpty {
-            Text("CI passed, and the claims and checks found nothing that blocks this PR.").font(.caption)
-                .foregroundStyle(.secondary)
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(assessment.blockers.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.red) }
-                ForEach(Array(assessment.concerns.enumerated()), id: \.offset) { Text("• \($1)").foregroundStyle(.orange) }
-                if !assessment.notRun.isEmpty {
-                    Text("• Not run on this commit: \(assessment.notRun.joined(separator: ", "))").foregroundStyle(.secondary)
+    @ViewBuilder private var form: some View {
+        let busy = model.deciding
+        switch mode {
+        case .approve?:
+            ReviewApproveForm(page: page, busy: busy) { model.approve($0, pr: pr) { mode = nil } }
+        case .requestChanges?:
+            // GitHub takes a comment only on a file the PR changes; until they are read, any line will do.
+            let changed = pr.changedFiles.value.map { Set($0.files.map(\.path)) }
+            let drafts = draftComments(report: report, evidence: evidence, currentSections: page.currentSections, changedPaths: changed)
+            ReviewRequestChangesForm(
+                drafts: drafts, posted: model.postedIds(head: pr.pr.headSha ?? ""),
+                inDrafts: postedAsDraft(drafts, drafts: pr.drafts.value?.drafts ?? []),
+                draftsUnread: pr.drafts.value == nil, draftsError: pr.drafts.error, busy: busy) {
+                    model.requestChanges($0, summary: $1, pr: pr) { mode = nil }
                 }
-            }
-            .font(.caption)
-            .textSelection(.enabled)
-        }
-    }
-
-    @ViewBuilder private var whereToLookList: some View {
-        let places = whereToLook(report)
-        if places.isEmpty {
-            Text("Run the change map, summary or checks to see where to look first.").font(.caption).foregroundStyle(.secondary)
-        } else {
-            let links = ReviewLinks(context: context)
-            let known = links.changed.union(links.tree)
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(places.enumerated()), id: \.offset) { _, p in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        ReviewPathLink(path: p.path, line: p.line, canOpen: known.contains(p.path)) { links.open(p.path, line: p.line) }
-                        Text(p.reason).font(.caption).textSelection(.enabled)
-                    }
-                }
-            }
+                // Drafts can also be posted from another client.
+                .onAppear { pr.loadDrafts(force: true) }
+        case nil: EmptyView()
         }
     }
 }
 
+private struct FormHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 private struct ReviewApproveForm: View {
-    let assessment: ReviewAssessment
+    let page: ReviewPage
     let busy: Bool
     let submit: (String) -> Void
     @State private var text = ""
 
     var body: some View {
-        let raised = assessment.blockers.count + assessment.concerns.count
-        let notRun = assessment.notRun.count
         VStack(alignment: .leading, spacing: 6) {
-            if raised + notRun > 0 {
-                Text((raised > 0 ? "The report raised \(raised == 1 ? "one thing" : "\(raised) things") above. " : "")
-                    + (notRun > 0 ? "\(notRun == 1 ? "One check hasn't" : "\(notRun) checks haven't") run on this commit. " : "")
-                    + "Approve only if you've looked for yourself.")
-                    .font(.caption).foregroundStyle(.orange)
-            }
+            if let warning = approvalWarning(page) { Text(warning).font(.caption).foregroundStyle(.orange) }
             TextField("Optional comment for the author", text: $text, axis: .vertical)
                 .lineLimit(2...6)
                 .accessibilityLabel("Approval comment")
@@ -150,7 +122,13 @@ struct GrowingTextEditor: View {
 
 private struct ReviewRequestChangesForm: View {
     let drafts: [DraftComment]
+    /// Posted by an earlier try, so a retry doesn't repeat them.
     let posted: Set<String>
+    /// Posted from the diff as draft comments, so they aren't part of this review.
+    let inDrafts: Set<String>
+    /// Until the drafts are read, what they already posted isn't known.
+    let draftsUnread: Bool
+    let draftsError: String?
     let busy: Bool
     let submit: ([DraftComment], String) -> Void
     @State private var ticks: [String: Bool] = [:]
@@ -158,36 +136,40 @@ private struct ReviewRequestChangesForm: View {
     @State private var typedSummary: String?
 
     var body: some View {
-        let isPicked = { (d: DraftComment) in ticks[d.id] ?? d.pickedByDefault }
-        let chosen = drafts.filter(isPicked).map { d -> DraftComment in
-            var d = d
-            d.body = edits[d.id] ?? d.body
-            return d
-        }
+        let picks = DraftPicks(ticks: ticks, edits: edits, inDrafts: inDrafts)
+        let (shown, chosen) = (picks.shown(drafts), picks.chosen(drafts))
         let summary = typedSummary ?? reviewSummary(chosen)
         VStack(alignment: .leading, spacing: 8) {
-            if drafts.isEmpty {
+            if shown.isEmpty {
                 Text("The report has nothing to raise. Say what needs changing in the summary below.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(drafts) { d in
+            if let draftsError {
+                ReviewErrorText("Couldn't read the draft comments, so one you already posted may be ticked here: \(draftsError)")
+            }
+            ForEach(shown) { d in
+                let isPosted = posted.contains(d.id) || inDrafts.contains(d.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Toggle("", isOn: Binding(get: { isPicked(d) }, set: { ticks[d.id] = $0 }))
+                        Toggle("", isOn: Binding(get: { picks.isPicked(d) }, set: { ticks[d.id] = $0 }))
                             .labelsHidden()
-                            .disabled(posted.contains(d.id))
-                            .accessibilityLabel("Include \(d.title)")
+                            .disabled(isPosted)
+                            .accessibilityLabel(Text(verbatim: "Include \(d.title)"))
                         Text(d.severity.uppercased()).font(.caption2).foregroundStyle(.secondary)
                         Text(d.title).font(.callout)
                         Text(d.source).font(.caption).foregroundStyle(.secondary)
                         if let path = d.path, let line = d.line {
-                            Text("\(path):\(line)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            Text(verbatim: "\(path):\(line)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                         } else {
                             Text("in the summary").font(.caption).foregroundStyle(.secondary)
                         }
-                        if posted.contains(d.id) { Text("posted").font(.caption).foregroundStyle(.green) }
+                        if d.folded {
+                            Text(d.rejectedBefore?.folds == true ? "you rejected this" : "disproved by the second opinion")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                        if isPosted { Text("posted").font(.caption).foregroundStyle(.green) }
                     }
-                    if isPicked(d) && !posted.contains(d.id) {
+                    if picks.isPicked(d) && !isPosted {
                         GrowingTextEditor(
                             text: Binding(get: { edits[d.id] ?? d.body }, set: { edits[d.id] = $0 }),
                             font: .caption.monospaced(), minHeight: 60, label: "Comment on \(d.title)")
@@ -207,7 +189,8 @@ private struct ReviewRequestChangesForm: View {
             Button(busy ? "Requesting changes…" : "Request changes\(chosen.isEmpty ? "" : " (\(chosen.count))")") {
                 submit(chosen, summary)
             }
-            .disabled(busy || summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(busy || (draftsUnread && draftsError == nil)
+                || summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }

@@ -20,12 +20,13 @@
   },
   "decisionModel": {
     "model": null,
-    "autoApproveTools": false,
-    "autoApproveHeadsDown": false,
+    "autoApproveTools": "off",
+    "autoApproveHeadsDown": "off",
     "routeComplexity": false,
     "pickSpecialists": false,
     "triageAttention": "off",
-    "decideMemory": "off"
+    "decideMemory": "off",
+    "checkWebPages": false
   },
   "githubPrConfig": {
     "reviewQuery": "is:open is:pr review-requested:@me",

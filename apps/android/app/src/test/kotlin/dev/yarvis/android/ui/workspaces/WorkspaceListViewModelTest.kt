@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui.workspaces
 
 import dev.yarvis.android.MainDispatcherRule
+import dev.yarvis.android.api.WorkspaceFactoryRun
 import java.io.IOException
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -18,6 +19,7 @@ class WorkspaceListViewModelTest {
     val main = MainDispatcherRule()
 
     private val api = FakeWorkspacesApi()
+    private val prefs = FakeWorkspaceListPrefs()
 
     @Test
     fun `resuming loads the list with badges and groups it, archived hidden`() = runTest {
@@ -26,7 +28,7 @@ class WorkspaceListViewModelTest {
             summary("a", repoNames = listOf("api")),
             summary("old", repoNames = listOf("api"), status = "archived"),
         )
-        val vm = WorkspaceListViewModel(api)
+        val vm = WorkspaceListViewModel(api, prefs)
         vm.resume()
         runCurrent()
         vm.pause()
@@ -45,7 +47,7 @@ class WorkspaceListViewModelTest {
     @Test
     fun `it polls while resumed, faster during a teardown, and stops when paused`() = runTest {
         api.list = listOf(summary("a"))
-        val vm = WorkspaceListViewModel(api)
+        val vm = WorkspaceListViewModel(api, prefs)
         vm.resume()
         runCurrent()
         advanceTimeBy(20_001)
@@ -65,7 +67,7 @@ class WorkspaceListViewModelTest {
     @Test
     fun `a failed background poll keeps the list, a pull to refresh shows the failure`() = runTest {
         api.list = listOf(summary("a"))
-        val vm = WorkspaceListViewModel(api)
+        val vm = WorkspaceListViewModel(api, prefs)
         vm.resume()
         runCurrent()
         vm.pause()
@@ -86,12 +88,33 @@ class WorkspaceListViewModelTest {
     @Test
     fun `a first load that fails says so`() = runTest {
         api.listFailure = IOException("offline")
-        val vm = WorkspaceListViewModel(api)
+        val vm = WorkspaceListViewModel(api, prefs)
         vm.resume()
         runCurrent()
         vm.pause()
 
         assertEquals("Couldn't load workspaces: offline", vm.state.value.error)
         assertFalse(vm.state.value.loading)
+    }
+
+    @Test
+    fun `the grouping is remembered, and only offered when it would change the list`() = runTest {
+        api.list = listOf(summary("a"))
+        val vm = WorkspaceListViewModel(api, prefs)
+        vm.refresh()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.canGroupByRun)
+
+        api.list = listOf(summary("a", factoryRun = WorkspaceFactoryRun("f1", "Ship it", 7)))
+        vm.refresh()
+        vm.setGroupByRun(true)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.canGroupByRun)
+        assertEquals("f1", vm.state.value.groups.single().runId)
+        assertTrue(prefs.byRun)
+
+        val next = WorkspaceListViewModel(api, prefs)
+        advanceUntilIdle()
+        assertTrue(next.state.value.groupByRun)
     }
 }

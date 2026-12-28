@@ -818,6 +818,47 @@ async fn logs_the_review_under_its_github_id_which_the_sync_then_recognises() {
 }
 
 #[tokio::test]
+async fn reviews_the_commit_the_client_showed() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "node_id": "PRR_9" }));
+    let head = "a".repeat(40);
+    for body in [
+        json!({ "event": "APPROVE", "headSha": head }),
+        json!({ "event": "APPROVE" }),
+    ] {
+        let (status, _) = api
+            .call("POST", "/api/github/pr/o/r/1/reviews", Some(body))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let sent = fake.seen();
+    assert_eq!(sent[0].body["commit_id"], head);
+    assert!(sent[1].body.get("commit_id").is_none());
+}
+
+#[tokio::test]
+async fn reports_a_review_commit_github_refused_and_logs_nothing() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.answer(|_| {
+        json_reply(
+            422,
+            &json!({ "message": "Validation Failed", "errors": [{ "field": "commit_id", "code": "invalid" }] }),
+        )
+    });
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/github/pr/o/r/1/reviews",
+            Some(json!({ "event": "APPROVE", "headSha": "a".repeat(40) })),
+        )
+        .await;
+    assert!(!status.is_success());
+    assert!(body["error"].as_str().unwrap().contains("Reload to review"));
+    assert_eq!(fake.seen().len(), 1);
+    assert!(events(&api).await.is_empty());
+}
+
+#[tokio::test]
 async fn still_logs_the_review_when_githubs_reply_has_no_node_id() {
     let (api, fake) = setup(Some("ghp_test")).await;
     fake.always(json!({}));

@@ -11,6 +11,7 @@ import { REASONING_HINT } from "../lib/useReasoningPreference";
 import { type UseVoiceResult, useVoice, type VoiceIO } from "../lib/useVoice";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../lib/voiceConfig";
 import { resetChatApi, stubChatApi } from "../test/chatApi";
+import { promptTool } from "../test/promptTool";
 import { mountForInteraction, textOf, waitFor } from "../test/render";
 import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ChatPanel from "./ChatPanel";
@@ -51,6 +52,11 @@ let created = 0;
 let scripted: unknown[] = [];
 /** Turns parked on a `gate` event, oldest first. A test calls one to let that turn go on. */
 let gates: Array<() => void> = [];
+/** Bodies of the tool settings the approval bar saved. */
+let toolSettings: unknown[] = [];
+/** The tool changed on its server since the prompt, so consent is refused. */
+let toolChanged = false;
+let answeredCalls: string[] = [];
 /** Bodies of every chat request, so a test can see what was re-sent. */
 let sent: Array<Record<string, unknown>> = [];
 /** What `/health` answers after a dropped stream, and how long it takes. */
@@ -106,6 +112,22 @@ stubSidecarApi({
       return json(session);
     }
     if (path === "/api/chat/sessions") return json(sessions);
+    if (path.startsWith("/api/mcp/tools/mcp")) {
+      return json(promptTool("mcp:server-uuid:search_pages"));
+    }
+    if (path === "/api/mcp/tools/consent") {
+      toolSettings.push(JSON.parse(String(init?.body)));
+      const ids = ["mcp:server-uuid:search_pages"];
+      return json(
+        toolChanged
+          ? { updated: [], changed: ids, missing: [] }
+          : { updated: ids, changed: [], missing: [] },
+      );
+    }
+    if (path.startsWith("/api/chat/approvals/")) {
+      answeredCalls.push(path);
+      return json({});
+    }
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) {
       sessionRequests++;
@@ -302,6 +324,13 @@ afterEach(() => {
   transcribing = 0;
   localStorage.clear();
 });
+
+/** The panel under an overlay that opens with the setter it hands out. */
+function OverlayHost({ onSetter }: { onSetter: (set: (open: boolean) => void) => void }) {
+  const [open, setOpen] = useState(false);
+  onSetter(setOpen);
+  return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
+}
 
 describe("ChatPanel", () => {
   it("lists the existing sessions and the available providers", async () => {
@@ -656,6 +685,72 @@ describe("ChatPanel", () => {
     expect(sent.map((body) => body.context)).toEqual(["PR #18", "PR #18"]);
   });
 
+  it("saves the consent the button names, in chat or in both", async () => {
+    for (const [name, saved] of [
+      ["Always allow in chat", { chat: "auto" }],
+      ["Always allow in chat and heads-down", { chat: "auto", headsDown: true }],
+    ] as const) {
+      toolSettings = [];
+      scripted = [
+        {
+          type: "tool_approval_request",
+          id: "call-1",
+          toolId: "mcp:server-uuid:search_pages",
+          contentHash: "tool-v1",
+          name: "search_pages",
+          server: "Notion",
+          args: {},
+        },
+        { type: "hang" },
+      ];
+      const mounted = await mountForInteraction(createElement(ChatPanel));
+      unmount = mounted.unmount;
+      await say(mounted.host, "pull the notion doc");
+      const find = () =>
+        [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === name);
+      await waitFor(() => find() !== undefined && !find()?.disabled);
+      find()?.click();
+      await waitFor(() => toolSettings.length === 1);
+      expect(toolSettings).toEqual([
+        { tools: [{ id: "mcp:server-uuid:search_pages", contentHash: "tool-v1" }], ...saved },
+      ]);
+      await waitFor(() => answeredCalls.length === 1);
+      answeredCalls = [];
+      mounted.unmount();
+      unmount = null;
+    }
+  });
+
+  it("leaves the call waiting when its tool changed since the prompt", async () => {
+    toolSettings = [];
+    answeredCalls = [];
+    toolChanged = true;
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "mcp:server-uuid:search_pages",
+        contentHash: "tool-v1",
+        name: "search_pages",
+        server: "Notion",
+        args: {},
+      },
+      { type: "hang" },
+    ];
+    const { host, unmount: end } = await mountForInteraction(createElement(ChatPanel));
+    unmount = end;
+    await say(host, "pull the notion doc");
+    const find = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Always allow in chat");
+    await waitFor(() => find() !== undefined);
+    find()?.click();
+    await waitFor(() => host.textContent?.includes("Nothing was saved") ?? false);
+    toolChanged = false;
+    expect(toolSettings).toHaveLength(1);
+    expect(answeredCalls).toEqual([]);
+    expect(find()).toBeDefined();
+  });
+
   // The Omni Chat overlay covers this panel and carries an approval bar of its
   // own. Two live keydown listeners and one "A" is how a call the user cannot
   // see gets approved.
@@ -668,6 +763,7 @@ describe("ChatPanel", () => {
         name: "search_pages",
         server: "Notion",
         args: { query: "roadmap" },
+        decisionReview: { decision: "approve", reason: "only searches" },
       },
       { type: "hang" },
     ];
@@ -679,6 +775,9 @@ describe("ChatPanel", () => {
     await say(mounted.host, "pull the notion doc");
     await settle(500);
     expect(mounted.host.textContent).toContain("search_pages");
+    expect(mounted.host.textContent).toContain(
+      "The decision model would approve this: only searches",
+    );
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
@@ -790,12 +889,13 @@ describe("ChatPanel", () => {
       continuous: true,
     };
     let setOverlayOpen: (open: boolean) => void = () => {};
-    function OverlayHost() {
-      const [open, setOpen] = useState(false);
-      setOverlayOpen = setOpen;
-      return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
-    }
-    const mounted = await mountForInteraction(createElement(OverlayHost));
+    const mounted = await mountForInteraction(
+      createElement(OverlayHost, {
+        onSetter: (set) => {
+          setOverlayOpen = set;
+        },
+      }),
+    );
     unmount = mounted.unmount;
 
     mounted.host.querySelector<HTMLButtonElement>('button[aria-label="Start listening"]')?.click();

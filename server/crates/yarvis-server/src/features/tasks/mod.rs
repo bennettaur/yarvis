@@ -16,7 +16,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::types::Json as SqlJson;
@@ -75,6 +75,12 @@ impl TaskScope {
             _ => None,
         }
     }
+}
+
+/// The calendar day `now` falls on in `zone`. Task dates are the user's own
+/// days, so what is due today is never judged by the UTC one.
+pub fn local_day<Tz: TimeZone>(now: DateTime<Utc>, zone: &Tz) -> NaiveDate {
+    now.with_timezone(zone).date_naive()
 }
 
 /// Who is meant to do a task.
@@ -846,4 +852,24 @@ async fn delete_route(
         .await?
         .map(Json)
         .ok_or_else(ApiError::not_found)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::FixedOffset;
+
+    use super::*;
+
+    #[test]
+    fn the_day_turns_at_local_midnight_behind_and_ahead_of_utc() {
+        let day = |now: &str, hours: i32| {
+            let zone = FixedOffset::east_opt(hours * 3600).unwrap();
+            local_day(now.parse().unwrap(), &zone).to_string()
+        };
+        // Already December 2nd in UTC, still the evening of the 1st here.
+        assert_eq!(day("2026-12-02T01:00:00Z", -5), "2026-12-01");
+        assert_eq!(day("2026-12-02T04:59:59Z", -5), "2026-12-01");
+        assert_eq!(day("2026-12-02T05:00:00Z", -5), "2026-12-02");
+        assert_eq!(day("2026-12-01T20:00:00Z", 9), "2026-12-02");
+    }
 }

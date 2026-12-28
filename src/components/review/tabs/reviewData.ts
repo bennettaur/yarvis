@@ -27,6 +27,10 @@ import {
   useReviewChangedFiles,
 } from "../../../lib/reviewWorkspaces/cache";
 import {
+  type DecisionChecksState,
+  getDecisionChecks,
+} from "../../../lib/reviewWorkspaces/decisionChecks";
+import {
   listReviewDrafts,
   type ReviewDraft,
   type ReviewDrafts,
@@ -124,6 +128,18 @@ export function useMutationTesting(
   );
 }
 
+/** The repo's decision checks and their newest answers on the PR. */
+export function useDecisionChecks(
+  workspaceId: string,
+  prId: string,
+): Resource<DecisionChecksState> {
+  return useCachedResource(
+    `${reviewWorkspacePrefix(prId)}decision-checks`,
+    () => getDecisionChecks(workspaceId, prId),
+    SIDECAR_FRESHNESS,
+  );
+}
+
 /** The PR's verification checklist. Not pinned to a commit: a run finishing changes it. */
 export function useVerificationChecklist(
   workspaceId: string,
@@ -137,17 +153,23 @@ export function useVerificationChecklist(
 }
 
 /**
- * The PR's draft comments. The key carries the head and the report's newest
- * results, so a push or a finished check reads them again: the server brings
- * them in line with the report on every read.
+ * The PR's draft comments. The key carries the head, the report's newest
+ * results and whether each holds there, so a push, a finished check or a kept
+ * result reads them again: the server brings them in line with the report on
+ * every read.
  */
+export const draftsPrefix = (prId: string) => `${reviewWorkspacePrefix(prId)}drafts:`;
+
 export function draftsKey(
   prId: string,
   headSha: string | null,
   checklist: VerificationChecklist | null,
 ): string {
-  const results = checklist?.items.map((i) => i.result?.id ?? "").join(",") ?? "";
-  return `${reviewWorkspacePrefix(prId)}drafts:${headSha ?? ""}:${results}`;
+  const results =
+    checklist?.items
+      .map(({ result }) => (result ? `${result.id}${result.current ? "" : " old"}` : ""))
+      .join(",") ?? "";
+  return `${draftsPrefix(prId)}${headSha ?? ""}:${results}`;
 }
 
 export function useReviewDrafts(

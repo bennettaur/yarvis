@@ -66,16 +66,15 @@ export const fetchPrDetail = (ref: PrRef): Promise<PrDetail> =>
   ref.provider === "github" ? ghPrDetail(ref) : azPrDetail(ref);
 
 export const fetchPrFiles = (ref: PrRef): Promise<PrFileSet> =>
-  ref.provider === "github"
-    ? ghPrFiles(ref)
-    : azPrFiles(ref).then((files) => ({ headSha: null, files, incomplete: false }));
+  ref.provider === "github" ? ghPrFiles(ref) : azPrFiles(ref);
 
 /**
  * One file's diff. GitHub returns patches in the file list, so the file is
- * already complete and no request is made. Azure builds the patch on demand.
+ * already complete and no request is made. Azure builds the patch on demand,
+ * at `sha`, the commit of the list the file came from.
  */
-export const fetchPrFileDiff = (ref: PrRef, file: PrFile): Promise<PrFile> =>
-  ref.provider === "github" ? Promise.resolve(file) : azPrFileDiff(ref, file.filename);
+export const fetchPrFileDiff = (ref: PrRef, file: PrFile, sha: string | null): Promise<PrFile> =>
+  ref.provider === "github" ? Promise.resolve(file) : azPrFileDiff(ref, file.filename, sha);
 
 /**
  * A file's full text at a commit, used to reveal the unchanged code a patch

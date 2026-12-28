@@ -49,8 +49,13 @@ public enum CredentialsRules {
                    help: "OAuth client secret paired with the Google client id, set below under Settings."),
         SecretMeta(key: "parallel_api_key", label: "Parallel API key", placeholder: "Parallel API key",
                    help: "Lets the assistant and the deep-researcher specialist search the web through parallel.ai. Create one at platform.parallel.ai. Searches are billed to that account."),
-        SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
-                   help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
+        SecretMeta(key: "factory_github_app_private_key", label: "Factory GitHub App private key",
+                   placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
+                   help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key."),
+        SecretMeta(key: "factory_anthropic_api_key", label: "Factory container API key", placeholder: "sk-ant-...",
+                   help: "The Anthropic API key container builders' model calls are sent with, on lines whose container credential is the API key. Yarvis adds it on the way out, so the container never holds it. Use a key of its own, with a spend limit. Stored as factory_anthropic_api_key."),
+        SecretMeta(key: "factory_claude_oauth_token", label: "Factory container Claude token", placeholder: "sk-ant-oat01-...",
+                   help: "A token from `claude setup-token`, for lines whose container credential is the Claude subscription. Yarvis adds it on the way out, so the container never holds it. Not yet checked against the API: if calls fail, use an API key. Stored as factory_claude_oauth_token."),
     ]
 
     public static let integrationSettings: [IntegrationSettingMeta] = [
@@ -66,6 +71,9 @@ public enum CredentialsRules {
         IntegrationSettingMeta(key: \.googleClientId, command: "set_google_client_id", label: "Google client id",
                                placeholder: "...apps.googleusercontent.com",
                                help: "Google Cloud OAuth client (Desktop app) id for the calendar integration."),
+        IntegrationSettingMeta(key: \.factoryGithubAppClientId, command: "set_factory_github_app_client_id",
+                               label: "Factory GitHub App client ID", placeholder: "Iv23li...",
+                               help: "Client ID of the GitHub App the factory builds as, on repos set to use it. Its private key goes with the secrets above."),
     ]
 
     /// The stores a user can pick; the server's own vault is set only in server.toml.
@@ -244,6 +252,26 @@ public enum ProvidersRules {
         return .success(input)
     }
 
+    /// Whether to offer a test, going by the provider's own tags. There is none
+    /// for a model that only speaks or embeds, nor for speech-to-text on an API
+    /// with no audio endpoint. The server picks the checks by the tags saved
+    /// under Models when that list has the model enabled, so it can still refuse.
+    public static func canTest(_ model: CustomProviderModel, apiKind: String) -> Bool {
+        if apiKind == "systemone" { return true }
+        let servesSpeech = apiKind == "openai" || apiKind == "openai-chat"
+        return model.capabilities.contains { $0 == "chat" || $0 == "decision" || ($0 == "stt" && servesSpeech) }
+    }
+
+    /// One check's result as the web words it.
+    public static func checkLine(_ result: ModelCheckResult) -> String {
+        let labels = ["chat": "Chat", "decision": "Decision", "transcription": "Speech to text"]
+        let label = labels[result.check] ?? result.check
+        guard result.ok else { return "\(label): \(result.error ?? "failed")" }
+        let answered = "\(label): answered in \(Int(result.latencyMs)) ms"
+        guard let reply = result.reply, !reply.isEmpty else { return answered }
+        return "\(answered) · “\(reply)”"
+    }
+
     public static func apiKeyHelp(apiKind: String) -> String {
         apiKind == "anthropic" ? "Sent as the x-api-key header." : "Sent as Authorization: Bearer."
     }
@@ -300,37 +328,166 @@ public enum ToolsRules {
         "disabled": "Hidden from the agent entirely.",
     ]
 
-    public static let approvalHints: [String: String] = [
-        "ask": "Asks you before every call to this tool.",
-        "auto": "Runs without asking, on turns you typed rather than spoke.",
-    ]
+    private static let ratingHint = "Runs without asking whatever is set here, because you confirmed it only reads and you trust its server. Change its risk to have it ask."
+
+    public static func chatHint(_ tool: RegistryTool, server: McpServer?) -> String {
+        if tool.approval == "auto" { return "Chat runs it without asking, on turns you typed rather than spoke." }
+        return tool.runsByRating(on: server) ? ratingHint : "Chat asks you before every call to this tool."
+    }
+
+    public static func headsDownHint(_ tool: RegistryTool, server: McpServer?) -> String {
+        if tool.runsByRating(on: server), !tool.headsDown { return ratingHint }
+        if tool.effectiveRisk == .high {
+            return "Heads-down mode always asks before a high-risk tool, even when it is allowed here."
+        }
+        if tool.headsDown {
+            return "Heads-down mode calls it without asking, except for calls that always need you, such as a merge outside working hours."
+        }
+        return "Heads-down mode asks you before every call to this tool."
+    }
+
+    public enum RiskFilter: Hashable, Sendable {
+        case any, risk(ToolRisk), unconfirmed
+
+        public static let all: [RiskFilter] = [.any] + ToolRisk.allCases.map(RiskFilter.risk) + [.unconfirmed]
+
+        public var label: String {
+            switch self {
+            case .any: return "Any risk"
+            case .risk(let risk): return risk.label
+            case .unconfirmed: return "Not confirmed"
+            }
+        }
+
+        func matches(_ tool: RegistryTool) -> Bool {
+            switch self {
+            case .any: return true
+            case .risk(let risk): return tool.effectiveRisk == risk
+            case .unconfirmed: return ToolsRules.isUnconfirmed(tool)
+            }
+        }
+    }
+
+    /// The app suggested a rating the user hasn't confirmed.
+    public static func isUnconfirmed(_ tool: RegistryTool) -> Bool {
+        tool.suggestedRisk != nil && tool.confirmedRisk == nil
+    }
+
+    /// What the tool list is narrowed to.
+    public struct ToolFilter: Sendable, Equatable {
+        public var search = ""
+        /// Nil for every server and the built-ins.
+        public var serverId: String?
+        public var risk = RiskFilter.any
+
+        public init(search: String = "", serverId: String? = nil, risk: RiskFilter = .any) {
+            self.search = search
+            self.serverId = serverId
+            self.risk = risk
+        }
+
+        private var wanted: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        public var isOn: Bool { !wanted.isEmpty || serverId != nil || risk != .any }
+
+        func matches(_ tool: RegistryTool) -> Bool {
+            (serverId == nil || tool.serverId == serverId) && risk.matches(tool)
+                && (wanted.isEmpty || "\(tool.name)\n\(tool.description)".lowercased().contains(wanted))
+        }
+    }
 
     public struct ToolGroup: Sendable, Equatable, Identifiable {
+        public var id: String
         public var title: String
         public var tools: [RegistryTool]
-        /// MCP groups can set every tool's approval at once; built-ins can't.
+        /// Only MCP tools have consent to set; a built-in's prompt depends on how the turn was composed.
         public var isMcp: Bool
-        public var id: String { title }
+        /// Nil for the built-ins, and for a server that is no longer listed.
+        public var server: McpServer?
 
-        public var allAuto: Bool { tools.allSatisfy { $0.approval == "auto" } }
-        /// Shown in the header so a collapsed group still says which tools skip the prompt.
-        public var autoCount: Int { tools.filter { $0.source == "mcp" && $0.approval == "auto" }.count }
+        /// Shown in the header, so a collapsed group still says which tools skip the prompt.
+        public var allowances: [String] {
+            guard isMcp else { return [] }
+            let inChat = tools.filter { $0.approval == "auto" }.count
+            let inHeadsDown = tools.filter(\.headsDown).count
+            let byRating = tools.filter { $0.runsByRating(on: server) }.count
+            return [(inChat, "allowed in chat"), (inHeadsDown, "allowed in heads-down"), (byRating, "run as confirmed read")]
+                .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        }
     }
 
     /// Built-ins first, then one group per MCP server in the order its first
     /// tool appears. Empty groups are dropped.
-    public static func groups(_ tools: [RegistryTool], servers: [McpServer]) -> [ToolGroup] {
-        let names = Dictionary(servers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        var groups = [ToolGroup(title: "Built-in", tools: tools.filter { $0.source == "builtin" }, isMcp: false)]
+    public static func groups(_ tools: [RegistryTool], servers: [McpServer], filter: ToolFilter = ToolFilter()) -> [ToolGroup] {
+        let byId = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let shown = tools.filter(filter.matches)
         var order: [String] = []
         var byServer: [String: [RegistryTool]] = [:]
-        for t in tools where t.source == "mcp" {
+        for t in shown where t.isMcp {
             guard let sid = t.serverId else { continue }
             if byServer[sid] == nil { order.append(sid) }
             byServer[sid, default: []].append(t)
         }
-        groups += order.map { ToolGroup(title: names[$0] ?? "Unknown server", tools: byServer[$0] ?? [], isMcp: true) }
-        return groups.filter { !$0.tools.isEmpty }
+        let builtins = ToolGroup(id: "builtin", title: "Built-in", tools: shown.filter { !$0.isMcp }, isMcp: false)
+        return ([builtins] + order.map {
+            ToolGroup(id: "mcp:\($0)", title: byId[$0]?.name ?? "Unknown server", tools: byServer[$0] ?? [], isMcp: true,
+                      server: byId[$0])
+        }).filter { !$0.tools.isEmpty }
+    }
+
+    /// The ticked tools, each with the hash it had when ticked, so one that
+    /// changes under the selection drops out of it.
+    public struct ToolSelection: Sendable, Equatable {
+        private var hashes: [String: String] = [:]
+
+        public init() {}
+
+        public func contains(_ tool: RegistryTool) -> Bool { hashes[tool.id] == tool.contentHash }
+
+        public mutating func set(_ tools: [RegistryTool], _ on: Bool) {
+            for tool in tools { hashes[tool.id] = on ? tool.contentHash : nil }
+        }
+
+        /// The ticked tools in `groups`. One the filter hides isn't acted on.
+        public func picked(in groups: [ToolGroup]) -> [RegistryTool] {
+            groups.filter(\.isMcp).flatMap(\.tools).filter(contains)
+        }
+    }
+
+    /// What the bulk buttons set, in the order they show.
+    public static let bulkActions: [(label: String, consent: ToolConsent)] = [
+        ("Allow in chat", ToolConsent(chat: "auto")),
+        ("Allow in heads-down", ToolConsent(headsDown: true)),
+        ("Allow in both", ToolConsent(chat: "auto", headsDown: true)),
+        ("Ask everywhere", ToolConsent(chat: "ask", headsDown: false)),
+    ]
+
+    /// The tools that went back to asking because their server changed them.
+    public static func resetTools(_ tools: [RegistryTool]) -> [RegistryTool] {
+        tools.filter { $0.resetChat || $0.resetHeadsDown }
+    }
+
+    public static func wasAllowedIn(_ tool: RegistryTool) -> String {
+        if tool.resetChat && tool.resetHeadsDown { return "chat and heads-down" }
+        return tool.resetChat ? "chat" : "heads-down"
+    }
+
+    /// Settles the reset tools, setting each kind of consent only on the tools that lost it.
+    public static func resetDecision(_ tools: [RegistryTool], allow: Bool) -> [ToolChange] {
+        let chat = tools.filter(\.resetChat)
+        let headsDown = tools.filter(\.resetHeadsDown)
+        return [ToolChange.consent(chat, ToolConsent(chat: allow ? "auto" : "ask")),
+                ToolChange.consent(headsDown, ToolConsent(headsDown: allow))].filter { !$0.tools.isEmpty }
+    }
+
+    public static func resetTitle(_ count: Int) -> String {
+        "\(count == 1 ? "1 tool asks" : "\(count) tools ask") again, because the server changed what it says the tool does or takes."
+    }
+
+    /// Nil when every tool was changed.
+    public static func skippedLine(_ names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return "Not changed, because they or their suggested risk changed, or the server removed them, since this list was read: "
+            + "\(names.map(showInvisible).joined(separator: ", ")). Check them in the list and try again."
     }
 
     /// The `claude mcp add` line that registers Yarvis's own endpoint by hand.
@@ -396,6 +553,8 @@ public struct PlaybookField: Sendable, Equatable, Identifiable {
     public var key: String
     public var label: String
     public var hint: String
+    /// Shown only for a repo that builds on Linux.
+    public var containerOnly = false
     public var id: String { key }
 }
 
@@ -404,6 +563,16 @@ public enum ReposRules {
     public static let playbookMaxChars = 4000
 
     public static let playbookFields: [PlaybookField] = [
+        PlaybookField(key: "buildAndTest", label: "Build and test",
+                      hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky."),
+        PlaybookField(key: "tooling", label: "Tooling",
+                      hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name."),
+        PlaybookField(key: "testEnvironment", label: "Test environment",
+                      hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. "
+                        + "Factory builders try each acceptance criterion there before they report done."),
+        PlaybookField(key: "containerSetup", label: "Container setup",
+                      hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
+                      containerOnly: true),
         PlaybookField(key: "ci", label: "CI", hint: "How to handle failing or flaky checks."),
         PlaybookField(key: "pickReviewer", label: "Pick a reviewer", hint: "Who should review a PR here, and how to choose."),
         PlaybookField(key: "feedback", label: "Review feedback", hint: "How to handle review comments and change requests."),
@@ -420,12 +589,21 @@ public enum ReposRules {
                       hint: "What to check on a PR here. Runs as the Playbook verification check."),
     ]
 
+    public static func playbookFields(for d: Draft?) -> [PlaybookField] {
+        playbookFields.filter { d?.containerBuilds == true || !$0.containerOnly }
+    }
+
+    public static let githubIdentityChoices: [(value: String, label: String)] = [
+        ("user", "Your GitHub login"),
+        ("app", "The yarvis GitHub App"),
+    ]
+
     /// The report sections a repo can pick, in report order, with their
     /// Settings labels; mirrors the web's `REPORT_SECTIONS` and `SECTION_LABEL`.
     public static let reportSections: [(key: String, label: String)] = [
         ("summary", "Summary and must-read files"),
         ("changeMap", "Change map"),
-        ("claims", "Claims"),
+        ("claims", "Claim ledger"),
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
         ("security", "Security"),
@@ -489,6 +667,30 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        public var decisionChecks: [DecisionCheckDraft] = []
+        /// `user` or `app`.
+        public var githubIdentity = "user"
+        /// "" for no floor.
+        public var minBuilderIsolation = ""
+        public var containerBuilds = false
+        /// The repo as it was when the form opened; nil for a new one.
+        fileprivate private(set) var opened: Repo?
+        /// What a failed save sent that the server may have stored anyway, so
+        /// the next save sends these again, put back or not.
+        fileprivate private(set) var maybeStoredFields: Set<String> = []
+        fileprivate private(set) var maybeStoredPlaybooks: Set<String> = []
+
+        public mutating func recordMaybeStored(_ update: RepoInput) {
+            maybeStoredFields.formUnion(Set(update.allFields.keys).subtracting(update.unchanged))
+            maybeStoredPlaybooks.formUnion(update.editedPlaybooks)
+        }
+
+        /// Only a repo that builds as the yarvis GitHub App can require signatures.
+        public var buildsAsApp: Bool { githubIdentity == "app" }
+        public var requireSignedApproval = false
+
+        /// One path per line.
+        public var protectedPaths = ""
         public var envTemplate = ""
         public var envPath = ""
         /// As typed; "" keeps the file until archive.
@@ -497,6 +699,7 @@ public enum ReposRules {
         public init() {}
 
         public init(_ r: Repo) {
+            opened = r
             id = r.id
             name = r.name
             cloneUrl = r.cloneUrl
@@ -509,44 +712,95 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            decisionChecks = (r.decisionChecks ?? []).map(DecisionCheckDraft.init)
+            githubIdentity = r.githubIdentity ?? "user"
+            minBuilderIsolation = r.minBuilderIsolation ?? ""
+            containerBuilds = r.containerBuilds ?? false
+            requireSignedApproval = r.requireSignedApproval ?? false
+            protectedPaths = (r.protectedPaths ?? []).joined(separator: "\n")
             envTemplate = r.envTemplate ?? ""
             envPath = r.envPath ?? ""
             envTtlMinutes = r.envTtlMinutes.map(String.init) ?? ""
         }
     }
 
-    /// What Save sends, or the web's refusal.
+    /// What Save sets the signed-approval requirement to, or nil when the user
+    /// left it alone and no failed save may have stored it. Taking the repo off
+    /// the app turns it off. Another device can change it while the form is
+    /// open, so only a difference from the value the form opened with counts as
+    /// the user's edit.
+    static func signingChange(_ d: Draft, latest: Repo) -> Bool? {
+        // A repo another device moved onto the app isn't this form's to turn off.
+        let leavesApp = latest.githubIdentity == "app"
+            && (d.opened?.githubIdentity == "app" || d.maybeStoredFields.contains("githubIdentity"))
+        guard d.buildsAsApp || leavesApp else { return nil }
+        let required = d.buildsAsApp && d.requireSignedApproval
+        let edited = required != (d.opened?.requireSignedApproval ?? false)
+        return edited || d.maybeStoredFields.contains("requireSignedApproval") ? required : nil
+    }
+
+    /// What saving an open repo sends: only what the user changed, so an old
+    /// form can't undo a change made elsewhere. `latest` is the repo as the
+    /// server has it now. A save replaces every playbook, so the ones the
+    /// user left alone come from there.
+    public static func update(_ d: Draft, latest: Repo) -> Result<RepoInput, SettingsFormError> {
+        input(d).map { edited in
+            guard let opened = d.opened else { return edited }
+            let before = fields(Draft(opened)), beforeFields = before.allFields
+            var changes = edited
+            changes.unchanged = Set(edited.allFields.filter { beforeFields[$0.key] == $0.value }.keys)
+                .subtracting(d.maybeStoredFields)
+            let playbooks = edited.playbooks.filter {
+                before.playbooks[$0.key] != $0.value || d.maybeStoredPlaybooks.contains($0.key)
+            }
+            changes.editedPlaybooks = Set(playbooks.keys)
+            changes.playbooks = (latest.playbooks ?? [:]).merging(playbooks) { $1 }
+            changes.requireSignedApproval = signingChange(d, latest: latest)
+            return changes
+        }
+    }
+
+    /// The whole form as the server takes it, or the web's refusal. A new repo
+    /// sends this, and an open one sends `update`.
     public static func input(_ d: Draft) -> Result<RepoInput, SettingsFormError> {
+        let input = fields(d)
+        if input.cloneUrl.isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
+        if input.tracker?.provider == "azure-boards", input.tracker?.project?.isEmpty != false {
+            return .failure(SettingsFormError("An Azure Boards project is required."))
+        }
+        if input.tracker?.provider == "jira", input.tracker?.projectKey?.isEmpty != false {
+            return .failure(SettingsFormError("A JIRA project key is required."))
+        }
+        if d.verificationChecks?.isEmpty == true {
+            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
+        }
+        if input.envTtlMinutes == nil, !d.envTtlMinutes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
+        }
+        return .success(input)
+    }
+
+    /// The form's fields, without checking them.
+    private static func fields(_ d: Draft) -> RepoInput {
         let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if trim(d.cloneUrl).isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
         let tracker: RepoTracker?
         switch d.trackerProvider {
         case "github":
             tracker = RepoTracker(provider: "github")
         case "azure-boards":
-            let project = trim(d.azureProject)
-            if project.isEmpty { return .failure(SettingsFormError("An Azure Boards project is required.")) }
             let area = trim(d.azureAreaPath)
-            tracker = RepoTracker(provider: "azure-boards", project: project, areaPath: area.isEmpty ? nil : area)
+            tracker = RepoTracker(provider: "azure-boards", project: trim(d.azureProject),
+                                  areaPath: area.isEmpty ? nil : area)
         case "jira":
-            let key = trim(d.jiraProjectKey)
-            if key.isEmpty { return .failure(SettingsFormError("A JIRA project key is required.")) }
-            tracker = RepoTracker(provider: "jira", projectKey: key)
+            tracker = RepoTracker(provider: "jira", projectKey: trim(d.jiraProjectKey))
         default:
             tracker = nil
         }
-        if d.verificationChecks?.isEmpty == true {
-            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
-        }
-        let ttl = trim(d.envTtlMinutes)
-        let minutes = Int(ttl).flatMap { $0 > 0 ? $0 : nil }
-        if !ttl.isEmpty && minutes == nil {
-            return .failure(SettingsFormError("The env file's time limit must be a whole number of minutes, or blank."))
-        }
         // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
-        let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
-        return .success(RepoInput(
+        // A save replaces every playbook, so one this form doesn't show is sent back as it was.
+        let playbooks = d.playbooks.merging(playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") }) { $1 }
+        return RepoInput(
             cloneUrl: trim(d.cloneUrl),
             name: trim(d.name).isEmpty ? nil : trim(d.name),
             setupScript: trim(d.setupScript).isEmpty ? nil : trim(d.setupScript),
@@ -555,9 +809,15 @@ public enum ReposRules {
             tracker: tracker,
             playbooks: playbooks,
             verificationChecks: d.verificationChecks,
+            decisionChecks: d.decisionChecks.map(\.check),
+            protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
             envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
             envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
-            envTtlMinutes: minutes))
+            envTtlMinutes: Int(trim(d.envTtlMinutes)).flatMap { $0 > 0 ? $0 : nil },
+            factory: d.id == nil ? nil : RepoFactoryInput(
+                githubIdentity: d.githubIdentity,
+                minBuilderIsolation: d.minBuilderIsolation.isEmpty ? nil : d.minBuilderIsolation,
+                containerBuilds: d.containerBuilds))
     }
 
     // MARK: Terminals

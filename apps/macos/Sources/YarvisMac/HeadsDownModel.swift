@@ -4,7 +4,7 @@ import YarvisClient
 
 /// The Heads down page's tabs.
 enum HeadsDownTab: String, CaseIterable, Identifiable {
-    case overview, conversation, routines, history, settings
+    case overview, conversation, history, settings
 
     var id: Self { self }
 
@@ -12,7 +12,6 @@ enum HeadsDownTab: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "Overview"
         case .conversation: return "Conversation"
-        case .routines: return "Routines"
         case .history: return "History"
         case .settings: return "Settings"
         }
@@ -50,9 +49,17 @@ final class HeadsDownModel {
     /// Why the main lists last failed to load.
     private(set) var error: String?
     private(set) var settingsError: String?
+    /// Why a tool the user just allowed still asks. Its card is gone by then, so the page says it.
+    private(set) var allowError: ToolAllowError?
+    /// What the header and the cards show beyond the lists, such as an error or
+    /// an open comment box, by what it is on. A change moves the cards below.
+    private(set) var cardDetails: [String: String] = [:]
     private(set) var refreshing = false
     /// A reload was asked for while one ran, so one more runs after it.
     @ObservationIgnored private var reloadAgain = false
+    /// Bumped when a safe-to-ship change ends, so a read of the streams that
+    /// started before it can't put the old mark back.
+    @ObservationIgnored private var shipGeneration = 0
     /// True while the page is on screen and following the live stream.
     @ObservationIgnored private var following = false
     /// The stream just reconnected, so the next read checks whether the live
@@ -90,9 +97,25 @@ final class HeadsDownModel {
         if questionFlow != nil { loadDialog() }
     }
 
+    /// The streams the Overview lists. Watches are on the Automations page.
+    var workStreams: [WorkStream]? { streams?.filter { !isWatch($0) } }
+
     var workspaceNames: [String: String] {
         Dictionary((app.workspaces?.workspaces ?? []).map { ($0.id.lowercased(), $0.name) },
                    uniquingKeysWith: { a, _ in a })
+    }
+
+    var questionCardsShown: QuestionCardsShown {
+        QuestionCardsShown(questions: questions ?? [], state: state, loadError: error, allowError: allowError?.message,
+                           cardDetails: cardDetails, workspaceNames: workspaceNames)
+    }
+
+    var streamCardsShown: StreamCardsShown {
+        StreamCardsShown(cards: questionCardsShown, approvals: autoApprovals ?? [], streams: workStreams ?? [])
+    }
+
+    func noteCardDetail(_ id: String, _ detail: String?) {
+        if cardDetails[id] != detail { cardDetails[id] = detail }
     }
 
     // MARK: Loading
@@ -114,7 +137,11 @@ final class HeadsDownModel {
                 // Dropped while its tab is closed, so opening it later doesn't show an old copy.
                 if tab != .conversation { conversation = nil }
                 let conversationRead = tab == .conversation ? Task { await loadConversation() } : nil
-                apply(await HeadsDownLoad.read(client), reconcilingLive: reconcile)
+                let generation = shipGeneration
+                var load = await HeadsDownLoad.read(client)
+                if generation != shipGeneration { load.streams = nil }
+                apply(load, reconcilingLive: reconcile)
+                if allowError != nil, let tools = try? await client.headsDownAllowedTools() { showAllowedTools(tools) }
                 await conversationRead?.value
             } while reloadAgain
             refreshing = false
@@ -144,6 +171,11 @@ final class HeadsDownModel {
         if let fresh, self[keyPath: key] != fresh { self[keyPath: key] = fresh }
     }
 
+    private func showAllowedTools(_ tools: [HeadsDownAllowedTool]) {
+        update(\.allowedTools, tools)
+        if allowError?.isSettled(by: tools) == true { allowError = nil }
+    }
+
     /// Read when its tab opens, and with the lists while it stays open.
     func loadConversation() async {
         conversationGeneration += 1
@@ -166,7 +198,7 @@ final class HeadsDownModel {
             async let config = client.headsDownConfig()
             async let tools = client.headsDownAllowedTools()
             update(\.config, try await config)
-            update(\.allowedTools, try await tools)
+            showAllowedTools(try await tools)
             if providers == nil { providers = try await client.chatProviders().filter { !$0.models.isEmpty } }
             settingsError = nil
         } catch {
@@ -226,9 +258,27 @@ final class HeadsDownModel {
         reload()
     }
 
+    func safeToShipHead(_ id: String) async throws -> String {
+        try await client.safeToShipHead(id: id)
+    }
+
+    /// Marks or unmarks a stream's PR safe to ship, and shows the answer at
+    /// once: until the lists are read again, the card would offer the button
+    /// just pressed.
+    func changeShip(_ id: String, _ action: @Sendable (YarvisClient) async throws -> WorkStreamShip) async throws {
+        // Also on a failure: the server may have saved the change and only its answer got lost.
+        defer {
+            shipGeneration += 1
+            reload()
+        }
+        let ship = try await action(client)
+        if let index = streams?.firstIndex(where: { $0.id == id }) { streams?[index].ship = ship }
+    }
+
     /// A question on the page was answered. Its card may have allowed a tool,
     /// so the Settings tab, when showing, reads its list again too.
-    func questionAnswered() {
+    func questionAnswered(allowError: ToolAllowError?) {
+        self.allowError = allowError
         reload()
         if tab == .settings { Task { await loadSettings() } }
     }
@@ -245,27 +295,7 @@ final class HeadsDownModel {
         try await client.headsDownPassMessages(id: id)
     }
 
-    func reloadRoutines() async throws {
-        try await changeRoutines { try await $0.reloadHeadsDownRoutines() }
-    }
-
-    func createRoutine(_ routine: NewHeadsDownRoutine) async throws {
-        try await changeRoutines { try await $0.createHeadsDownRoutine(routine) }
-    }
-
-    func setRoutineEnabled(_ name: String, enabled: Bool) async throws {
-        try await changeRoutines { try await $0.setHeadsDownRoutineEnabled(name: name, enabled: enabled) }
-    }
-
-    func deleteRoutine(_ name: String) async throws {
-        try await changeRoutines { try await $0.deleteHeadsDownRoutine(name: name) }
-    }
-
-    /// Every routine route answers with the whole list, so it replaces the one shown.
-    private func changeRoutines(_ action: @Sendable (YarvisClient) async throws -> HeadsDownRoutines) async throws {
-        routines = try await action(client)
-        routinesError = nil
-    }
+    func openAutomations() { app.section = .jobs }
 
     func openWorkspace(_ id: String) {
         app.openWorkspace(id: id)
@@ -304,8 +334,8 @@ final class HeadsDownModel {
     }
 
     /// The front question was answered or dismissed: show the next, or close.
-    func dialogAnswered() {
-        questionFlow?.answered()
+    func dialogAnswered(allowError: ToolAllowError?) {
+        questionFlow?.answered(allowError: allowError)
         if following { reload() }
         loadDialog()
     }

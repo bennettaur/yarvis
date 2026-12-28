@@ -43,7 +43,7 @@ class WorkspacesClientTest {
                 """[{"id":"$workspaceId","name":"Fix login","slug":"fix-login","status":"active","rootPath":"/w/fix-login",
                     "summary":null,"mergedPrUrl":null,"error":null,"archivedAt":null,"createdAt":"2026-11-20T10:00:00.000Z",
                     "repoNames":["yarvis"],"lastActiveAt":"2026-11-26T09:00:00.000Z",
-                    "mainPrNumber":42,"prs":[{"repoName":"yarvis","prNumber":42,"prState":"open","isDraft":true,"mergeable":"MERGEABLE",
+                    "mainPrNumber":42,"factoryRun":{"id":"f1","title":"Ship it","sourceNumber":7},"prs":[{"repoName":"yarvis","prNumber":42,"prState":"open","isDraft":true,"mergeable":"MERGEABLE",
                             "checkRollup":"pending","reviewDecision":null}]}]""",
             ),
         )
@@ -54,6 +54,7 @@ class WorkspacesClientTest {
         assertEquals(listOf("yarvis"), row.repoNames)
         assertEquals(42, row.prs.single().prNumber)
         assertEquals(42, row.mainPrNumber)
+        assertEquals(WorkspaceFactoryRun("f1", "Ship it", 7), row.factoryRun)
         assertEquals(true, row.prs.single().isDraft)
         assertNull(row.prs.single().reviewDecision)
         val request = server.next()
@@ -276,13 +277,15 @@ class WorkspacesClientTest {
             json(
                 200,
                 """[{"id":"r1","name":"yarvis","owner":"bennettaur","repo":"yarvis","cloneUrl":"git@github.com:bennettaur/yarvis.git",
-                     "defaultBranch":"main","provider":"github","createdAt":"2026-11-01T00:00:00.000Z"}]""",
+                     "defaultBranch":"main","provider":"github","requireSignedApproval":true,"createdAt":"2026-11-01T00:00:00.000Z"}]""",
             ),
         )
         server.enqueue(json(200, """["main","feature/x"]"""))
         server.enqueue(json(200, """[{"id":"t1","title":"Fix the login bug","status":"open"}]"""))
 
-        assertEquals("bennettaur/yarvis", client.repos().single().fullName)
+        val repo = client.repos().single()
+        assertEquals("bennettaur/yarvis", repo.fullName)
+        assertTrue(repo.requireSignedApproval)
         assertEquals(listOf("main", "feature/x"), client.repoBranches("r1"))
         assertEquals("t1", client.openTasks().single().id)
 
@@ -329,5 +332,25 @@ class WorkspacesClientTest {
         val kill = server.next()
         assertEquals("/api/core/pty_kill", kill.url.encodedPath)
         assertEquals(Json.parseToJsonElement("""{"id":"$id"}"""), bodyOf(kill))
+    }
+
+    @Test
+    fun `teammates decode, with what nothing reported left null`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"teammates":[
+                    {"id":"ws-teammate:$workspaceId/4242/3","name":"tester","scrolledInTmux":true,"work":"testing","lastAction":"cargo test","model":"opus"},
+                    {"id":"ws-teammate:$workspaceId/4242/4","name":null,"scrolledInTmux":false,"work":null,"lastAction":null,"model":null}
+                ],"tmuxMissing":true}""",
+            ),
+        )
+
+        val team = client.teammates(workspaceId)
+
+        assertEquals("/api/sidecar/api/workspaces/$workspaceId/teammates", server.next().url.encodedPath)
+        assertEquals(Teammate("ws-teammate:$workspaceId/4242/3", "tester", true, "testing", "cargo test", "opus"), team.teammates[0])
+        assertEquals(Teammate("ws-teammate:$workspaceId/4242/4"), team.teammates[1])
+        assertTrue(team.tmuxMissing)
     }
 }

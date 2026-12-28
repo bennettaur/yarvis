@@ -14,6 +14,8 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     private var pendingResize: Task<Void, Never>?
     private unowned let app: AppModel
     private let client: YarvisClient
+    /// Set for a teammate's terminal, whose size tmux decides.
+    let serverSized: ServerSizedTerminalState?
     /// Set by `.reset`: the next output is a snapshot being replayed.
     private var snapshotNext = false
     /// True while SwiftTerm's replies to a replayed snapshot are still queued.
@@ -31,6 +33,9 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     /// Long enough that a window drag sends one resize, not dozens.
     private static let resizeDebounce = Duration.milliseconds(80)
 
+    /// Why the server refused a teammate's terminal, sent just before it closes it.
+    private var refusal: String?
+
     /// Typed once the shell first prints, then cleared.
     private var initialCommand: String?
 
@@ -42,7 +47,14 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
         self.client = client
         self.sessionId = sessionId
         self.initialCommand = initialCommand
-        view = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        if isTeammateSession(sessionId) {
+            let state = ServerSizedTerminalState()
+            serverSized = state
+            view = ServerSizedTerminalView(state: state)
+        } else {
+            serverSized = nil
+            view = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        }
         TerminalAppearance.shared.attach(view)
         let terminal = view.terminalDimensions
         var mayReconnect: (@Sendable () async -> Bool)?
@@ -90,9 +102,20 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
 
     /// Bytes for the PTY that skip SwiftTerm's key encoding.
     func sendRaw(_ text: String) {
+        guard mayType else { return }
         let pty = self.pty
         let bytes = Data(text.utf8)
         Task { await pty.send(input: bytes) }
+    }
+
+    /// SwiftTerm turns scrolling and mouse movement into input for some programs,
+    /// and a teammate's terminal sits in a page the user scrolls past. So one may
+    /// only be sent input while it has the keyboard.
+    private var mayType: Bool { serverSized == nil || hasKeyboard }
+
+    private var hasKeyboard: Bool {
+        guard let window = view.window else { return false }
+        return window.isKeyWindow && window.firstResponder === view
     }
 
     func makeFirstResponder() {
@@ -102,7 +125,7 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     /// Types the dropped files' paths, bracketed like any paste when the
     /// program asked for that.
     func paste(files: [URL]) {
-        guard !ended, !files.isEmpty else { return }
+        guard !ended, mayType, !files.isEmpty else { return }
         view.pasteText(droppedFilesText(files.map(\.path)))
     }
 
@@ -112,7 +135,7 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let view = self.view
-        var entries: [TerminalMenuEntry] = [.action("Paste") { view.paste(view) }]
+        var entries: [TerminalMenuEntry] = mayType ? [.action("Paste") { view.paste(view) }] : []
         // SwiftTerm's copy empties the clipboard when nothing is selected.
         if view.selectionActive { entries.insert(.action("Copy") { view.copy(view) }, at: 0) }
         if let own = menuEntries?(), !own.isEmpty { entries += [.separator] + own }
@@ -120,6 +143,27 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     }
 
     private func apply(_ update: PtyConnection.Update) async {
+        if let serverSized, let view = view as? ServerSizedTerminalView {
+            switch update {
+            case .size(let cols, let rows, _):
+                serverSized.problem = nil
+                // At once, so the output after this is drawn at its own size.
+                view.show(cols: Int(cols), rows: Int(rows))
+                return
+            case .error(let message):
+                refusal = message
+                return
+            case .refused:
+                serverSized.problem = refusal ?? "the terminal connection closed"
+                return
+            case .reconnecting:
+                refusal = nil
+                serverSized.problem = "Can't reach this terminal. Trying again…"
+                return
+            case .reset, .output, .exit, .signedOut:
+                break
+            }
+        }
         switch update {
         case .reset:
             // RIS, so a snapshot replays onto a clean screen.
@@ -176,7 +220,7 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
     nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
         let bytes = Data(data)
         MainActor.assumeIsolated {
-            guard !replaying else { return }
+            guard !replaying, mayType else { return }
             let pty = self.pty
             Task { await pty.send(input: bytes) }
         }
@@ -186,6 +230,7 @@ final class TerminalController: NSObject, TerminalViewDelegate, NSMenuDelegate {
         let cols = UInt16(clamping: newCols)
         let rows = UInt16(clamping: newRows)
         MainActor.assumeIsolated {
+            guard serverSized == nil else { return }
             pendingResize?.cancel()
             let pty = self.pty
             pendingResize = Task {

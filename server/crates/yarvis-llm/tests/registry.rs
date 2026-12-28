@@ -392,6 +392,21 @@ fn builds_each_custom_kind_from_the_row() {
 }
 
 #[test]
+fn refuses_to_chat_with_a_gemini_decision_model() {
+    let ctx = with_keys(BuiltInSecrets {
+        gemini_api_key: Some("x".into()),
+        ..Default::default()
+    });
+    let error = resolve_model(&ctx, "gemini", "gemini-decision-2", None)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("decision questions only"),
+        "{error}"
+    );
+}
+
+#[test]
 fn refuses_an_unknown_custom_provider_id() {
     assert!(resolve_model(&no_keys(), "custom:does-not-exist", "x", None).is_err());
 }

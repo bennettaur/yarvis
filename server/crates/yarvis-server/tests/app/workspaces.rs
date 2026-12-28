@@ -256,6 +256,39 @@ async fn saves_a_tracker_given_when_the_repo_is_created() {
 }
 
 #[tokio::test]
+async fn saves_keeps_and_clears_a_repos_protected_paths() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    assert_eq!(repo["protectedPaths"], json!([]));
+    let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
+
+    let (status, saved) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [" ./src/billing/ ", "", "/db/schema.sql", "src/billing"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["protectedPaths"],
+        json!(["src/billing", "db/schema.sql"])
+    );
+
+    let (_, kept) = api
+        .call("PATCH", &path, Some(json!({ "name": "Widget" })))
+        .await;
+    assert_eq!(kept["protectedPaths"], saved["protectedPaths"]);
+
+    for bad in ["src/*.rs", "/", ".", "../x", "src//x"] {
+        let (status, _) = api
+            .call("PATCH", &path, Some(json!({ "protectedPaths": [bad] })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let (_, cleared) = api
+        .call("PATCH", &path, Some(json!({ "protectedPaths": [] })))
+        .await;
+    assert_eq!(cleared["protectedPaths"], json!([]));
+}
+
+#[tokio::test]
 async fn saves_keeps_and_clears_a_repos_tracker() {
     let (api, _root) = api().await;
     let repo = widget(&api).await;
@@ -348,6 +381,33 @@ async fn saves_a_repos_verification_checks_in_report_order_and_null_goes_back_to
     );
     let (_, cleared) = patch(json!({ "verificationChecks": null })).await;
     assert_eq!(cleared["verificationChecks"], Value::Null);
+}
+
+#[tokio::test]
+async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_out() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    assert_eq!(repo["decisionChecks"], json!([]));
+    let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
+    let check = json!({ "name": "Logs", "question": "Does it log a token?", "paths": ["src/**"] });
+
+    let (_, set) = api
+        .call("PATCH", &path, Some(json!({ "decisionChecks": [check] })))
+        .await;
+    assert_eq!(set["decisionChecks"], json!([check]));
+    let (_, renamed) = api
+        .call("PATCH", &path, Some(json!({ "name": "renamed" })))
+        .await;
+    assert_eq!(renamed["decisionChecks"], json!([check]));
+    let unnamed = json!({ "decisionChecks": [{ "name": "", "question": "Any?" }] });
+    assert_eq!(
+        api.call("PATCH", &path, Some(unnamed)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, cleared) = api
+        .call("PATCH", &path, Some(json!({ "decisionChecks": [] })))
+        .await;
+    assert_eq!(cleared["decisionChecks"], json!([]));
 }
 
 #[tokio::test]

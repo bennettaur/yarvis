@@ -70,9 +70,8 @@ pub struct DecisionAnswer {
     pub reason: String,
 }
 
-/// How sure a System One model must be of the option it picks. Its
-/// probabilities aren't known to be calibrated, so this errs high, matching
-/// auto mode's bar.
+/// How sure a System One or Gemini Decision model must be of the option it
+/// picks. Matches auto mode's bar, which isn't measured on either.
 const SYSTEM_ONE_CONFIDENCE: f64 = 0.8;
 
 /// Long enough for one sentence; a reason is shown in logs and the playground.
@@ -89,6 +88,16 @@ pub struct AskDecision<'a> {
     pub cancel: CancellationToken,
 }
 
+/// Why [`ask_decision`] has no pick.
+#[derive(Debug, thiserror::Error)]
+pub enum AskError {
+    /// The model answered without picking one of the options.
+    #[error("{0}")]
+    NoPick(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Asks the decision model to pick one of the options. Errors on any
 /// failure, including options that can't be asked about, so the caller
 /// decides what a missing answer means.
@@ -96,9 +105,9 @@ pub async fn ask_decision(
     ctx: &ProviderContext,
     selection: &ModelSelection,
     request: AskDecision<'_>,
-) -> Result<DecisionAnswer, String> {
+) -> Result<DecisionAnswer, AskError> {
     if let Some(problem) = options_problem(request.options) {
-        return Err(problem);
+        return Err(AskError::Failed(problem));
     }
     let values: Vec<String> = request.options.iter().map(|o| o.value.clone()).collect();
     // `reason` first so a model decoding against the schema explains itself
@@ -123,21 +132,23 @@ pub async fn ask_decision(
             schema: &schema,
             system_one: Some(system_one_choice(request.instructions, &values)),
             ollama_max_tokens: None,
+            max_retries: None,
+            timeout: None,
             cancel: request.cancel,
         },
     )
     .await
-    .map_err(|e| describe_error(&e))?;
+    .map_err(|e| AskError::Failed(describe_error(&e)))?;
     if !values.contains(&answer.choice) {
         // System One's "not sure" arrives as an empty choice with the reason.
-        return Err(if answer.choice.is_empty() {
+        return Err(AskError::NoPick(if answer.choice.is_empty() {
             answer.reason
         } else {
             format!(
                 "the decision model answered \"{}\", which isn't an option",
                 answer.choice
             )
-        });
+        }));
     }
     // Bounded for wherever it is shown: the reason is model-written and may
     // quote the input.
@@ -246,13 +257,13 @@ fn system_one_choice(instructions: &str, values: &[String]) -> SystemOneDecision
                     let percent = (probabilities[choice] * 100.0).round();
                     DecisionAnswer {
                         choice: choice.clone(),
-                        reason: format!("System One put \"{choice}\" at {percent}%"),
+                        reason: format!("The decision model put \"{choice}\" at {percent}%"),
                     }
                 }
                 _ => DecisionAnswer {
                     choice: String::new(),
                     reason: format!(
-                        "System One was sure of {} options, not one",
+                        "The decision model was sure of {} options, not one",
                         confident.len()
                     ),
                 },
@@ -347,19 +358,28 @@ async fn ask_specialist(
     match answer {
         Ok(answer) => Some(Ok(answer)),
         Err(e) => {
-            let e = redact_secrets(&e);
-            tracing::warn!("[decision] {name}: failed, falling back: {e}");
-            Some(Err(e))
+            let message = redact_secrets(&e.to_string());
+            match e {
+                // What the model answered can quote a web page or a message.
+                AskError::NoPick(_) => {
+                    tracing::warn!("[decision] {name}: picked no option, falling back");
+                }
+                AskError::Failed(_) => {
+                    tracing::warn!("[decision] {name}: failed, falling back: {message}");
+                }
+            }
+            Some(Err(message))
         }
     }
 }
 
-/// How long a judgement may hold up a notification or a `remember` call.
+/// How long a judgement may hold up a notification, a `remember` call or a
+/// page the assistant is reading.
 /// Shorter than the decision model's own timeout, since the user is waiting.
 /// Trial mode is held to it too, so it shows what `on` would have done.
 const JUDGE_DEADLINE: Duration = Duration::from_secs(8);
 
-/// An answer to record, with how long it took.
+/// An answer, with how long it took.
 pub struct Judged {
     pub answer: Result<DecisionAnswer, String>,
     pub elapsed_ms: i32,
@@ -371,8 +391,8 @@ impl Judged {
     }
 }
 
-/// [`ask_specialist`] within [`JUDGE_DEADLINE`], for the uses whose answers
-/// are recorded.
+/// [`ask_specialist`] within [`JUDGE_DEADLINE`], for the uses that keep or
+/// show the answer, a failed one included.
 pub async fn judge(
     state: &AppState,
     settings: &DecisionModelConfig,
@@ -402,8 +422,8 @@ pub async fn judge(
         answer,
         elapsed_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),
     };
-    // The reason can quote a private message or memory, so it goes only in the
-    // record, which is deleted with what it is about.
+    // The reason can quote a private message, a memory or a web page, so it is
+    // left for the caller to keep or drop.
     if let Some(choice) = judged.choice() {
         tracing::info!("[decision] {name}: {choice}");
     }

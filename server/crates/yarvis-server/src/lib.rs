@@ -126,6 +126,7 @@ pub struct AppState {
     pub review_workspaces: features::review_workspaces::State,
     pub review_prep: features::review_prep::State,
     pub pr: features::pr::State,
+    pub digest: features::digest::State,
     pub heads_down: features::heads_down::State,
     /// The caffeinate this server runs to keep its machine awake, if any.
     pub keep_awake: features::keep_awake::State,
@@ -228,6 +229,7 @@ impl AppState {
             review_workspaces: Default::default(),
             review_prep: Default::default(),
             pr: Default::default(),
+            digest: Default::default(),
             heads_down: Default::default(),
             keep_awake: Default::default(),
             artifacts: Default::default(),

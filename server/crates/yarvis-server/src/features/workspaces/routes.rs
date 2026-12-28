@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::decision_checks::{DecisionCheck, normalize_decision_checks};
 use super::env_file::{fill_env_file, remove_env_file};
 use super::env_template::{self, EnvTemplate, check_env_path, check_ttl};
 use super::harnesses::{harness_user_launchable, is_valid_harness_id};
@@ -27,12 +28,13 @@ use super::service::{
 };
 use super::tracker::RepoTracker;
 use crate::AppState;
-use crate::auth::Admin;
 use crate::auth::fresh::Fresh;
+use crate::auth::{Admin, DeviceContext};
 use crate::error::{ApiError, ApiResult};
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
+use crate::store::StoreError;
 
 mod views;
 
@@ -168,6 +170,7 @@ struct CreateRepoBody {
     tracker: Option<RepoTracker>,
     playbooks: Option<PlaybookInput>,
     verification_checks: Option<Vec<String>>,
+    decision_checks: Option<Vec<DecisionCheck>>,
     /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
@@ -230,6 +233,14 @@ fn validated_playbooks(playbooks: Option<PlaybookInput>) -> ApiResult<Option<Val
         .transpose()
 }
 
+fn validated_decision_checks(
+    checks: Option<Vec<DecisionCheck>>,
+) -> ApiResult<Option<Vec<DecisionCheck>>> {
+    checks
+        .map(|c| normalize_decision_checks(c).map_err(ApiError::bad_request))
+        .transpose()
+}
+
 async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let body: CreateRepoBody = json_body(&body)?;
     if body.clone_url.is_empty() {
@@ -247,6 +258,7 @@ async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Re
             .verification_checks
             .map(verification_checks)
             .transpose()?,
+        decision_checks: validated_decision_checks(body.decision_checks)?.unwrap_or_default(),
         env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
@@ -301,6 +313,8 @@ struct UpdateRepoBody {
     /// Null goes back to the app's defaults; leaving it out keeps it.
     #[serde(default)]
     verification_checks: Patch<Vec<String>>,
+    /// Replaces every decision check.
+    decision_checks: Option<Vec<DecisionCheck>>,
     /// `user` or `app`: how factory builds on this repo reach GitHub.
     github_identity: Option<GithubIdentity>,
     /// The least builder isolation factory runs on this repo get. Null
@@ -309,6 +323,8 @@ struct UpdateRepoBody {
     min_builder_isolation: Patch<BuilderIsolation>,
     /// Whether the repo builds and tests on Linux.
     container_builds: Option<bool>,
+    /// Files and folders whose changes a person always looks at.
+    protected_paths: Option<Vec<String>>,
     /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
@@ -318,10 +334,13 @@ struct UpdateRepoBody {
     /// Null keeps a filled file until archive.
     #[serde(default)]
     env_ttl_minutes: Patch<i32>,
+    /// Leaving it out keeps it. Changing it needs a fresh sign-in.
+    require_signed_approval: Option<bool>,
 }
 
 async fn update_repo(
     State(state): State<AppState>,
+    fresh: Result<Fresh<Admin>, ApiError>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Response> {
@@ -343,21 +362,56 @@ async fn update_repo(
         tracker,
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
+        decision_checks: validated_decision_checks(body.decision_checks)?,
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,
+        protected_paths: body
+            .protected_paths
+            .map(|paths| service::normalize_protected_paths(&paths))
+            .transpose()
+            .map_err(ApiError::bad_request)?,
         env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
+        require_signed_approval: body.require_signed_approval,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
     };
-    match service::update_repo(db(&state)?, id, patch)
-        .await
-        .map_err(bad_request)?
-    {
-        Some(repo) => Ok(Json(repo).into_response()),
-        None => Err(ApiError::not_found()),
+    let updated = match service::update_repo(db(&state)?, id, patch, fresh.is_ok()).await {
+        // The sign-in check's own error says why, such as the database being down.
+        Err(e @ WorkspaceError::NeedsFreshSignIn) => {
+            return Err(fresh.err().unwrap_or_else(|| e.into()));
+        }
+        other => other
+            .map_err(bad_request)?
+            .ok_or_else(ApiError::not_found)?,
+    };
+    if let (Some(changed), Ok(Fresh { device, .. })) = (&updated.signing_changed_repo, &fresh) {
+        let required = updated.repo.require_signed_approval;
+        // An error here would tell the client a finished save had failed.
+        if let Err(e) = record_signing_change(&state, device, changed, required).await {
+            tracing::error!("[repos] couldn't record the signed approval change on {changed}: {e}");
+        }
     }
+    Ok(Json(updated.repo).into_response())
+}
+
+/// Tells every device that a repo's signed-approval requirement was set.
+async fn record_signing_change(
+    state: &AppState,
+    device: &DeviceContext,
+    repo: &str,
+    required: bool,
+) -> Result<(), StoreError> {
+    state
+        .events
+        .append(
+            Some(&device.device_id),
+            "repo.signed_approval_changed",
+            json!({ "repo": repo, "required": required }),
+        )
+        .await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -365,9 +419,9 @@ struct SignedApprovalBody {
     required: bool,
 }
 
-/// Turns the signed-approval requirement on or off. A route of its own
-/// because it needs a fresh sign-in: a stolen admin token that could turn the
-/// requirement off would get around it.
+/// Turns the signed-approval requirement on or off, which `PATCH` can also do
+/// along with other fields. Both need a fresh sign-in: a stolen admin token
+/// that could turn the requirement off would get around it.
 async fn set_signed_approval(
     State(state): State<AppState>,
     Fresh { device, .. }: Fresh<Admin>,
@@ -376,18 +430,17 @@ async fn set_signed_approval(
 ) -> ApiResult<Json<service::Repo>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     let SignedApprovalBody { required } = json_body(&body)?;
-    let repo = service::set_require_signed_approval(db(&state)?, id, required)
+    let patch = UpdateRepoInput {
+        require_signed_approval: Some(required),
+        ..Default::default()
+    };
+    let repo = service::update_repo(db(&state)?, id, patch, true)
         .await
         .map_err(bad_request)?
-        .ok_or_else(ApiError::not_found)?;
-    state
-        .events
-        .append(
-            Some(&device.device_id),
-            "repo.signed_approval_changed",
-            json!({ "repo": format!("{}/{}", repo.owner, repo.repo), "required": required }),
-        )
-        .await?;
+        .ok_or_else(ApiError::not_found)?
+        .repo;
+    let name = format!("{}/{}", repo.owner, repo.repo);
+    record_signing_change(&state, &device, &name, required).await?;
     Ok(Json(repo))
 }
 
@@ -424,6 +477,7 @@ pub fn router() -> Router<AppState> {
         .route("/agent-activity", get(agent_activity))
         .route("/live-sessions", get(live_sessions))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
+        .route("/{id}/teammates", get(teammates))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))
         .route("/{id}/repos/{wr_id}/sync", get(repo_sync))
@@ -454,11 +508,11 @@ async fn list_workspaces(
     Ok(Json(json!(rows)))
 }
 
-/// Which workspaces' agents are working or blocked on a permission prompt,
-/// keyed by workspace id. Polled every few seconds, so it stays free of PR and
-/// repo reads.
+/// Which workspaces' agents are working or waiting on the user, keyed by
+/// workspace id. Polled every few seconds, so it stays free of PR and repo
+/// reads.
 async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
+    let activity = super::agent_activity::workspaces_agent_activity(&state, db(&state)?).await?;
     Ok(Json(json!(activity)))
 }
 
@@ -477,6 +531,17 @@ async fn live_sessions(
     let sessions =
         super::live_sessions::list_live_sessions(&state, db(&state)?, workspace_id).await?;
     Ok(Json(sessions))
+}
+
+/// The workspace's agent team teammates that run in tmux panes.
+async fn teammates(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<super::teammates::Teammates>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    Ok(Json(
+        super::teammates::list_teammates(&state, db(&state)?, id).await?,
+    ))
 }
 
 /// The active workspace (if any) a PR was raised from, so the PR view can link

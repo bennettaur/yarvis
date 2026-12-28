@@ -185,9 +185,10 @@ extension HeadsDownState {
         maxPassesPerDay.map { passesToday >= $0 } ?? false
     }
 
-    /// The header's count of today's passes, with the limit when there is one.
+    /// The header's count of today's passes, with the limit when there is one and what they used.
     public var passesTodayLine: String {
         "Passes today: \(passesToday)" + (maxPassesPerDay.map { " of \($0)" } ?? "")
+            + (usageToday.map { " · \($0.summary)" } ?? "")
     }
 }
 
@@ -315,6 +316,126 @@ public func workStreamStatusLabel(_ status: String) -> String {
     }
 }
 
+/// A watch waits for a condition the user asked to hear about, rather than work to push.
+public func isWatch(_ stream: WorkStream) -> Bool { stream.kind == "watch" }
+
+/// The stages a ship stream goes through, in order. Mirrors the server's `ShipStage`.
+public let shipStages = ["ci", "reviewer", "feedback", "staging_test", "merge", "deploy", "monitor_deploy",
+                         "monitor_production", "test_production", "done"]
+
+/// Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items.
+public func shipStageLabel(_ stage: String) -> String {
+    switch stage {
+    case "ci": return "CI"
+    case "reviewer": return "Reviewer"
+    case "feedback": return "Review feedback"
+    case "staging_test": return "Staging test"
+    case "merge": return "Merge"
+    case "deploy": return "Deploy"
+    case "monitor_deploy": return "Watch deploy"
+    case "monitor_production": return "Watch production"
+    case "test_production": return "Production test"
+    case "done": return "Done"
+    default: return stage
+    }
+}
+
+/// One stage as a ship stream's card shows it.
+public struct ShipStageChip: Sendable, Equatable, Identifiable {
+    public enum Style: Sendable, Equatable {
+        case failed, current, done, skipped, pending
+    }
+
+    public var stage: String
+    /// `done`, `skipped`, `failed`, `current` or `pending`.
+    public var status: String
+    public var isCurrent: Bool
+
+    public var id: String { stage }
+
+    public var label: String {
+        let name = shipStageLabel(stage)
+        return status == "skipped" || status == "failed" ? "\(name) (\(status))" : name
+    }
+
+    /// A failed stage looks failed even while the stream is still at it.
+    public var style: Style {
+        if status == "failed" { return .failed }
+        if isCurrent { return .current }
+        switch status {
+        case "done": return .done
+        case "skipped": return .skipped
+        default: return .pending
+        }
+    }
+}
+
+/// A ship stream's stages in order: where it is, and how each finished one went.
+public func shipStageChips(_ ship: WorkStreamShip) -> [ShipStageChip] {
+    shipStages.filter { $0 != "done" }.map { stage in
+        let isCurrent = ship.stage == stage
+        return ShipStageChip(stage: stage, status: ship.stages[stage]?.status ?? (isCurrent ? "current" : "pending"),
+                             isCurrent: isCurrent)
+    }
+}
+
+public func reviewGateLine(_ ship: WorkStreamShip) -> String? {
+    ship.reviewGate.map {
+        "Review gate \($0.result == "met" ? "met" : "overridden") at \($0.headSha.prefix(7)): \($0.note)"
+    }
+}
+
+/// When the production watch ends, only while the stream is at that stage.
+public func productionWatchEnd(_ ship: WorkStreamShip) -> String? {
+    ship.stage == "monitor_production" ? ship.monitorUntil : nil
+}
+
+public func lastShipLogLine(_ ship: WorkStreamShip) -> String? {
+    ship.log.last.map { "Last logged (\(shipStageLabel($0.stage))): \($0.text)" }
+}
+
+/// What a stream's card offers for its PR's safe-to-ship mark.
+public enum SafeToShipControl: Sendable, Equatable {
+    case mark
+    /// Marked at this commit, shortened.
+    case marked(sha: String)
+}
+
+/// What marking a PR safe to ship does. Names the PR, since a stream's title may not match it.
+public func markSafeToShipHelp(_ ship: WorkStreamShip) -> String {
+    "Lets heads-down mode merge and deploy \(ship.prName)'s current commit without asking"
+}
+
+/// What the user is asked before a PR is marked safe to ship at `headSha`.
+public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
+    public let title: String
+    public let message = "Lets heads-down mode merge and deploy this commit without asking."
+    public let headSha: String
+    public let commitLabel: String
+    /// The commit's page. Nil when `headSha` isn't a commit's hash.
+    public let commitUrl: URL?
+
+    public var id: String { headSha }
+
+    public init(ship: WorkStreamShip, headSha: String) {
+        let short = headSha.prefix(7)
+        title = "Mark \(ship.prName) safe to ship at \(short)?"
+        self.headSha = headSha
+        commitLabel = "View commit \(short)"
+        let isHash = !headSha.isEmpty && headSha.allSatisfy { $0.isASCII && $0.isHexDigit }
+        // Azure DevOps shows a commit under its repo, not under the PR.
+        let azurePr = ship.url.range(of: #"/pullrequest/\d+$"#, options: .regularExpression)
+        let page = azurePr.map { "\(ship.url[..<$0.lowerBound])/commit" } ?? "\(ship.url)/commits"
+        commitUrl = isHash ? URL(string: "\(page)/\(headSha)") : nil
+    }
+}
+
+/// Nil when the stream ships no PR, or has finished.
+public func safeToShipControl(_ stream: WorkStream) -> SafeToShipControl? {
+    guard let ship = stream.ship, ship.stage != "done", !["done", "dropped"].contains(stream.status) else { return nil }
+    return ship.safeToShip.map { .marked(sha: String($0.headSha.prefix(7))) } ?? .mark
+}
+
 /// Who a message in the conversation is from, naming the stream a comment was left on.
 public func messageAuthor(_ message: HeadsDownMessage) -> String {
     message.streamTitle.map { "You on \($0)" } ?? "You"
@@ -394,64 +515,6 @@ public func describeCadence(_ r: HeadsDownRoutine) -> String {
     return parts.joined(separator: ", ")
 }
 
-/// Where a routine stands, in words, and the chip's colour.
-public struct HeadsDownRoutineStatus: Sendable, Equatable {
-    public enum Tone: Sendable, Equatable { case next, due, waiting, off }
-
-    public var label: String
-    public var tone: Tone
-
-    public init(_ label: String, _ tone: Tone) {
-        self.label = label
-        self.tone = tone
-    }
-}
-
-/// On the next pass, waiting and why, or off and why. `relative` words a
-/// time as "in 2 hours". The checks run in the web page's order.
-public func routineStatus(_ r: HeadsDownRoutine, relative: (Date) -> String) -> HeadsDownRoutineStatus {
-    if !r.enabled {
-        if r.switchedTo == false { return .init("Turned off", .off) }
-        return r.source == "builtin" ? .init("Off: ships turned off", .off) : .init("Off in your file", .off)
-    }
-    let due = r.dueAt.flatMap(parseISODate).map(relative)
-    if r.nextPass { return .init("Runs on the next pass", .next) }
-    if r.queued { return .init("Due, waiting for a free slot", .due) }
-    if r.heldBy == "working-hours" { return .init("Waits for working hours", .waiting) }
-    if r.heldBy == "night-shift" { return .init("Skipped during night shift", .waiting) }
-    if r.heldBy == "retry" { return .init("Didn't finish last time; tries again \(due ?? "")", .due) }
-    if r.dueAt != nil { return .init("Due \(due ?? "")", .waiting) }
-    return .init("Done", .off)
-}
-
-/// The line over the routine list: what the next pass runs, or why none do.
-public enum HeadsDownRoutineSummary: Sendable, Equatable {
-    /// Routines per pass is 0.
-    case noneRun
-    case next(line: String, limit: String)
-
-    public init(_ data: HeadsDownRoutines) {
-        guard data.maxRoutinesPerPass > 0 else {
-            self = .noneRun
-            return
-        }
-        let next = data.routines.filter(\.nextPass).map(\.name)
-        self = .next(
-            line: next.isEmpty ? "Nothing is due for the next pass." : "Next pass runs: \(next.joined(separator: ", ")).",
-            limit: "Up to \(data.maxRoutinesPerPass) per pass, most overdue first.")
-    }
-
-    public static let noneRunWarning = "Routines per pass is 0 in Settings, so none of them run."
-}
-
-/// The warning that no routine runs while heads-down mode is off. `running`
-/// is nil until the state loads, so the warning doesn't flash meanwhile.
-public func routinesOffWarning(running: Bool?) -> String? {
-    running == false
-        ? "Heads-down mode is off, so no routine runs until you start it or tick Always on in the web app's Settings."
-        : nil
-}
-
 /// The add form's comma-separated tool names.
 public func parseRoutineTools(_ text: String) -> [String] {
     text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -485,6 +548,69 @@ public func orderQuestions(_ open: [HeadsDownQuestion], first: String?) -> [Head
     return oldestFirst.filter { $0.id == first } + oldestFirst.filter { $0.id != first }
 }
 
+/// An approved call whose tool couldn't be allowed for good.
+public struct ToolAllowError: Equatable, Sendable {
+    /// `mcp:<server>:<tool>`.
+    public var tool: String
+    /// Says the tool still asks, and why.
+    public var message: String
+
+    /// The tool was allowed since, from a later approval or another client, so it no longer asks.
+    public func isSettled(by allowed: [HeadsDownAllowedTool]) -> Bool {
+        allowed.contains { $0.id == tool }
+    }
+}
+
+// MARK: - What the cards show
+
+/// Everything that decides what the question cards say and where they sit. A
+/// click counts only once this has stayed the same for a moment. Text the user
+/// is typing is left out, since waiting again on every keystroke would keep
+/// the buttons off.
+public struct QuestionCardsShown: Equatable, Sendable {
+    var questions: [HeadsDownQuestion]
+    /// The header above the cards; its focus, pause and stop time set its height.
+    var stateLoaded: Bool
+    var run: HeadsDownRun?
+    var model: HeadsDownPassModel?
+    var loadError: String?
+    var allowError: String?
+    /// What the header and the cards show beyond the lists, such as an error or
+    /// an open comment box, by what it is on.
+    var cardDetails: [String: String]
+    var workspaceNames: [String: String]
+
+    public init(questions: [HeadsDownQuestion], state: HeadsDownState?, loadError: String?, allowError: String?,
+                cardDetails: [String: String], workspaceNames: [String: String]) {
+        self.questions = questions
+        stateLoaded = state != nil
+        run = state?.run
+        model = state?.model
+        self.loadError = loadError
+        self.allowError = allowError
+        self.cardDetails = cardDetails
+        self.workspaceNames = workspaceNames
+    }
+}
+
+/// The same for the work streams, which sit under the question cards and the auto-approvals.
+public struct StreamCardsShown: Equatable, Sendable {
+    var cards: QuestionCardsShown
+    var approvals: [HeadsDownQuestion]
+    var streams: [WorkStream]
+
+    public init(cards: QuestionCardsShown, approvals: [HeadsDownQuestion], streams: [WorkStream]) {
+        self.cards = cards
+        self.approvals = approvals
+        // `updatedAt` isn't on the card, and a pass moves it without changing what the card says.
+        self.streams = streams.map { stream in
+            var shown = stream
+            shown.updatedAt = ""
+            return shown
+        }
+    }
+}
+
 // MARK: - Merges
 
 /// The merge an attention item announces, if it is a heads-down merge alert.
@@ -514,11 +640,43 @@ public func mergeReview(of item: AttentionItem) -> MergeReview? {
     return try? JSONDecoder().decode(MergeReview.self, from: data)
 }
 
+/// The exact call approving a held merge would let run, read from its open
+/// question, since the attention item doesn't carry it.
+public enum HeldCall: Equatable, Sendable {
+    /// `args` is nil when the tool is called with no arguments.
+    case call(tool: String, args: JSONValue?)
+    /// It can't be shown, so it can't be approved either; says why.
+    case unavailable(String)
+
+    public init(questionId: String, in open: [HeadsDownQuestion]) {
+        guard let question = open.first(where: { $0.id == questionId }) else {
+            self = .unavailable("Heads-down mode isn't waiting on you any more.")
+            return
+        }
+        guard let tool = question.action, !tool.isEmpty else {
+            self = .unavailable("It doesn't say which tool it would call.")
+            return
+        }
+        self = .call(tool: tool, args: question.toolArgs)
+    }
+
+    public var canApprove: Bool {
+        if case .call = self { return true }
+        return false
+    }
+}
+
 extension MergeAnnouncement {
-    /// How the alert names the PR.
+    /// What the alert is about: the PR, or the session an instruction goes to.
     public var label: String {
-        guard let number else { return "A PR in a workspace" }
+        guard let number else { return "A workspace's session" }
         return repo.isEmpty ? "#\(number)" : "\(repo)#\(number)"
+    }
+
+    /// What the alert says heads-down mode is doing. An instruction that
+    /// mentions merging may not ask for a merge.
+    public var heading: String {
+        number == nil ? "Heads down is sending an instruction that mentions merging" : "Heads down is merging a PR"
     }
 }
 
@@ -691,6 +849,8 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
     /// The front question was answered and the list is being read again; its
     /// card stays on screen, inert, until then.
     public private(set) var reloading = false
+    /// Why a tool the user just allowed still asks. Its question is gone by then, so the dialog says it.
+    public private(set) var allowError: ToolAllowError?
 
     public enum Load: Equatable, Sendable {
         case loaded([HeadsDownQuestion])
@@ -703,11 +863,12 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
 
     public var current: HeadsDownQuestion? { questions?.first }
 
-    public mutating func answered() {
+    public mutating func answered(allowError: ToolAllowError? = nil) {
         reloading = true
+        self.allowError = allowError
     }
 
-    /// Applies a load. True when an answer left nothing open, so the dialog closes.
+    /// Applies a load. True when an answer left nothing open or to say, so the dialog closes.
     public mutating func apply(_ load: Load) -> Bool {
         let afterAnswer = reloading
         reloading = false
@@ -715,7 +876,7 @@ public struct HeadsDownQuestionFlow: Equatable, Sendable {
         case .loaded(let open):
             questions = orderQuestions(open, first: firstId)
             error = nil
-            return afterAnswer && open.isEmpty
+            return afterAnswer && open.isEmpty && allowError == nil
         case .failed(let message):
             error = message
             // At least stop offering the question just answered.

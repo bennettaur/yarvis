@@ -2,10 +2,10 @@ import type { AgentActivity } from "../../lib/workspaces";
 
 const AGENT_ACTIVITY_LABELS: Record<AgentActivity, string> = {
   working: "Agent is working",
-  blocked: "Agent is waiting on a permission prompt",
+  blocked: "Agent is waiting on you",
 };
 
-/** A small spinner while a workspace's agent works, or an amber ring while it waits on a permission prompt. */
+/** A small spinner while a workspace's agent works, or an amber ring while it waits on the user. */
 export default function AgentActivityIndicator({ activity }: { activity?: AgentActivity }) {
   if (!activity) return null;
   const label = AGENT_ACTIVITY_LABELS[activity];

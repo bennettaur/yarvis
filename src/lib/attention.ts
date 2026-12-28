@@ -9,14 +9,7 @@ import type { QuestionItem } from "./questions";
 
 export type AttentionSource = "claude-hook" | "chat-agent" | "system";
 export type AttentionKind =
-  | "permission"
-  | "idle"
-  | "completed"
-  | "error"
-  | "info"
-  | "question"
-  | "action"
-  | "message";
+  "permission" | "idle" | "completed" | "error" | "info" | "question" | "action" | "message";
 
 /**
  * The kind of work an item is about, mirroring the server. Listed in the order
@@ -52,7 +45,9 @@ export type AttentionNavTarget =
       tab?: "verification" | "since-review";
     }
   /** A factory run, on the Factory page. */
-  | { type: "factory"; runId: string };
+  | { type: "factory"; runId: string }
+  /** A verification report, on the Reflect page. */
+  | { type: "verification-report"; reportId: string };
 
 export interface AttentionItem {
   id: string;

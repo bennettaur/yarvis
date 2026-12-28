@@ -8,14 +8,16 @@
 //! reading more than it must. The answer types in [`super::answer`] parse what
 //! an agent wrote; everything after works on the JSON they produce.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::answer::*;
+use super::second_opinion::is_judged;
 use super::{CHECK_SECTIONS, ReportSection};
+use crate::features::pr::graph::{CodeGraph, GraphEdge, GraphNode, GraphSnapshot, LineRange};
 use crate::features::review_workspaces::agent_context::{clip_words, repo_path};
 use crate::features::verify::impact::{
     ATTENTION_BAND, ClassifiedChange, Evidence, ImpactBand, Scored, score_impact,
@@ -32,8 +34,10 @@ pub struct ReportAudit {
     pub dropped_must_reads: Vec<String>,
     /// Must-read flags a check finding or risk concern already reported.
     pub dropped_flags: Vec<DroppedFlag>,
-    /// Claims given a verdict about the code without saying where, which became `unverifiable`.
+    /// Claims given a verdict about the code whose cited line isn't there.
     pub unplaced_claims: Vec<String>,
+    /// What the blind reader said the code does, citing a file that isn't there.
+    pub unplaced_behaviours: Vec<String>,
     /// Titles of findings no quoted line was found for, whether or not the report had room for them.
     pub unplaced_findings: Vec<String>,
 }
@@ -45,6 +49,7 @@ impl ReportAudit {
             && self.dropped_must_reads.is_empty()
             && self.dropped_flags.is_empty()
             && self.unplaced_claims.is_empty()
+            && self.unplaced_behaviours.is_empty()
             && self.unplaced_findings.is_empty()
     }
 }
@@ -293,8 +298,8 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
     }
     let mut lists: Vec<(FindingList, Vec<Value>)> = KEEP_ORDER.map(|l| (l, l.items(report))).into();
     let mut kept: Vec<Kept> = Vec::new();
-    // Each dropped copy, with the list its problem is kept in.
-    let mut folded: Vec<(FindingList, Value)> = Vec::new();
+    // Each dropped copy, with where its problem is kept.
+    let mut copies: Vec<(usize, usize, Value)> = Vec::new();
     for list_at in 0..lists.len() {
         let finding_list = lists[list_at].0;
         // Joins `kept` only once this list is done, so a list's own findings
@@ -319,9 +324,9 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
                         line,
                     });
                     let kept_item = &mut kept_items[earlier.item_at];
-                    note_duplicate(kept_item, finding_list, severity_rank(&item));
+                    note_duplicate(kept_item, finding_list, &item);
                     carry_opinion(kept_item, &item);
-                    folded.push((*kept_in, item));
+                    copies.push((earlier.list_at, earlier.item_at, item));
                     continue;
                 }
                 kept_here.push(Kept {
@@ -340,12 +345,51 @@ pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
         }
     }
 
+    let mut rejections = Vec::new();
+    let mut all_rejected = HashSet::new();
+    for (list_at, (found_in, items)) in lists.iter_mut().enumerate() {
+        for (item_at, item) in items.iter_mut().enumerate() {
+            let of_item = copies
+                .iter()
+                .filter(|(kept_list, kept_item, _)| (*kept_list, *kept_item) == (list_at, item_at));
+            let copies: Vec<&Value> = of_item.map(|(.., copy)| copy).collect();
+            let reports = std::iter::once(&*item).chain(copies.iter().copied());
+            let of_each: Vec<Vec<Rejection>> = reports
+                .map(|r| {
+                    let said = list(r, REJECTED_KEY).iter();
+                    said.filter_map(|r| Rejection::deserialize(r).ok())
+                        .collect()
+                })
+                .collect();
+            if of_each
+                .iter()
+                .all(|said| said.iter().any(Rejection::same_title))
+            {
+                all_rejected.insert((list_at, item_at));
+            }
+            let said = of_each.into_iter().flatten().filter(|r| !r.as_copy);
+            rejections.extend(said.map(|r| ((list_at, item_at), r)));
+            mark_disproved(item, *found_in, &copies);
+        }
+    }
+    mark_rejected(&mut lists, rejections, &all_rejected);
+
     let mut result = Report::new();
     if let Some(claims) = report.get("claims").filter(|c| c.is_object()) {
         let mut claims = claims.clone();
         if let Some(items) = claims.get_mut("items").and_then(Value::as_array_mut) {
+            // A folded finding covers no claim: the claim would be out of view too.
+            let kept = lists
+                .iter()
+                .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)));
+            let copies = copies
+                .iter()
+                .filter(|(list_at, item_at, _)| !is_folded(&lists[*list_at].1[*item_at]))
+                .map(|(list_at, _, copy)| (lists[*list_at].0, copy));
+            let covering: Vec<(FindingList, &Value)> =
+                kept.filter(|(_, f)| !is_folded(f)).chain(copies).collect();
             for claim in items {
-                mark_covered_claim(claim, &lists, &folded);
+                mark_covered_claim(claim, &covering);
             }
         }
         if claims.get("gaps").is_some() {
@@ -386,8 +430,9 @@ fn take_list(lists: &mut [(FindingList, Vec<Value>)], list: FindingList) -> Vec<
 }
 
 /// Records on the kept copy of a problem that `list` reported it too, and
-/// raises its severity to `severity` when that is higher.
-fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
+/// raises its severity to `copy`'s when that is higher.
+fn note_duplicate(kept: &mut Value, list: FindingList, copy: &Value) {
+    let severity = severity_rank(copy);
     // `Severity` orders High first, so less is more severe.
     let raise = severity < severity_rank(kept);
     let Some(kept) = kept.as_object_mut() else {
@@ -395,6 +440,10 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
     };
     if raise {
         kept.insert("severity".into(), to_value(severity));
+    }
+    // It stays a possible security problem when either was.
+    if copy["security"] != false {
+        kept.insert("security".into(), true.into());
     }
     let also = kept
         .entry("alsoIn")
@@ -408,13 +457,189 @@ fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
 }
 
 /// Keeps the second opinion's verdict on a dropped copy, unless the kept one has its own.
+/// A copy it didn't disagree with outweighs a disagreement, so a problem folds only
+/// when every copy it judged was disproved.
 fn carry_opinion(kept: &mut Value, dropped: &Value) {
+    let disagrees = |opinion: &Value| str_field(opinion, "verdict") == Some("disagree");
     if let Some(opinion) = dropped.get("secondOpinion")
         && let Some(kept) = kept.as_object_mut()
+        && kept
+            .get("secondOpinion")
+            .is_none_or(|own| disagrees(own) && !disagrees(opinion))
     {
-        kept.entry("secondOpinion")
-            .or_insert_with(|| opinion.clone());
+        kept.insert("secondOpinion".into(), opinion.clone());
     }
+}
+
+/// Set on an item the reviewer agreed with, so no disproof folds it. Taken off again here.
+pub const AGREED_KEY: &str = "agreed";
+/// Set on an item of a run the second opinion judged. Taken off again here.
+pub const JUDGED_KEY: &str = "judged";
+
+/// Set on an item to the reviewer's rejections that match it, each a [`Rejection`]. Taken off
+/// again here.
+pub const REJECTED_KEY: &str = "rejections";
+
+/// Whether the second opinion's disproof or the reviewer's rejection takes `item` out of view.
+pub fn is_folded(item: &Value) -> bool {
+    item.get("folded").and_then(Value::as_bool) == Some(true)
+}
+
+/// Sets `folded` on a low or medium item the second opinion disproved with a line the
+/// server found in the checkout. `copies` are the other checks' reports of it. Never on
+/// one that a security or malicious-intent check reported, or a check the second opinion
+/// doesn't judge, nor when a report of it may be a security problem or is from a run the
+/// second opinion didn't see.
+fn mark_disproved(item: &mut Value, found_in: FindingList, copies: &[&Value]) {
+    let was_agreed = |r: &Value| r.get(AGREED_KEY).is_some();
+    let was_judged = |r: &Value| r.get(JUDGED_KEY).is_some() && r["security"] == false;
+    let agreed = was_agreed(item) || copies.iter().any(|copy| was_agreed(copy));
+    let judged = was_judged(item) && copies.iter().all(|copy| was_judged(copy));
+    if let Some(item) = item.as_object_mut() {
+        for key in [
+            "folded",
+            "rejectedBefore",
+            AGREED_KEY,
+            JUDGED_KEY,
+            REJECTED_KEY,
+        ] {
+            item.remove(key);
+        }
+    }
+    let disproved = item.get("secondOpinion").is_some_and(|opinion| {
+        // The verdict was stored as unsure when its line wasn't there (`FirstPass::resolve`).
+        str_field(opinion, "verdict") == Some("disagree")
+            && placed(opinion).is_some()
+            && str_field(opinion, "quote").is_some()
+    });
+    if disproved
+        && !agreed
+        && judged
+        && may_fold(item, found_in)
+        && reported_by(item, found_in).all(|list| is_judged(list.section()))
+    {
+        item["folded"] = true.into();
+    }
+}
+
+/// The lists that reported `item`: the one it is kept in, then those a copy was dropped from.
+fn reported_by(item: &Value, found_in: FindingList) -> impl Iterator<Item = FindingList> {
+    let also_in = list(item, "alsoIn");
+    let copied = move |l: &FindingList| also_in.iter().any(|key| key == l.key());
+    std::iter::once(found_in).chain(KEEP_ORDER.into_iter().filter(copied))
+}
+
+/// Whether `item` is one that may go out of view at all: low or medium, and not reported
+/// by a security or malicious-intent check.
+fn may_fold(item: &Value, found_in: FindingList) -> bool {
+    // One with no severity of its own isn't known to be low or medium.
+    let severity = str_field(item, "severity").and_then(Severity::parse);
+    severity.is_some_and(|s| s != Severity::High)
+        && reported_by(item, found_in).all(|list| {
+            !matches!(
+                list.section(),
+                ReportSection::Malice | ReportSection::Security
+            )
+        })
+        && str_field(item, "title") != Some(CHECK_FAILED_TITLE)
+}
+
+/// A rejection of the reviewer's that matches an item, as [`REJECTED_KEY`] holds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rejection {
+    pub likeness: Likeness,
+    /// How each finding of this title that the reviewer rejected along with it was rated.
+    pub covers: Vec<Option<Severity>>,
+    /// The item is like a copy that was merged into the rejected one, not like that one.
+    pub as_copy: bool,
+    /// The feedback, a [`Rejected`](crate::features::review_workspaces::feedback::Rejected).
+    pub answer: Value,
+}
+
+impl Rejection {
+    fn same_title(&self) -> bool {
+        self.likeness > Likeness::Similar
+    }
+}
+
+/// Sets `rejectedBefore` on each item a rejection matches: the reviewer's reason, and the
+/// answers to clear to take it back. The closest rejection decides, then the newest. It folds
+/// the item (`folds`) when it was of the same finding, or of the same title with no more
+/// findings matching now than were rejected then, counting all of them and also only those rated
+/// at least as high as the item. The item must also be one that [`may_fold`] and not a possible
+/// security problem.
+/// `all_rejected` has the items the reviewer rejected under this title, along with every dropped
+/// copy: under its own title, or as one the rejected card named. So none folds along with a
+/// problem they never answered, or agreed with.
+fn mark_rejected(
+    lists: &mut [(FindingList, Vec<Value>)],
+    mut rejections: Vec<((usize, usize), Rejection)>,
+    all_rejected: &HashSet<(usize, usize)>,
+) {
+    let id = |r: &Rejection| r.answer["id"].to_string();
+    let mut closest: HashMap<String, Likeness> = HashMap::new();
+    for (_, r) in &rejections {
+        let best = closest.entry(id(r)).or_insert(r.likeness);
+        *best = r.likeness.max(*best);
+    }
+    rejections.retain(|(_, r)| closest[&id(r)] == r.likeness);
+    // Two checks' copies of one problem match the same rejection.
+    let mut seen = HashSet::new();
+    rejections.retain(|(at, r)| seen.insert((*at, id(r))));
+
+    let ratings: Vec<Vec<Severity>> = lists
+        .iter()
+        .map(|(_, items)| items.iter().map(severity_rank).collect())
+        .collect();
+
+    for (list_at, (found_in, items)) in lists.iter_mut().enumerate() {
+        for (item_at, item) in items.iter_mut().enumerate() {
+            let of_item = rejections
+                .iter()
+                .filter(|(at, _)| *at == (list_at, item_at));
+            let mut held: Vec<&Rejection> = of_item.map(|(_, r)| r).collect();
+            held.sort_by_key(|r| std::cmp::Reverse((r.likeness, r.answer["at"].as_str())));
+            let Some(first) = held.first() else {
+                continue;
+            };
+            let matching = rejections.iter().filter(|(_, r)| id(r) == id(first));
+            let matching: Vec<Severity> = matching.map(|((l, i), _)| ratings[*l][*i]).collect();
+            // `Severity` orders High first, so less is more severe.
+            let as_high = |rated: &Severity| *rated <= ratings[list_at][item_at];
+            let now = matching.iter().filter(|rated| as_high(rated)).count();
+            let then = first.covers.iter().flatten().filter(|rated| as_high(rated));
+            let folds = all_rejected.contains(&(list_at, item_at))
+                && first.same_title()
+                && matching.len() <= first.covers.len()
+                && now <= then.count()
+                && item["security"] == false
+                && may_fold(item, *found_in);
+            // One that is only similar may be about another finding, so it isn't taken back here.
+            let same = held.iter().filter(|r| r.same_title());
+            let answers = same.map(|r| {
+                let part = |key: &str| r.answer[key].clone();
+                json!({
+                    "runId": part("runId"), "section": part("section"), "kind": part("kind"),
+                    "itemKey": part("itemKey"), "item": part("item"),
+                })
+            });
+            let mut before = json!({
+                "reason": first.answer["reason"],
+                "answers": answers.collect::<Vec<_>>(),
+            });
+            if folds {
+                before["folds"] = true.into();
+                item["folded"] = true.into();
+            }
+            item["rejectedBefore"] = before;
+        }
+    }
+}
+
+/// Whether the reviewer's rejection is what folded `item`.
+pub fn is_rejected(item: &Value) -> bool {
+    item.get("rejectedBefore")
+        .is_some_and(|before| before["folds"] == true)
 }
 
 /// Sets `coveredBy` on an unmet claim to the first list holding a finding in
@@ -425,11 +650,7 @@ fn carry_opinion(kept: &mut Value, dropped: &Value) {
 /// the reviewer is shown. The second opinion's findings don't count either: they
 /// may only add to the report. One a stored answer carries is dropped first, since
 /// the finding it named may since have moved or gone.
-fn mark_covered_claim(
-    claim: &mut Value,
-    lists: &[(FindingList, Vec<Value>)],
-    folded: &[(FindingList, Value)],
-) {
+fn mark_covered_claim(claim: &mut Value, covering: &[(FindingList, &Value)]) {
     if let Some(claim) = claim.as_object_mut() {
         claim.remove("coveredBy");
     }
@@ -445,11 +666,7 @@ fn mark_covered_claim(
     } else {
         Severity::High
     };
-    let candidates = lists
-        .iter()
-        .flat_map(|(list, items)| items.iter().map(move |f| (*list, f)))
-        .chain(folded.iter().map(|(list, f)| (*list, f)));
-    let covering = candidates.into_iter().find(|(list, f)| {
+    let covering = covering.iter().find(|(list, f)| {
         !matches!(
             list,
             FindingList::Check(ReportSection::Improvements | ReportSection::SecondOpinion)
@@ -557,6 +774,9 @@ pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
             .chain(gaps)
             .chain(high_changes)
             .chain(findings)
+            // A disproved one is out of view, so the flag is what is left to read. One the
+            // reviewer rejected takes its flag along: they have read it.
+            .filter(|c| !is_folded(c) || is_rejected(c))
             .map(|c| Cited {
                 path: str_field(c, "path"),
                 line: line_field(c),
@@ -748,28 +968,16 @@ fn change_map_report(input: ChangeMapInput, limits: &ReportLimits) -> Value {
     json!({ "intent": input.intent, "themes": themes, "unmapped": unmapped })
 }
 
-/// The PR's claims, each checked against the code; `gaps` is unfinished work
-/// the claims don't cover. A verdict about the code has to say where in the
-/// code. One that doesn't becomes `unverifiable`, so a description that tells
-/// the agent everything is done can't turn into a list of green ticks with
-/// nothing to check.
-fn claims_report(input: ClaimsInput, audit: &mut ReportAudit) -> Value {
-    let items: Vec<Claim> = input
-        .items
-        .into_iter()
-        .map(|mut c| {
-            let needs_code = matches!(
-                c.status,
-                ClaimStatus::Verified | ClaimStatus::Partial | ClaimStatus::Contradicted
-            );
-            if needs_code && c.path.is_none() {
-                audit.unplaced_claims.push(c.claim.clone());
-                c.status = ClaimStatus::Unverifiable;
-            }
-            c
-        })
-        .collect();
-    json!({ "items": items, "gaps": input.gaps })
+/// The claim ledger, already settled by the server; `gaps` is unfinished work
+/// the claims don't cover.
+fn claims_report(input: ClaimsInput) -> Value {
+    json!({
+        "items": input.items,
+        "gaps": input.gaps,
+        "unclaimed": input.unclaimed,
+        "claimsNotMatched": input.claims_not_matched,
+        "blindNotes": input.blind_notes,
+    })
 }
 
 /// `reason` up to the end of its first question, so a must-read asks one
@@ -808,6 +1016,63 @@ fn must_read_report(
     to_value(kept)
 }
 
+/// The flow as the report keeps it, its `graph` not yet checked against the diff (see
+/// [`mark_changed_steps`]) and left out when there was no flow to draw. An arrow to or from a step
+/// the answer doesn't list is dropped, since the graph would add a step of that name.
+fn flow_report(answer: FlowAnswer, limits: &ReportLimits) -> Value {
+    let line = |n: Option<u64>| n.and_then(|n| i64::try_from(n).ok());
+    let nodes: Vec<GraphNode> = answer
+        .nodes
+        .into_iter()
+        .filter(|step| !step.id.is_empty())
+        .map(|step| GraphNode {
+            file: step.file.map(|file| limits.repo_path(&file)),
+            line: line(step.line),
+            end_line: line(step.end_line),
+            ..GraphNode::new(step.id, step.kind)
+        })
+        .collect();
+    let listed = |id: &String| nodes.iter().any(|node| node.id == *id);
+    let edges = answer
+        .edges
+        .into_iter()
+        .filter(|link| listed(&link.from) && listed(&link.to))
+        .map(|link| GraphEdge::new(link.from, link.to, link.kind))
+        .collect();
+    // Older reports hold a Mermaid drawing in `mermaid`, and the Mac app needs the field to be there.
+    let mut flow =
+        json!({ "title": answer.title, "explanation": answer.explanation, "mermaid": "" });
+    if !nodes.is_empty() {
+        flow["graph"] = to_value(GraphSnapshot { nodes, edges });
+    }
+    flow
+}
+
+/// Marks the steps of a report's flow that the diff changes, from the lines it changes by path.
+/// A step in one of `partial_diffs`, the files whose diff is missing or cut short, is left
+/// unmarked unless it is on a line known to change, so it doesn't read as unchanged.
+pub fn mark_changed_steps(
+    flow: &mut Value,
+    changed_lines: &HashMap<String, Vec<LineRange>>,
+    partial_diffs: &HashSet<String>,
+) -> Result<(), String> {
+    if let Some(graph) = flow.get("graph") {
+        let graph: GraphSnapshot = parse("flow", graph)?;
+        let mut graph = CodeGraph::from(graph).snapshot(changed_lines);
+        for step in &mut graph.nodes {
+            let partial = step
+                .file
+                .as_ref()
+                .is_some_and(|f| partial_diffs.contains(f));
+            if partial && step.changed == Some(false) {
+                step.changed = None;
+            }
+        }
+        flow["graph"] = to_value(graph);
+    }
+    Ok(())
+}
+
 /// One section's field (or, for the summary, the summary and its must-reads)
 /// as the report keeps it.
 fn section_fields(
@@ -835,13 +1100,13 @@ fn section_fields(
     let mut field = match section {
         S::Summary => unreachable!("handled above"),
         S::ChangeMap => change_map_report(parse(name, value)?, limits),
-        S::Claims => claims_report(parse(name, value)?, audit),
+        S::Claims => claims_report(parse(name, value)?),
         S::Risk => risk_report(parse(name, value)?),
         S::RepoVerify => to_value(parse::<RepoCheckAnswer>(name, value)?),
         S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
         S::SecondOpinion => to_value(parse::<SecondOpinionAnswer>(name, value)?),
         S::Approach => to_value(parse::<Approach>(name, value)?),
-        S::Flow => to_value(parse::<Flow>(name, value)?),
+        S::Flow => flow_report(parse(name, value)?, limits),
         S::Malice
         | S::Security
         | S::Bugs
@@ -857,7 +1122,7 @@ fn section_fields(
         .and_then(|key| field.get_mut(key))
         .and_then(Value::as_array_mut)
     {
-        *items = ranked_and_cut(items.iter().collect(), section, MAX_FINDINGS);
+        *items = ranked_and_cut(std::mem::take(items), section, MAX_FINDINGS);
     }
     Ok(vec![(name, field)])
 }
@@ -957,13 +1222,13 @@ pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<()
     match section {
         S::Summary => parse::<SummaryInput>(name, answer).map(drop),
         S::ChangeMap => parse::<ChangeMapInput>(name, answer).map(drop),
-        S::Claims => parse::<ClaimsInput>(name, answer).map(drop),
+        S::Claims => parse::<MatcherAnswer>(name, answer).map(drop),
         S::Risk => parse::<RiskInput>(name, answer).map(drop),
         S::RepoVerify => parse::<RepoCheckAnswer>(name, answer).map(drop),
         S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
         S::SecondOpinion => parse::<SecondOpinionAnswer>(name, answer).map(drop),
         S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
-        S::Flow => parse::<Flow>(name, answer).map(drop),
+        S::Flow => parse::<FlowAnswer>(name, answer).map(drop),
         S::Malice
         | S::Security
         | S::Bugs
@@ -996,28 +1261,49 @@ fn summary_schemas(summary_words: usize) -> [(&'static str, Value); 2] {
     ]
 }
 
-/// Asks for every part of a citation. The answer still parses without one, so
-/// a finding that lacks it is asked for again rather than failing the run.
-fn require_citations(schema: &mut Value) {
-    if let Some(items) = schema.as_array_mut() {
-        items.iter_mut().for_each(require_citations);
-        return;
-    }
-    let Some(object) = schema.as_object_mut() else {
-        return;
-    };
-    if object
-        .get("properties")
-        .is_some_and(|p| p.get("quote").is_some())
-        && let Some(required) = object.get_mut("required").and_then(Value::as_array_mut)
-    {
-        for key in ["fix", "path", "line", "quote"] {
-            if !required.iter().any(|r| r == key) {
-                required.push(key.into());
+/// Asks for the fields `wanted` names, given each object's properties, wherever
+/// in `schema` it is. The answer still parses without them.
+fn require(schema: &mut Value, wanted: &dyn Fn(&Map<String, Value>) -> Vec<String>) {
+    match schema {
+        Value::Array(items) => items.iter_mut().for_each(|item| require(item, wanted)),
+        Value::Object(object) => {
+            let properties = object.get("properties").and_then(Value::as_object);
+            let wanted_here = properties.map(wanted).unwrap_or_default();
+            if let Some(required) = object.get_mut("required").and_then(Value::as_array_mut) {
+                for key in wanted_here {
+                    if !required.iter().any(|r| *r == key) {
+                        required.push(key.into());
+                    }
+                }
             }
+            let inside = object.values_mut();
+            inside.for_each(|value| require(value, wanted));
         }
+        _ => {}
     }
-    object.values_mut().for_each(require_citations);
+}
+
+/// The schema an agent answers `T` in, every field asked for. The answer still
+/// parses without the ones that may be missing.
+pub(super) fn answer_schema<T: schemars::JsonSchema>() -> Value {
+    let mut schema = schema_of::<T>();
+    require(&mut schema, &|properties| {
+        properties.keys().cloned().collect()
+    });
+    schema
+}
+
+/// Asks for every part of a citation, so a finding that lacks one is asked for
+/// again rather than failing the run.
+fn require_citations(schema: &mut Value) {
+    require(schema, &|properties| {
+        let parts: &[&str] = match properties.get("quote") {
+            Some(_) => &["fix", "path", "line", "quote", "security"],
+            None => &[],
+        };
+        let asked = parts.iter().filter(|part| properties.contains_key(**part));
+        asked.map(|part| part.to_string()).collect()
+    });
 }
 
 /// A section's field schema, for every section but the summary.
@@ -1038,7 +1324,7 @@ fn plain_field_schema(section: ReportSection) -> Value {
         S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
         S::SecondOpinion => schema_of::<SecondOpinionAnswer>(),
         S::Approach => schema_of::<Approach>(),
-        S::Flow => schema_of::<Flow>(),
+        S::Flow => answer_schema::<FlowAnswer>(),
         _ => schema_of::<CheckAnswer>(),
     }
 }
@@ -1049,6 +1335,7 @@ pub fn section_answer_schema(section: ReportSection, limits: &ReportLimits) -> V
     match section {
         ReportSection::Summary => object_schema(summary_schemas(limits.summary_words).into()),
         ReportSection::Approach => schema_of::<ApproachAnswer>(),
+        ReportSection::Claims => answer_schema::<MatcherAnswer>(),
         _ => field_schema(section),
     }
 }
@@ -1193,9 +1480,57 @@ fn split_fallbacks<'a>(
     (answered, gap)
 }
 
+/// Whether two items are about the same thing in the same file, wherever in it. For what the
+/// reviewer agreed with, since a later commit moves its line.
+pub fn alike(a: &Value, b: &Value) -> bool {
+    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
+    let (x, y) = (title(a), title(b));
+    str_field(a, "path") == str_field(b, "path") && (x == y || similar_titles(&x, &y))
+}
+
+/// How closely an item matches one the reviewer answered, closest last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Likeness {
+    /// Its title is about the same thing.
+    Similar,
+    SameTitle,
+    /// The very finding they answered, in the run they answered it on.
+    SameFinding,
+}
+
+/// Whether two items in the same file have one title, but for its case, quoting and spacing.
+pub fn same_title(a: &Value, b: &Value) -> bool {
+    let plain = |v| {
+        let title = str_field(v, "title").unwrap_or_default().to_lowercase();
+        let title = title.replace(['`', '"', '\''], "");
+        let words: Vec<&str> = title.split_whitespace().collect();
+        words.join(" ").trim_end_matches('.').to_string()
+    };
+    str_field(a, "path") == str_field(b, "path") && plain(a) == plain(b)
+}
+
+/// How closely `item` matches what the reviewer `answered`. Lines count only against what was
+/// on the page then: within `same_run` they tell findings of one title apart, and one from
+/// another check that was `beside` it has to be a copy of it. A later commit moves them.
+pub fn likeness(item: &Value, answered: &Value, same_run: bool, beside: bool) -> Option<Likeness> {
+    let titled = same_title(item, answered);
+    if same_run {
+        return (titled && line_field(item) == line_field(answered))
+            .then_some(Likeness::SameFinding);
+    }
+    if beside && !same_item(item, answered) {
+        return None;
+    }
+    if titled {
+        Some(Likeness::SameTitle)
+    } else {
+        alike(item, answered).then_some(Likeness::Similar)
+    }
+}
+
 /// Whether two answers report the same thing: the same place, or neither with
 /// one, under titles about the same thing.
-fn same_item(a: &Value, b: &Value) -> bool {
+pub fn same_item(a: &Value, b: &Value) -> bool {
     let near = match (placed(a), placed(b)) {
         (Some((x, i)), Some((y, j))) => x == y && i.abs_diff(j) <= NEARBY_LINES,
         (None, None) => str_field(a, "path") == str_field(b, "path"),
@@ -1207,17 +1542,24 @@ fn same_item(a: &Value, b: &Value) -> bool {
 
 /// Every answer's items under `key`, each problem once. A follow-up pass over
 /// what its group left unread can report again what the first pass saw. The
-/// earlier copy's place in the list goes to whichever is more severe, and an
-/// answer's own items are never compared with each other.
-fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<&'a Value> {
-    let mut kept: Vec<&Value> = Vec::new();
+/// earlier copy's place in the list goes to whichever is more severe, which stays
+/// a possible security problem when either was, and an answer's own items are never
+/// compared with each other.
+fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::new();
     for answer in answers {
         let earlier = kept.len();
         for item in list(answer, key) {
-            match kept[..earlier].iter().position(|k| same_item(k, item)) {
-                Some(i) if severity_rank(item) < severity_rank(kept[i]) => kept[i] = item,
-                Some(_) => {}
-                None => kept.push(item),
+            let Some(i) = kept[..earlier].iter().position(|k| same_item(k, item)) else {
+                kept.push(item.clone());
+                continue;
+            };
+            let harmless = kept[i]["security"] == false && item["security"] == false;
+            if severity_rank(item) < severity_rank(&kept[i]) {
+                kept[i] = item.clone();
+            }
+            if !harmless && kept[i]["security"] == false {
+                kept[i]["security"] = true.into();
             }
         }
     }
@@ -1225,13 +1567,13 @@ fn distinct_items<'a>(answers: impl Iterator<Item = &'a Value>, key: &str) -> Ve
 }
 
 /// Ranked ([`rank`]), the given order breaking ties, and cut to `room` but for what is [`always_kept`].
-fn ranked_and_cut(mut items: Vec<&Value>, section: ReportSection, room: usize) -> Vec<Value> {
-    items.sort_by_key(|item| rank(item));
+fn ranked_and_cut(mut items: Vec<Value>, section: ReportSection, room: usize) -> Vec<Value> {
+    items.sort_by_key(rank);
     items
         .into_iter()
         .enumerate()
         .filter(|(i, item)| *i < room || always_kept(section, item))
-        .map(|(_, item)| item.clone())
+        .map(|(_, item)| item)
         .collect()
 }
 
@@ -1284,10 +1626,7 @@ fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
         .take(MAX_MITIGATIONS)
         .cloned()
         .collect();
-    let changes: Vec<Value> = distinct_items(real.iter().copied(), "changes")
-        .into_iter()
-        .cloned()
-        .collect();
+    let changes = distinct_items(real.iter().copied(), "changes");
     json!({
         "level": highest(&all)["level"],
         "clientImpact": top["clientImpact"],

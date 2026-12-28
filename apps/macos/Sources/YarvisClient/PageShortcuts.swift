@@ -1,10 +1,11 @@
 import Foundation
 
 /// The page ids Cmd-1 to Cmd-9 open, in order, given the sidebar's top pages
-/// in nav order. As the web's `tabShortcutDigit`: Review takes no digit, so
-/// the pages after it keep their numbers, and only the first nine get one.
+/// in nav order. As the web's `tabShortcutDigit`: Review, Reflect and Factory
+/// take no digit, so the pages after them keep their numbers, and only the first nine
+/// get one.
 public func digitShortcutPageIds(_ topPageIds: [String]) -> [String] {
-    Array(topPageIds.filter { $0 != "review" }.prefix(9))
+    Array(topPageIds.filter { !["review", "reflect", "factory"].contains($0) }.prefix(9))
 }
 
 /// One row of the keyboard shortcuts window: the chord as it reads on screen
@@ -65,6 +66,12 @@ public let macShortcutGroups: [ShortcutGroup] = [
         ShortcutRow("⌘W", "Close the tab"),
         ShortcutRow("⌘\\", "Move the tab to the other side"),
         ShortcutRow("⌥J", "Next changed file (⌥K for the previous one)"),
+        ShortcutRow("⌥N", "Next finding or draft (⌥P for the previous one)"),
+        ShortcutRow("⌥A", "Accept the draft, or agree with the finding"),
+        ShortcutRow("⌥X", "Drop the draft, or reject the finding"),
+        ShortcutRow("⌥R", "Reword the draft, or change the finding's rating"),
+        ShortcutRow("⌥V", "Mark the file viewed and open the next one"),
+        ShortcutRow("⌥O", "Open the Decision"),
         ShortcutRow("⌘F", "Find in the diff or file tab"),
     ]),
     ShortcutGroup(title: "Chat and approvals", shortcuts: [

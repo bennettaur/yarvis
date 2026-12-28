@@ -25,6 +25,22 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         #expect(needsLineLabel(side: .right, startLine: 2))
     }
 
+    @Test func findsAnOpenCommentBoxInOneFileOrAnywhere() {
+        let threads = [thread("a"), thread("b", path: "b.ts"), thread("gone", path: "c.ts", outdated: true),
+                       thread("general", path: nil, line: nil)]
+        func open(in path: String?, composing: Set<String> = [], replying: Set<String> = []) -> Bool {
+            hasOpenCommentBox(in: path, composing: composing, replying: replying, threads: threads)
+        }
+        #expect(!open(in: "a.ts") && !open(in: nil))
+        #expect(open(in: "a.ts", composing: ["a.ts"]) && open(in: "a.ts", replying: ["a"]))
+        #expect(!open(in: "a.ts", composing: ["b.ts"], replying: ["b", "general"]))
+        // An outdated thread isn't drawn in the file's diff.
+        #expect(!open(in: "c.ts", replying: ["gone"]))
+        #expect(open(in: nil, composing: ["b.ts"]) && open(in: nil, replying: ["general"]))
+        // A reply box left open on a thread that has since been deleted.
+        #expect(!open(in: nil, replying: ["deleted"]))
+    }
+
     @Test func extendsTheComposer() {
         let at5 = CommentTarget(side: .right, line: 5)
         #expect(extendTarget(at5, to: 9) == CommentTarget(side: .right, line: 9, startLine: 5))

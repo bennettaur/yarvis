@@ -270,6 +270,30 @@ pub async fn update_agent_job(
     Ok(Some(row.into()))
 }
 
+/// Turns a job on or off and leaves the rest of it as stored, so a client with
+/// an old copy can't undo a newer edit. Resuming one anchors its schedule, as
+/// [`update_agent_job`] does.
+pub async fn set_agent_job_enabled(
+    db: &PgPool,
+    id: Uuid,
+    enabled: bool,
+) -> sqlx::Result<Option<AgentJob>> {
+    let before = get_agent_job(db, id).await?;
+    let row: Option<JobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE scheduled_jobs SET enabled = $2, updated_at = now()
+         WHERE id = $1
+         RETURNING {JOB_COLUMNS}"
+    )))
+    .bind(id)
+    .bind(enabled)
+    .fetch_optional(db)
+    .await?;
+    if row.is_some() && enabled && before.is_some_and(|b| !b.enabled) {
+        anchor_job(db, &job_scheduler_name(id)).await?;
+    }
+    Ok(row.map(AgentJob::from))
+}
+
 /// Deletes a job, its history (through the runs table's cascade), and its
 /// lease row, which has no foreign key to cascade through. Skipping the lease
 /// would leave `job_runs` collecting names that resolve to nothing.

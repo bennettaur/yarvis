@@ -8,8 +8,6 @@ import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ChatRequest
 import dev.yarvis.android.api.ChatSession
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.ModelInfo
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
@@ -18,6 +16,10 @@ import dev.yarvis.android.api.QuestionAnswer
 import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatModelPrefs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -28,6 +30,9 @@ fun item(id: String, seq: Long, status: String = "pending", kind: String = "info
         id = id, seq = seq, source = source, sessionKey = sessionKey, kind = kind, title = "Item $id",
         status = status, createdAt = "2026-11-20T10:00:00.000Z", updatedAt = "2026-11-20T10:00:00.000Z",
     )
+
+/** A signed-in session's scope for changes. Cancel it to sign out. */
+fun testWrites() = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 fun approval(id: String) = ServerApproval(id, "git.sign", "Sign a commit ($id)", null, 1, 2)
 
@@ -61,13 +66,23 @@ class FakeChatApi : ChatApi {
         created++
         return ChatSession("new-$created", null, "", "")
     }
-    override suspend fun messages(sessionId: String) = stored.filter { it.sessionId == sessionId }
+    /** While set, loading a thread waits on it, as a slow server would. */
+    var messagesGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun messages(sessionId: String): List<ChatMessage> {
+        messagesGate?.await()
+        return stored.filter { it.sessionId == sessionId }
+    }
     override fun streamChat(request: ChatRequest): Flow<ChatEvent> {
         streamError?.let { error -> return flow { throw error } }
         requests += request
         return turnEvents.receiveAsFlow()
     }
+    /** While set, an answer waits on it before it is sent, as one waiting for a code does. */
+    var approvalGate: CompletableDeferred<Unit>? = null
+
     override suspend fun answerToolApproval(toolCallId: String, approved: Boolean) {
+        approvalGate?.await()
         approvalError?.let { throw it }
         approvalAnswers += toolCallId to approved
     }
@@ -87,6 +102,7 @@ class FakeAttentionApi : AttentionApi {
     var pendingError: Exception? = null
     var permissionList = mutableListOf<PermissionRequest>()
     var questionList = mutableListOf<AgentQuestion>()
+    var detailError: Exception? = null
     var delivered = true
     var approvalError: Exception? = null
     val calls = mutableListOf<String>()
@@ -105,7 +121,10 @@ class FakeAttentionApi : AttentionApi {
     override suspend fun clearAttention(workspaceId: String?, sessionKey: String?, status: String) {
         calls += "clear:${workspaceId ?: sessionKey}:$status"
     }
-    override suspend fun permissions(sessionKey: String) = permissionList.filter { it.sessionKey == sessionKey }
+    override suspend fun permissions(sessionKey: String): List<PermissionRequest> {
+        detailError?.let { throw it }
+        return permissionList.filter { it.sessionKey == sessionKey }
+    }
     override suspend fun decidePermission(id: String, decision: PermissionDecision): Boolean {
         calls += "permission:$id:$decision"
         permissionList.removeAll { it.id == id }
@@ -119,18 +138,6 @@ class FakeAttentionApi : AttentionApi {
     }
     override suspend fun declineQuestion(id: String) {
         calls += "decline:$id"
-    }
-    var headsDown: HeadsDownQuestion? = null
-    var detailError: Exception? = null
-    override suspend fun headsDownQuestion(id: String): HeadsDownQuestion? {
-        detailError?.let { throw it }
-        return headsDown?.takeIf { it.id == id }
-    }
-    override suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer) {
-        calls += "headsdown:$id:${answer.choice}"
-    }
-    override suspend fun dismissHeadsDown(id: String) {
-        calls += "headsdown-dismiss:$id"
     }
     override suspend fun approvals(): List<ServerApproval> {
         approvalLoads++

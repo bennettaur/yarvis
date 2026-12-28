@@ -63,7 +63,9 @@ the design):
   started. That makes a resume something only the sweep may start: it needs a
   `ResumeGrant`, which only `find_resumable`
   (`features/workspaces/agent_sessions.rs`) builds, from a hook-verified
-  session row. Never expose it to an agent tool.
+  session row, and only when the process was seen in the tab's foreground as
+  it registered. That leaves out an agent team's teammate in a tmux pane.
+  Never expose it to an agent tool.
 - **React frontend** (`src/`) — Vite + TypeScript + Tailwind. Served by
   yarvis-server and talks only to it, on its own origin, with a device token
   (`lib/server.ts`): `core()` (`lib/core.ts`) for what the Rust core did
@@ -100,6 +102,9 @@ bun run tauri dev                # full app: builds server/, starts Vite
 bun run tauri:build              # release bundle, with the server
 bun run dev:instance <name>       # a second app beside the primary one; add
                                   #   YARVIS_DATABASE_URL to give it its own DB
+bun run dev:server <name>         # a second server + web app with its own
+                                  #   database, settings and vault; see
+                                  #   docs/development.md
 bun run e2e                       # yarvis-server + the built UI in Chromium,
                                   #   signing in with computed TOTP codes;
                                   #   needs `bun run build` and the server
@@ -117,6 +122,14 @@ bun run test:affected             # the tests your change can reach, in every
                                   #   TEST_DATABASE_URL and cargo-nextest
 bun run test                      # every frontend test (src/, happy-dom) +
                                   #   the dev-script tests (scripts/)
+bun run review:replay candidates   # run the PR checks again on past PRs, to
+                                    #   compare a change to them; see
+                                    #   docs/features/review-workspaces.md.
+                                    #   `run` costs money: only the user
+                                    #   starts one, at its prompt
+bun run headsdown:replay run --label x   # the same for heads-down mode, over
+                                    #   invented situations with fake tools; see
+                                    #   docs/features/heads-down.md
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -162,17 +175,15 @@ sets that default itself, so a job that needs to write back to GitHub has to
 say so in its own `permissions:` block, where review can see it — and its
 actions are pinned to commit SHAs, with the ref they were resolved from in a
 trailing comment. `nightly.yml`
-and `codeql.yml` follow neither convention yet. `verify.yml` is the one
-workflow that merges: it runs on PR comments, as the default branch's copy,
-checks out no PR code, and acts through the yarvis GitHub App to set the
-verification status, approve and turn on auto-merge. Keep it that way, since
-it holds write access on a public repo; see `docs/development.md` ("Verifying a
-PR for merge"). `signed-approval.yml` checks approvals signed with a hardware
-key. It also runs the default branch's copy and no PR code, and it may only set
-a commit status; see "Signed approvals" there. A pre-commit
-hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
-checks on staged files — `cargo clippy` blocks the commit if it fails since it
-has no safe autofix.
+and `codeql.yml` follow neither convention yet. No workflow merges a PR.
+`signed-approval.yml` checks approvals signed with a hardware key. It runs on
+PR comments, as the default branch's copy, checks out no PR code, and may only
+set a commit status. Keep it that way, since it holds a credential on a public
+repo; see "Signed approvals" in `docs/development.md`. A pre-commit
+hook (lefthook, installed via the `prepare` script) runs biome and `cargo fmt`
+on staged files. It doesn't run `cargo clippy`; CI does, on Linux. The server's
+macOS-only code is linted on macOS only after a merge and in the nightly run, so
+run clippy yourself when you change that code.
 
 `.github/workflows/nightly.yml` builds and publishes the `nightly` prerelease.
 On macOS it always hands Tauri a signing identity — the `APPLE_SIGNING_IDENTITY`
@@ -216,9 +227,7 @@ report there and leaves the fixes to the author.
      fail every open PR at once, not only yours. Tell the user which advisory
      and package, and ask before bumping it. The bump belongs in a PR of its
      own unless the feature already touches that dependency.
-4. Once every check is green on your own PR, mark it ready with
-   `gh pr ready <N>`, then run `/verify-pr <N>`. Ready comes first because
-   the CI gate never auto-merges a draft on a report alone. The skill's
+4. Once every check is green on your own PR, run `/verify-pr <N>`. The skill's
    step 10 fixes what it found and rechecks, up to two rounds. Those fixes
    are new commits, so CI runs again, and `/verify-pr` only stops on a
    check that has already failed, not one still running. Watch the checks on
@@ -235,7 +244,7 @@ pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately
-smaller (chat, the attention bell, workspaces, terminals and tasks); a change to
+smaller (chat with voice, the attention bell, workspaces, terminals, tasks, artifacts, automations, heads-down mode and the factory); a change to
 those follows the same rule there. A response change on a `/api/sidecar/api/` route that removes or
 renames a field is a change to every client that decodes it, so check `apps/` before making one.
 Each app folder's `AGENTS.md` repeats this for agents working only there.
@@ -244,7 +253,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 
 - Package manager is **Bun** everywhere outside `server/` and the native apps.
   Bun is pinned to an exact version in `mise.toml` and in the `bun-version`
-  of each workflow in `.github/workflows/` (`verify*.yml` keep their own
+  of each workflow in `.github/workflows/` (`signed-approval.yml` keeps its own
   pin). Bump them together, in their own PR, after running the suite on the
   new version.
 - `video/` is a standalone Remotion package for the showcase video, with its
@@ -407,7 +416,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   audio endpoints, so `GeminiSpeech` drives both halves through
   `generateContent` and wraps the headerless PCM it gets back in a WAV header.
 - Spoken chat is a capability of the chat surfaces, not a surface of its own:
-  `src/lib/useVoice.ts` wraps speech around a thread the caller already owns,
+  `src/lib/useVoice.ts` (`ui/voice/VoiceSession.kt` on Android) wraps speech around a thread the caller already owns,
   taking that surface's `send` and watching the reply text it is already
   accumulating. A spoken turn therefore uses whatever provider/model that chat
   is set to. Which speech backends to use lives in `~/.yarvis/settings.json`
@@ -542,7 +551,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   `HIDDEN_FROM_FACTORY_STEPS` takes away the memory and task writes, the
   blocking asks and the offload tools from the terminals of the run's
   workspaces, and on a repo not known to be private `recall`,
-  `list_memories` and `list_tasks` go too, since a ticket can be
+  `list_memories`, `lookup_entity` and `list_tasks` go too, since a ticket can be
   written by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. Answers to a factory request are routed on the
   purpose the app filed it with, never on an option's label, and a session
@@ -555,8 +564,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
   no session or factory tools (`factory/criteria_review/`). Its safety flag
   sends the criteria to the user at gate A whatever the line says. The PR
-  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
-  builder's live checkout: it reads an export (`git archive`, links removed)
+  reviewer (`factory/pr_review/`) is a fan-out run held to the same tools, but
+  never in the builder's live checkout. Blind readers (`blind_side.rs`, shared
+  with the verification report) first list what the code does, from a copy with
+  no comments or docs and no ticket or PR text. `pr_review/ledger.rs` makes a
+  finding of what the reviewer can't tie to a criterion or to a quote from the
+  ticket or the user. It checks that quote in code and keeps the whole sentence
+  it came from, so never add anything the builder can write to `UserWords`.
+  The one exception is an option the builder offered, once the user picks it:
+  they saw it and chose it. The question itself is only shown as context. A
+  pass whose readers left something out goes to the user. The reviewer reads an export (`git archive`, links removed)
   of the PR head GitHub reports, plus the diff and changed-file list beside
   it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
   server keeps per repo beside `settings.json` (`factory/snapshots/`),
@@ -575,7 +592,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
   those as work the user handed over, and `heads_down/policy.rs` makes it
   ask before acting on a PR only the factory linked. The PR stays a draft
-  and the user merges it. On a repo that builds as the yarvis GitHub App
+  and the user merges it, unless the line merges its own PRs
+  (`factory/auto_merge.rs`): then the engine merges as the user, only the
+  commit a clean review read (never one the review sent to the user), and
+  only once a check passed, none failed and GitHub reports the merge clean.
+  A repo in Azure DevOps takes the same path, except that the engine never
+  merges there. Whatever differs by provider goes in `factory/forge.rs`.
+  On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
   the builder's commits as the bot, read from a bare repo it keeps per ticket
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
@@ -660,11 +683,20 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   one run with `criteria_accepted` set and a ticket per repo. Refine and the checker still run on it,
   but can't change its criteria, and gate A opens only when the checker objects
   or wants a person to look.
-  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. The
-  run owns the planning, gate A, pausing and cancelling. Everything about one
-  PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
+  A run (`factory_runs`) holds one ticket (`factory_tickets`) per repo. When
+  the work is too big for one PR, breakdown (`factory/breakdown.rs`) replaces
+  those at gate B with numbered tickets, which may share a repo, so never find
+  a ticket by its repo. The planner names the approved criteria each ticket
+  covers by number, so a split can't reword them, and a brief says the user
+  approved every criterion only when they passed both gates. A ticket waits in
+  `claim_build_start` for one it depends on to merge, and while one that may
+  change the same files is under way. Once several tickets have all merged, the
+  final check (`factory/integration.rs`) reads an export of each repo's base
+  branch, and gate C can add tickets for what it found, so a run whose tickets
+  have all merged isn't over until its own status says so. The run owns the
+  planning, gates A to C, pausing and cancelling. Everything about one PR belongs to a ticket: criteria, repo privacy, workspace, commits, approval
   and merge, and the steps, requests and events that name it. `FactoryRun` is
-  a run seen from one of its tickets, so code past gate A takes a ticket id
+  a run seen from one of its tickets, so code past the planning takes a ticket id
   (`get_ticket_run`) and never writes `WHERE run_id = $1` to a ticket's
   columns. A build session is bound to its ticket's repo, and an approval to
   its ticket's published commit. A planner reads every repo of its run, so its
@@ -789,7 +821,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     for submodules. It is not a general barrier: a repo whose config an
     attacker could write would still get its other settings honoured. Anything
     new that spawns git outside `default_git_runner` owes the same env, and
-    status and diff calls also pass `--ignore-submodules=all`.
+    status and diff calls also pass `--ignore-submodules=all`
+    (`changed_submodules_between` lists submodules, so it can't).
   - A remote-tracking ref is always named in full (`remote_ref`), because a
     short `origin/main` resolves a tag or a local branch of that name first.
   - Yarvis never runs git on a clone or worktree whose git data holds a
@@ -853,6 +886,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   terminal. Signing with the ingest token instead would let any terminal mint
   any other's. This is not a boundary against a determined process running as
   the same user, which can read another process's environment.
+- An agent team's split-pane teammates run in a tmux server Claude Code
+  started. Yarvis only views it (`src/pty/tmux/`), and must not change how
+  teammates run or what the user's own tmux client shows. So it attaches with
+  `-N`, `-E`, `ignore-size` and an environment of its own, and once attached
+  sends only what `protocol::Command` can build, with pane ids it parsed. Keys
+  come only from a viewer's
+  `/api/pty/{id}` socket: no agent tool, `Core` method or route types into a
+  teammate. The lead's pid in a teammate's id is a client's claim, so
+  `workspaces/teammates.rs` checks it against the workspace's registered
+  sessions first. Claude Code's team files are read, never written.
 - The channel (`features/channel/`) is the other way text reaches a
   session, and `send_to_workspace_agent` tries it first. It is off unless the
   user ticks the experimental `channelMessaging` setting, which the core owns
@@ -912,22 +955,63 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the *active* tool set for a step is computed from registry policy, so a
   built-in the registry doesn't know about is assembled into the turn and then
   never offered to the model. A new family of tools is added there, not beside it.
+- `run_code` (`features/code_mode.rs`, off unless the user ticks `codeMode`) runs
+  a program the model wrote, in a Monty worker under a Seatbelt profile
+  (`server/crates/yarvis-code-mode`). It is built last in `build_toolset`, over
+  tools that already have their approval wrapper, so each call it makes follows
+  the rules a normal call does and nothing approves a whole program. A refused
+  call stops the program, which can't catch it. `CALLABLE` lists what a program
+  may call: only tools that read the user's own data. A tool that asks, writes,
+  or reads the web or the browser never goes there. Whatever a program returns
+  or prints is fenced again. Only a typed turn is offered it.
 - Who has to approve a tool call is decided in two different places on purpose.
   `agent_tools.approval` is the user's standing consent for one MCP tool, set in
   the Tool Manager, and lets `assemble_agent_toolset` skip the approval wrapper for
   it. Built-ins are not covered by it: whether one is confirmed comes from
   `chat/destructive_tools.rs` and how the turn was composed — a spoken turn was
-  never proof-read — which no stored preference may waive. That reasoning binds
-  the stored consent too: a spoken turn ignores it and asks for every MCP tool,
-  and a resync that finds a tool's description or schema changed resets it to
-  "ask", since consent was given for the tool as it was described then. Neither
+  never proof-read — which no stored preference may waive. The other way past the
+  wrapper is a rating (`agent_tools/risk.rs`): a tool the user confirmed as
+  `read`, on a server the user trusts (`mcp/trust.rs`). A suggested rating, from
+  the tool's name, its arguments, its MCP annotations and the decision model, only ever makes a
+  tool ask: the model can raise it and nothing but the user can lower it. Only
+  `PUT /api/mcp/tools/risk` confirms one and only `PUT /api/mcp/servers/{id}/trust`
+  trusts a server, both from what the user was shown (a content or endpoint
+  hash). Never give an agent tool, the MCP endpoint, or the routes that add and
+  edit servers a way to do either. Trust is void once the server's address or
+  command changes. A tool rated `high`, suggested or confirmed, always asks in
+  heads-down mode, and auto mode there never approves one; the exceptions are a
+  post the user agreed to (below) and the merge of a PR the user marked safe to
+  ship, when the call names the marked commit and isn't auto-merge or a merge
+  queue.
+  A spoken turn ignores standing consent and ratings alike and asks for every MCP
+  tool. A resync that finds a tool's description, schema or annotations changed
+  drops its confirmed rating and resets its consent to
+  "ask", since both were given for the tool as it was described then. Heads-down
+  mode's consent is a second column (`unattended`) that resets with it, and
+  `reset_chat`/`reset_heads_down` remember what was lost until the user decides.
+  A bulk change (`set_tools_consent`, `set_tools_risk`) names tool ids with the content hash the
+  user was shown, never a filter, and allows a tool only when the hash still
+  matches. An approval prompt carries that hash too (`ApprovalRequest`'s
+  `content_hash`), so what is set from it is refused once the tool has changed, and
+  setting it never answers the call. No agent tool sets consent. A server's tools are callable only once
+  the registry sync that resets consent has succeeded (`McpManager::offer`). In
+  heads-down mode the user's answer to an exact call outranks what they allowed
+  for its tool, and a call already waiting keeps waiting (`decide_call`). There,
+  auto mode's precedent and an approval being spent count only for the definition
+  they were given for, while a denial always counts. Neither
   mechanism gives MCP tools to a surface that cannot prompt: that still requires
   `approval` hooks to exist at all. Auto mode (`chat/tool_review.rs`) is a third
   gate in front of the same prompt, and it can only say yes: the decision model
-  reviews an MCP call against the chat, and anything short of a clear approval —
+  reviews the call against the chat, and anything short of a clear approval —
   a refusal, an error, a timeout — raises the prompt as before. It follows
-  standing consent's limits (off on a spoken turn) and never reviews a built-in,
-  since the built-ins that ask are the ones whose answer must come from the user.
+  standing consent's limits (it approves nothing on a spoken turn) and never
+  approves a built-in, since the built-ins that ask are the ones whose answer must
+  come from the user. The review runs for every call that asks, on trial as well as
+  on, and the prompt shows its verdict (`decision_review`); whether an approval
+  counts is `ToolCallReviewer::may_approve`, never the verdict alone. A surface
+  that shows approvals shows the verdict too. A change to the review's prompt or
+  cut-off is checked with the evals (`chat/tool_review_evals.json`), run from
+  Settings against the saved decision model; a new way to fool it gets a case.
   Every call that goes through approval also carries a required `callReason`
   (`mcp/call_reason.rs`), added to the tool's schema and stripped before the tool
   runs. The approval bar shows it and the reviewer weighs it, both as the
@@ -935,7 +1019,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   user asking.
 
   Heads-down mode has its own version (`heads_down/auto_approve.rs`), switched on
-  separately, because nobody is watching a pass: it reviews an MCP call only
+  separately, because nobody is watching a pass: it approves an MCP call only
   when the user's own answers to approvals of that tool already say yes (this
   exact call, or their last few answers all approvals), judges it against the
   user's words for the run rather than the pass's app-written prompt, and
@@ -950,6 +1034,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   conversation, since anything a pass wrote or read back can repeat one. When
   the call's stream can't be told, any comment on a live stream leaves the call
   to the user.
+  A pass posts to Slack or email only with the user's go-ahead for that exact
+  call (`heads_down/reply_approvals.rs`), whatever tools they allowed.
+  That go-ahead is the only approval the call needs, even on a tool rated
+  `high`, but a tool the user turned off is refused. A new posting tool goes in `POST_TOOLS` with every argument the question can show
+  in full. One left out is known only by its name and its server's
+  (`posts_message`): if that recognises it, the user approves each call, and if
+  not, it follows the ordinary rules for MCP tools.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.
@@ -1121,8 +1212,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   agreed. Its stored row has the user role so the thread reads in order, but it
   reaches the model fenced as the assistant's own note
   (`scheduled_tasks/message.rs`), on its own turn and every later one, since a
-  typed turn runs the destructive tools without asking. And a chain is bounded
-  by an attempt counter that comes from the row, never from the model. Unlike
+  typed turn runs the destructive tools without asking. It never counts as
+  something the user typed, and a retry or resend keeps its marker
+  (`not_users_own` in `chat/agent.rs`). And a chain is bounded
+  by an attempt counter that comes from the row, never from the model. The
+  agent's own cancel reaches only its chat's tasks; `/api/scheduled-tasks`
+  cancels any chat's and is the user's alone, never an agent tool. Unlike
   the memory jobs, a row is marked fired *before* its turn runs: a server that
   dies mid-turn loses one run rather than replaying it into the chat on every
   restart. A run that only schedules its next one (`parentId` points back at
@@ -1133,7 +1228,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   With always-on, a pass (and only a pass: `origin: "heads-down"`, no
   `scheduledTaskId`, attempt 0) also gets `wakePass` on `schedule_task`. That
   row (`wakes_pass`) is skipped by the `scheduled-tasks` job and claimed by the
-  next pass instead (`claim_due_wakes`, after the pass knows it will run). The
+  next pass instead (`claim_due_wakes`, after the pass knows it will run). It is
+  delivered only once a pass given it calls `finish_pass`. Until then later
+  passes get it again, counted before each one runs and capped by
+  `MAX_WAKE_DELIVERIES`, so a crash can't replay it forever. A pass whose model
+  never answered gives its count back. The user's answers and dismissals are delivered the same way, with no cap. The
   loop sleeps no later than the soonest one, but never under the shortest
   sleep, so wake-ups can't drive a pass a minute. The prompt reaches the pass
   fenced, as a reminder of what to look at rather than an instruction. At most
@@ -1258,7 +1357,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   change. A run nobody is watching (review prep, a specialist) passes
   `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
   mutation testing's, and output that says a tool is missing makes a command
-  "couldn't run", never a pass. The server's own writes into the copy still
+  "couldn't run", never a pass. A claim's proof (`review_workspaces/claim_proof.rs`)
+  runs there too, behind mutation testing's gate and only from the user's route:
+  no agent, prep or replay may start one, and the model names a test, never a
+  command. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through
@@ -1380,7 +1482,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
     A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
-    every answer in `decision_records`, acted on or not. Attention triage
+    every answer in `decision_records`, acted on or not. The web page check
+    (`web/page_check.rs`) calls it too, to tell a failed answer from a check
+    that is off, but has no trial mode and records nothing. Attention triage
     (`attention/triage.rs`) can only set an item's `quiet` flag, and
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
@@ -1422,12 +1526,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     itself. A tool that writes where other people can see it sits between those
     two cases: available, but only to a definition that also names it under
     `unattended:`, which Settings flags on the row as "acts unattended".
-    Three shipped definitions have a grant, each because the action is the job:
-    `project-manager` files tickets, `deep-researcher` searches and reads the
-    web (next bullet), and `merge-reviewer` posts a signed
-    approval a repo's CI can merge on. The last is narrowed again at the
-    tool: `post_merge_review` re-reads the PR and its report itself, and posts
-    only for a current report whose verdict asked for an agent.
+    Two shipped definitions have a grant, each because the action is the job:
+    `project-manager` files tickets, and `deep-researcher` searches and reads
+    the web (next bullet).
   - A specialist granted `web_search` is a research run (`does_research` in
     `agents/run.rs`). Its limits are code, in `WebUse` (`features/web/usage.rs`),
     since nobody approves its calls: caps on searches, pages and browser
@@ -1517,11 +1618,27 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     recall, flagged and ranked lower, because the agent can only re-check a
     claim it can see. A correction closes the old claim's window where the
     replacement starts, which is what lets `asOf` answer for the past. Recall
-    ranks by similarity scaled by a strength that decays from the last
-    confirmation (`memory/ranking.rs`). Strength is computed at query time, so
-    nothing rewrites rows on a timer, and only an explicit confirmation resets
-    it. Being retrieved does not count, since every top-k hit would reinforce
-    itself.
+    ranks by similarity, raised when a memory holds the query's words, then
+    scaled by a strength that decays from the last confirmation
+    (`memory/ranking.rs`). Only recall matches words (`match_words`): decision
+    precedents and replacement checks compare similarity with fixed thresholds.
+    Strength is computed at query time, so nothing rewrites rows on a timer, and
+    only an explicit confirmation resets it. Being retrieved does not count,
+    since every top-k hit would reinforce itself.
+  - The model saving a memory lists what it names (`memory/entities.rs`). A name
+    gets a new entity when nothing has its name or key. Otherwise it links by
+    itself only when exactly one entity of the same type has its key, or none
+    has the key and exactly one has its name and no other key. A link that lost
+    its query or fragment counts only when the name agrees too, and a name with
+    a link in it never links by name. Anything less certain stays unlinked and
+    comes back as candidates for the model to settle with `link_entity`, which
+    the MCP endpoint doesn't offer. Over MCP an entity id links only a name the
+    entity already has (`without_new_names_by_id`). A matching key still links
+    any name, and a session can add a key, so this guards against mistakes and
+    isn't a boundary. An entity's names and keys are read from the memories
+    linked to it, so forgetting a memory leaves none of its names behind. A key
+    that is a link is never fetched, and is stored without userinfo, query or
+    fragment (`EntityKey`).
 - `tasks` holds one list, and `owner` splits it: what the user intends to do,
   and what the assistant has taken on (its todos, which `features/todos.rs`
   reads and writes as `owner = 'yarvis'` rows). `reporter` is who wrote a task
@@ -1594,7 +1711,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops
   what a browser wouldn't show and strips invisible Unicode, `detect_injection`
-  flags instruction-like text, and the result is nonce-fenced. Extraction runs
+  flags instruction-like text, and the result is nonce-fenced. With
+  `checkWebPages` on, the decision model judges the page too
+  (`web/page_check.rs`). Its verdict only ever adds a warning, and it is the
+  result's first key (`check`), because the clients read it off the start of
+  the stored result, which is cut short. Extraction runs
   synchronously on up to 5MB, so its patterns must stay linear and nesting is
   tracked with counters rather than stack scans. A page is also a way in and a
   URL a way out, so two approvals hang off it, both decided at call time by

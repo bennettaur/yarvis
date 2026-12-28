@@ -44,7 +44,8 @@ them when a question needs them.
   same ones the app shows, marked "Chrome". It uses your default model.
 - **Approving from the panel.** When Yarvis wants to use a tool that needs your
   OK, the panel shows what it wants to run and its arguments, with **Allow**
-  and **Deny**. Because every message carries text the page wrote, the panel
+  and **Deny**. With [auto mode](mcp.md#trying-auto-mode-first) on or on trial it
+  also shows what the decision model made of the call. Because every message carries text the page wrote, the panel
   asks before anything that can't be undone, the same as when you speak, and
   that includes clicking or loading a page.
 - **Listening to a meeting.** The panel can listen to the tab beside it and
@@ -85,6 +86,13 @@ through a design together while Yarvis draws the diagram.
 - **Include my microphone** adds your side, which the tab doesn't play. It keeps
   hearing you when you mute yourself in the meeting, so untick it before you
   start if you don't want that.
+- **The microphone list** under it picks which one to record. Google Meet has its
+  own microphone setting, which Yarvis can't see, so pick the same one here.
+- **The Tab and Microphone bars** show how loud each one is while Yarvis listens.
+  A bar that stays flat while someone talks means no sound is coming from there.
+  The line above them changes to **Hearing speech** when speech is detected.
+- If you stop and nothing was transcribed, the panel says why: no sound arrived,
+  only silence, sound without speech, or speech without words.
 - You keep hearing the meeting as usual, and switching to another tab doesn't
   stop the capture.
 
@@ -223,6 +231,10 @@ allow it for that run.
 - **"Click the Yarvis icon in the toolbar on this tab."** Chrome hasn't been told
   you want Yarvis on this tab, or the tab moved to another site since. Click the
   icon there once, then press Listen again.
+- **Listening hears nothing.** Watch the two bars while you talk. If
+  **Microphone** stays flat, stop, pick the microphone your meeting uses and
+  start again. If **Tab** stays flat while others talk, check you pressed Listen
+  on the meeting's tab.
 - **Browsing history stays empty.** Check that the popup says it is recording,
   that the site isn't on the list, and that Yarvis is connected. After an update,
   restart Yarvis and reload the extension: both need the new version.

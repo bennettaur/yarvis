@@ -1,4 +1,5 @@
 import { ensureOk, sidecarFetch, streamSSE } from "./api";
+import type { DecisionReview } from "./decisionModel";
 import type { ReasoningEffort } from "./effort";
 
 /**
@@ -9,13 +10,7 @@ export type ProviderId = string;
 
 /** What a model can be asked to do; mirrors the server's `ModelCapability`. */
 export type ModelCapability =
-  | "chat"
-  | "stt"
-  | "tts"
-  | "vision"
-  | "embed"
-  | "decision"
-  | "reasoning";
+  "chat" | "stt" | "tts" | "vision" | "embed" | "decision" | "reasoning";
 
 export interface ModelInfo {
   id: string;
@@ -147,6 +142,10 @@ export interface ChatEvent {
   id?: string;
   /** `tool_approval_request`: the tool's registry id, for a standing "always allow". */
   toolId?: string;
+  /** `tool_approval_request`: the MCP tool's content hash when the call was made. */
+  contentHash?: string;
+  /** `tool_approval_request`: the decision model's verdict, when it was asked. */
+  decisionReview?: DecisionReview;
   /** `tool_approval_request` and `tool_call`: the tool, its server, its arguments. */
   name?: string;
   server?: string;
@@ -163,11 +162,14 @@ export interface PendingApproval {
   id: string;
   /** The tool's registry id (`mcp:<serverId>:<tool>`), for "always allow". */
   toolId?: string;
+  /** The MCP tool's content hash, so nothing is saved for a definition not shown here. */
+  contentHash?: string;
   name: string;
   server: string;
   args: unknown;
   /** Why the assistant says it is making the call: its own account, not the user's request. */
   reason: string | null;
+  decisionReview?: DecisionReview;
 }
 
 /**

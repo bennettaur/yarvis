@@ -51,6 +51,8 @@ export interface AskAboutLinesInput {
   /** The selected lines as rendered, so the agent sees what the reader sees. */
   selection: string;
   question: string;
+  /** The commit the lines were read at. The server refuses the question once the PR has moved past it. */
+  headSha?: string;
   /** A verification report's item the question follows up on; the server fences it. */
   about?: string;
 }

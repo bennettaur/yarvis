@@ -241,15 +241,6 @@ public struct Specialist: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
-/// The job row's second line after the agent.
-public func describeNextRun(_ status: ScheduledJobStatus,
-                            format: (Date) -> String = { $0.formatted(date: .numeric, time: .standard) }) -> String {
-    if !status.cronValid { return "schedule not understood" }
-    if !status.job.enabled { return "paused" }
-    guard let next = status.nextRunAt.flatMap(parseISODate) else { return "no further runs" }
-    return "next \(format(next))"
-}
-
 /// How long a finished run took, in ms, or nil while it is still going.
 public func runDurationMs(_ run: ScheduledJobRun) -> Int? {
     guard let finished = run.finishedAt.flatMap(parseISODate), let started = parseISODate(run.startedAt) else {
@@ -275,6 +266,17 @@ public func jobDraftIsDirty(_ draft: ScheduledJobInput?, baseline: ScheduledJobI
     return draft != baseline
 }
 
+/// The saved job with the user's later edits on top: each field that differs
+/// from `before` keeps its edit, and the rest take what was saved.
+public func keepJobEdits(_ current: ScheduledJobInput, before: ScheduledJobInput,
+                         saved: ScheduledJobInput) -> ScheduledJobInput {
+    func kept<Value: Equatable>(_ field: KeyPath<ScheduledJobInput, Value>) -> Value {
+        current[keyPath: field] == before[keyPath: field] ? saved[keyPath: field] : current[keyPath: field]
+    }
+    return ScheduledJobInput(name: kept(\.name), description: kept(\.description), cron: kept(\.cron),
+                             prompt: kept(\.prompt), enabled: kept(\.enabled), target: kept(\.target))
+}
+
 /// Running on its schedule, or a Run now from this app still waiting. The
 /// list's `running` only changes when it is read again, after the run.
 public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {
@@ -286,11 +288,6 @@ public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>)
 public func canRunJobNow(_ status: ScheduledJobStatus?, startedHere: Set<String>) -> Bool {
     guard let status else { return false }
     return !jobIsRunning(status, startedHere: startedHere)
-}
-
-/// The jobs whose name or description holds every word of `query`.
-public func filterJobs(_ jobs: [ScheduledJobStatus], query: String) -> [ScheduledJobStatus] {
-    jobs.filter { searchMatches(query, [$0.job.name, $0.job.description]) }
 }
 
 extension YarvisClient {

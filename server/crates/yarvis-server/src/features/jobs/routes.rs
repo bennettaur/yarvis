@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::agent_jobs::{
     AgentJob, AgentJobInput, AgentJobTarget, CLAUDE_PERMISSION_MODES, RUNS_LISTED,
     agent_job_statuses, create_agent_job, delete_agent_job, get_agent_job, job_scheduler_name,
-    list_agent_job_runs, update_agent_job,
+    list_agent_job_runs, set_agent_job_enabled, update_agent_job,
 };
 use super::config::{JobConfigUpdate, get_job_config, save_job_config};
 use super::cron::is_valid_cron;
@@ -32,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .route("/config", get(get_config_route).put(put_config_route))
         .route("/agent-jobs", get(list_agent_jobs_route).post(create_route))
         .route("/agent-jobs/{id}", put(update_route).delete(delete_route))
+        .route("/agent-jobs/{id}/enabled", put(enabled_route))
         .route("/agent-jobs/{id}/runs", get(runs_route))
         .route("/agent-jobs/{id}/run", post(run_agent_job_route))
         .route("/{name}/run", post(run_route))
@@ -263,6 +264,24 @@ async fn update_route(
     let input = agent_job_input(json_body(&body)?)?;
     let job =
         saved(update_agent_job(state.db.pool()?, id, input).await)?.ok_or_else(unknown_job)?;
+    Ok(Json(json!({ "job": job })))
+}
+
+#[derive(Deserialize)]
+struct EnabledBody {
+    enabled: bool,
+}
+
+async fn enabled_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let id = job_id(&id)?;
+    let EnabledBody { enabled } = json_body(&body)?;
+    let job = set_agent_job_enabled(state.db.pool()?, id, enabled)
+        .await?
+        .ok_or_else(unknown_job)?;
     Ok(Json(json!({ "job": job })))
 }
 

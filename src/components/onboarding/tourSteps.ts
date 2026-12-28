@@ -76,8 +76,8 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     tab: "jobs",
-    title: "Jobs",
-    body: "Prompts that run on a schedule, like a weekday-morning summary. Every run is kept with what the agent said.",
+    title: "Automations",
+    body: "Everything that runs without you, soonest first: scheduled prompts, heads-down routines and watches, and what the assistant scheduled in a chat.",
   },
   {
     tab: "sessions",

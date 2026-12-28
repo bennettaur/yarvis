@@ -48,7 +48,7 @@ their own. While one of them holds a chord, it never reaches Yarvis.
 | Cmd+F | Find on page |
 | Cmd+G / Cmd+Shift+G | Next / previous match, while Find is open |
 
-Review, Alarms, Jobs, Sessions, Dashboard and Settings have no number. Click them, or
+Review, Reflect, Alarms, Automations, Sessions, Dashboard and Settings have no number. Click them, or
 cycle to them with Cmd+Shift+].
 
 **Find on page** tints every match and picks out the current one. Enter and
@@ -73,6 +73,22 @@ scrollback that has scrolled off screen are not searched.
 These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 [Terminals](terminals.md).
 
+## PRs
+
+| Keys | Does |
+| --- | --- |
+| ↑ / ↓ | In a list, pick the previous / next PR |
+| Enter | Open the picked PR. In the filter box, move to the list |
+| J / K | In an open PR, go to the next / previous changed file |
+| N | Go to the next file you haven't viewed |
+| V | Mark the picked file viewed, or unviewed |
+| Esc | Back to the list |
+
+These are plain keys, so they do nothing while you type in a field, while a
+dialog or menu is open, or with Cmd, Ctrl, Option or Shift held. Esc also stays
+put while a comment has text in it, so it can't throw the comment away. See
+[PR review](pr-review.md). In an Omni widget they work once you click inside it.
+
 ## Review
 
 | Keys | Does |
@@ -87,7 +103,7 @@ These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 | Option+X | **Drop** the draft, or **Reject…** the finding, which asks why |
 | Option+R | **Edit** (reword) the draft, or **Change rating…** on the finding |
 | Option+V | Mark the file viewed and open the next one you haven't |
-| Option+O | Open the **Decision**, at the top of the Verification tab |
+| Option+O | Open the **Decision** bar, at the bottom of the Verification tab |
 | F12 or Cmd+click | Go to the definition of the name under the cursor, in a diff or file tab |
 | Shift+F12 | Find references to it |
 

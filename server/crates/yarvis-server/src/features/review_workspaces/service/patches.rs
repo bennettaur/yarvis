@@ -10,12 +10,13 @@ use std::sync::Arc;
 use uuid::Uuid;
 use yarvis_git::{GitError, git, split_nul_fields};
 
-use super::reads::{changed_files, ready_from, require_ready_pr};
+use super::reads::{ReadyPr, changed_files, ready_from, require_ready_pr};
 use super::{ReviewDeps, ReviewResult, ReviewWorkspacePr};
 use crate::AppState;
 use crate::features::review_workspaces::cache::strings_size;
 use crate::features::review_workspaces::git::{
-    ChangedFileWithSizes, ReviewGit, file_diff_capped, generated_by_attributes,
+    ChangedFileWithSizes, ReviewGit, changed_submodules_between, file_diff_capped,
+    generated_by_attributes,
 };
 use crate::features::review_workspaces::patch_files::{
     BoxError, PatchSource, PatchText, bulk_kind,
@@ -143,6 +144,15 @@ pub async fn review_diff_facts(
     max_patch_bytes: usize,
 ) -> ReviewResult<DiffFacts> {
     let ready = require_ready_pr(state, workspace_id, pr_id, deps).await?;
+    diff_facts_of(state, &ready, max_patch_bytes).await
+}
+
+/// [`review_diff_facts`] for a PR already read.
+pub async fn diff_facts_of(
+    state: &AppState,
+    ready: &ReadyPr,
+    max_patch_bytes: usize,
+) -> ReviewResult<DiffFacts> {
     let files = changed_files(
         state,
         &ready.runners,
@@ -202,6 +212,23 @@ pub async fn review_diff_facts(
         truncated,
         bulk,
     })
+}
+
+/// The paths of the submodules the PR changes, which
+/// [`review_patch_sources`] leaves out.
+pub async fn review_changed_submodules(
+    state: &AppState,
+    pr: ReviewWorkspacePr,
+    deps: &dyn ReviewDeps,
+) -> ReviewResult<Vec<String>> {
+    let ready = ready_from(state, pr, deps).await?;
+    Ok(changed_submodules_between(
+        ready.runners.local.as_ref(),
+        &ready.clone_path,
+        &ready.merge_base_sha,
+        &ready.head_sha,
+    )
+    .await?)
 }
 
 /// The commits a patch read answered from, and every changed file.

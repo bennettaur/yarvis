@@ -36,7 +36,7 @@ The UI can save and clear a secret, but it never reads one back.
 | Setting | Used for | Key in the item |
 | --- | --- | --- |
 | Anthropic API key | Claude chat | `anthropic_api_key` |
-| Gemini API key | Gemini chat, embeddings, cloud voice | `gemini_api_key` |
+| Gemini API key | Gemini chat, decision models, embeddings, cloud voice | `gemini_api_key` |
 | Cerebras API key | Cerebras chat | `cerebras_api_key` |
 | Hugging Face token | Cloud speech to text | `huggingface_api_key` |
 | GitHub token | PRs, issues, stacks, review sync | `github_token` |
@@ -44,7 +44,6 @@ The UI can save and clear a secret, but it never reads one back.
 | JIRA API token | JIRA issues | `jira_api_token` |
 | Google client secret | Google Calendar | `google_client_secret` |
 | Parallel API key | Web search through [parallel.ai](https://parallel.ai) | `parallel_api_key` |
-| Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
 | Factory GitHub App private key | Factory builds on repos set to build as the app | `factory_github_app_private_key` |
 | Factory container API key | Model calls of container builders on lines using the API key | `factory_anthropic_api_key` |
 | Factory container Claude token | Model calls of container builders on lines using a Claude subscription (`claude setup-token`; not yet checked against the API) | `factory_claude_oauth_token` |
@@ -375,7 +374,8 @@ has written your providers and MCP servers into it.
 | `colorTheme` | `"default"` | `"default"` or `"palenight"`. An unknown name falls back to the default. |
 | `terminalFontSize` | `16` | Text size in every terminal (10–32). Cmd+= and Cmd+- change it (Ctrl+Option+= and Ctrl+Option+- in a browser). |
 | `channelMessaging` | unset (off) | Experimental: lets the assistant message a workspace's agent session over a Claude Code channel and read its replies, instead of typing at its prompt. Also needs the channel flag in `agentCommand`. Set from Settings → Repositories → Agent; see [Workspaces](features/workspaces.md#messaging-a-session-over-a-channel-experimental). |
-| `factoryLines` | unset (none) | The [factory](features/factory.md)'s lines: each has an `id` (lower-case letters, digits and dashes), a `name`, a `priority` (`low`, `normal`, `high` or `urgent`), `repos` (registered repo ids), a `harness` id the assistant may start, `merge` (only `ask` for now), `inFlight` (`limit` 1–8 and `mode` `hold` or `warn`), `maxQuestionRounds` (0–10, default 3: how many questions refine may ask), `onVague` (`stop`, the default, or `ask`: what happens to a ticket refine finds too vague), `gateA` (`auto`, the default, or `ask`: whether you approve the criteria before the build), `criteriaReview` (`on`, the default, or `skip`: whether the criteria checker reviews refine's criteria), `criteriaReviewRounds` (1–5, default 2: how many times the checker may send them back) and `fixRounds` (0–5, default 2: how many times the PR reviewer may send a PR back to the builder before you decide), `containerCredential` (`apiKey`, the default, `oauthToken` or `local`: what a container builder's model calls carry, see [the bridge](features/factory.md#the-bridge)) and `localModelUrl` (for `local`: `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`). Only Settings → Repositories → Factory lines writes it: no route or agent tool can, so the assistant can't change what the factory runs unattended. An entry that doesn't fit is ignored. |
+| `codeMode` | unset (off) | Experimental: lets the assistant run short Python programs over your tasks, projects and similar lists. Needs Monty 1.7.0 on the server's Mac. Set from Settings → Assistant → Code mode, which checks for it; see [Code mode](features/assistant.md#code-mode-experimental). |
+| `factoryLines` | unset (none) | The [factory](features/factory.md)'s lines: each has an `id` (lower-case letters, digits and dashes), a `name`, a `priority` (`low`, `normal`, `high` or `urgent`), `repos` (registered repo ids), a `harness` id the assistant may start, `merge` (only `ask` for now), `inFlight` (`limit` 1–8 and `mode` `hold` or `warn`), `maxQuestionRounds` (0–10, default 3: how many questions the planner may ask in a run), `onVague` (`stop`, the default, or `ask`: what happens to a ticket refine finds too vague), `gateA` (`auto`, the default, or `ask`: whether you approve the criteria before the build), `breakdown` (`whenTooBig`, the default, or `always`: when the planner splits the work into tickets), `gateB` (`auto` or `ask`, by default the same as `gateA`: whether you approve those tickets), `finalCheck` (`on`, the default, or `skip`: whether a checker reads the merged code of a run with several tickets), `gateC` (`auto`, the default, or `ask`: whether you sign such a run off; problems always ask), `tracker` (where its tickets are also filed: `{"kind": "github"}`, or `{"kind": "azureBoards", "project", "itemType", "areaPath"}`; absent files nowhere), `criteriaReview` (`on`, the default, or `skip`: whether the criteria checker reviews the criteria and the tickets), `criteriaReviewRounds` (1–5, default 2: how many times the checker may send each back) and `fixRounds` (0–5, default 2: how many times the PR reviewer may send a PR back to the builder before you decide), `containerCredential` (`apiKey`, the default, `oauthToken` or `local`: what a container builder's model calls carry, see [the bridge](features/factory.md#the-bridge)) and `localModelUrl` (for `local`: `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`). Only Settings → Repositories → Factory lines writes it: no route or agent tool can, so the assistant can't change what the factory runs unattended. An entry that doesn't fit is ignored. |
 | `factoryInFlightWarning` | unset (no warning) | Runs building across every factory line past which the Factory page shows the count in amber. Set from Settings → Repositories → Factory lines. |
 | `attentionAnimation` | `true` | `false` stops the amber band sweeping across the top bar and the bell shaking while the bell has something pending. The count badge still shows. |
 
@@ -390,26 +390,27 @@ has written your providers and MCP servers into it.
 | `mcpServers` | MCP servers Yarvis connects to, keyed by id | Settings → Tools & MCP |
 | `chatConfig` | `maxSteps` (100, up to 500), `maxOutputTokens` (none, up to 200000), `compactAtTokens` (200000, from 10000 to 2000000). A model's own compaction threshold in its catalog entry wins over `compactAtTokens`. | Settings → Assistant → Turn budget |
 | `complexityModels` | The provider, model and optional `effort` behind the `low`, `medium` and `max` tiers specialists can ask for | Settings → Assistant |
-| `decisionModel` | `model`, the provider, model (tagged `decision`) and optional `effort` that answers quick judgements, `autoApproveTools`, which lets it approve MCP tool calls before you are asked, and `autoApproveHeadsDown`, which lets it approve a heads-down call to an MCP tool you've approved in similar situations before (see [Heads-down mode](features/heads-down.md)), `routeComplexity`, which lets it pick the complexity tier for a specialist that names no model, and `pickSpecialists`, which lets it pick the specialist for a delegation that names none (see [Decision specialists](features/assistant.md#decision-specialists)). `triageAttention` (keep unimportant notifications quiet) and `decideMemory` (save facts and replace outdated memories) are each `off`, `trial` or `on` (see [Uses you can try first](features/assistant.md#uses-you-can-try-first)) | Settings → Tools & MCP |
+| `decisionModel` | `model`, the provider, model (tagged `decision`) and optional `effort` that answers quick judgements, `autoApproveTools`, which lets it approve MCP tool calls before you are asked (see [Auto mode](features/mcp.md#trying-auto-mode-first)), and `autoApproveHeadsDown`, which lets it approve a heads-down call to an MCP tool you've approved in similar situations before (see [Heads-down mode](features/heads-down.md)), each `off`, `trial` or `on` (`true` and `false`, as older builds saved, read as `on` and `off`), `routeComplexity`, which lets it pick the complexity tier for a specialist that names no model, `pickSpecialists`, which lets it pick the specialist for a delegation that names none, and `checkWebPages`, which lets it flag a web page the assistant reads as malicious or a prompt injection (see [Decision specialists](features/assistant.md#decision-specialists)). `triageAttention` (keep unimportant notifications quiet) and `decideMemory` (save facts and replace outdated memories) are each `off`, `trial` or `on` (see [Uses you can try first](features/assistant.md#uses-you-can-try-first)) | Settings → Tools & MCP |
 | `githubPrConfig` | `reviewQuery` for the Needs review tab, `reviewingLookbackDays` for Reviewing | Settings → PR review |
 | `prModels` | The provider, model and optional `effort` behind guided reviews (`guide`) and line questions (`ask`). Unset uses the default chat model. | Settings → PR review |
-| `prVerification` | `sections`, the user's overrides of each verification check's Claude Code `model` (`sonnet`, `opus` or `haiku`) and `effort` (`low`, `medium`, `high`, `xhigh` or `max`), by section name; a check with no override runs on its default (Opus at high effort for `risk`, `malice` and `secondOpinion`, Haiku at low effort for `comments` and `observability`, Sonnet at high effort for `security` and `bugs`, Sonnet at medium effort for the rest). A `model` saved before checks had their own is ignored. `harness`, the id of the Claude Code, OpenCode or Pi [agent harness](features/workspaces.md#agent-harnesses) the checks run with; left out, the built-in agent. `harnessModels`, by harness id, the model an OpenCode or Pi harness runs each tier on (`provider/model`, optionally OpenCode's `#variant` or Pi's `:level`): `opus`, `sonnet` and `haiku`. `secondOpinion`, the check that challenges the others: `enabled` (off by default) and `harness`, the id of the harness it runs with; left out, the same one as the checks. Also `maxBudgetUsd`, a budget one report is checked against (none by default, which is also what 0 means; at least 0.25 when set, no upper limit). It only warns: when the assistant is asked for a report estimated over it, it asks before starting. The review workspace runs the checks you pick without asking, and a run that goes over it still finishes | Settings → PR review |
+| `prVerification` | `sections`, the user's overrides of each verification check's Claude Code `model` (`sonnet`, `opus` or `haiku`) and `effort` (`low`, `medium`, `high`, `xhigh` or `max`), by section name; a check with no override runs on its default (Opus at high effort for `risk`, `malice` and `secondOpinion`, Haiku at low effort for `comments` and `observability`, Sonnet at high effort for `security` and `bugs`, Sonnet at medium effort for the rest). A `model` saved before checks had their own is ignored. `harness`, the id of the Claude Code, OpenCode or Pi [agent harness](features/workspaces.md#agent-harnesses) the checks run with; left out, the built-in agent. `harnessModels`, by harness id, the model an OpenCode or Pi harness runs each tier on (`provider/model`, optionally OpenCode's `#variant` or Pi's `:level`): `opus`, `sonnet` and `haiku`. `secondOpinion`, the check that challenges the others: `enabled` (on by default; a `false` saved here before that was the default still means off) and `harness`, the id of the harness it runs with; left out, the same one as the checks. Also `maxBudgetUsd`, a budget one report is checked against (none by default, which is also what 0 means; at least 0.25 when set, no upper limit). It only warns: when the assistant is asked for a report estimated over it, it asks before starting. The review workspace runs the checks you pick without asking, and a run that goes over it still finishes | Settings → PR review |
 | `prRereview` | The "What's changed" re-review summary: its Claude Code `model` (`sonnet` by default), `maxBudgetUsd` (none by default, which is also what 0 means; at least 0.25 when set, no upper limit; it only warns, like the verification report's), and `autoStart` (off by default), which starts it when the **Since last review** tab opens on changes it hasn't summarised. The `pr-updates` job runs it with the same model and budget whatever `autoStart` says, and asks first instead of starting a run estimated over a budget you set | Settings → PR review |
 | `reviewPrep` | `maxConcurrentVerifications` (2, from 1 to 5): how many PRs [review prep](features/review-workspaces.md#review-prep) verifies at once; the rest wait their turn. `maxReady` (5, from 1 to 50): how many PRs review prep keeps ready or being prepared at once; further PRs wait in a backlog, and a stack is prepared whole even past this. `sizeTiers`: when a PR counts as small (`smallMaxLines` 20 and `smallMaxFiles` 2, both at or under) or big (`bigMinLines` 500 or `bigMinFiles` 10, either at or over), which decides the checks review prep runs | `maxReady`: Settings → PR review → Review prep. The rest: edit the file by hand |
+| `verificationReports` | `schedule`: `off` (the default), `weekly` or `biweekly`: how often [Reflect](features/reflect.md) makes a report | Reflect, under ⚙ |
 | `revertInvestigation` | `autoStart` (off by default): starts the investigation of a detected revert of your PR straight away instead of raising a bell item to ask first. It still asks when your default agent isn't Claude Code. See [Revert investigations](features/workspaces.md#revert-investigations) | Edit `settings.json`, or `PUT /api/revert-investigations/settings` |
 | `stalledWork` | [Reminders about stalled work](features/assistant.md#reminders-about-stalled-work): `enabled` (on by default) and `thresholdHours`, the hours an item waits before its first reminder, by attention category: `review` (24), `build` (48), `slack` (8) and `general` (24), each from 1 to 720 | Edit the file by hand |
 | `mutationTesting` | Mutation testing in a review workspace: the Claude Code `planningModel` and `explanationModel` (`sonnet`; `null` uses Claude Code's default) with optional budgets, `planningBudgetUsd` (at least 0.1) and `explanationBudgetUsd` (at least 0.05), both none by default, which is also what 0 means, `maxMutants` (12, up to 30) and `testTimeoutCapSeconds` (300, from 30 to 3600), the longest one test command, or one repo verification command, may run. A mutant's tests get three times the baseline's time, at least 30 seconds, up to that cap. The budgets have no upper limit and stop nothing: they are shown before a pass starts, and a run that goes over them still finishes. | Settings → PR review |
-| `wipConfig` | Which sources feed the **In progress** list in the attention bar (the bell in the top bar), and a GitHub issue label filter | Settings → Work in progress |
+| `wipConfig` | Which sources feed the [In progress list](features/workspaces.md#in-progress) in the attention bar and on the Tasks page, and a GitHub issue label filter, which the assistant also uses | Settings → Work in progress |
 | `keepAwake` | The [Keep awake](features/heads-down.md#keep-the-mac-awake) switch's settings: `keepDisplayOn` (false), which keeps the display on as well, and `duringHeadsDown` (false), which keeps the Mac awake while a heads-down run is going. The switch itself isn't saved: it starts off with the server | Settings → Assistant, Heads down → Settings |
 | `browserHistory` | The pages the Chrome extension records when you turn that on (see [Browsing history](features/browser.md#browsing-history)): `retentionDays` (30, from 1 to 365), after which they are deleted, and `clearedAt`, when you last pressed **Delete everything**, so a page that was open then isn't stored again. The switch and the list of excluded sites are in the extension, per Chrome profile | Settings → Assistant → Browsing history |
 | `jobConfig` | `ccDigestEnabled`, `ccDigestProjectDirs` and `ccDigestAllWorkspaces` for the Claude Code transcript digest | Settings → Assistant |
-| `headsDown` | Heads-down mode: `minSleepMinutes` (5), `maxSleepMinutes` (120) and `idleSleepMinutes` (60) between passes, `workingHours` (`days` with 0 for Sunday, `start` and `end` as `HH:MM`; Monday to Friday 09:00–17:00 by default; an end at or before the start runs past midnight; `null` for any time), which is also when it may tag people, `userAwayAfterMinutes` (120), `passTimeoutMinutes` (20, at most 240), how long one pass may run before it is stopped, the `provider` and `model` its passes run on (unset uses the default chat model), `guidance`, your standing rules for every pass in your own words (`null` for none), and `maxRoutinesPerPass` (2, from 0 to 10), the most routines one pass takes on (0 turns them off, meeting alarms included; routines themselves are files in `~/.yarvis/routines`), `alwaysOn` (false), which keeps a run going and starts one after a restart, `nightShift` (`start` and `end` as `HH:MM`, every day; `null`, the default, for none) with `nightShiftMinSleepMinutes` (120, at most 1440 and never past `maxSleepMinutes`), the shortest sleep in those hours, `maxPassesPerDay` (`null` for no limit, at most 1440), the most passes started in one day, and `routines`, a map of routine name to `true` or `false` set by **Turn on** and **Turn off** on the Routines tab (a routine with no entry follows its file's `enabled`; entries for routines that no longer load are ignored). `shipMonitorWindowMinutes` (60 minutes, from 0 to 1440) is how long a ship stream watches production after its deploy, and `shipCheckEveryMinutes` (15 minutes, from 5 to 240) how often it checks in that time. Per machine, so a work laptop and a personal one can keep different hours. See [Heads-down mode](features/heads-down.md). | Heads down → Settings |
+| `headsDown` | Heads-down mode: `minSleepMinutes` (5), `maxSleepMinutes` (120) and `idleSleepMinutes` (60) between passes, `workingHours` (`days` with 0 for Sunday, `start` and `end` as `HH:MM`; Monday to Friday 09:00–17:00 by default; an end at or before the start runs past midnight; `null` for any time), which is also when it may tag people, `userAwayAfterMinutes` (120), `passTimeoutMinutes` (20, at most 240), how long one pass may run before it is stopped, the `provider` and `model` its passes run on (unset uses the default chat model), `guidance`, your standing rules for every pass in your own words (`null` for none), and `maxRoutinesPerPass` (2, from 0 to 10), the most routines one pass takes on (0 turns them off, meeting alarms included; routines themselves are files in `~/.yarvis/routines`), `alwaysOn` (false), which keeps a run going and starts one after a restart, `nightShift` (`start` and `end` as `HH:MM`, every day; `null`, the default, for none) with `nightShiftMinSleepMinutes` (120, at most 1440 and never past `maxSleepMinutes`), the shortest sleep in those hours, `maxPassesPerDay` (`null` for no limit, at most 1440), the most passes started in one day, and `routines`, a map of routine name to `true` or `false` set by each routine's checkbox on the Automations tab (a routine with no entry follows its file's `enabled`; entries for routines that no longer load are ignored). `shipMonitorWindowMinutes` (60 minutes, from 0 to 1440) is how long a ship stream watches production after its deploy, and `shipCheckEveryMinutes` (15 minutes, from 5 to 240) how often it checks in that time. Per machine, so a work laptop and a personal one can keep different hours. See [Heads-down mode](features/heads-down.md). | Heads down → Settings |
 | `voiceConfig` | Speech providers and models, voice, speak replies, continuous mode, the active saved voice (`activeVoiceId`, blank for none), and the Voice Studio's translation model (`translationProvider`, `translationModel`) | Settings → Voice, Voice page |
 | `voiceProfiles` | Saved voices. Their cloning clips are files in `~/.yarvis/voices/`. | Voice page |
 | `speechServer` | The local speech server's `port` (8000) and `autoStart` (false), which [starts it with Yarvis and restarts it after a crash](features/voice.md#starting-it-automatically) | Voice page |
 | `embeddingsConfig` | The embeddings endpoint | Settings → Embeddings |
 | `offload` | `maxConcurrent` (1, from 1 to 8), how many [offloaded tasks](features/mcp.md#offloading-tasks) run at once across every instance; `timeoutMinutes` (15, from 1 to 120), how long one may run before it fails; `yarvisTier` (`max`), the complexity tier whose model the Yarvis agent uses; and `harness` (unset, the built-in agent), the agent harness id that runs coding tasks. | Settings → Assistant → Offloaded tasks |
-| `factory` | `paused` (false), which stops queued [factory](features/factory.md) tickets starting, and `buildTimeoutMinutes` (120, at least 5), how long a refine or build step may run before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
+| `factory` | `paused` (false), which stops queued [factory](features/factory.md) tickets starting, and `buildTimeoutMinutes` (120, at least 5), how long a refine, breakdown or build step may run before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
 
 Custom providers and MCP servers carry generated ids and timestamps. Add them
 from the UI rather than by hand.
@@ -430,6 +431,8 @@ LiteLLM, Ollama or a company proxy. Pick the API it speaks:
 - **Anthropic Messages** for an Anthropic-shaped gateway.
 - **Ollama** for an Ollama server. Give the server root, such as
   `http://localhost:11434`.
+- **System One** for [decision models](features/mcp.md) served over that API.
+  Give the server root here too.
 
 Each model you add gets capability tags, the same ones the model catalog uses
 (`chat`, `stt`, `tts`, `vision`, `embed`, `decision`, `reasoning`). A new model
@@ -444,10 +447,21 @@ Each saved provider has two tests, run with its saved URL and credentials:
 - **Test connection** asks the gateway for its model list. It reports a
   failure with the gateway's own error, and names any model you added that the
   gateway doesn't list, which is usually a typo in the id.
-- **Test** beside each chat or decision model sends it one short prompt
-  through the same code a chat turn uses, with a low effort for a model tagged
-  `reasoning`. A model that is reachable but answers in a shape Yarvis
-  can't read fails here, with the details.
+- **Test** beside a model runs the checks that fit its tags, each through the
+  same code Yarvis uses for it. Each check shows its own result:
+  - `chat` sends one short prompt.
+  - `decision` asks one yes/no question. A System One model gets only this
+    check.
+  - `stt` transcribes a short clip that comes with Yarvis and shows what the
+    model heard. It needs one of the two OpenAI protocols, the only ones with
+    an audio endpoint.
+
+  A model tagged `reasoning` is tested with a low effort. A model that is
+  reachable but answers in a shape Yarvis can't read fails here, with the
+  details. A model that only does something else, such as `tts` or `embed`,
+  has no test. The checks go by the tags saved under **Models** when that list
+  has the model enabled, while the button goes by the tags in the provider
+  form.
 
 ### Effort level
 
@@ -482,7 +496,9 @@ effort too, since Ollama's own API has no such setting.
 
 ## Embeddings
 
-Memory search uses vector embeddings stored in the `memories.embedding` column,
+Memory search matches both the meaning of your query and its words
+([how it ranks](features/assistant.md#how-memory-search-ranks)). To match by
+meaning, it uses vector embeddings stored in the `memories.embedding` column,
 which is `vector(1536)`. Yarvis asks the embeddings provider for 1536
 dimensions, so the model must either produce 1536 natively or support
 shortened output (Matryoshka models such as Qwen3, Gemini and OpenAI's
@@ -495,8 +511,8 @@ Yarvis picks the embedder in this order:
    (`http://localhost:4000/v1`, model `gemini-embedding-001`) or a local Qwen3
    embedding server.
 2. Gemini directly, if a Gemini key is saved.
-3. An offline hash embedder. It works with no setup, but recall quality is much
-   lower.
+3. An offline hash embedder. It works with no setup, but matching by meaning is
+   much weaker. Matching by words works the same.
 
 Each memory records which embedder made its vector. When you change
 providers, Settings → Embeddings warns that some memories were made by a
@@ -550,6 +566,7 @@ copy of the app, or for debugging.
 | `YARVIS_BACKGROUND_WORKERS` | `1` or `0`: whether this instance runs the pollers, jobs and Telegram bot, and starts the speech server automatically |
 | `YARVIS_GITHUB_CLIENT_ID` | The OAuth App that **Sign in with GitHub** uses, in place of the built-in one. The app needs **Enable Device Flow** ticked. |
 | `YARVIS_GLOBAL_SHORTCUTS` | `1` or `0`: whether this instance owns the global hotkeys |
+| `YARVIS_DEV_POSTGRES_URL` | The Postgres server `bun run dev:server` creates its database on. Default `postgres://localhost:5432`. |
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |
@@ -586,13 +603,16 @@ The tabs in **Settings**, in order:
 2. **LLM Providers.** Each provider's model list and capability tags, and your
    custom providers.
 3. **Tools & MCP.** The decision model (auto mode, picking specialists and
-   model tiers, quieting notifications, memory decisions, a comparison of what
+   model tiers, checking web pages, quieting notifications, memory decisions, a comparison of what
    it decided with what happened, and a playground to try it), MCP servers Yarvis
    connects to, Yarvis's own MCP endpoint, and the Tool manager, whose tool
    groups start collapsed.
 4. **Repositories.** The repos workspaces can use, with each repo's setup and
    run scripts, ticket tracker, verification checks (which report checks
-   its PRs run by default) and playbooks (a prompt of up to 4000
+   its PRs run by default), decision checks (experimental yes/no questions the
+   decision model answers about its PRs; see
+   [Decision checks](features/review-workspaces.md#decision-checks-experimental))
+   and playbooks (a prompt of up to 4000
    characters for each step of shipping a PR, from CI and review to
    deploying, monitoring and reverting, plus one for verifying a PR; they live with the repo in the
    database, not in `settings.json`, and agents read them only through the
@@ -606,9 +626,10 @@ The tabs in **Settings**, in order:
 7. **Embeddings.** The embeddings endpoint.
 8. **Telegram.** Bot token, allowed chats, and the optional second factor.
 9. **Work in progress.** Which sources feed the **In progress** list in the
-   attention bar: your open PRs, starred PRs, guided reviews you haven't
-   finished, issues, today's tasks and active workspaces.
-10. **Assistant.** Turn budget, complexity tiers, offloaded tasks,
+   attention bar and on the Tasks page: your open PRs, starred PRs, guided
+   reviews you haven't finished, issues, today's tasks and active workspaces.
+10. **Assistant.** Turn budget,
+    [code mode](features/assistant.md#code-mode-experimental), complexity tiers, offloaded tasks,
     [suggestions from Yarvis](features/assistant.md#suggestions-from-yarvis),
     specialists, background jobs, and how
     [Keep awake](features/heads-down.md#keep-the-mac-awake) holds the Mac up.

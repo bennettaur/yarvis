@@ -8,6 +8,7 @@ use yarvis_db::Timestamp;
 
 use crate::features::issues::service::IssueLink;
 use crate::features::tasks::Task;
+use crate::features::workspaces::decision_checks::DecisionCheck;
 use crate::features::workspaces::prs::LinkedPr;
 use crate::features::workspaces::tracker::RepoTracker;
 
@@ -102,6 +103,9 @@ pub struct Repo {
     pub min_builder_isolation: Option<String>,
     /// Whether the repo builds and tests on Linux, which `container` needs.
     pub container_builds: bool,
+    /// Files and folders, from the repo's root, whose changes a person always
+    /// looks at before a factory PR ships.
+    pub protected_paths: Vec<String>,
     /// `KEY=op://…` and `KEY=value` lines, made into an env file on request;
     /// see `env_template.rs`. What a reference points to is never here.
     pub env_template: Option<String>,
@@ -109,6 +113,10 @@ pub struct Repo {
     pub env_path: Option<String>,
     /// Minutes until a filled file is removed. `None` keeps it until archive.
     pub env_ttl_minutes: Option<i32>,
+    /// Questions for the decision model to answer about a PR; see
+    /// `decision_checks.rs`.
+    #[sqlx(json)]
+    pub decision_checks: Vec<DecisionCheck>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

@@ -939,10 +939,12 @@ fn count_in(text: &str, pattern: &Regex) -> Option<u64> {
 
 struct Patterns {
     bun_ran: Regex,
+    bun_pass: Regex,
     bun_fail: Regex,
     jest: Regex,
     vitest: Regex,
     failed_word: Regex,
+    passed_word: Regex,
     mocha_passing: Regex,
     mocha_failing: Regex,
     node_tests: Regex,
@@ -969,10 +971,12 @@ struct Patterns {
 
 static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     bun_ran: re(r"Ran ([0-9]+) tests? across"),
+    bun_pass: re(r"(?m)^\s*([0-9]+) pass\b"),
     bun_fail: re(r"(?m)^\s*([0-9]+) fail\b"),
     jest: re(r"(?m)^Tests:\s+(.*?)([0-9]+) total"),
     vitest: re(r"(?m)^\s*Tests\s+(.*)\(([0-9]+)\)\s*$"),
     failed_word: re(r"([0-9]+) failed"),
+    passed_word: re(r"([0-9]+) passed"),
     mocha_passing: re(r"(?m)^\s*([0-9]+) passing"),
     mocha_failing: re(r"(?m)^\s*([0-9]+) failing"),
     node_tests: re(r"(?m)^(?:ℹ|#) tests ([0-9]+)"),
@@ -1171,9 +1175,55 @@ pub fn parse_test_counts(argv: &[String], output: &str) -> Option<TestCounts> {
         .find_map(|family| parse_family(*family, output))
 }
 
+/// [`parse_test_counts`] without the skipped tests Bun, Jest and Vitest put in
+/// their totals: a name filter that matches nothing skips every test and passes.
+pub fn parse_ran_counts(argv: &[String], output: &str) -> Option<TestCounts> {
+    let counts = parse_test_counts(argv, output)?;
+    let (_, family) = AllowedCommands::RepoChecks.runner_of(argv)?;
+    let p = &*PATTERNS;
+    let passed = match family {
+        Family::Bun => num(&last(output, &p.bun_pass), 1),
+        Family::Jest => count_in(last(output, &p.jest)?.get(1)?.as_str(), &p.passed_word),
+        Family::Vitest => count_in(last(output, &p.vitest)?.get(1)?.as_str(), &p.passed_word),
+        _ => return Some(counts),
+    };
+    Some(TestCounts {
+        total: passed.unwrap_or(0) + counts.failed,
+        failed: counts.failed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_that_matches_nothing_ran_no_tests() {
+        for (command, output, ran) in [
+            ("npx jest a", "Tests:       6 skipped, 6 total", (0, 0)),
+            (
+                "npx jest a",
+                "Tests:       1 failed, 5 skipped, 6 total",
+                (1, 1),
+            ),
+            (
+                "npx vitest run a",
+                "      Tests  1 passed | 5 skipped (6)",
+                (1, 0),
+            ),
+            ("npx vitest run a", "      Tests  6 skipped (6)", (0, 0)),
+            (
+                "bun test a",
+                " 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file.",
+                (0, 0),
+            ),
+            ("python3 -m pytest a", "1 passed, 2 skipped in 0.1s", (1, 0)),
+        ] {
+            let command: Vec<String> = command.split(' ').map(String::from).collect();
+            let counts = parse_ran_counts(&command, output).unwrap();
+            assert_eq!((counts.total, counts.failed), ran, "{output}");
+        }
+    }
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()

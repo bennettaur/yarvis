@@ -23,7 +23,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_forge::github::{GithubClient, has_every_label};
+use yarvis_forge::github::has_every_label;
 use yarvis_forge::types::issues::FeedCandidate;
 
 use super::config::get_factory_config;
@@ -32,6 +32,7 @@ use super::created_issues::{
     untrusted_origin,
 };
 use super::engine::tick_soon;
+use super::forge::is_azure;
 use super::lines::current_lines;
 use super::queue::{IssueCopy, QueueError, abandon_run, enqueue_copy};
 use super::requests::{
@@ -159,6 +160,9 @@ async fn read_and_feed(
             .await
             .map_err(|e| e.to_string())?
             .ok_or("the feeder's repo isn't registered")?;
+        if is_azure(&repo.clone_url) {
+            return Err("the feeder's repo is in Azure DevOps, which has no GitHub issues".into());
+        }
         let github = github_client(state)
             .await?
             .ok_or("GitHub token not configured")?;
@@ -211,7 +215,7 @@ async fn read_and_feed(
             if need == 0 {
                 continue;
             }
-            match feed_issue(state, &github, line, &repo, candidate, number).await {
+            match feed_issue(state, line, &repo, candidate, number).await {
                 Ok(()) => {
                     summary.fed += 1;
                     need -= 1;
@@ -259,7 +263,6 @@ async fn judge(
 
 async fn feed_issue(
     state: &AppState,
-    github: &GithubClient,
     line: &FactoryLine,
     repo: &Repo,
     candidate: &FeedCandidate,
@@ -279,7 +282,7 @@ async fn feed_issue(
         edited_at: candidate.last_edited_at.as_deref().and_then(parse_time),
     };
     let priority = line.priority.run_priority();
-    enqueue_copy(state, github, line, repo, &copy, priority, Some(fed))
+    enqueue_copy(state, line, repo, &copy, priority, Some(fed))
         .await
         .map(|_| ())
 }
@@ -679,10 +682,6 @@ pub(super) async fn requeue_fed(
     let repo = get_repo(db, ended.repo_id)
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
-    let github = github_client(state)
-        .await
-        .map_err(QueueError::Internal)?
-        .ok_or_else(|| QueueError::Refused("GitHub token not configured".into()))?;
     let (Some(number), Some(url)) = (ended.source_number, ended.source_url.as_deref()) else {
         return Err(QueueError::Internal("a fed run has no issue".into()));
     };
@@ -698,7 +697,7 @@ pub(super) async fn requeue_fed(
         edited_at: ended.source_edited_at.map(|t| t.0),
     };
     let priority = line.priority.run_priority();
-    let run = enqueue_copy(state, &github, &line, &repo, &copy, priority, Some(fed)).await?;
+    let run = enqueue_copy(state, &line, &repo, &copy, priority, Some(fed)).await?;
     tick_soon(state);
     Ok(run)
 }

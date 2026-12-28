@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { createElement, useState } from "react";
 import type { FeedbackInput, ReportFeedback } from "../../../lib/reviewWorkspaces/feedback";
+import type { MutationRun } from "../../../lib/reviewWorkspaces/mutation";
 import type { VerificationReport } from "../../../lib/reviewWorkspaces/verification";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import type { AskTarget, ReportActions } from "./ReportItemActions";
-import VerificationReportView from "./VerificationReportView";
+import { reportView } from "./reviewPageFixture";
 
 const report: VerificationReport = {
   mustRead: [
@@ -47,6 +48,10 @@ interface HostOptions {
   /** Rows the store starts with, as if loaded from the server. */
   initial?: ReportFeedback[];
   currentSections?: ReadonlySet<string>;
+  mutation?: MutationRun;
+  report?: VerificationReport;
+  /** Given the setter that replaces the report, as a finished check would. */
+  onMount?: (setReport: (next: VerificationReport) => void) => void;
   /** Makes every save fail. */
   failSaves?: boolean;
 }
@@ -55,52 +60,57 @@ interface HostOptions {
  * The report with a feedback store in memory that re-renders on a save, as
  * the tab's cache does, and is keyed like the server's table.
  */
+function Host({ options, saved }: { options: HostOptions; saved: FeedbackInput[] }) {
+  const [rows, setRows] = useState<ReportFeedback[]>(options.initial ?? []);
+  const [shown, setShown] = useState(options.report ?? report);
+  options.onMount?.(setShown);
+  const actions: ReportActions = {
+    feedback: {
+      runFor: (section) => `run-${section}`,
+      get: (section, runId, itemKey) =>
+        rows.find((r) => r.section === section && r.runId === runId && r.itemKey === itemKey),
+      save: async (input) => {
+        saved.push(input);
+        if (options.failSaves) throw new Error("sidecar is down");
+        setRows((current) => {
+          const prev = current.find(
+            (r) =>
+              r.section === input.section && r.runId === input.runId && r.itemKey === input.itemKey,
+          );
+          const keep = input.verdict === undefined;
+          const row: ReportFeedback = {
+            id: prev?.id ?? String(current.length),
+            runId: input.runId,
+            section: input.section,
+            kind: input.kind,
+            itemKey: input.itemKey,
+            verdict: keep ? (prev?.verdict ?? null) : (input.verdict ?? null),
+            rating: keep ? (prev?.rating ?? null) : (input.rating ?? null),
+            reason: keep ? (prev?.reason ?? null) : (input.reason ?? null),
+            actions: [...(prev?.actions ?? []), ...(input.action ? [input.action] : [])],
+            updatedAt: "",
+          };
+          return [row, ...current.filter((r) => r !== prev)];
+        });
+      },
+    },
+    ...options.extra,
+  };
+  return reportView({
+    report: shown,
+    onOpen: { open: () => {}, canOpen: () => true },
+    actions,
+    currentSections: options.currentSections,
+    input: { mutation: options.mutation },
+  });
+}
+
 function mountReport(options: HostOptions = {}) {
   const saved: FeedbackInput[] = [];
-  function Host() {
-    const [rows, setRows] = useState<ReportFeedback[]>(options.initial ?? []);
-    const actions: ReportActions = {
-      feedback: {
-        runFor: (section) => `run-${section}`,
-        get: (section, runId, itemKey) =>
-          rows.find((r) => r.section === section && r.runId === runId && r.itemKey === itemKey),
-        save: async (input) => {
-          saved.push(input);
-          if (options.failSaves) throw new Error("sidecar is down");
-          setRows((current) => {
-            const prev = current.find(
-              (r) =>
-                r.section === input.section &&
-                r.runId === input.runId &&
-                r.itemKey === input.itemKey,
-            );
-            const keep = input.verdict === undefined;
-            const row: ReportFeedback = {
-              id: prev?.id ?? String(current.length),
-              runId: input.runId,
-              section: input.section,
-              kind: input.kind,
-              itemKey: input.itemKey,
-              verdict: keep ? (prev?.verdict ?? null) : (input.verdict ?? null),
-              rating: keep ? (prev?.rating ?? null) : (input.rating ?? null),
-              reason: keep ? (prev?.reason ?? null) : (input.reason ?? null),
-              actions: [...(prev?.actions ?? []), ...(input.action ? [input.action] : [])],
-              updatedAt: "",
-            };
-            return [row, ...current.filter((r) => r !== prev)];
-          });
-        },
-      },
-      ...options.extra,
-    };
-    return createElement(VerificationReportView, {
-      report,
-      onOpen: { open: () => {}, canOpen: () => true },
-      actions,
-      currentSections: options.currentSections,
-    });
-  }
-  return mountForInteraction(createElement(Host)).then((mounted) => ({ ...mounted, saved }));
+  return mountForInteraction(createElement(Host, { options, saved })).then((mounted) => ({
+    ...mounted,
+    saved,
+  }));
 }
 
 const buttonsIn = (el: Element, label: string) =>
@@ -130,6 +140,131 @@ function itemWith(host: HTMLElement, text: string): HTMLElement {
 const concernKey = JSON.stringify(["concern", "Voice keeps sending", "src/chat.tsx", 202]);
 
 describe("report item feedback", () => {
+  it("takes feedback on the verdict, filed under a current run, and records which verdict", async () => {
+    const { host, unmount, saved } = await mountReport({ currentSections: new Set(["risk"]) });
+    try {
+      const header = host.querySelector("header") as HTMLElement;
+      click(header, "Agree");
+      await waitFor(() => textOf(header.innerHTML).includes("You agreed"), "the verdict");
+      expect(saved[0]).toMatchObject({
+        runId: "run-risk",
+        section: "risk",
+        kind: "verdict",
+        itemKey: JSON.stringify(["verdict", "Can't tell yet", "", ""]),
+        verdict: "accepted",
+        item: { title: "Can't tell yet", rating: "unknown" },
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("asks about no verdict while no check is current", async () => {
+    const { host, unmount } = await mountReport({ currentSections: new Set() });
+    try {
+      expect(buttonsIn(host.querySelector("header") as HTMLElement, "Agree")).toHaveLength(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps showing what was said about the verdict once an earlier check has finished", async () => {
+    const said: ReportFeedback = {
+      id: "1",
+      runId: "run-tests",
+      section: "tests",
+      kind: "verdict",
+      itemKey: JSON.stringify(["verdict", "Can't tell yet", "", ""]),
+      verdict: "accepted",
+      rating: null,
+      reason: null,
+      actions: [],
+      updatedAt: "",
+    };
+    // One taken back under an earlier check doesn't hide it.
+    const undone = { ...said, id: "0", runId: "run-summary", section: "summary", verdict: null };
+    const { host, unmount } = await mountReport({ initial: [undone as ReportFeedback, said] });
+    try {
+      expect(textOf(host.querySelector("header")?.innerHTML ?? "")).toContain("You agreed");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("takes feedback on the overall risk level, the impact score and mutation testing", async () => {
+    const mutation = {
+      id: "mutation-1",
+      status: "succeeded",
+      isCurrentHead: true,
+      summary: { verdict: "weak", killed: 3, survived: 5, uncovered: 0, valid: 8 },
+    } as MutationRun;
+    const impact = {
+      band: 3 as const,
+      highestChangeBand: 3 as const,
+      load: 1,
+      raisedByVolume: 0,
+      counts: { passive: 0, reorganization: 0, addition: 0, removal: 0, interface: 0, logic: 1 },
+      changes: [],
+    };
+    const risk = report.risk as NonNullable<VerificationReport["risk"]>;
+    const { host, unmount, saved } = await mountReport({
+      mutation,
+      report: { ...report, risk: { ...risk, impact } },
+    });
+    try {
+      const high = itemWith(host, "The mic keeps sending.");
+      // The agent judged it stricter than its score, so each is asked about beside its label.
+      expect(buttonsIn(high, "Agree")).toHaveLength(2);
+      for (const button of buttonsIn(high, "Agree")) button.click();
+      click(itemWith(host, "missed 5 deliberate bugs of 8"), "Agree");
+      await waitFor(() => saved.length === 3, "the saves");
+      await waitFor(() => host.textContent?.split("You agreed").length === 4, "them shown");
+      const key = (kind: string, title: string) => JSON.stringify([kind, title, "", ""]);
+      expect(saved.map((s) => [s.itemKey, s.runId, s.item.rating])).toEqual([
+        [key("impact", "Impact score"), "run-risk", "3/5"],
+        [key("riskLevel", "Overall risk level"), "run-risk", "high"],
+        [key("mutation", "Mutation testing"), "mutation-1", "weak"],
+      ]);
+      // One stop per problem for the shortcuts, however many it asks about.
+      expect(high.querySelectorAll("[data-review-item]")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("asks about the risk level of a report with no impact score", async () => {
+    const { host, unmount, saved } = await mountReport();
+    try {
+      click(itemWith(host, "The mic keeps sending."), "Agree");
+      await waitFor(() => saved.length === 1, "the save");
+      expect(saved[0]).toMatchObject({ kind: "riskLevel", item: { rating: "high" } });
+      await waitFor(() => !!host.textContent?.includes("You agreed"), "it shown");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("drops a rejection being typed when the verdict it is about changes", async () => {
+    let setReport = (_: VerificationReport) => {};
+    const { host, unmount } = await mountReport({
+      onMount: (set) => {
+        setReport = set;
+      },
+    });
+    try {
+      const header = host.querySelector("header") as HTMLElement;
+      click(header, "Reject…");
+      await waitFor(() => header.querySelector("textarea") !== null, "the reason box");
+      typeInto(header.querySelector("textarea"), "The flagged test is a flake.");
+      const failing = { title: "Loses data", detail: "d", severity: "high" as const };
+      setReport({ ...report, bugs: { status: "issues", findings: [failing] } });
+      await waitFor(() => textOf(header.innerHTML).includes("Changes needed"), "the new verdict");
+      expect(header.querySelector("textarea")).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
   it("keeps a rejection's reason, against the run that wrote the section, and shows it", async () => {
     const { host, unmount, saved } = await mountReport();
     try {

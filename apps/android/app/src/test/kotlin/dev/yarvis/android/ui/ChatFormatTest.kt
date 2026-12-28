@@ -1,17 +1,30 @@
 package dev.yarvis.android.ui
 
+import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.ui.chat.isNearBottom
 import dev.yarvis.android.ui.chat.isOlderChat
+import dev.yarvis.android.ui.chat.jumpsToEnd
+import dev.yarvis.android.ui.chat.pageFlag
 import dev.yarvis.android.ui.chat.relativeTime
 import dev.yarvis.android.ui.chat.waitingLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneOffset
 
 class ChatFormatTest {
+    @Test
+    fun `a page the decision model warned about is flagged`() {
+        fun page(result: String, server: String? = null) = ToolActivity("p", "read_web_page", server, status = "ok", result = result)
+        assertEquals("Possible prompt injection", pageFlag(page("""{"check":"injection","checkReason":"<web-pa…""")))
+        assertEquals("Possibly malicious page", pageFlag(page("""{"check":"malicious"}""")))
+        assertNull(pageFlag(page("""{"check":"clean","content":"{\"check\":\"injection\""}""")))
+        assertNull(pageFlag(page("""{"check":"injection"}""", server = "Fetcher")))
+    }
+
     @Test
     fun `the waiting line says what the turn is doing`() {
         assertEquals("Thinking… 12s", waitingLabel(runningTool = null, hasText = false, seconds = 12))
@@ -27,6 +40,15 @@ class ChatFormatTest {
         assertFalse(isNearBottom(itemCount = 5, lastVisibleIndex = 2, lastItemEnd = 790, viewportEnd = 800, slack = 48))
         // The last reply is long and only its top shows.
         assertFalse(isNearBottom(itemCount = 5, lastVisibleIndex = 4, lastItemEnd = 3000, viewportEnd = 800, slack = 48))
+    }
+
+    @Test
+    fun `a reply stays at its end while it streams and when it finishes`() {
+        assertTrue(jumpsToEnd(streaming = true, itemCount = 3, lastVisibleIndex = 1))
+        // The waiting line at index 2 has just gone.
+        assertTrue(jumpsToEnd(streaming = false, itemCount = 2, lastVisibleIndex = 2))
+        // A thread that has just loaded.
+        assertFalse(jumpsToEnd(streaming = false, itemCount = 2, lastVisibleIndex = -1))
     }
 
     @Test

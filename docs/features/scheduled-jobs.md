@@ -1,24 +1,46 @@
-# Scheduled jobs
+# Automations and scheduled jobs
 
-The **Jobs** tab runs prompts on a schedule. Each job is a cron schedule, a
-prompt, and the agent that answers it. Every run is kept with what the agent
-said, so the tab is both the schedule and the log. Use it for things like a
-weekday-morning summary of what's waiting on you, or a nightly check in a repo.
+The **Automations** tab lists everything that runs without you, soonest first:
 
-Yarvis also ships its own background jobs that keep the assistant's memory up
-to date. Those are covered [at the end](#background-jobs-that-ship-with-the-app).
+| Kind | What it is | Turn it off | Get rid of it |
+| --- | --- | --- | --- |
+| **Job** | Your own prompt on a cron schedule, covered on this page | Its checkbox | Delete |
+| **Routine** | Something [heads-down](heads-down.md#routines) passes keep doing, read from a file | Its checkbox | Delete, for your own files |
+| **Watch** | A [condition](heads-down.md#watches) heads down looks for and tells you about once | Its checkbox, which pauses it | Done, once you have your answer, or Drop |
+| **Chat task** | A prompt the assistant [scheduled for itself](assistant.md#scheduled-tasks) in a chat | | Cancel |
+| **Wake-up** | A reminder a heads-down pass left for a [later pass](heads-down.md#coming-back-later) | | Cancel |
 
-## Set up
+Each row shows how it last went and when it runs next. Click one for its
+details, or use its ✕ to delete, drop or cancel it, which asks first. A wake-up
+that a running pass already has can't be cancelled. Routines,
+watches and wake-ups run only inside a heads-down pass, so theirs is the time
+of the next pass, or "after" the time they come due, and the row says why when
+no pass is coming. A pass checks at most five watches, so any past that say they
+wait for a later one. The page updates itself when a pass changes something or a
+time it shows passes. What is off is under **Off**, and
+[Yarvis's own jobs](#background-jobs-that-ship-with-the-app) are folded at the
+bottom. When one kind can't be loaded, the page says so and shows the rest.
+
+**New** adds a job, a routine or a watch. Only the assistant schedules chat
+tasks: ask it in a chat. A watch added here is checked every hour for 7 days.
+
+In the Android app the page is under **More → Automations**. It reads the lists
+again every 30 seconds while it is open, and the scheduled jobs every 5 while one
+runs. A watch's comments are with its work stream on the **Heads down** tab.
+
+## Scheduled jobs
+
+Each job is a cron schedule, a prompt, and the agent that answers it. Every run
+is kept with what the agent said. Use one for things like a weekday-morning
+summary of what's waiting on you, or a nightly check in a repo.
 
 A job needs an LLM provider and the database. See
 [Getting started](../getting-started.md). A Claude Code job also needs Claude
 Code installed.
 
-## Use it
-
-1. Open the **Jobs** tab. It has no number shortcut, so click it in the nav
-   rail or cycle to it with **Cmd+Shift+]**.
-2. Create a job and fill in:
+1. Open the **Automations** tab. It has no number shortcut, so click it in the
+   nav rail or cycle to it with **Cmd+Shift+]**.
+2. Press **New**, keep **Job**, and fill in:
    - **Schedule.** A cron expression in this machine's local time. For
      example, `0 9 * * 1-5` is 9:00 on weekdays. The editor offers a few
      presets.
@@ -30,9 +52,9 @@ Other controls:
 
 - **Run now** runs a job off-schedule. Its output appears in the history a
   moment later. It is off while the job is already running.
-- The search box filters the list by name or description.
+- The search box filters the whole list by name, kind or description.
 - Right-click a job for **Run now**, **Edit** and **Delete**, which asks first.
-- Opening another job, or **New job**, with unsaved edits asks before dropping
+- Opening another row, or **New**, with unsaved edits asks before dropping
   them.
 - A job you switch off keeps its history and can still be run by hand.
 
@@ -88,11 +110,12 @@ Other limits on a Claude Code job:
 
 ## Background jobs that ship with the app
 
-These are code, not rows in the Jobs tab. Most write memory and the activity
+These are code, not jobs you can edit. Most write memory and the activity
 log rather than output you read, and they are what lets the assistant answer
 "what did I do yesterday?". The scheduled-tasks job is the exception: it runs
 the tasks the assistant schedules for itself. Their status and a manual
-trigger are under **Settings → Assistant**.
+trigger are under **Built-in jobs** at the bottom of the Automations tab, with
+when each next runs.
 
 | Job | When | What it does |
 | --- | --- | --- |
@@ -102,6 +125,7 @@ trigger are under **Settings → Assistant**.
 | Event consolidation (`consolidate-events`) | Every 4 hours | Folds activity-log events nobody has summarized yet into one `activity-summary` memory |
 | Daily rollup (`daily-rollup`) | Daily at 03:00 | Folds yesterday's activity and session summaries into a single `day-summary` |
 | Review prep upkeep (`review-prep`) | Every 15 minutes | Archives the review workspaces that [review prep](review-workspaces.md#review-prep) opened once you're done with their PRs, or asks you to when one can't be archived on its own. Resolves a prepared PR's attention items once its workspace is archived, and picks up a prep a restart interrupted. |
+| Reflect report (`reflect-report`) | Every hour. **Off until you pick a schedule.** | Makes the [Reflect](reflect.md) report for the week or two weeks that just ended, once, and tells you it is ready. With 10 or more answers it also starts a Claude Code run that suggests changes. |
 | PR updates (`pr-updates`) | Every 5 minutes | Checks the PRs you reviewed that are still in a review workspace for new commits, and once they stop arriving fetches them, runs What's changed over them and tells you. See [PR updated since your review](review-workspaces.md#pr-updated-since-your-review). |
 | Stalled work (`stalled-work`) | Every 30 minutes, in working hours | Reminds you about reviews you started and left, prepared reviews you haven't opened, and heads-down questions waiting on you. See [Reminders about stalled work](assistant.md#reminders-about-stalled-work). |
 | Disk watchdog (`disk-watchdog`) | Every 5 minutes | Checks the free space on the disks holding the workspaces folder and the temp folder, and rings the bell once when it drops below the warning or pause line. See [Disk space](workspaces.md#disk-space). |
@@ -136,8 +160,7 @@ it may read. With nothing chosen it digests nothing. There are two choices:
   workspace gets a directory of its own, so it isn't covered until you tick it.
 - **All Yarvis workspaces, including new ones.** Off by default. It covers
   every workspace under your current workspaces folder, archived ones
-  included, and every one you create later, without asking again. The Mac app
-  doesn't show this choice yet, and saving there keeps it.
+  included, and every one you create later, without asking again.
 
 All Yarvis workspaces covers sessions started inside a workspace's folder. It
 leaves out these, because their sessions mostly follow text you didn't write,
@@ -147,6 +170,7 @@ and a summary can become guidance the assistant reads:
 - workspaces opened from a pull request, your own included,
 - factory plans and builds,
 - revert investigations,
+- sessions on [recurring findings](review-workspaces.md#stopping-a-problem-from-recurring),
 - the assistant's own Claude Code tasks.
 
 You can still tick any of them under **Other projects it may read**. A

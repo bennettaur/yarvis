@@ -292,9 +292,18 @@ fn is_build(lower: &str) -> bool {
             "bunfig.toml" | "conftest.py" | "justfile" | "taskfile.yml" | "cmakelists.txt"
         )
         || name.ends_with(".bzl")
-        || under(lower, "src-tauri/tauri.conf.json")
+        || is_tauri_config(name)
         || under(lower, "src-tauri/capabilities/")
         || lower.ends_with(".vscode/tasks.json")
+}
+
+/// Tauri's config, which can set the commands a build runs: `tauri.conf.json`,
+/// `tauri.conf.json5` or `Tauri.toml`, and the platform files merged over it,
+/// such as `tauri.linux.conf.json`. A file passed with `--config` can have any
+/// name, so only one named in the same style is recognised.
+fn is_tauri_config(name: &str) -> bool {
+    let json = name.ends_with(".json") || name.ends_with(".json5");
+    name.starts_with("tauri.") && (name.ends_with(".toml") || (json && name.contains(".conf.")))
 }
 
 /// Whether `lower` is `path` (a file) or inside it (ending in `/`), at the
@@ -307,9 +316,14 @@ fn under(lower: &str, path: &str) -> bool {
     }
 }
 
+pub fn is_lockfile(path: &str) -> bool {
+    let name = file_name(path);
+    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+}
+
 fn is_dependency(lower: &str) -> bool {
     let name = file_name(lower);
-    LOCKFILES.iter().any(|lock| lock.eq_ignore_ascii_case(name))
+    is_lockfile(lower)
         || MANIFESTS.contains(&name)
         || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
@@ -326,9 +340,18 @@ fn is_test(lower: &str) -> bool {
 }
 
 fn is_agent_instructions(lower: &str) -> bool {
-    [".claude", ".cursor", ".codex", ".yarvis", ".clinerules"]
-        .iter()
-        .any(|dir| has_dir(lower, dir))
+    [
+        ".claude",
+        ".cursor",
+        ".codex",
+        ".yarvis",
+        ".clinerules",
+        // The prompts Yarvis's own agents and routines run on.
+        "agents/definitions",
+        "heads_down/routines",
+    ]
+    .iter()
+    .any(|dir| has_dir(lower, dir))
         || matches!(
             file_name(lower),
             "claude.md"
@@ -365,7 +388,7 @@ fn is_git_or_shell(lower: &str) -> bool {
 /// archives and media. Any other file whose diff git shows as binary may be
 /// text git was told, or tricked by a NUL byte, into hiding from the
 /// reviewer.
-fn is_binary_type(lower: &str) -> bool {
+pub fn is_binary_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
@@ -454,14 +477,23 @@ fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
     kinds
 }
 
-/// What the app flags in a PR's head: the changes, the paths whose diff git
-/// shows as binary, paths in the tree that differ only in case, and whether
-/// the diff the reviewer got was cut short.
+/// What the app flags in a PR's head: the changes, the repo's protected paths,
+/// the paths whose diff git shows as binary, paths in the tree that differ only
+/// in case, and whether the diff the reviewer got was cut short.
 pub struct FloorInput<'a> {
     pub changes: &'a [Change],
+    pub protected: &'a [String],
     pub binary: &'a [String],
     pub case_clashes: &'a [String],
     pub diff_truncated: bool,
+}
+
+/// Whether `path` is the protected file, or inside the protected folder.
+/// Case is ignored, since on a Mac both names are the same file.
+fn protects(protected: &str, path: &str) -> bool {
+    let (protected, path) = (protected.to_lowercase(), path.to_lowercase());
+    path.strip_prefix(&protected)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Up to `PATHS_SHOWN` of `paths`, then a count of the rest.
@@ -492,6 +524,23 @@ pub fn app_flag(input: &FloorInput<'_>) -> Option<String> {
             parts.push(format!("{} ({})", kind.label(), listed(&paths)));
         }
     }
+    let protected: Vec<String> = input
+        .changes
+        .iter()
+        .filter_map(|c| {
+            // The old path too, since moving a file out changes the folder.
+            [&c.new, &c.old]
+                .into_iter()
+                .find(|path| input.protected.iter().any(|p| protects(p, path)))
+        })
+        .map(|path| one_line(&path.escape_debug().to_string(), MAX_PATH_CHARS))
+        .collect();
+    if !protected.is_empty() {
+        parts.push(format!(
+            "paths you protect in this repo's settings ({})",
+            listed(&protected)
+        ));
+    }
     if !input.case_clashes.is_empty() {
         let clashes: Vec<String> = input
             .case_clashes
@@ -520,6 +569,7 @@ mod tests {
     fn flag_of(changes: &[Change], binary: &[String], diff_truncated: bool) -> Option<String> {
         app_flag(&FloorInput {
             changes,
+            protected: &[],
             binary,
             case_clashes: &[],
             diff_truncated,
@@ -549,6 +599,35 @@ mod tests {
 
     fn flag(lines: &[&str]) -> Option<String> {
         flag_of(&raw(lines), &[], false)
+    }
+
+    #[test]
+    fn a_protected_path_needs_a_person() {
+        let protected = ["src/billing".to_string(), "schema.sql".to_string()];
+        let flag = |line: &str| {
+            app_flag(&FloorInput {
+                changes: &raw(&[line]),
+                protected: &protected,
+                binary: &[],
+                case_clashes: &[],
+                diff_truncated: false,
+            })
+        };
+        for (touched, named) in [
+            ("M\tsrc/billing/refund.rs", "(src/billing/refund.rs)"),
+            ("M\tSchema.sql", "(Schema.sql)"),
+            (
+                "R100\tsrc/billing/refund.rs\tsrc/refund.rs",
+                "(src/billing/refund.rs)",
+            ),
+        ] {
+            let reason = flag(touched).unwrap_or_else(|| panic!("{touched} passed"));
+            assert!(reason.contains("paths you protect"), "{reason}");
+            assert!(reason.contains(named), "{reason}");
+        }
+        for other in ["M\tsrc/billing_page.rs", "M\tdocs/schema.sql"] {
+            assert_eq!(flag(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -622,6 +701,8 @@ mod tests {
             ".cursorrules",
             ".codex/config.toml",
             ".yarvis/brief.md",
+            "src/features/agents/definitions/triage.md",
+            "src/features/heads_down/routines/retro.md",
             "web/.husky/pre-commit",
             "tools/.githooks/pre-push",
             "lefthook-local.yml",
@@ -695,6 +776,7 @@ mod tests {
         assert!(case_clashes(["src/a.rs", "src/b.rs", "docs/a.md"]).is_empty());
         let flag = app_flag(&FloorInput {
             changes: &[],
+            protected: &[],
             binary: &[],
             case_clashes: &["A and a".into()],
             diff_truncated: false,
@@ -712,6 +794,13 @@ mod tests {
             "vite.config.ts",
             "web/vitest.config.mjs",
             "src-tauri/tauri.conf.json",
+            "src-tauri/tauri.conf.json5",
+            "src-tauri/tauri.linux.conf.json",
+            "src-tauri/tauri.release.conf.json",
+            "src-tauri/tauri.conf.release.json",
+            "src-tauri/Tauri.toml",
+            "src-tauri/Tauri.macos.toml",
+            "desktop/tauri.conf.json",
             "app/src-tauri/capabilities/default.json",
             "bunfig.toml",
             "tsconfig.json",
@@ -731,6 +820,7 @@ mod tests {
             assert!(flag(&[&line]).is_some(), "{path}");
         }
         assert_eq!(flag(&["M\tsrc/tauri.conf.json.md"]), None);
+        assert_eq!(flag(&["M\tsrc/lib/tauri.ts", "M\tdocs/tauri.json"]), None);
     }
 
     #[test]

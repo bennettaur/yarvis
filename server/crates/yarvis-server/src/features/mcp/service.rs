@@ -22,7 +22,9 @@ use super::oauth::{
     CLIENT_NAME, GuardedOAuthHttp, Invalidate, McpOAuthCredentials, McpOAuthProvider,
     ProviderCredentialStore, ServerStateStore, discover_protected_resource_scopes, redirect_uri,
 };
+use super::trust::{endpoint_hash, forget_server_trust};
 use crate::AppState;
+use crate::features::agent_tools::risk::refine_in_background;
 use crate::features::agent_tools::store::{
     SyncScope, ToolDescriptor, ToolSource, delete_server_tools, sync_tool_set,
 };
@@ -94,6 +96,24 @@ pub struct McpServerUpdate {
     pub enabled: Option<bool>,
 }
 
+impl McpServerUpdate {
+    /// The part that decides what the server's entry connects to.
+    fn apply_endpoint(&self, row: &mut McpServerRow) {
+        if let Some(v) = self.transport {
+            row.transport = v;
+        }
+        if let Some(v) = &self.url {
+            row.url = v.clone();
+        }
+        if let Some(v) = &self.command {
+            row.command = v.clone();
+        }
+        if let Some(v) = &self.args {
+            row.args = v.clone();
+        }
+    }
+}
+
 type Section = BTreeMap<String, McpServerRow>;
 
 /// What `new Date().toISOString()` gives.
@@ -159,33 +179,35 @@ pub async fn create_mcp_server(
     Ok(row)
 }
 
+/// Pointing a server at another address or command takes away the user's trust
+/// in it and drops its connection, so no call goes to the old one under trust
+/// given to the new one.
 pub async fn update_mcp_server(
     state: &AppState,
     id: &str,
     patch: McpServerUpdate,
-) -> Result<Option<McpServerRow>, SectionError> {
-    let id = id.to_string();
-    state
+) -> Result<Option<McpServerRow>, ServerChangeError> {
+    let Some(before) = get_mcp_server(state, id).await? else {
+        return Ok(None);
+    };
+    let mut after = before.clone();
+    patch.apply_endpoint(&mut after);
+    let moved = endpoint_hash(&after) != endpoint_hash(&before);
+    if moved {
+        // Before the change, so a failure leaves the server as it was.
+        forget_server_trust(state.db.pool()?, id).await?;
+    }
+    let row_id = id.to_string();
+    let updated = state
         .settings
         .with_section_async(SETTINGS_KEY, move |current: Option<Section>| {
             let mut section = current.unwrap_or_default();
-            let Some(row) = section.get_mut(&id) else {
+            let Some(row) = section.get_mut(&row_id) else {
                 return (SectionUpdate::Keep, None);
             };
+            patch.apply_endpoint(row);
             if let Some(v) = patch.name {
                 row.name = v;
-            }
-            if let Some(v) = patch.transport {
-                row.transport = v;
-            }
-            if let Some(v) = patch.url {
-                row.url = v;
-            }
-            if let Some(v) = patch.command {
-                row.command = v;
-            }
-            if let Some(v) = patch.args {
-                row.args = v;
             }
             if let Some(v) = patch.header_names {
                 row.header_names = v;
@@ -203,11 +225,16 @@ pub async fn update_mcp_server(
             let updated = row.clone();
             (SectionUpdate::Save(section), Some(updated))
         })
-        .await
+        .await?;
+    if moved {
+        state.mcp.disconnect(id).await;
+    }
+    Ok(updated)
 }
 
+/// Why changing or deleting a server failed.
 #[derive(Debug, thiserror::Error)]
-pub enum DeleteError {
+pub enum ServerChangeError {
     #[error(transparent)]
     Settings(#[from] SectionError),
     #[error(transparent)]
@@ -222,7 +249,7 @@ pub enum DeleteError {
 /// The rows go before the settings entry: if deleting them fails, the server
 /// is still there and the whole delete can be retried, instead of leaving
 /// rows with no server to clean them up against.
-pub async fn delete_mcp_server(state: &AppState, id: &str) -> Result<bool, DeleteError> {
+pub async fn delete_mcp_server(state: &AppState, id: &str) -> Result<bool, ServerChangeError> {
     if get_mcp_server(state, id).await?.is_none() {
         return Ok(false);
     }
@@ -518,6 +545,7 @@ pub async fn refresh_server(
 }
 
 async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshResult {
+    let _connecting = state.mcp.lock_connecting(&server.id).await;
     let secrets = match read_server_secrets(state, &server.id).await {
         Ok(secrets) => secrets,
         Err(e) => return RefreshResult::failed(e),
@@ -533,17 +561,34 @@ async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshRes
 
     match state.mcp.connect(&server.id, &server.name, transport).await {
         Ok(listed) => match sync_server_tools(state, &server.id, listed).await {
-            Ok(tool_count) => RefreshResult {
-                connected: true,
-                tool_count,
-                ..RefreshResult::default()
-            },
+            Ok(tool_count) => {
+                // The user may have removed it, turned it off or pointed it
+                // elsewhere while it connected.
+                let current = get_mcp_server(state, &server.id).await;
+                let unchanged =
+                    |row: &McpServerRow| row.enabled && endpoint_hash(row) == endpoint_hash(server);
+                if !matches!(current, Ok(Some(row)) if unchanged(&row)) {
+                    state.mcp.disconnect(&server.id).await;
+                    return RefreshResult::failed(
+                        "the server was removed, turned off or changed while it connected".into(),
+                    );
+                }
+                state.mcp.offer(&server.id, endpoint_hash(server));
+                refine_in_background(state, &server.id);
+                RefreshResult {
+                    connected: true,
+                    tool_count,
+                    ..RefreshResult::default()
+                }
+            }
             Err(e) => {
                 tracing::error!(
                     "[mcp] syncing tools of {} ({}) failed: {e}",
                     server.name,
                     server.id
                 );
+                // Its tools were never offered, so don't show it as connected.
+                state.mcp.disconnect(&server.id).await;
                 RefreshResult::failed(redact_secrets(&e))
             }
         },
@@ -655,18 +700,8 @@ async fn sync_server_tools(
 ) -> Result<usize, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let embedder = choose_embedder(state).await.map_err(|e| e.to_string())?;
-    let descriptors: Vec<ToolDescriptor> = listed
-        .into_iter()
-        .map(|d| ToolDescriptor {
-            id: format!("mcp:{server_id}:{}", d.name),
-            source: ToolSource::Mcp,
-            server_id: Some(server_id.to_string()),
-            name: d.name,
-            description: d.description.unwrap_or_default(),
-            input_schema: Some(d.input_schema),
-            default_policy: None,
-        })
-        .collect();
+    let descriptors: Vec<ToolDescriptor> =
+        listed.iter().map(|d| d.for_registry(server_id)).collect();
     let scope = SyncScope {
         source: ToolSource::Mcp,
         server_id: Some(server_id.to_string()),
@@ -937,6 +972,307 @@ mod tests {
                     .as_deref(),
                 Some("cl_1")
             );
+        }
+    }
+
+    /// Refreshes through rmcp against a fake authorization server, with the
+    /// bundle read from and written to the secret store.
+    mod token_refresh {
+        use std::sync::Mutex;
+
+        use axum::extract::{Path, State};
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Form, Json, Router};
+        use rmcp::transport::AuthError;
+
+        use super::*;
+        use crate::config::Config;
+        use crate::secret_store::memory::MemoryBackend;
+        use crate::store::Store;
+
+        /// What the MCP server publishes, and the refresh tokens each token
+        /// endpoint was sent.
+        #[derive(Default)]
+        struct Fake {
+            base: String,
+            /// The authorization server's name and its token endpoint's path.
+            /// `None` publishes no metadata, so rmcp guesses `/token`.
+            published: Option<(&'static str, &'static str)>,
+            sent: Vec<(String, String)>,
+        }
+
+        type Shared = Arc<Mutex<Fake>>;
+
+        fn issuer(fake: &Fake, name: &str) -> String {
+            format!("{}/{name}", fake.base)
+        }
+
+        async fn resource(State(fake): State<Shared>) -> Result<Json<Value>, StatusCode> {
+            let fake = fake.lock().unwrap();
+            let (name, _) = fake.published.ok_or(StatusCode::NOT_FOUND)?;
+            Ok(Json(json!({
+                "resource": format!("{}/mcp", fake.base),
+                "authorization_servers": [issuer(&fake, name)],
+            })))
+        }
+
+        async fn metadata(
+            State(fake): State<Shared>,
+            Path(asked): Path<String>,
+        ) -> Result<Json<Value>, StatusCode> {
+            let fake = fake.lock().unwrap();
+            let (name, token) = fake
+                .published
+                .filter(|(name, _)| *name == asked)
+                .ok_or(StatusCode::NOT_FOUND)?;
+            Ok(Json(json!({
+                "issuer": issuer(&fake, name),
+                "authorization_endpoint": format!("{}/{name}/authorize", fake.base),
+                "token_endpoint": format!("{}/{token}", fake.base),
+                "response_types_supported": ["code"],
+            })))
+        }
+
+        /// Issues tokens that have already expired, so each use refreshes.
+        async fn token(
+            State(fake): State<Shared>,
+            Path(endpoint): Path<String>,
+            Form(form): Form<BTreeMap<String, String>>,
+        ) -> Json<Value> {
+            let mut fake = fake.lock().unwrap();
+            fake.sent.push((endpoint, form["refresh_token"].clone()));
+            let n = fake.sent.len();
+            Json(json!({
+                "access_token": format!("at-{n}"),
+                "refresh_token": format!("rt-{n}"),
+                "token_type": "Bearer",
+                "expires_in": 0,
+            }))
+        }
+
+        struct Env {
+            fake: Shared,
+            state: AppState,
+            server: McpServerRow,
+        }
+
+        /// A sign-in whose access token expired, stored with `oauth` added.
+        async fn env(
+            published: Option<(&'static str, &'static str)>,
+            oauth: impl FnOnce(&str) -> Value,
+        ) -> Env {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let fake = Arc::new(Mutex::new(Fake {
+                base: base.clone(),
+                published,
+                sent: Vec::new(),
+            }));
+            let app = Router::new()
+                .route("/.well-known/oauth-protected-resource/mcp", get(resource))
+                .route(
+                    "/.well-known/oauth-authorization-server/{name}",
+                    get(metadata),
+                )
+                .route("/{endpoint}", post(token))
+                .with_state(fake.clone());
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let config = Config::default();
+            let mut bundle = json!({
+                "clientId": "cl_1",
+                "redirectUri": crate::features::mcp::oauth::oauth_redirect_uri(
+                    None,
+                    config.server.bind.port(),
+                ),
+                "tokens": {
+                    "access_token": "at-0",
+                    "refresh_token": "rt-0",
+                    "token_type": "Bearer",
+                    "expires_in": 60,
+                },
+                "tokensReceivedAt": 1,
+            });
+            for (key, value) in oauth(&base).as_object().unwrap() {
+                bundle[key] = value.clone();
+            }
+            let secrets = json!({"mcpServers": {"s1": {"oauth": bundle}}});
+            let store = Store::connect_lazy("postgres://localhost/unused", "yarvis_server");
+            let state = crate::testing::state_with_secrets(
+                config,
+                store.unwrap(),
+                MemoryBackend::holding(&secrets.to_string()),
+            );
+            let server = serde_json::from_value(json!({
+                "id": "s1",
+                "name": "locker",
+                "transport": "http",
+                "url": format!("{base}/mcp"),
+                "oauth": true,
+                "createdAt": "",
+                "updatedAt": "",
+            }))
+            .unwrap();
+            Env {
+                fake,
+                state,
+                server,
+            }
+        }
+
+        impl Env {
+            /// The token a connect would send, as after a restart: the
+            /// provider is read from the secret store again.
+            async fn access_token(&self) -> Result<String, AuthError> {
+                self.state.mcp.oauth().forget("s1");
+                let provider = oauth_provider_for(&self.state, &self.server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let url = Url::parse(self.server.url.as_deref().unwrap()).unwrap();
+                connect_manager(&self.state, &provider, &url)
+                    .await
+                    .unwrap()
+                    .expect("the bundle holds a client and tokens")
+                    .get_access_token()
+                    .await
+            }
+
+            fn publish(&self, name: &'static str, token: &'static str) {
+                self.fake.lock().unwrap().published = Some((name, token));
+            }
+
+            fn sent(&self) -> Vec<(String, String)> {
+                self.fake.lock().unwrap().sent.clone()
+            }
+
+            async fn stored_issuer(&self) -> Option<String> {
+                let secrets = read_server_secrets(&self.state, "s1").await.unwrap();
+                secrets.oauth.unwrap().issuer
+            }
+
+            async fn assert_refused(&self) {
+                let refused = self.access_token().await;
+                assert!(
+                    matches!(refused, Err(AuthError::AuthorizationRequired)),
+                    "{refused:?}"
+                );
+            }
+        }
+
+        fn sent(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(endpoint, token)| (endpoint.to_string(), token.to_string()))
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn an_expired_token_refreshes() {
+            let env = env(Some(("a", "token-a")), |base| {
+                json!({"issuer": format!("{base}/a"), "tokenEndpoint": format!("{base}/token-a")})
+            })
+            .await;
+            assert_eq!(env.access_token().await.unwrap(), "at-1");
+            assert_eq!(env.sent(), sent(&[("token-a", "rt-0")]));
+        }
+
+        #[tokio::test]
+        async fn a_second_refresh_works_after_the_first_was_saved_and_read_back() {
+            let env = env(Some(("a", "token-a")), |base| {
+                json!({"issuer": format!("{base}/a"), "tokenEndpoint": format!("{base}/token-a")})
+            })
+            .await;
+            env.access_token().await.unwrap();
+            assert_eq!(env.access_token().await.unwrap(), "at-2");
+            assert_eq!(
+                env.sent(),
+                sent(&[("token-a", "rt-0"), ("token-a", "rt-1")])
+            );
+        }
+
+        /// The fallback to the token endpoint is used once: after it, the
+        /// issuer decides, so the endpoint alone no longer lets a refresh by.
+        #[tokio::test]
+        async fn a_sign_in_saved_without_an_issuer_refreshes_and_records_it() {
+            let env = env(
+                Some(("a", "token-a")),
+                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+            )
+            .await;
+            assert_eq!(env.access_token().await.unwrap(), "at-1");
+            let base = env.fake.lock().unwrap().base.clone();
+            assert_eq!(env.stored_issuer().await, Some(format!("{base}/a")));
+
+            env.publish("b", "token-a");
+            env.assert_refused().await;
+            assert_eq!(env.sent(), sent(&[("token-a", "rt-0")]));
+        }
+
+        #[tokio::test]
+        async fn a_server_that_names_no_issuer_is_recorded_by_its_token_endpoint() {
+            let env = env(
+                None,
+                |base| json!({"tokenEndpoint": format!("{base}/token")}),
+            )
+            .await;
+            assert_eq!(env.access_token().await.unwrap(), "at-1");
+            let base = env.fake.lock().unwrap().base.clone();
+            assert_eq!(env.stored_issuer().await, Some(format!("{base}/token")));
+            assert_eq!(env.access_token().await.unwrap(), "at-2");
+        }
+
+        #[tokio::test]
+        async fn a_refresh_token_isnt_sent_to_another_issuer() {
+            let env = env(Some(("b", "token-b")), |base| {
+                json!({"issuer": format!("{base}/a"), "tokenEndpoint": format!("{base}/token-a")})
+            })
+            .await;
+            env.assert_refused().await;
+            assert_eq!(env.sent(), []);
+        }
+
+        #[tokio::test]
+        async fn without_an_issuer_a_refresh_token_isnt_sent_to_another_endpoint() {
+            let env = env(
+                Some(("a", "token-b")),
+                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+            )
+            .await;
+            env.assert_refused().await;
+            assert_eq!(env.sent(), []);
+        }
+
+        /// Starting a sign-in stores the new server's endpoint before there
+        /// are new tokens, so the old ones have to be gone by then.
+        #[tokio::test]
+        async fn a_sign_in_left_halfway_doesnt_tie_old_tokens_to_the_new_server() {
+            let env = env(
+                Some(("a", "token-a")),
+                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+            )
+            .await;
+            env.publish("b", "token-b");
+            let provider = oauth_provider_for(&env.state, &env.server)
+                .await
+                .unwrap()
+                .unwrap();
+            let started = authorize_after_401(&env.state, &env.server, &provider, None).await;
+            assert!(started.authorization_url.is_some(), "{started:?}");
+
+            let stored = read_server_secrets(&env.state, "s1").await.unwrap();
+            let stored = stored.oauth.unwrap();
+            assert!(stored.token_endpoint.unwrap().ends_with("/token-b"));
+            assert_eq!(stored.tokens, None);
+            assert_eq!(env.sent(), []);
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_that_names_no_server_isnt_refreshed() {
+            let env = env(Some(("a", "token-a")), |_| json!({})).await;
+            env.assert_refused().await;
+            assert_eq!(env.sent(), []);
         }
     }
 

@@ -109,14 +109,19 @@ struct FieldPromptsView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Chat is waiting on you").font(.caption).foregroundStyle(.secondary).padding([.top, .horizontal], 12)
                         ToolApprovalBar(request: front, waitingCount: thread.approvals.count - 1, shortcuts: false,
+                                        client: thread.client, saving: thread.remembering.contains(front.id),
                                         answer: { thread.answer(front, approved: $0); returnFocus() },
-                                        alwaysAllow: { thread.alwaysAllow(front); returnFocus() })
+                                        alwaysAllow: { thread.alwaysAllow(front, headsDownToo: $0); returnFocus() })
                     }
                 }
             }
         case .item(let item):
             let answerCard = AnswerCardActions(
-                close: { hidden.insert(item.fieldPromptVersion); returnFocus() },
+                close: {
+                    sending[item.id] = nil
+                    hidden.insert(item.fieldPromptVersion)
+                    returnFocus()
+                },
                 nothingWaiting: { hidden.insert(item.fieldPromptVersion) },
                 answered: returnFocus,
                 sending: { sending[item.id] = $0 ? item : nil })
@@ -160,10 +165,22 @@ private struct HeadsDownFieldCard: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
                     if let question {
-                        HeadsDownQuestionCard(model: model, question: question, onSending: { card.sending(true) }) {
-                            card.sending(false)
-                            app.attention?.markAnswered(item)
-                            card.answered()
+                        ArmedWhileUnchanged(
+                            shown: QuestionPromptShown(question: question, error: error, cardError: model.cardDetails[question.id],
+                                                       workspaceNames: model.workspaceNames),
+                            delay: popupArmingDelay) { armed in
+                            HeadsDownQuestionCard(model: model, question: question, armed: armed,
+                                                  onSending: { card.sending(true) }) { allowError in
+                                if let allowError {
+                                    // Still held as sending, so the card stays up to say it until it's closed.
+                                    error = allowError.message
+                                    self.question = nil
+                                } else {
+                                    card.sending(false)
+                                }
+                                app.attention?.markAnswered(item)
+                                card.answered()
+                            }
                         }
                         // The question can load long after the card itself began to accept clicks.
                         .armedAfterAppearing(id: question.id, delay: popupArmingDelay)

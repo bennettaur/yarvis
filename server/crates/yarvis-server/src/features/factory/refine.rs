@@ -19,12 +19,13 @@ use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::breakdown::stage_after_gate_a;
 use super::criteria_review::cancel_checker;
 use super::engine::{Started, tick_soon};
 use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
-    ACCEPTED_IS_NEVER_VAGUE, NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE,
-    NO_LONGER_LIVE, ONE_REPO_REPORT, OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE,
+    ACCEPTED_IS_NEVER_VAGUE, BREAK_DOWN, NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP,
+    NEXT_AFTER_VAGUE, NO_LONGER_LIVE, ONE_REPO_REPORT, OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE,
     SEVERAL_REPOS_REPORT, accepted_criteria_steps, plan_heading, planner_steps,
     refine_again_message, send_back_message, several_repos_section,
 };
@@ -39,7 +40,7 @@ use super::steps::{
     BoundStep, RefineData, RefineVerdict, RepoCriteria, Report, StepKind, record_report, start_step,
 };
 use super::store::{
-    FactoryRun, GateAPassedBy, RefineResult, Stage, TicketCriteria, clear_request_bells,
+    FactoryRun, GatePassedBy, RefineResult, Stage, TicketCriteria, clear_request_bells,
     fail_run_in, lock_and_get_run, pass_gate_a, record_event, record_refine_result,
     set_planning_workspace, set_stage,
 };
@@ -108,18 +109,18 @@ impl RefineSettings {
     }
 }
 
-/// How many questions the run's line lets refine ask, across all of the
-/// run's refine steps.
+/// How many questions the run's line lets its planner ask, across all of the
+/// run's refine and breakdown steps.
 pub fn question_rounds_allowed(run: &FactoryRun) -> u32 {
     RefineSettings::of(run).max_question_rounds
 }
 
-/// How many questions the run's refine steps have asked so far.
+/// How many questions the run's planner has asked so far.
 pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) -> sqlx::Result<u32> {
     let asked: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM factory_requests q
          JOIN factory_steps s ON s.id = q.step_id
-         WHERE q.run_id = $1 AND q.kind = 'question' AND s.kind = 'refine'",
+         WHERE q.run_id = $1 AND q.kind = 'question' AND s.kind IN ('refine', 'breakdown')",
     )
     .bind(run_id)
     .fetch_one(db)
@@ -364,35 +365,52 @@ pub(super) async fn report_refine_done(
     .await?
     .ok_or_else(|| ReportError::Caller(NO_LONGER_LIVE.into()))?;
     tx.commit().await?;
-    next.announce(state, db).await;
+    next.announce(state, db, run.id).await;
     Ok(json!({ "status": "done", "next": NEXT_AFTER_REFINE }))
 }
 
-/// Why the criteria are at gate A, or might be.
+/// Why the criteria are at gate A, or the tickets at gate B, or might be.
 pub(super) enum GateReason {
-    /// The checker didn't run; the line's `gateA` decides.
+    /// The checker didn't run; the line's gate setting decides.
     Line,
-    /// The checker passed them; the line's `gateA` decides. The checker's
+    /// The checker passed them; the line's gate setting decides. The checker's
     /// words still go on the gate if one opens.
     CheckerPassed { notes: Option<String> },
     /// The checker still asked for changes after its last round, so the user
     /// decides whatever the line says.
     CheckerUnsatisfied { notes: String },
-    /// The checker flagged a criterion a person must look at (CI, secrets,
+    /// The checker flagged something a person must look at (CI, secrets,
     /// auth, dependencies, weaker tests, outside the repo), so the user
     /// decides whatever the line says and whatever the verdict.
     NeedsHuman { notes: String },
 }
 
 impl GateReason {
-    fn forces_gate(&self) -> bool {
+    pub(super) fn forces_gate(&self) -> bool {
         matches!(
             self,
             Self::CheckerUnsatisfied { .. } | Self::NeedsHuman { .. }
         )
     }
 
-    fn checker_notes(&self) -> Option<&str> {
+    /// Who let the plan through when the line's gate is automatic.
+    pub(super) fn passed_by(&self) -> GatePassedBy {
+        match self {
+            Self::Line => GatePassedBy::Auto,
+            _ => GatePassedBy::AutoAfterChecker,
+        }
+    }
+
+    /// What a gate's title adds about the checker.
+    pub(super) fn title_note(&self) -> &'static str {
+        match self {
+            Self::Line | Self::CheckerPassed { .. } => "",
+            Self::CheckerUnsatisfied { .. } => ", the checker still has concerns",
+            Self::NeedsHuman { .. } => ", the checker wants a person to look",
+        }
+    }
+
+    pub(super) fn checker_notes(&self) -> Option<&str> {
         match self {
             Self::Line => None,
             Self::CheckerPassed { notes } => notes.as_deref(),
@@ -401,25 +419,63 @@ impl GateReason {
     }
 }
 
-/// Where the criteria went once they were through.
+/// Where a run went once a part of its plan was through.
 pub(super) enum Next {
-    /// To gate A, with the request to ring for.
+    /// To a gate, with the request to ring for.
     Gate(Uuid),
+    /// Back to the planner in this workspace, to split the work.
+    Breakdown(Uuid),
     BuildQueued,
 }
 
 impl Next {
-    /// Rings the gate's bell, or nudges the tick that starts the build.
-    pub(super) async fn announce(self, state: &AppState, db: &PgPool) {
+    /// Rings the gate's bell, tells the planner to go on, or nudges the tick
+    /// that starts the build. Call it once the move is committed.
+    pub(super) async fn announce(self, state: &AppState, db: &PgPool, run_id: Uuid) {
         match self {
             Self::Gate(id) => ring_for(db, id).await,
             Self::BuildQueued => tick_soon(state),
+            Self::Breakdown(planning) => {
+                let delivered = send_step_message(state, run_id, planning, BREAK_DOWN).await;
+                let detail = if delivered {
+                    "delivered"
+                } else {
+                    "not delivered"
+                };
+                if let Err(e) = record_event(db, run_id, "breaking_down", Some(detail)).await {
+                    tracing::warn!("[factory] couldn't record the breakdown's start: {e}");
+                }
+            }
         }
     }
 }
 
-/// Moves a run whose criteria are through, from `from`, to gate A or to the
-/// build queue, under the caller's run lock. `None` when the run isn't
+/// Moves a run whose criteria are approved on from `from`: to the planner
+/// when its work has to be split, else to the build queue. Under the caller's
+/// run lock. `None` when the run isn't building in `from`.
+async fn leave_gate_a(
+    conn: &mut sqlx::PgConnection,
+    run: &FactoryRun,
+    from: Stage,
+    too_big: bool,
+    by: GatePassedBy,
+) -> sqlx::Result<Option<Next>> {
+    let to = stage_after_gate_a(run, too_big);
+    if !pass_gate_a(&mut *conn, run.id, from, to, by).await? {
+        return Ok(None);
+    }
+    if to != Stage::Breakdown {
+        return Ok(Some(Next::BuildQueued));
+    }
+    let planning = run.planning_workspace_id.ok_or_else(|| {
+        sqlx::Error::Protocol(format!("run {} has no planning workspace", run.id))
+    })?;
+    start_step(conn, run.id, None, StepKind::Breakdown, planning).await?;
+    Ok(Some(Next::Breakdown(planning)))
+}
+
+/// Moves a run whose criteria are through, from `from`, to gate A or past it,
+/// under the caller's run lock. `None` when the run isn't
 /// building in `from`. An error when the gate's request couldn't be filed,
 /// so the caller rolls back rather than leave the run at gate A with nothing
 /// to answer.
@@ -435,31 +491,22 @@ pub(super) async fn gate_or_build(
     let ask = reason.forces_gate()
         || (!run.criteria_accepted && RefineSettings::of(run).gate_a == GateMode::Ask);
     if !ask {
-        let by = match reason {
-            _ if run.criteria_accepted => GateAPassedBy::User,
-            GateReason::Line => GateAPassedBy::Auto,
-            _ => GateAPassedBy::AutoAfterChecker,
+        let by = if run.criteria_accepted {
+            GatePassedBy::User
+        } else {
+            reason.passed_by()
         };
-        return Ok(pass_gate_a(&mut *conn, run.id, from, by)
-            .await?
-            .then_some(Next::BuildQueued));
+        let too_big = refined.verdict == RefineVerdict::TooBig;
+        return leave_gate_a(conn, run, from, too_big, by).await;
     }
     if !set_stage(&mut *conn, run.id, from, Stage::GateA).await? {
         return Ok(None);
     }
-    let title = match reason {
-        GateReason::Line | GateReason::CheckerPassed { .. } => {
-            format!("Factory criteria to approve: {}", run.plan_label())
-        }
-        GateReason::CheckerUnsatisfied { .. } => format!(
-            "Factory criteria to approve, the checker still has concerns: {}",
-            run.plan_label()
-        ),
-        GateReason::NeedsHuman { .. } => format!(
-            "Factory criteria to approve, the checker wants a person to look: {}",
-            run.plan_label()
-        ),
-    };
+    let title = format!(
+        "Factory criteria to approve{}: {}",
+        reason.title_note(),
+        run.plan_label()
+    );
     let body = gate_body(refined);
     let request = insert_run_request(
         conn,
@@ -473,7 +520,7 @@ pub(super) async fn gate_or_build(
             body_source: BodySource::Planner,
             purpose: RequestPurpose::Gate,
             checker_notes: reason.checker_notes(),
-            options: &gate_options(),
+            options: &approve_options(),
         },
     )
     .await?
@@ -486,7 +533,8 @@ pub(super) async fn gate_or_build(
     Ok(Some(Next::Gate(request)))
 }
 
-fn gate_options() -> Vec<RequestOption> {
+/// The options of a gate on the run's plan.
+pub(super) fn approve_options() -> Vec<RequestOption> {
     vec![
         RequestOption {
             label: APPROVE_OPTION.into(),
@@ -597,6 +645,20 @@ pub(super) async fn answer_vague(
     }
 }
 
+/// Whether the planner's workspace can still take another step: the user may
+/// have archived it while the run waited on them.
+pub(super) async fn planning_workspace_open(
+    conn: &mut sqlx::PgConnection,
+    run: &FactoryRun,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND status = 'active')",
+    )
+    .bind(run.planning_workspace_id)
+    .fetch_one(conn)
+    .await
+}
+
 async fn approve_gate(
     state: &AppState,
     request: &FactoryRequest,
@@ -605,18 +667,27 @@ async fn approve_gate(
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    lock_and_get_run(&mut tx, request.run_id)
+    let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
+    if stage_after_gate_a(&run, run.too_big) == Stage::Breakdown
+        && !planning_workspace_open(&mut tx, &run).await?
+    {
+        return Err(AnswerError::Invalid(
+            "the planning workspace is gone, so the planner can't split the work into tickets; \
+             fail the run instead"
+                .into(),
+        ));
+    }
     if !record_answer(&mut tx, request.id, text, Some(APPROVE_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    if !pass_gate_a(&mut tx, request.run_id, Stage::GateA, GateAPassedBy::User).await? {
-        return Err(AnswerError::Closed);
-    }
+    let next = leave_gate_a(&mut tx, &run, Stage::GateA, run.too_big, GatePassedBy::User)
+        .await?
+        .ok_or(AnswerError::Closed)?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
-    tick_soon(state);
+    next.announce(state, db, run.id).await;
     Ok(Answered::Approved)
 }
 

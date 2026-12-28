@@ -12,7 +12,7 @@
 //! link, never when the pass did. A link the factory made is not the user's
 //! go-ahead either: acting on a PR only the factory linked always asks.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -25,24 +25,37 @@ use uuid::Uuid;
 
 use super::attention::{
     MergeAnnouncement, MergeReview, MergeRisk, announce_merge, ask_user, has_pending_merge_alert,
-    merge_key, was_announced,
+    key_of, merge_key, was_announced,
 };
 use super::auto_approve::{
-    AutoApproveCall, PassReviewContext, approval_question, approval_situation, auto_approve_reason,
+    AutoApproveCall, PassReview, PassReviewContext, approval_question, approval_situation,
+    review_pass_call,
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
     hand_off_feedback, holds_merge, utf16_prefix, with_handoffs,
 };
+use super::reply_approvals::{
+    PostApproval, is_agreed, is_posting_tool, post_approval, spend_go_ahead,
+};
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
-    is_tool_unattended, may_run_passes, record_auto_approval, spend_approval,
+    keeps_open_approval, may_run_passes, open_approval_exists, record_auto_approval,
+    retire_outdated_approvals, spend_approval,
 };
 use crate::AppState;
+use crate::features::agent_tools::risk::{
+    self, CHAINING_WORDS, DEPLOY_WORDS, READ_VERBS, REVERT_WORDS, ToolRisk, effective_risk,
+    runs_by_rating,
+};
+use crate::features::agent_tools::store::{ManagedTool, get_managed_tool};
 use crate::features::agents::find_specialist;
 use crate::features::chat::destructive_tools::{always_confirm, destructive};
-use crate::features::chat::tool_family::ToolFamily;
-use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::chat::tool_family::{ToolFamily, ToolPolicy};
+use crate::features::mcp::chat_tools::{
+    ApprovalHooks, ApprovalRequest, ApprovalRequested, ToolReviewOutcome,
+};
+use crate::features::mcp::trust::trusted_server_ids;
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
@@ -51,6 +64,7 @@ use crate::features::work_streams::types::{
     PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
 };
 use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 
 /// Tools a pass never runs, so asking the user about them would be noise.
@@ -58,7 +72,7 @@ use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 /// pause or schedule itself; and memory is kept out of reach of a turn that
 /// spends its time reading other people's text, since a planted "fact" would
 /// outlive the pass.
-pub const PASS_REFUSED_TOOLS: [&str; 18] = [
+pub const PASS_REFUSED_TOOLS: [&str; 19] = [
     "record_decision",
     "start_heads_down",
     "stop_heads_down",
@@ -73,6 +87,7 @@ pub const PASS_REFUSED_TOOLS: [&str; 18] = [
     "remember",
     "correct_memory",
     "confirm_memory",
+    "link_entity",
     "take_note",
     // Only the user answers a factory gate or ends a run, and a note for a run
     // reaches an agent with its own permissions (`factory::tools`).
@@ -131,6 +146,12 @@ pub const DENIED: &str = "Not run: the user denied this exact call. Don't call i
 
 /// How long an approval can still be spent.
 const APPROVAL_TTL: Duration = Duration::hours(24);
+
+/// Grants are good for this run only, and for a day: what was approved may
+/// not hold later. The user's own approval is their go-ahead at any hour.
+pub(super) fn approvals_since(run: &HeadsDownRun) -> DateTime<Utc> {
+    run.started_at.0.max(Utc::now() - APPROVAL_TTL)
+}
 
 fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
@@ -324,13 +345,52 @@ impl Default for DecideOptions {
     }
 }
 
+fn is_high_risk(listed: &ManagedTool) -> bool {
+    effective_risk(&listed.tool) == Some(ToolRisk::High)
+}
+
+/// The registry's row for the definition the pass is calling. `None` when the
+/// two differ, since another instance can sync the server while a pass runs.
+async fn listed_as_called(
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<Option<ManagedTool>> {
+    let listed = get_managed_tool(db, tool).await?;
+    Ok(listed.filter(|t| content_hash == Some(t.tool.content_hash.as_str())))
+}
+
+async fn is_turned_off(db: &PgPool, tool: &str) -> sqlx::Result<bool> {
+    let listed = get_managed_tool(db, tool).await?;
+    Ok(listed.is_some_and(|t| t.tool.policy == ToolPolicy::Disabled))
+}
+
+/// Whether the user's settings let a pass call this MCP tool without asking:
+/// they allowed it here, or it runs by its rating. A high-risk tool always asks.
+async fn may_run_unasked(
+    state: &AppState,
+    db: &PgPool,
+    tool: &str,
+    content_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    let Some(listed) = listed_as_called(db, tool, content_hash).await? else {
+        return Ok(false);
+    };
+    if is_high_risk(&listed) {
+        return Ok(false);
+    }
+    Ok(listed.heads_down || runs_by_rating(&listed.tool, &trusted_server_ids(state).await))
+}
+
 /// Whether a pass may make this call now. `tool` is a built-in's name or an
-/// MCP tool's registry id.
+/// MCP tool's registry id, and `content_hash` is of the definition an MCP call
+/// is for.
 pub async fn decide_call(
     state: &AppState,
     db: &PgPool,
     run: &HeadsDownRun,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
     opts: DecideOptions,
 ) -> sqlx::Result<CallDecision> {
@@ -355,7 +415,7 @@ pub async fn decide_call(
     // Review prep and planned work above only read a PR or start on a ticket.
     // Anything past here that acts on a factory PR waits for the user, even
     // through a tool allowed unattended or a session the loop may steer: the
-    // user merges every factory PR, and the factory's links aren't their
+    // user or the factory itself merges it, and the factory's links aren't their
     // go-ahead. Their own approval of the exact call below still is.
     let factory_pr = touches_factory_pr(db, tool, args).await?;
     // Marking the PR safe to ship was the user's go-ahead for what shipping
@@ -376,22 +436,47 @@ pub async fn decide_call(
         && !needs_user
         && let Some(workspace_id) =
             string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok())
-        && is_pushed_workspace(db, workspace_id).await?
-        && !ships_merged_work(db, workspace_id).await?
+        && may_steer_workspace(db, workspace_id).await?
     {
         return Ok(CallDecision::Run);
     }
-    if tool.starts_with("mcp:") && !needs_user && is_tool_unattended(db, tool).await? {
+    let since = approvals_since(run);
+    let is_mcp = tool.starts_with("mcp:");
+    // A post takes a go-ahead for this exact message, whatever the user allowed
+    // its tool, and needs nothing more than that.
+    let posts = is_posting_tool(state, tool).await;
+    // A tool turned off while the pass runs is still in the pass's toolset, and
+    // a go-ahead given before that mustn't send through it.
+    if posts && is_turned_off(db, tool).await? {
+        return Ok(CallDecision::Refuse);
+    }
+    let approved = if posts {
+        spend_go_ahead(db, tool, content_hash, args, since).await?
+    } else {
+        spend_approval(db, tool, content_hash, args, since).await?
+    };
+    if approved {
         return Ok(CallDecision::Run);
     }
-    // Grants are good for this run only, and for a day: what was approved may
-    // not hold later. The user's own approval is their go-ahead at any hour.
-    let since = run.started_at.0.max(Utc::now() - APPROVAL_TTL);
-    if spend_approval(db, tool, args, since).await? {
-        return Ok(CallDecision::Run);
+    // Here too, since a call that runs without asking raises no question.
+    if let Some(tool_hash) = content_hash {
+        retire_outdated_approvals(db, tool, tool_hash, args).await?;
     }
-    if denied_approval_exists(db, tool, args, run.started_at.0).await? {
+    if denied_approval_exists(db, tool, args, run.started_at.0).await?
+        && !(posts && is_agreed(db, tool, args, since).await?)
+    {
         return Ok(CallDecision::Denied);
+    }
+    // Checked after the user's answers to this exact call, which outrank what
+    // they allowed for the tool. One still waiting for an answer keeps waiting,
+    // since the user may not have read it.
+    if is_mcp
+        && !posts
+        && !needs_user
+        && may_run_unasked(state, db, tool, content_hash).await?
+        && !open_approval_exists(db, tool, args).await?
+    {
+        return Ok(CallDecision::Run);
     }
     Ok(CallDecision::Ask)
 }
@@ -447,7 +532,7 @@ fn pr_number_arg(args: &Value, key: &str) -> Option<i64> {
     (value.fract() == 0.0 && value > 0.0 && value < 9e15).then_some(value as i64)
 }
 
-fn tool_name(tool: &str) -> &str {
+pub(super) fn tool_name(tool: &str) -> &str {
     tool.rsplit(':').next().unwrap_or(tool)
 }
 
@@ -550,28 +635,151 @@ static NOT_A_PR_MERGE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)merge conflicts?|merge (in )?(the )?(main|master|base|origin)\b"));
 static MERGES_LATER: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\bauto[- ]?merge\b|\bmerge[- ]queue\b"));
-static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(PRs?|pull requests?)\b|#\d+"));
+static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\b(PRs?|pull requests?)\b|#\d+|/(?:pull|pulls|pullrequest|merge_requests)/\d+")
+});
 static MERGE_VERB: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b(squash[- ])?merge\b|\benqueue\b"));
 
+static MERGE_CONFLICT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)merge conflicts?"));
+
+/// "Merge the base PR", which [`NOT_A_PR_MERGE`] would take for the base branch.
+static MERGES_BASE_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\bmerge (?:in )?(?:the )?(?:main|master|base) (?:branch )?(?:PRs?\b|pull requests?\b|\S*#\d)",
+    )
+});
+
+/// Taking in the base branch, as in "fetch main and merge it" or "get main
+/// merged into PR #12", and files named like a branch or a verb (`main.rs`).
+static UPDATES_BRANCH: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:fetch|pull|get|take)\s+(?:(?:the|latest)\s+)*(?:origin/)?(?:main|master|base|upstream)(?:\s+branch)?",
+        r"\s*[,.]?\s*(?:and then\s+|and\s+|then\s+)?merge\s+(?:it|this|that)\b",
+        r"|\bmerg(?:e|ing)\s+(?:in\s+)?(?:the\s+)?(?:latest\s+)?(?:origin/)?(?:main|master|base|origin)\b",
+        r"|\b(?:main|master|base(?:\s+branch)?)\s+(?:(?:is|gets|has been)\s+)?merged\s+in(?:to)?\b",
+        r"|\b(?:main|master|ship|land|merge)\.[a-z]{1,4}\b",
+    ))
+});
+
+/// "Keep going until PR #12 is merged". Read before [`WAITS_ON_A_MERGE`] is
+/// taken out, which would hide it.
+static MERGED_IS_THE_GOAL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:stop|keep|carry on|continue|work|working|stay|finish|complete)\b(?:[^.:?!;]|[.:]\S)*\buntil\b",
+        r"(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+        r"|\b(?:done|finished|stop|stop only)\s+(?:when|once|after)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+    ))
+});
+
+/// Phrases that mention merging or shipping without asking for it: a merge
+/// that other work waits for ("now that #11 is merged"), what stops a merge,
+/// the text of a PR, and Yarvis's own ship streams.
+static WAITS_ON_A_MERGE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:now that|since|because|after|once|when|if|whether|until)\s+",
+        r"(?:(?:the|that|this|its?|your|base|parent|bottom|lower|PRs?|pull|requests?|branch|[\w./-]*#?\d+)(?:['’]s)?\s+)+",
+        r"(?:(?:is|are|was|were|has|have|had|been|gets|got|already|just|now)\s+)*merged\b",
+        r"|\bfrom merging\b|\bship (?:streams?|stages?)\b",
+        r"|\b(?:PRs?|pull requests?)\s+(?:description|template|title|body|checklist)\b",
+    ))
+});
+
+/// "Make sure PR #12 is merged". Read before [`ALREADY_MERGED`] is taken out,
+/// since "is merged" on its own reports a merge rather than asking for one.
+///
+/// Here and below, `(?:[^.:?!;]|[.:]\S)*` runs to the end of the sentence. A dot
+/// or colon inside a name or link doesn't end it, and neither does a line
+/// break, which is typed as a space.
+static ENSURES_MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
+    )
+});
+
+static ALREADY_MERGED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b(?:is|are|was|were|has|have|had|been|got|already|just|recently)\s+(?:merged|landed|shipped)\b",
+    )
+});
+
+/// Ways to ask for a merge that count once the instruction names a PR. A bare
+/// "land" or "ship" has to start a clause or be about a PR, so "we ship to
+/// Canada" doesn't count.
+static ASKS_TO_MERGE_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\bmerging\b",
+        r"|(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|now|to|can|should|must|don['’]?t|not)\s+)(?:land|ship)\b",
+        r"|\b(?:land|ship)\s+(?:(?:it|this|that|them|both)\b|(?:\S+\s+){0,4}?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/(?:pull|pulls|pullrequest|merge_requests)/\d))",
+        r"|\b(?:landing|shipping)\s+(?:(?:it|this|that|them|both)\b|(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/pull/\d))",
+        r"|\bcomplet(?:e|ing)\s+(?:the\s+|your\s+)?(?:PRs?\b|pull requests?\b|\S*#\d|\S*/pull/\d)",
+        r"|\b(?:set|turn on|enable)\b(?:[^.:?!;]|[.:]\S)*\bauto[- ]?complete\b",
+        r"|\bbe\s+(?:merged|landed|shipped)\b",
+        r"|\b(?:get|getting|have|want|need|needs|like)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|landed|shipped)\b",
+        r"|\b(?:get|getting|put|bring|pull|push|take|integrate)\b(?:[^.:?!;]|[.:]\S)*\binto\s+(?:the\s+)?(?:main|master|trunk)\b",
+    ))
+});
+
+/// Ways to ask for a merge that count with no PR named, since a session takes
+/// them to mean its own. A bare "merge" has to start a clause, so "the deep
+/// merge when both are null" doesn't count.
+static ASKS_TO_MERGE_OWN_PR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"(?i)\b(?:land|ship)\s+(?:it|this|that|(?:your|the)\s+(?:branch|work|changes))\b",
+        r"|\bget\s+(?:it|this|that)\s+(?:merged|landed|shipped)\b",
+        r"|\bmerge\s+(?:it|this|that|(?:your|the|this)\s+(?:branch|work|changes))\s*",
+        r"(?:$|[.,;:!?)–—-]|\b(?:now|once|when|after|if|as|and|then|in|into it|for|today|tonight|please|yourself)\b)",
+        r"|(?:^|[.,;:!?\n]\s*|\b(?:and|then|please|now|to|can)\s+)(?:squash[- ])?merge\s*(?:$|[.,;!?]|\b(?:now|once|when|after|if|as soon as)\b)",
+        r"|\bgo ahead and merge\b|\b(?:squash|rebase|approve) and merge\b|\bmerge button\b",
+        r"|\bmerge\s+(?:\S+\s+){0,4}(?:in)?to\s+(?:the\s+)?(?:main|master|trunk|default branch|base branch)\b",
+    ))
+});
+
 /// Whether an instruction to a workspace's session asks it to merge a PR.
-/// "Resolve the merge conflicts" or "merge main into the branch" doesn't.
-/// Any other mention of merging a PR counts, even "don't merge PR #12 until
-/// CI is green", which a session reads as a merge once CI is green: one
-/// missed here skips the feedback check, the working-hours hold and the
-/// merge alert. Invisible and fullwidth characters are read as the text they
-/// hide or stand for. Auto-merge and a merge queue count on their own, since
-/// a session can only apply them to its own PR; "enqueue" needs a PR named, like "merge" does.
+///
+/// - With a PR named, "merge" or "enqueue" counts, and so does asking to land
+///   it, ship it or get it merged. Even "don't merge PR #12 until CI is green"
+///   counts, since a session reads it as a merge once CI is green.
+/// - With no PR named, auto-merge, a merge queue and phrases like "merge it"
+///   count, since a session takes them to mean its own PR.
+/// - Merge conflicts, taking in the base branch and a merge that already
+///   happened ("rebase now that #11 is merged") don't count.
+///
+/// When unsure it leans towards counting: one missed here skips the feedback
+/// check, the working-hours hold and the merge alert. Invisible and fullwidth
+/// characters are read as the text they hide or stand for.
+///
+/// This is a best-effort net. A list of words can't catch every way to ask for
+/// a merge, so `false` alone is no proof that an instruction merges nothing.
 pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
     let Some(instruction) = instruction.filter(|i| !i.is_empty()) else {
         return false;
     };
     let instruction = readable(instruction);
     let text = NOT_A_PR_MERGE.replace_all(&instruction, "");
-    if MERGES_LATER.is_match(&text) {
+    if MERGES_LATER.is_match(&text) || MERGES_BASE_PR.is_match(&instruction) {
         return true;
     }
-    NAMES_PR.is_match(&text) && MERGE_VERB.is_match(&text)
+    let names_pr = NAMES_PR.is_match(&text);
+    if names_pr && MERGE_VERB.is_match(&text) {
+        return true;
+    }
+    // The looser patterns below read the whole instruction, less the phrases
+    // that would fool them. The two checks above never see those removed.
+    let text = MERGE_CONFLICT.replace_all(&instruction, "");
+    let text = UPDATES_BRANCH.replace_all(&text, "");
+    if ASKS_TO_MERGE_OWN_PR.is_match(&text) {
+        return true;
+    }
+    if !names_pr {
+        return false;
+    }
+    if MERGED_IS_THE_GOAL.is_match(&text) {
+        return true;
+    }
+    let text = WAITS_ON_A_MERGE.replace_all(&text, "");
+    ENSURES_MERGED.is_match(&text)
+        || ASKS_TO_MERGE_PR.is_match(&ALREADY_MERGED.replace_all(&text, ""))
 }
 
 /// What a call types into a workspace's session: the outer `None` for a call
@@ -594,78 +802,13 @@ fn session_text(tool: &str, args: &Value) -> Option<Option<String>> {
     }
 }
 
-/// Read verbs an MCP tool's name can start with, as in `get_revert_status` or `listRollbacks`.
-const READ_VERBS: [&str; 9] = [
-    "get", "list", "search", "describe", "view", "show", "read", "fetch", "find",
-];
-
-/// Words in a tool's name that chain a second action, as in `check_and_rollback`.
-const CHAINING_WORDS: [&str; 2] = ["and", "then"];
-
-const REVERT_WORDS: [&str; 6] = [
-    "revert",
-    "reverts",
-    "rollback",
-    "rollbacks",
-    "undo",
-    "backout",
-];
-
-const DEPLOY_WORDS: [&str; 9] = [
-    "deploy",
-    "deploys",
-    "redeploy",
-    "deployment",
-    "deployments",
-    "release",
-    "promote",
-    "rollout",
-    "publish",
-];
-
-/// A tool name's words, lower-cased: `cancelAndRoll-back` is `cancel and rollback`.
-fn name_words(tool: &str) -> Vec<String> {
-    let name = tool_name(tool);
-    // Split camelCase: a space before an upper-case letter that follows a
-    // lower-case letter or a digit.
-    let mut spaced = String::with_capacity(name.len() + 8);
-    let mut prev: Option<char> = None;
-    for c in name.chars() {
-        if c.is_ascii_uppercase()
-            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit())
-        {
-            spaced.push(' ');
-        }
-        spaced.push(c);
-        prev = Some(c);
-    }
-    let words: Vec<String> = spaced
-        .to_lowercase()
-        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
-        .filter(|w| !w.is_empty())
-        .map(String::from)
-        .collect();
-    // "roll back" and "back out" as two words mean the same as one.
-    let mut out = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let next = words.get(i + 1).map(String::as_str);
-        match (words[i].as_str(), next) {
-            ("roll", Some("back")) | ("back", Some("out")) => {
-                out.push(format!("{}{}", words[i], words[i + 1]));
-                i += 2;
-            }
-            _ => {
-                out.push(words[i].clone());
-                i += 1;
-            }
-        }
-    }
-    out
+/// The words in the name of an MCP tool given by its id.
+pub(super) fn name_words(tool: &str) -> Vec<String> {
+    risk::name_words(tool_name(tool))
 }
 
 /// Whether an MCP tool only reads: it starts with a read verb and chains no other action.
-fn is_read_only_name(words: &[String]) -> bool {
+pub(super) fn is_read_only_name(words: &[String]) -> bool {
     words
         .first()
         .is_some_and(|w| READ_VERBS.contains(&w.as_str()))
@@ -682,12 +825,12 @@ fn names_action(tool: &str, action_words: &[&str]) -> bool {
 
 /// An MCP tool named like a revert or rollback that isn't only reading about one.
 fn is_revert_tool(tool: &str) -> bool {
-    names_action(tool, &REVERT_WORDS)
+    names_action(tool, REVERT_WORDS)
 }
 
 /// An MCP tool named like a deploy or release that isn't only reading about one.
 fn is_deploy_tool(tool: &str) -> bool {
-    names_action(tool, &DEPLOY_WORDS)
+    names_action(tool, DEPLOY_WORDS)
 }
 
 static REVERT_VERB: LazyLock<Regex> = LazyLock::new(|| {
@@ -749,8 +892,8 @@ fn is_revert_call(tool: &str, args: &Value) -> bool {
 /// A call that reverts shipped work or deploys: an MCP revert or rollback
 /// tool, or telling a workspace's session to revert, roll back or deploy.
 /// These wait for the user every time, even on a workspace the loop may steer
-/// or with a tool allowed for heads-down mode. An MCP deploy tool the user
-/// allowed for heads-down mode isn't one: allowing it was their go-ahead.
+/// or with a tool allowed for heads-down mode. An MCP deploy tool isn't one: its
+/// high rating makes it ask, until the user rates it a write and allows it.
 pub fn reverts_or_deploys(tool: &str, args: &Value) -> bool {
     match session_text(tool, args) {
         Some(told) => is_revert_or_deploy_instruction(told.as_deref()),
@@ -785,6 +928,15 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .await
 }
 
+/// Whether a pass may type into a workspace's session without asking: one it is
+/// pushing, before its PR has merged.
+async fn may_steer_workspace(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        is_pushed_workspace(db, workspace_id).await?
+            && !ships_merged_work(db, workspace_id).await?,
+    )
+}
+
 /// The PRs a workspace opened from its own branch, the ones whose head branch
 /// is the workspace's. A PR linked to it from elsewhere doesn't count, since
 /// an agent can link one.
@@ -811,23 +963,128 @@ static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
 });
 
+/// What merge tools call the commit a PR's head must still be at: GitHub's MCP
+/// server (in either case style), and GitLab ones, which use the REST API's name.
+const EXPECTED_HEAD_ARGS: [&str; 3] = ["expectedHeadSha", "expected_head_sha", "sha"];
+
+/// Merge tools that merge later rather than now, like `enable_auto_merge`.
+static MERGES_LATER_TOOL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)auto|queue|when|schedul"));
+
+/// Arguments that make a merge tool merge later, like GitLab's
+/// `merge_when_pipeline_succeeds`.
+static MERGES_LATER_ARG: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^auto$|auto_?(merge|complete)|merge_?when|queue"));
+
+/// Whether an instruction is nothing but the `gh pr merge` command that merges
+/// `ship`'s PR now and only at `sha`. Any other wording could have the session
+/// merge a later commit, another PR, or past the branch rules, and no list of
+/// words would catch every way to say so.
+fn is_pinned_merge_command(instruction: &str, ship: &WorkStreamShip, sha: &str) -> bool {
+    // Split on spaces alone: a line break would end the command early.
+    let mut words = instruction.trim().split(' ').filter(|w| !w.is_empty());
+    if ["gh", "pr", "merge"]
+        .iter()
+        .any(|word| words.next() != Some(word))
+    {
+        return false;
+    }
+    let (mut names_pr, mut pinned) = (false, false);
+    while let Some(word) = words.next() {
+        match word {
+            "--squash" | "--merge" | "--rebase" | "--delete-branch" => {}
+            "--match-head-commit" if !pinned && words.next() == Some(sha) => pinned = true,
+            _ if !pinned && word.strip_prefix("--match-head-commit=") == Some(sha) => pinned = true,
+            _ if !names_pr && (word == ship.number.to_string() || word == ship.url) => {
+                names_pr = true;
+            }
+            _ => return false,
+        }
+    }
+    names_pr && pinned
+}
+
+/// Whether an MCP merge call merges right away and only at `sha`. The tool has
+/// to declare the argument that names the commit, since a server may ignore
+/// one it doesn't know and merge whatever the head is.
+fn merges_now_at(tool: &str, schema: Option<&Value>, args: &Value, sha: &str) -> bool {
+    let Some(map) = args.as_object() else {
+        return false;
+    };
+    let is_off = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(s) => s.is_empty() || s.eq_ignore_ascii_case("false"),
+        _ => false,
+    };
+    let later = MERGES_LATER_TOOL.is_match(tool_name(tool))
+        || map
+            .iter()
+            .any(|(key, value)| MERGES_LATER_ARG.is_match(key) && !is_off(value));
+    let declared = |key: &str| {
+        schema
+            .and_then(|s| s.get("properties"))
+            .is_some_and(|p| p.get(key).is_some())
+    };
+    let heads: Vec<&Value> = EXPECTED_HEAD_ARGS
+        .iter()
+        .filter(|key| declared(key))
+        .filter_map(|key| map.get(*key))
+        .collect();
+    !later && !heads.is_empty() && heads.iter().all(|head| head.as_str() == Some(sha))
+}
+
+/// The ship streams with a safe-to-ship mark that are open, not paused and not
+/// done: all of them, or just `only`.
+async fn marked_streams(
+    db: &PgPool,
+    only: Option<Uuid>,
+) -> sqlx::Result<Vec<(Uuid, Json<WorkStreamShip>)>> {
+    sqlx::query_as(
+        "SELECT id, ship FROM work_streams
+         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
+           AND status::text = ANY($1) AND paused_at IS NULL
+           AND ($2::uuid IS NULL OR id = $2)",
+    )
+    .bind(open_statuses())
+    .bind(only)
+    .fetch_all(db)
+    .await
+}
+
+/// Whether the stream still ships the PR in `ship`, at the same stage and with
+/// the same mark. The user can unmark, pause or close it while its PR's head is
+/// being read.
+async fn still_marked(db: &PgPool, stream_id: Uuid, ship: &WorkStreamShip) -> sqlx::Result<bool> {
+    let streams = marked_streams(db, Some(stream_id)).await?;
+    Ok(streams.iter().any(|(_, Json(current))| {
+        current.safe_to_ship == ship.safe_to_ship
+            && current.stage == ship.stage
+            && current.url == ship.url
+    }))
+}
+
 /// Whether a call ships a PR the user marked safe to ship. All of these hold:
 ///
 /// - The PR's ship stream is open, not paused and not done.
 /// - The call is an MCP merge of that PR while the stream is at its merge
-///   stage, or an instruction to the session of the workspace that opened
-///   the PR from its own branch, and has no other PR of its own. An
-///   instruction counts only from the merge stage on, may merge only at the
-///   merge stage and deploy only after the merge, names no other PR, and
-///   doesn't ask for a commit or push.
+///   stage, or it starts or instructs the session of the workspace that opened
+///   the PR from its own branch, and has no other PR of its own.
+/// - An MCP merge happens now, not through auto-merge or a merge queue, and
+///   passes the marked commit as the head it expects, so a push after the check
+///   below can't ship.
+/// - An instruction at the merge stage is exactly the command
+///   [`is_pinned_merge_command`] takes. After the merge it may deploy, but
+///   names no other PR, and doesn't ask for a merge, commit or push.
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
+/// - The stream, read again after the head, is still open, not paused, at the
+///   same stage and with the same mark.
 ///
 /// What still asks the user is up to [`decide_call`].
 pub async fn is_safe_to_ship_call(
     db: &PgPool,
     check_pr: &PrStateCheck,
     tool: &str,
+    content_hash: Option<&str>,
     args: &Value,
 ) -> sqlx::Result<bool> {
     let workspace_id = if WORKSPACE_TOOLS.contains(&tool) {
@@ -839,21 +1096,20 @@ pub async fn is_safe_to_ship_call(
     if workspace_id.is_none() && merge_target.is_none() {
         return Ok(false);
     }
-    let streams: Vec<(Uuid, Json<WorkStreamShip>)> = sqlx::query_as(
-        "SELECT id, ship FROM work_streams
-         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
-           AND status::text = ANY($1) AND paused_at IS NULL",
-    )
-    .bind(open_statuses())
-    .fetch_all(db)
-    .await?;
+    let streams = marked_streams(db, None).await?;
     if streams.is_empty() {
         return Ok(false);
     }
     let merges = is_merge_call(tool, args);
-    let deploys = reverts_or_deploys(tool, args);
-    let told = session_text(tool, args).flatten().unwrap_or_default();
+    let typed = session_text(tool, args);
+    let types_text = typed.is_some();
+    let told = typed.flatten().unwrap_or_default();
     let changes_code = CHANGES_CODE.is_match(&readable(&told));
+    let listed = match merge_target {
+        Some(_) => listed_as_called(db, tool, content_hash).await?,
+        None => None,
+    };
+    let schema = listed.as_ref().and_then(|t| t.tool.input_schema.as_ref());
     let refs = pr_refs_in(&told);
     let own_prs = match workspace_id {
         Some(id) => own_pr_urls(db, id).await?,
@@ -869,21 +1125,22 @@ pub async fn is_safe_to_ship_call(
         };
         let for_this_pr = match merge_target {
             Some(ref target) => {
-                ship.stage == ShipStage::Merge && is_this_pr(&target.repo, target.number)
+                ship.stage == ShipStage::Merge
+                    && is_this_pr(&target.repo, target.number)
+                    && merges_now_at(tool, schema, args, &marked.head_sha)
             }
             None => {
                 let url = canonical_pr_url(&ship.url);
-                let stage_allows = if merges {
-                    ship.stage == ShipStage::Merge
-                } else if deploys {
-                    after_merge
+                let stage_allows = if after_merge {
+                    !merges && !changes_code
                 } else {
-                    ship.stage == ShipStage::Merge || after_merge
+                    // Starting the session types nothing into it.
+                    ship.stage == ShipStage::Merge
+                        && (!types_text || is_pinned_merge_command(&told, &ship, &marked.head_sha))
                 };
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && !changes_code
                     && own_prs.contains(&url)
                     && own_prs.iter().all(|own| *own == url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
@@ -894,7 +1151,12 @@ pub async fn is_safe_to_ship_call(
             continue;
         }
         match check_pr(ship.repo.clone(), ship.number).await {
-            Ok(pr) if pr.head_sha == marked.head_sha => return Ok(true),
+            Ok(pr) if pr.head_sha == marked.head_sha => {
+                // The user may have changed the stream while the head was read.
+                if still_marked(db, stream_id, &ship).await? {
+                    return Ok(true);
+                }
+            }
             Ok(_) => {
                 // Not fatal: the head check already left the call out.
                 if let Err(e) = drop_safe_to_ship(db, stream_id, &ship).await {
@@ -968,10 +1230,40 @@ impl PrId {
     }
 }
 
-/// The PR a GitHub PR link points at.
-fn github_pr_of(url: &str) -> Option<PrId> {
-    let m = PR_URL_RE.captures(url)?;
-    Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?))
+/// The owner an Azure DevOps PR's id has here.
+const AZURE_OWNER: &str = "_git";
+
+/// An Azure DevOps PR, by its number alone: numbers are unique across an
+/// organization, and calls name the repo by a GUID as often as by name.
+fn azure_pr(number: i64) -> PrId {
+    PrId::new(AZURE_OWNER, "", number)
+}
+
+/// The end of an Azure DevOps PR's web link or REST path.
+static AZURE_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bpullrequests?/(\d+)\b"));
+
+fn azure_prs_in(text: &str) -> impl Iterator<Item = PrId> {
+    AZURE_PR
+        .captures_iter(text)
+        .filter_map(|m| Some(azure_pr(m[1].parse().ok()?)))
+}
+
+/// Whether an argument's key says its value is an Azure DevOps PR's number:
+/// `pullRequestId`, `pull_request_id` and the like.
+fn is_pr_id_key(key: &str) -> bool {
+    let key: String = key.chars().filter(char::is_ascii_alphanumeric).collect();
+    matches!(
+        key.to_lowercase().as_str(),
+        "pullrequestid" | "prid" | "pullrequestnumber" | "prnumber"
+    )
+}
+
+/// The PR a GitHub or Azure DevOps link points at.
+fn pr_of(url: &str) -> Option<PrId> {
+    if let Some(m) = PR_URL_RE.captures(url) {
+        return Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?));
+    }
+    azure_prs_in(url).next()
 }
 
 /// A PR heads-down mode only watches, because the factory made it.
@@ -985,13 +1277,20 @@ struct FactoryPr {
 /// The factory's PRs the user hasn't handed to heads-down mode: every PR a
 /// factory ticket has, whatever its status (one still building is in review or a
 /// fix round), and one the factory ever linked to a stream, open or closed,
-/// so closing the ship stream doesn't lift it. The user merges every factory
-/// PR, and nothing the factory did is them handing it over; a chat link to an
+/// so closing the ship stream doesn't lift it. The user or the factory itself
+/// merges it, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type TicketRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    type TicketRow = (
+        String,
+        String,
+        String,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+    );
     let tickets: Vec<TicketRow> = sqlx::query_as(
-        "SELECT repos.owner, repos.repo, factory_tickets.pr_number, factory_tickets.pr_url,
+        "SELECT repos.owner, repos.repo, repos.clone_url, factory_tickets.pr_number, factory_tickets.pr_url,
                 factory_tickets.pr_node_id
          FROM factory_tickets JOIN repos ON repos.id = factory_tickets.repo_id
          WHERE factory_tickets.pr_number IS NOT NULL OR factory_tickets.pr_url IS NOT NULL",
@@ -1005,11 +1304,17 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
     .await?;
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
-    let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id) in tickets {
+    // Each with the key a stream links it by.
+    let mut protected: BTreeMap<PrId, String> = BTreeMap::new();
+    for (owner, repo, clone_url, number, url, node_id) in tickets {
+        let azure = matches!(
+            parse_repo_remote(&clone_url),
+            Some(RepoRemote::Azure { .. })
+        );
         let id = match number {
+            Some(n) if azure => azure_pr(i64::from(n)),
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
-            None => match url.as_deref().and_then(github_pr_of) {
+            None => match url.as_deref().and_then(pr_of) {
                 Some(id) => id,
                 None => continue,
             },
@@ -1020,26 +1325,33 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
         {
             node_ids.insert(id.clone(), node_id);
         }
-        protected.insert(id);
+        let key = match url {
+            Some(url) if azure => ref_key_of(&WorkStreamLinkRef::Pr {
+                provider: PrProvider::Azure,
+                url,
+            }),
+            _ => id.ref_key(),
+        };
+        protected.insert(id, key);
     }
     for key in linked {
         // A PR's ref key is `["pr", "<its canonical URL>"]`.
         if let Ok((kind, url)) = serde_json::from_str::<(String, String)>(&key)
             && kind == "pr"
-            && let Some(id) = github_pr_of(&url)
+            && let Some(id) = pr_of(&url)
         {
-            protected.insert(id);
+            protected.insert(id, key);
         }
     }
     if protected.is_empty() {
         return Ok(Vec::new());
     }
-    let keys: Vec<String> = protected.iter().map(PrId::ref_key).collect();
+    let keys: Vec<String> = protected.values().cloned().collect();
     let handed_over = chat_linked_to_open_streams(db, &keys).await?;
     Ok(protected
         .into_iter()
-        .filter(|id| !handed_over.contains(&id.ref_key()))
-        .map(|id| FactoryPr {
+        .filter(|(_, key)| !handed_over.contains(key))
+        .map(|(id, _)| FactoryPr {
             node_id: node_ids.remove(&id),
             id,
         })
@@ -1129,11 +1441,21 @@ impl ArgFacts {
                         self.refs.insert(PrId::new(&caps[1], &caps[2], number));
                     }
                 }
+                self.refs.extend(azure_prs_in(&text));
                 self.lowered.push(trimmed.to_lowercase());
                 self.strings.push(text);
             }
             Value::Array(items) => items.iter().for_each(|v| self.add(v)),
-            Value::Object(map) => map.values().for_each(|v| self.add(v)),
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let mut given = Self::default();
+                    if is_pr_id_key(key) {
+                        given.add(value);
+                    }
+                    self.refs.extend(given.numbers.into_iter().map(azure_pr));
+                    self.add(value);
+                }
+            }
             _ => {}
         }
     }
@@ -1153,7 +1475,8 @@ impl ArgFacts {
         {
             return true;
         }
-        self.numbers.contains(&pr.id.number)
+        pr.id.owner != AZURE_OWNER
+            && self.numbers.contains(&pr.id.number)
             && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
     }
 
@@ -1236,8 +1559,25 @@ async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Resu
     Ok(workspace_pr_urls(db, workspace_id)
         .await?
         .iter()
-        .filter_map(|url| github_pr_of(url))
+        .filter_map(|url| pr_of(url))
         .any(|id| prs.iter().any(|pr| pr.id == id)))
+}
+
+/// Whether a held merge would wait for the user even with no open feedback: it
+/// also reverts or deploys, acts on a factory PR, or tells a session something
+/// a pass may not tell it unasked.
+async fn asks_whatever_the_feedback(db: &PgPool, tool: &str, args: &Value) -> sqlx::Result<bool> {
+    if reverts_or_deploys(tool, args) || touches_factory_pr(db, tool, args).await? {
+        return Ok(true);
+    }
+    if session_text(tool, args).is_none() {
+        return Ok(false);
+    }
+    let workspace_id = string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok());
+    Ok(match workspace_id {
+        Some(id) if WORKSPACE_TOOLS.contains(&tool) => !may_steer_workspace(db, id).await?,
+        _ => true,
+    })
 }
 
 /// A call that merges a PR, through an MCP tool or by telling a workspace's session to.
@@ -1264,8 +1604,9 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
 }
 
 /// Raises the merge alert for a merge the pass didn't announce first: an MCP
-/// merge call, or an instruction telling a workspace's session to merge. It
-/// never replaces an alert already up for the same PR.
+/// merge call, or an instruction to a workspace's session that mentions
+/// merging, which the alert quotes since it may not ask for a merge. It never
+/// replaces an alert already up for the same PR.
 async fn alert_unannounced_merge(
     db: &PgPool,
     tool: &str,
@@ -1284,25 +1625,21 @@ async fn alert_unannounced_merge(
                 return Ok(());
             }
         }
-        let key = format!(
-            "{BACKSTOP}workspace:{}",
-            workspace_id.as_deref().unwrap_or("null")
-        );
-        if !claim_key(announced, key) {
+        let merge = MergeAnnouncement {
+            repo: String::new(),
+            number: None,
+            workspace_id,
+            title: None,
+            risk: MergeRisk::Unknown,
+            why: format!(
+                "It is sending this to the workspace's session:\n\n{}",
+                displayed_session_text(tool, args).unwrap_or_default()
+            ),
+        };
+        if !claim_key(announced, format!("{BACKSTOP}{}", key_of(&merge))) {
             return Ok(());
         }
-        return announce_merge(
-            db,
-            &MergeAnnouncement {
-                repo: String::new(),
-                number: None,
-                workspace_id,
-                title: None,
-                risk: MergeRisk::Unknown,
-                why: "Told a workspace's session to merge without announcing it first, so it didn't say how risky it is.".into(),
-            },
-        )
-        .await;
+        return announce_merge(db, &merge).await;
     }
     let Some(target) = merge_call_target(tool, args) else {
         return Ok(());
@@ -1584,7 +1921,7 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
 /// Everything a pass's approval hooks need; see [`pass_approval_hooks`].
 #[derive(Clone)]
 pub struct PassHookOptions {
-    /// Absent when the user said nothing this run to judge a call against.
+    /// Asks the decision model about a call. Absent, no call is reviewed.
     pub review: Option<PassReviewContext>,
     pub announced_merges: AnnouncedMerges,
     pub within_working_hours: bool,
@@ -1665,6 +2002,7 @@ impl PassHooks {
         approved: &mut bool,
     ) -> sqlx::Result<ApprovalRequested> {
         let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
+        let content_hash = request.content_hash.as_deref();
         // Read live from the provider, so skipped for a call decide_call's
         // first checks will refuse or stop anyway.
         let feedback = match &self.opts.merge_feedback {
@@ -1679,7 +2017,9 @@ impl PassHooks {
         };
         let held = holds_merge(feedback.as_ref());
         let safe_to_ship = match &self.opts.check_pr {
-            Some(check) if !is_refused(tool) => is_safe_to_ship_call(db, check, tool, args).await?,
+            Some(check) if !is_refused(tool) => {
+                is_safe_to_ship_call(db, check, tool, content_hash, args).await?
+            }
             _ => false,
         };
         let decision = decide_call(
@@ -1687,6 +2027,7 @@ impl PassHooks {
             db,
             &self.run,
             tool,
+            content_hash,
             args,
             DecideOptions {
                 within_working_hours: self.opts.within_working_hours,
@@ -1705,40 +2046,42 @@ impl PassHooks {
             CallDecision::Ask => {}
         }
         if let Some(feedback) = feedback.filter(|_| held) {
-            let answer = self
-                .hold_merge(tool, args, request.reason.as_deref(), feedback)
-                .await?;
+            let answer = self.hold_merge(request, feedback).await?;
             (self.on_changed)();
             return Ok(answer);
         }
-        let question = call_question(tool, args);
-        let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
-        // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert, a deploy and anything acting
-        // on a factory PR are never the decision model's to allow.
-        let reviewable = self.opts.review.is_some()
+        let post = if is_posting_tool(&self.state, tool).await {
+            Some(post_approval(&self.state, db, tool, args, approvals_since(&self.run)).await?)
+        } else {
+            None
+        };
+        let posts = post.is_some();
+        let PostApproval {
+            question,
+            situation,
+            replaces,
+        } = post.unwrap_or_else(|| PostApproval {
+            question: call_question(tool, args),
+            situation: approval_situation(tool, args),
+            replaces: None,
+        });
+        let situation = with_reason(situation, request.reason.as_deref());
+        // A merge outside working hours, a revert, a deploy, a message, a high-risk
+        // tool and anything acting on a factory PR are never the decision
+        // model's to allow.
+        let may_auto_approve = !posts
             && (self.opts.within_working_hours || !is_merge_call(tool, args))
             && !never_auto_approved(tool, args)
+            && listed_as_called(db, tool, content_hash)
+                .await?
+                .is_some_and(|listed| !is_high_risk(&listed))
             && !touches_factory_pr(db, tool, args).await?;
-        let reason = match &self.opts.review {
-            Some(review) if reviewable => {
-                let call = AutoApproveCall {
-                    tool: tool.to_string(),
-                    args: args.clone(),
-                    description: request.description.clone(),
-                    messages: request.messages.clone(),
-                };
-                auto_approve_reason(review, &call)
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!("[heads-down] auto approval failed: {e}");
-                        None
-                    })
-            }
-            _ => None,
-        };
-        let auto_approved = match reason {
-            Some(reason) => {
+        let review = self.review(request, may_auto_approve).await?;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
+        let auto_approved = match review.outcome {
+            Some(ToolReviewOutcome { reason, .. }) if review.approved => {
                 record_auto_approval(
                     db,
                     &AutoApprovalInput {
@@ -1752,8 +2095,12 @@ impl PassHooks {
                 .await?;
                 true
             }
-            None => {
-                ask_user(db, &approval_input(question, situation, tool, args), None).await?;
+            outcome => {
+                let input = QuestionInput {
+                    replaces,
+                    ..approval_input(question, situation, request, outcome)
+                };
+                ask_user(db, &input, None).await?;
                 false
             }
         };
@@ -1763,28 +2110,74 @@ impl PassHooks {
         Ok(ApprovalRequested::default())
     }
 
+    /// Whether the pass ended while a call was being reviewed. Queued then, the
+    /// question would outlive the run, or keep a verdict the stop cut short.
+    async fn stopped(&self) -> sqlx::Result<bool> {
+        let cancelled = |review: &PassReviewContext| review.cancel.is_cancelled();
+        Ok(self.opts.review.as_ref().is_some_and(cancelled)
+            || !may_run_passes(&self.db, self.run.id).await?)
+    }
+
+    /// The decision model's review of a call about to be queued for the user.
+    /// A failed one is a no with nothing to show, never a reason to drop the
+    /// question. A call already waiting keeps the verdict it was queued with.
+    async fn review(
+        &self,
+        request: &ApprovalRequest,
+        may_auto_approve: bool,
+    ) -> sqlx::Result<PassReview> {
+        let Some(review) = &self.opts.review else {
+            return Ok(PassReview::default());
+        };
+        if keeps_open_approval(
+            &self.db,
+            &request.id,
+            &request.args,
+            request.content_hash.as_deref(),
+        )
+        .await?
+        {
+            return Ok(PassReview::default());
+        }
+        let call = AutoApproveCall {
+            tool: request.id.clone(),
+            content_hash: request.content_hash.clone(),
+            args: request.args.clone(),
+            description: request.description.clone(),
+            messages: request.messages.clone(),
+        };
+        Ok(review_pass_call(review, &call, may_auto_approve)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("[heads-down] reviewing a call failed: {e}");
+                PassReview::default()
+            }))
+    }
+
     /// A merge held for open feedback: hands the feedback to the PR's
     /// workspace the first time, and otherwise asks the user, with the
     /// feedback attached for the merge review modal. Never the decision
     /// model's to allow.
     async fn hold_merge(
         &self,
-        tool: &str,
-        args: &Value,
-        pass_reason: Option<&str>,
+        request: &ApprovalRequest,
         feedback: MergeFeedbackResult,
     ) -> sqlx::Result<ApprovalRequested> {
-        let db = &self.db;
+        let (db, tool, args) = (&self.db, request.id.as_str(), &request.args);
         // The handoff steers a session unasked, so only where a pass may
         // already steer one: a workspace it is pushing, within working hours.
-        let may_hand_off = feedback.unchecked.is_none() && self.opts.within_working_hours;
+        // And only for a call that open feedback alone holds: one that asks for
+        // another reason still has to reach the user.
+        let may_hand_off = feedback.unchecked.is_none()
+            && self.opts.within_working_hours
+            && !asks_whatever_the_feedback(db, tool, args).await?;
         let (prs, handed) = if may_hand_off {
             let hand_off = hand_off_feedback(
                 &self.state,
                 db,
                 self.run.id,
                 &feedback,
-                |workspace_id| is_pushed_workspace(db, workspace_id),
+                |workspace_id| may_steer_workspace(db, workspace_id),
                 self.opts.send_instruction.as_ref(),
             )
             .await?;
@@ -1840,7 +2233,7 @@ impl PassHooks {
         };
         let situation = with_reason(
             format!("{why} {}", approval_situation(tool, args)),
-            pass_reason,
+            request.reason.as_deref(),
         );
         let review = MergeReview {
             prs: prs
@@ -1850,9 +2243,13 @@ impl PassHooks {
             unchecked: feedback.unchecked.clone(),
             instruction: displayed_session_text(tool, args),
         };
+        let outcome = self.review(request, false).await?.outcome;
+        if self.stopped().await? {
+            return Ok(denied(STOPPED));
+        }
         ask_user(
             db,
-            &approval_input(question, situation, tool, args),
+            &approval_input(question, situation, request, outcome),
             Some(review),
         )
         .await?;
@@ -1931,15 +2328,23 @@ pub fn with_reason(situation: String, pass_reason: Option<&str>) -> String {
     }
 }
 
-fn approval_input(question: String, situation: String, tool: &str, args: &Value) -> QuestionInput {
+fn approval_input(
+    question: String,
+    situation: String,
+    request: &ApprovalRequest,
+    decision_review: Option<ToolReviewOutcome>,
+) -> QuestionInput {
     QuestionInput {
         kind: QuestionKind::Approval,
         question,
         stream_id: None,
         situation: Some(situation),
         options: vec!["approve".into(), "deny".into()],
-        action: Some(tool.to_string()),
-        tool_args: Some(args.clone()),
+        action: Some(request.id.clone()),
+        tool_args: Some(request.args.clone()),
+        tool_hash: request.content_hash.clone(),
+        replaces: None,
+        decision_review,
     }
 }
 

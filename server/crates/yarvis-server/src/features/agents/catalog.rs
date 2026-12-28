@@ -134,12 +134,12 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("planner"),
     definition!("yarvis-guide"),
     definition!("deep-researcher"),
-    definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
     definition!("attention-triage"),
     definition!("memory-save"),
     definition!("memory-replace"),
+    definition!("web-page-check"),
     definition!("offload-agent"),
 ];
 

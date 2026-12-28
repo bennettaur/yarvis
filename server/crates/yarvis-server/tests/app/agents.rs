@@ -362,7 +362,6 @@ mod the_catalogue {
                 "deep-researcher",
                 "memory-replace",
                 "memory-save",
-                "merge-reviewer",
                 "offload-agent",
                 "planner",
                 "project-manager",
@@ -370,6 +369,7 @@ mod the_catalogue {
                 "session-summarizer",
                 "specialist-picker",
                 "ticket-drafter",
+                "web-page-check",
                 "work-scout",
                 "workspace-recap",
                 "yarvis-guide",
@@ -395,7 +395,6 @@ mod the_catalogue {
                     "deep-researcher",
                     &["web_search".to_string(), "read_web_page".to_string()][..]
                 ),
-                ("merge-reviewer", &["post_merge_review".to_string()][..]),
                 ("project-manager", &["jira_create_issue".to_string()][..]),
             ]
         );
@@ -429,6 +428,10 @@ mod the_catalogue {
                 ("memory-replace", &[][..]),
                 ("memory-save", &["save".to_string(), "skip".into()][..]),
                 ("specialist-picker", &[][..]),
+                (
+                    "web-page-check",
+                    &["clean".to_string(), "injection".into(), "malicious".into()][..]
+                ),
             ]
         );
     }
@@ -785,7 +788,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 12);
+        assert_eq!(search("").await.len(), 11);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.
@@ -820,6 +823,8 @@ pub mod decision_model {
         calls: Arc<Mutex<Vec<Value>>>,
         /// The reply body, or a 500 when `None`.
         reply: Arc<Mutex<Option<Value>>>,
+        /// Choices for a request holding some text, tried before `reply`.
+        choices: Arc<Mutex<Vec<(String, String)>>>,
         /// Never answers.
         stuck: Arc<Mutex<bool>>,
     }
@@ -936,6 +941,12 @@ pub mod decision_model {
                 answer.map(|a| json!({ "message": { "content": a.to_string() } }));
         }
 
+        /// The fake picks `choice`, Ollama's way, for a request holding `text`.
+        pub fn choosing_when(&self, text: &str, choice: &str) {
+            let rule = (text.to_string(), choice.to_string());
+            self.fake.choices.lock().unwrap().push(rule);
+        }
+
         /// The fake takes requests and never answers them.
         pub fn stuck(&self) {
             *self.fake.stuck.lock().unwrap() = true;
@@ -978,24 +989,22 @@ pub mod decision_model {
             agents::reload_catalog(self.state()).await;
         }
 
-        /// User files standing in for the shipped `planner`, `project-manager`
-        /// and `merge-reviewer`. Same shape where it matters: `planner`
-        /// names no model or tier, and the other two hold an `unattended`
-        /// grant on a tool that writes where others can see it.
+        /// User files standing in for the shipped `planner` and
+        /// `project-manager`. Same shape where it matters: `planner` names no
+        /// model or tier, and `project-manager` holds an `unattended` grant on
+        /// a tool that writes where others can see it.
         pub async fn stand_ins(&self) {
             self.write_agent("planner", &["tools: [recall]"], "Plan.")
                 .await;
-            for name in ["project-manager", "merge-reviewer"] {
-                self.write_agent(
-                    name,
-                    &[
-                        "tools: [recall, create_calendar_event]",
-                        "unattended: [create_calendar_event]",
-                    ],
-                    "Act.",
-                )
-                .await;
-            }
+            self.write_agent(
+                "project-manager",
+                &[
+                    "tools: [recall, create_calendar_event]",
+                    "unattended: [create_calendar_event]",
+                ],
+                "Act.",
+            )
+            .await;
         }
 
         pub async fn ctx(&self) -> ProviderContext {
@@ -1009,10 +1018,17 @@ pub mod decision_model {
         axum::extract::State(fake): axum::extract::State<Fake>,
         axum::Json(body): axum::Json<Value>,
     ) -> (StatusCode, axum::Json<Value>) {
+        let asked = body.to_string();
         fake.calls.lock().unwrap().push(body);
         let stuck = *fake.stuck.lock().unwrap();
         if stuck {
             std::future::pending::<()>().await;
+        }
+        let rules = fake.choices.lock().unwrap().clone();
+        if let Some((text, choice)) = rules.iter().find(|(text, _)| asked.contains(text)) {
+            let answer = json!({ "reason": format!("saw {text}"), "choice": choice });
+            let reply = json!({ "message": { "content": answer.to_string() } });
+            return (StatusCode::OK, axum::Json(reply));
         }
         match fake.reply.lock().unwrap().clone() {
             Some(reply) => (StatusCode::OK, axum::Json(reply)),
@@ -1026,7 +1042,9 @@ pub mod decision_model {
 }
 
 mod ask_decision {
-    use yarvis_server::features::agents::decide::{AskDecision, DecisionOption, ask_decision};
+    use yarvis_server::features::agents::decide::{
+        AskDecision, AskError, DecisionOption, ask_decision,
+    };
 
     use super::decision_model::{App, cancel};
     use super::*;
@@ -1044,7 +1062,7 @@ mod ask_decision {
         ]
     }
 
-    async fn ask(app: &App, options: &[DecisionOption]) -> Result<(String, String), String> {
+    async fn ask(app: &App, options: &[DecisionOption]) -> Result<(String, String), AskError> {
         ask_decision(
             &app.ctx().await,
             &app.selection,
@@ -1097,16 +1115,27 @@ mod ask_decision {
     async fn throws_on_an_answer_outside_the_options() {
         let app = App::new("ollama").await;
         app.answering(Some(json!({ "reason": "r", "choice": "panic" })));
-        assert!(ask(&app, &options()).await.is_err());
+        let error = ask(&app, &options()).await.unwrap_err();
+        assert!(matches!(error, AskError::NoPick(_)), "{error}");
+
+        app.answering(None);
+        let error = ask(&app, &options()).await.unwrap_err();
+        assert!(matches!(error, AskError::Failed(_)), "{error}");
     }
 
     #[tokio::test]
     async fn refuses_fewer_than_two_options_or_the_same_one_twice() {
         let app = App::new("ollama").await;
         let calm = options()[0].clone();
-        let one = ask(&app, std::slice::from_ref(&calm)).await.unwrap_err();
+        let one = ask(&app, std::slice::from_ref(&calm))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(one.contains("at least two"), "{one}");
-        let twice = ask(&app, &[calm.clone(), calm]).await.unwrap_err();
+        let twice = ask(&app, &[calm.clone(), calm])
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(twice.contains("listed twice"), "{twice}");
     }
 
@@ -1126,9 +1155,11 @@ mod ask_decision {
             let app = App::new("systemone").await;
             app.probabilities(json!({ "calm": 0.5, "urgent": 0.6 }));
             let none = ask(&app, &options()).await.unwrap_err();
+            assert!(matches!(none, AskError::NoPick(_)), "{none}");
+            let none = none.to_string();
             assert!(none.contains("sure of 0 options"), "{none}");
             app.probabilities(json!({ "calm": 0.9, "urgent": 0.9 }));
-            let both = ask(&app, &options()).await.unwrap_err();
+            let both = ask(&app, &options()).await.unwrap_err().to_string();
             assert!(both.contains("sure of 2 options"), "{both}");
         }
     }
@@ -1452,7 +1483,6 @@ mod specialist_picking {
         pick_specialist(app.state(), "File tickets for these items", cancel()).await;
         let offered = app.offered();
         assert!(!offered.contains(&"project-manager".to_string()));
-        assert!(!offered.contains(&"merge-reviewer".to_string()));
     }
 
     #[tokio::test]

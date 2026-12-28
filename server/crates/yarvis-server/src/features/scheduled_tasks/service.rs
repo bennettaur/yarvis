@@ -11,6 +11,7 @@ use uuid::Uuid;
 use yarvis_llm::error::redact_secrets;
 
 use crate::features::chat::tool_family::ScheduledTaskOrigin;
+use crate::features::heads_down::control::PASS_LEASE_NAME;
 use crate::features::web::extract::has_invisible_chars;
 
 /// How many times a chain may re-schedule itself. A CI run checked every ten
@@ -43,6 +44,10 @@ pub const MAX_TITLE_CHARS: usize = 80;
 /// its own, so the per-chat cap doesn't hold them, and each one costs a pass.
 pub const MAX_PENDING_WAKES: usize = 10;
 
+/// Passes given the same wake-up before it is dropped, when none of them
+/// finishes: a wake-up that breaks its pass mustn't break every later one.
+const MAX_WAKE_DELIVERIES: i32 = 3;
+
 /// One row of `chat_scheduled_tasks`.
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +70,9 @@ pub struct ChatScheduledTask {
     pub created_at: DateTime<Utc>,
     /// Wakes heads-down mode for a full pass rather than running a turn.
     pub wakes_pass: bool,
+    /// How many passes a wake-up has been given to.
+    #[serde(skip)]
+    pub wake_deliveries: i32,
 }
 
 impl TryFrom<String> for ScheduledTaskOrigin {
@@ -203,6 +211,64 @@ pub async fn cancel_scheduled_task(db: &PgPool, session_id: Uuid, id: Uuid) -> s
     Ok(done.rows_affected() > 0)
 }
 
+/// Every chat's pending tasks and heads-down wake-ups, earliest due first, for
+/// the user's own list. A wake-up whose pass didn't finish is still waiting for
+/// the next one, until [`claim_due_wakes`] would no longer give it out.
+pub async fn list_all_pending_scheduled_tasks(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTask>> {
+    sqlx::query_as(
+        "SELECT * FROM chat_scheduled_tasks
+         WHERE status = 'pending'
+            OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL AND wake_deliveries < $1)
+         ORDER BY due_at",
+    )
+    .bind(MAX_WAKE_DELIVERIES)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    /// A heads-down pass was given this wake-up and is still running.
+    InPass,
+    /// Already run, delivered or cancelled, or never there.
+    Gone,
+}
+
+/// Cancels a task from any chat that is still waiting, for the user's own
+/// route. Never for an agent tool, which goes through [`cancel_scheduled_task`].
+/// While a pass holds the lease a fired wake-up is already in its prompt, so
+/// only one a pass left unfinished can be cancelled.
+pub async fn cancel_any_scheduled_task(db: &PgPool, id: Uuid) -> sqlx::Result<CancelOutcome> {
+    let done = sqlx::query(
+        "UPDATE chat_scheduled_tasks SET status = 'cancelled'
+         WHERE id = $1
+           AND (status = 'pending'
+                OR (wakes_pass AND status = 'fired' AND delivered_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM job_runs
+                                    WHERE name = $2 AND lease_until > now())))",
+    )
+    .bind(id)
+    .bind(PASS_LEASE_NAME)
+    .execute(db)
+    .await?;
+    if done.rows_affected() > 0 {
+        return Ok(CancelOutcome::Cancelled);
+    }
+    let in_pass: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM chat_scheduled_tasks
+         WHERE id = $1 AND wakes_pass AND status = 'fired' AND delivered_at IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(if in_pass {
+        CancelOutcome::InPass
+    } else {
+        CancelOutcome::Gone
+    })
+}
+
 /// Marks the due tasks fired and returns them, earliest due first.
 ///
 /// Fired before the turn runs, not after: a server that dies mid-turn then
@@ -241,30 +307,56 @@ pub async fn list_pending_wakes(db: &PgPool) -> sqlx::Result<Vec<ChatScheduledTa
 }
 
 /// Marks the wake-ups that have come due fired and returns them, for the pass
-/// about to start. Fired before the pass runs, like a scheduled task, so a
-/// pass that fails doesn't get the same wake-up on every retry.
+/// about to start, along with those given to passes that didn't finish. Each
+/// one is counted before the pass runs, so a pass that crashes the server uses
+/// up a delivery too, and none is given more than [`MAX_WAKE_DELIVERIES`] times.
 pub async fn claim_due_wakes(
     db: &PgPool,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<ChatScheduledTask>> {
     let mut rows: Vec<ChatScheduledTask> = sqlx::query_as(
-        "UPDATE chat_scheduled_tasks SET status = 'fired', fired_at = $1
-         WHERE status = 'pending' AND wakes_pass AND due_at <= $1
+        "UPDATE chat_scheduled_tasks SET status = 'fired', fired_at = COALESCE(fired_at, $1),
+             wake_deliveries = wake_deliveries + 1
+         WHERE wakes_pass AND ((status = 'pending' AND due_at <= $1)
+             OR (status = 'fired' AND delivered_at IS NULL AND wake_deliveries < $2))
          RETURNING *",
     )
     .bind(now)
+    .bind(MAX_WAKE_DELIVERIES)
     .fetch_all(db)
     .await?;
     rows.sort_by_key(|r| r.due_at);
     Ok(rows)
 }
 
-/// Cancels every pending wake-up, for when heads-down mode stops: they belong
-/// to the run.
+/// Takes back a delivery from a pass whose model never answered, so a provider
+/// that is down doesn't use a wake-up's deliveries up.
+pub async fn return_wakes(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE chat_scheduled_tasks SET wake_deliveries = wake_deliveries - 1 WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Records that a pass given these wake-ups finished, so no later one is.
+pub async fn mark_wakes_delivered(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    sqlx::query("UPDATE chat_scheduled_tasks SET delivered_at = now() WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Cancels every wake-up still pending or not yet given to a pass that
+/// finished, for when heads-down mode stops: they belong to the run.
 pub async fn cancel_pending_wakes(db: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE chat_scheduled_tasks SET status = 'cancelled'
-         WHERE status = 'pending' AND wakes_pass",
+         WHERE wakes_pass
+           AND (status = 'pending' OR (status = 'fired' AND delivered_at IS NULL))",
     )
     .execute(db)
     .await?;

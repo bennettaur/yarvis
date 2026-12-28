@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { postPrComment } from "../../lib/pr/api";
+import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import { invalidate, prDetailKey } from "../../lib/pr/cache";
 import type { ExpandedRow } from "../../lib/pr/expand";
 import type { DiffSide, PrFile, PrRef, ReviewThread, SeenCommits } from "../../lib/pr/types";
@@ -116,6 +117,8 @@ export function useNewLineText(rows: readonly ExpandedRow[]): (line: number) => 
  * `seen` is the head the renderer is showing, recorded as where the user
  * reviewed when they comment. `newLineText` reads a line of the new file, which
  * a suggested change starts from; without it there is no "Suggest change".
+ * `outdatedServer` says that `seen` lacks a commit because the server is too
+ * old to send one.
  */
 export function useLineComments(
   prRef: PrRef,
@@ -123,6 +126,7 @@ export function useLineComments(
   threads: ReviewThread[],
   seen?: SeenCommits,
   newLineText?: (line: number) => string | undefined,
+  outdatedServer = false,
 ): LineComments {
   const byAnchor = useMemo(() => threadsByAnchor(threads), [threads]);
   const threadActions = useThreadActions(prRef, threads);
@@ -159,6 +163,13 @@ export function useLineComments(
   }, [pending, posted.length]);
 
   const submit = async (target: CommentTarget, body: string) => {
+    // Without the commit, the line could mean something else on the newest one.
+    if (seen && !seen.headSha) {
+      if (outdatedServer) throw new Error(OUTDATED_SERVER);
+      throw new Error(
+        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, reload the diff, then post it.",
+      );
+    }
     const { placement } = await postPrComment(
       prRef,
       {

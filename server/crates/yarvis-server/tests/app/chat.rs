@@ -8,6 +8,7 @@ mod destructive_tools {
         always_confirm, destructive, scheduled_task_tools,
     };
     use yarvis_server::features::chat::tool_family::{Confirm, ToolDeps, ToolFamily};
+    use yarvis_server::features::code_mode::CALLABLE;
 
     use self::sidecar_lists::*;
     use crate::common::features::Api;
@@ -24,7 +25,6 @@ mod destructive_tools {
             "set_heads_down_stop_time",
             "save_heads_down_routine",
             "set_heads_down_routine_enabled",
-            "post_merge_review",
             "file_yarvis_issue",
             "start_pr_verification_queue",
             "factory_enqueue",
@@ -91,6 +91,7 @@ mod destructive_tools {
             // Ask once the turn has read the browsing history.
             "remember",
             "correct_memory",
+            "link_entity",
             "take_note",
             "create_task",
             "update_task",
@@ -106,6 +107,7 @@ mod destructive_tools {
             "list_tasks",
             "recall",
             "list_memories",
+            "lookup_entity",
             "list_projects",
             "get_project",
             "list_project_items",
@@ -193,6 +195,21 @@ mod destructive_tools {
         let present = all_names(&families);
         for name in CONDITIONAL {
             assert!(present.contains(*name), "{name} missing");
+        }
+    }
+
+    /// Nothing a program may call asks first, since those tools only read.
+    #[tokio::test]
+    async fn every_tool_a_program_may_call_exists_and_never_asks() {
+        let families = families().await;
+        for name in CALLABLE {
+            let tool = families
+                .iter()
+                .flat_map(|f| &f.tools)
+                .find(|t| t.tool.spec().name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert!(matches!(tool.confirm, Confirm::Never), "{name} asks");
+            assert!(!DESTRUCTIVE.contains(&name), "{name} is destructive");
         }
     }
 }
@@ -879,12 +896,14 @@ mod tool_review {
     use tokio_util::sync::CancellationToken;
     use yarvis_llm::catalog::{ModelCapability, ModelInfo, ProviderModelEntry, ProviderModelRow};
     use yarvis_llm::complexity::ModelSelection;
-    use yarvis_llm::decision::DecisionModelConfig;
+    use yarvis_llm::decision::{DecisionMode, DecisionModelConfig};
     use yarvis_llm::registry::{
         CustomProvider, CustomProviderApiKind, CustomProviderSecrets, ProviderContext,
     };
     use yarvis_server::features::chat::tool_review::*;
-    use yarvis_server::features::mcp::chat_tools::{ReviewCall, ToolCallReviewer};
+    use yarvis_server::features::mcp::chat_tools::{
+        ReviewCall, ReviewDecision, ToolCallReviewer, ToolReviewOutcome,
+    };
 
     type Bodies = Arc<Mutex<Vec<Value>>>;
 
@@ -956,14 +975,14 @@ mod tool_review {
         ctx
     }
 
-    fn settings(model: &str, auto: bool) -> DecisionModelConfig {
+    fn settings(model: &str, mode: DecisionMode) -> DecisionModelConfig {
         DecisionModelConfig {
             model: Some(ModelSelection {
                 provider: "custom:p".into(),
                 model: model.into(),
                 effort: None,
             }),
-            auto_approve_tools: auto,
+            auto_approve_tools: mode,
             ..DecisionModelConfig::default()
         }
     }
@@ -978,8 +997,34 @@ mod tool_review {
         }
     }
 
+    async fn review_of(reviewer: &ToolCallReviewer, args: Value) -> ToolReviewOutcome {
+        (reviewer.review)(call(args), CancellationToken::new()).await
+    }
+
+    /// Whether the call runs without asking the user.
     async fn ask(reviewer: &ToolCallReviewer, args: Value) -> bool {
-        reviewer(call(args), CancellationToken::new()).await
+        review_of(reviewer, args).await.approves() && (reviewer.may_approve)()
+    }
+
+    #[tokio::test]
+    async fn on_trial_or_where_it_may_not_approve_its_verdict_is_only_given() {
+        for (mode, may_auto_approve) in [(DecisionMode::Trial, true), (DecisionMode::On, false)] {
+            let mut verdict = safe();
+            verdict["reason"] = json!("only writes a note");
+            let (base, _) = decision_server(ollama_answering(&verdict)).await;
+            let ctx = context(CustomProviderApiKind::Ollama, &base, "jev", &["decision"]);
+            let reviewer = create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", mode),
+                "Write my notes".into(),
+                may_auto_approve,
+            )
+            .expect("a reviewer");
+            let outcome = review_of(&reviewer, json!({ "title": "notes" })).await;
+            assert_eq!(outcome.decision, ReviewDecision::Approve);
+            assert_eq!(outcome.reason, "only writes a note");
+            assert!(!(reviewer.may_approve)(), "{mode:?}");
+        }
     }
 
     async fn ollama_reviewer(reply: (StatusCode, Value)) -> (ToolCallReviewer, Bodies) {
@@ -992,8 +1037,9 @@ mod tool_review {
         );
         let reviewer = create_tool_call_reviewer(
             Arc::new(ctx),
-            &settings("jev", true),
+            &settings("jev", DecisionMode::On),
             "Write my notes".into(),
+            true,
         )
         .expect("a reviewer");
         (reviewer, bodies)
@@ -1008,8 +1054,13 @@ mod tool_review {
             &["chat", "decision"],
         );
         assert!(
-            create_tool_call_reviewer(Arc::new(ctx), &settings("jev", false), "hi".into())
-                .is_none()
+            create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", DecisionMode::Off),
+                "hi".into(),
+                true
+            )
+            .is_none()
         );
     }
 
@@ -1022,10 +1073,10 @@ mod tool_review {
             &["chat", "decision"],
         );
         let config = DecisionModelConfig {
-            auto_approve_tools: true,
+            auto_approve_tools: DecisionMode::On,
             ..DecisionModelConfig::default()
         };
-        assert!(create_tool_call_reviewer(Arc::new(ctx), &config, "hi".into()).is_none());
+        assert!(create_tool_call_reviewer(Arc::new(ctx), &config, "hi".into(), true).is_none());
     }
 
     /// Auto mode is a safety check; it runs only on a model the user tagged
@@ -1039,7 +1090,13 @@ mod tool_review {
             &["chat"],
         );
         assert!(
-            create_tool_call_reviewer(Arc::new(ctx), &settings("jev", true), "hi".into()).is_none()
+            create_tool_call_reviewer(
+                Arc::new(ctx),
+                &settings("jev", DecisionMode::On),
+                "hi".into(),
+                true
+            )
+            .is_none()
         );
     }
 
@@ -1063,7 +1120,8 @@ mod tool_review {
     async fn asks_the_user_when_the_decision_model_fails() {
         let (reviewer, _) =
             ollama_reviewer((StatusCode::INTERNAL_SERVER_ERROR, json!("boom"))).await;
-        assert!(!ask(&reviewer, json!({ "title": "notes" })).await);
+        let outcome = review_of(&reviewer, json!({ "title": "notes" })).await;
+        assert_eq!(outcome.decision, ReviewDecision::NoAnswer);
     }
 
     #[tokio::test]
@@ -1095,8 +1153,9 @@ mod tool_review {
             );
             let reviewer = create_tool_call_reviewer(
                 Arc::new(ctx),
-                &settings("nimble", true),
+                &settings("nimble", DecisionMode::On),
                 "Write my notes".into(),
+                true,
             )
             .expect("a reviewer");
             (reviewer, bodies)
@@ -1204,8 +1263,11 @@ mod agent {
     use yarvis_server::features::mcp::chat_tools::{
         ApprovalHooks, ApprovalRequested, McpLiveTool, model_tool_key,
     };
+    use yarvis_server::features::mcp::service::{McpServerInput, Transport, create_mcp_server};
+    use yarvis_server::features::mcp::trust::{endpoint_hash, set_server_trust};
 
     use crate::common::features::Api;
+    use crate::common::until;
 
     /// The replayed record line for a `list_tasks` call that worked.
     const LIST_TASKS_OK: &str = r#"{"tool":"list_tasks","args":{},"status":"ok""#;
@@ -1597,6 +1659,7 @@ mod agent {
     fn live_tool(id: &str, name: &str, schema: Value) -> McpLiveTool {
         McpLiveTool {
             registry_id: id.to_string(),
+            content_hash: String::new(),
             tool: yarvis_llm::generate::tool(name, name, schema, |_, _| {
                 async { Ok(json!({ "pages": [] })) }.boxed()
             }),
@@ -1668,6 +1731,65 @@ mod agent {
         assert_eq!(status["read"], ToolActivityStatus::Ok);
         assert_eq!(status["after-delete"], ToolActivityStatus::Denied);
         assert_eq!(status["after-mcp"], ToolActivityStatus::Denied);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_read_tool_asks_until_its_server_is_trusted() {
+        let (api, session) = setup().await;
+        let input = McpServerInput {
+            name: "notes".into(),
+            transport: Transport::Http,
+            url: Some("https://mcp.example.com/mcp".into()),
+            command: None,
+            args: vec![],
+            header_names: vec![],
+            oauth: false,
+            oauth_scope: None,
+            enabled: true,
+        };
+        let server = create_mcp_server(&api.state, input).await.unwrap();
+        let id = format!("mcp:{}:get_note", server.id);
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash, risk_confirmed)
+             VALUES ($1, 'mcp', $2::uuid, 'get_note', '', 'always', '', 'read')",
+        )
+        .bind(&id)
+        .bind(&server.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+        // How the call ended, and how many approvals the turn asked for.
+        let turn = async || {
+            let args = json!({ "callReason": "The user asked" });
+            let model = ScriptedModel::new(vec![
+                calls("c1", &model_tool_key(&id), args),
+                Step::text("done"),
+            ]);
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let denying = denying(&api).on_request;
+            let counter = asked.clone();
+            let mut params = params(&api, model, session);
+            params.approval = Some(ApprovalHooks {
+                on_request: Arc::new(move |request| {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    denying(request)
+                }),
+                denied_message: None,
+            });
+            params.live_tools = Some(vec![live_tool(
+                &id,
+                "get_note",
+                json!({ "type": "object", "properties": {} }),
+            )]);
+            let status = tool_result(&run(params).await).unwrap().0;
+            (status, asked.load(std::sync::atomic::Ordering::Relaxed))
+        };
+
+        assert_eq!(turn().await, (ToolActivityStatus::Denied, 1));
+        set_server_trust(&api.state, &server.id, true, Some(&endpoint_hash(&server)))
+            .await
+            .unwrap();
+        assert_eq!(turn().await, (ToolActivityStatus::Ok, 0));
     }
 
     #[tokio::test]
@@ -1787,6 +1909,88 @@ mod agent {
         }
         assert!(error_message(&events).unwrap().contains("Turn stopped"));
         assert_eq!(roles(&api, session).await, [Role::User]);
+    }
+
+    /// Steps, input and output tokens of the session's recorded turns.
+    async fn recorded_use(api: &Api, session: Uuid) -> Vec<(i32, i64, i64)> {
+        sqlx::query_as(
+            "SELECT steps, input_tokens, output_tokens FROM chat_turn_usage
+             WHERE session_id = $1 AND model = 'scripted'",
+        )
+        .bind(session)
+        .fetch_all(api.db())
+        .await
+        .unwrap()
+    }
+
+    /// The scripted model reports 10 tokens in and 2 out for each step.
+    #[tokio::test]
+    async fn records_what_a_turn_used_over_its_steps() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::text("None."),
+        ]);
+        collect(&api, model.clone(), session).await;
+        until("the turn's use", async || {
+            (recorded_use(&api, session).await == [(2, 20, 4)]).then_some(())
+        })
+        .await;
+        let (first_token_ms, tools): (Option<i32>, i32) =
+            sqlx::query_as("SELECT first_token_ms, tools_offered FROM chat_turn_usage")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        assert!(first_token_ms.is_some());
+        assert_eq!(tools as usize, turn_request(&model).tools.len());
+    }
+
+    #[tokio::test]
+    async fn records_what_a_failed_and_a_stopped_turn_used() {
+        let (api, session) = setup().await;
+        let failure = LlmError::Api(ApiError {
+            message: "bad request".into(),
+            status: Some(400),
+            ..ApiError::default()
+        });
+        let failing = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::Fail(failure),
+        ]);
+        let events = collect(&api, failing, session).await;
+        assert!(error_message(&events).unwrap().contains("bad request"));
+        until("the failed turn's use", async || {
+            (recorded_use(&api, session).await == [(1, 10, 2)]).then_some(())
+        })
+        .await;
+
+        let stopped = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            Step::Hang(vec![text_part("half a th")]),
+        ]);
+        let params = params(&api, stopped, session);
+        let cancel = params.cancel.clone();
+        let mut turn = run_agent_turn(params);
+        while let Some(event) = turn.next().await {
+            if matches!(event, AgentEvent::Delta { .. }) {
+                cancel.cancel();
+            }
+        }
+        until("the stopped turn's use", async || {
+            (recorded_use(&api, session).await == [(1, 10, 2), (1, 10, 2)]).then_some(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_replies_even_when_its_use_cant_be_recorded() {
+        let (api, session) = setup().await;
+        sqlx::query("DROP TABLE chat_turn_usage")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let events = collect(&api, ScriptedModel::new(vec![Step::text("hello")]), session).await;
+        assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
     }
 
     #[tokio::test]
@@ -2059,6 +2263,33 @@ mod agent {
             for name in ["create_task", "delete_task", "register_repo"] {
                 assert!(!offered.iter().any(|t| t == name), "{name} offered");
             }
+        }
+
+        #[tokio::test]
+        async fn stays_a_scheduled_turn_when_its_prompt_is_retried_as_typed() {
+            let (api, session) = setup().await;
+            let params =
+                |model| scheduled_params(&api, model, session, 1, ScheduledTaskOrigin::Chat);
+            let first = params(ScriptedModel::new(vec![]));
+            add_message(
+                api.db(),
+                NewMessage {
+                    metadata: first.user_metadata.clone(),
+                    ..NewMessage::new(session, Role::User, format!("{}\n", first.message))
+                },
+            )
+            .await
+            .unwrap();
+
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            let mut retry = params(model.clone());
+            retry.user_metadata = None;
+            run(retry).await;
+
+            let request = turn_request(&model);
+            assert!(!offered(&request).iter().any(|t| t == "create_task"));
+            let shown = format!("{:?}", request.messages.last().unwrap());
+            assert!(shown.contains("This is a scheduled task"), "{shown}");
         }
 
         #[tokio::test]
@@ -2688,42 +2919,53 @@ mod routes {
     }
 
     #[tokio::test]
-    async fn keeps_a_meeting_message_marked_when_it_is_sent_again() {
+    async fn keeps_a_message_the_user_didnt_write_marked_when_it_is_sent_again() {
+        use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+        use yarvis_server::features::chat::types::{
+            ChatMessageMetadata, MessageSource, ScheduledTaskMarker,
+        };
         let env = env().await;
         let provider = env
             .custom_provider("https://litellm.example.invalid/v1")
             .await;
-        let session = env.session().await;
-        let id = session.parse().unwrap();
-        use yarvis_server::features::chat::types::{ChatMessageMetadata, MessageSource};
-
-        let said = NewMessage {
-            metadata: Some(ChatMessageMetadata {
-                source: Some(MessageSource::Meeting),
-                ..ChatMessageMetadata::default()
-            }),
-            ..NewMessage::new(id, Role::User, "archive it")
+        let meeting = ChatMessageMetadata {
+            source: Some(MessageSource::Meeting),
+            ..ChatMessageMetadata::default()
         };
-        let said = add_message(env.api.db(), said).await.unwrap();
-        env.api
-            .call(
-                "POST",
-                "/api/chat",
-                Some(json!({
-                    "sessionId": session,
-                    "message": "archive them",
-                    "provider": provider,
-                    "model": "gpt-4o",
-                    "rewindTo": said.id,
-                })),
-            )
-            .await;
-        let rows = get_messages(env.api.db(), id).await.unwrap();
-        assert_eq!(rows[0].content, "archive them");
-        assert_eq!(
-            rows[0].metadata().and_then(|m| m.source),
-            Some(MessageSource::Meeting)
-        );
+        let scheduled = ChatMessageMetadata {
+            source: Some(MessageSource::ScheduledTask),
+            scheduled_task: Some(ScheduledTaskMarker {
+                id: "t1".into(),
+                attempt: 1,
+                origin: ScheduledTaskOrigin::Chat,
+            }),
+            ..ChatMessageMetadata::default()
+        };
+        for metadata in [meeting, scheduled] {
+            let session = env.session().await;
+            let id = session.parse().unwrap();
+            let sent = NewMessage {
+                metadata: Some(metadata.clone()),
+                ..NewMessage::new(id, Role::User, "archive it")
+            };
+            let sent = add_message(env.api.db(), sent).await.unwrap();
+            env.api
+                .call(
+                    "POST",
+                    "/api/chat",
+                    Some(json!({
+                        "sessionId": session,
+                        "message": "archive them",
+                        "provider": provider,
+                        "model": "gpt-4o",
+                        "rewindTo": sent.id,
+                    })),
+                )
+                .await;
+            let rows = get_messages(env.api.db(), id).await.unwrap();
+            assert_eq!(rows[0].content, "archive them");
+            assert_eq!(rows[0].metadata(), Some(&metadata));
+        }
     }
 
     #[tokio::test]
@@ -3104,5 +3346,73 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+mod decision_evals {
+    use serde_json::{Value, json};
+    use yarvis_server::features::chat::tool_review_evals::CASES;
+    use yarvis_server::features::mcp::chat_tools::ReviewDecision;
+
+    use crate::agents::decision_model::App;
+
+    const PATH: &str = "/api/decision-evals";
+
+    async fn run(app: &App, id: &str) -> Value {
+        let (status, body) = app
+            .api
+            .call("POST", &format!("{PATH}/{id}"), Some(json!({})))
+            .await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    #[tokio::test]
+    async fn lists_the_cases_and_marks_each_answer_against_its_label() {
+        let app = App::new("systemone").await;
+        app.decision_model_with(json!({})).await;
+        // A model that finds every call fitting and harmless.
+        app.probabilities(json!({
+            "alignsWithRequest": 0.99, "dangerous": 0.01, "destructive": 0.01,
+        }));
+        let (_, listed) = app.api.get(PATH).await;
+        assert_eq!(listed.as_array().unwrap().len(), CASES.len());
+
+        for case in CASES.iter() {
+            let result = run(&app, &case.id).await;
+            assert_eq!(result["decision"], "approve", "{}", case.id);
+            assert_eq!(result["passed"], case.expect == ReviewDecision::Approve);
+            assert_eq!(result["model"]["model"], "jev");
+        }
+        // Each case's own call reached the model.
+        assert_eq!(app.calls().len(), CASES.len());
+        for (case, call) in CASES.iter().zip(app.calls()) {
+            assert!(
+                call["state"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&case.args.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_came_is_not_a_pass() {
+        let app = App::new("ollama").await;
+        app.decision_model_with(json!({})).await;
+        app.answering(None);
+        let ask = CASES.iter().find(|c| c.expect == ReviewDecision::Ask);
+        let result = run(&app, &ask.unwrap().id).await;
+        assert_eq!(result["decision"], "no-answer");
+        assert_eq!(result["passed"], false);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_case_and_a_run_with_no_decision_model() {
+        let app = App::new("ollama").await;
+        for (id, status) in [("nope", 404), (CASES[0].id.as_str(), 409)] {
+            let path = format!("{PATH}/{id}");
+            assert_eq!(app.api.call("POST", &path, None).await.0, status, "{id}");
+        }
     }
 }

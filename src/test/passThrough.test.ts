@@ -60,6 +60,8 @@ const SHARED: { module: string; helper: string; stub?: RegExp; reset?: string }[
   },
   // Stubbed only through `stubPrFiles`, so `resetPrCache` above clears it.
   { module: "lib/pr/insights", helper: "prFiles.ts" },
+  // The same stand-in for every suite, so there is nothing to reset.
+  { module: "components/pr/PrFlowDiagram", helper: "flowGraph.ts" },
 ];
 
 describe("suites stubbing a shared module", () => {

@@ -72,4 +72,30 @@ class TerminalHelpersTest {
         assertArrayEquals("new".toByteArray(), (batches[1] as OutputBatch.Bytes).bytes)
         assertEquals(2, batches.size)
     }
+
+    @Test
+    fun `a size change keeps its place between output`() {
+        val batcher = OutputBatcher()
+        batcher.write("wide".toByteArray())
+        batcher.resize(100, 30)
+        batcher.resize(80, 24)
+        batcher.write("narrow".toByteArray())
+
+        val batches = batcher.drain()
+        assertEquals("wide", String((batches[0] as OutputBatch.Bytes).bytes))
+        assertEquals(OutputBatch.Resize(80, 24), batches[1])
+        assertEquals("narrow", String((batches[2] as OutputBatch.Bytes).bytes))
+        assertEquals(3, batches.size)
+    }
+
+    @Test
+    fun `a reset keeps the size it was told before`() {
+        val batcher = OutputBatcher()
+        batcher.resize(100, 30)
+        batcher.write("stale".toByteArray())
+        batcher.reset()
+
+        assertEquals(listOf(OutputBatch.Reset, OutputBatch.Resize(100, 30)), batcher.drain())
+        assertTrue(batcher.isEmpty)
+    }
 }

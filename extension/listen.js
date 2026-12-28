@@ -5,6 +5,10 @@
 // hear both sides. The capture lives in the side panel: closing it stops it.
 
 import { createAudioSender, SPEECH_SAMPLE_RATE } from "./audio.js";
+import { createCaptureStats, explainNoText, loudness } from "./capture-report.js";
+import { openMicrophone } from "./microphones.js";
+
+const LEVEL_INTERVAL_MS = 100;
 
 /**
  * Chrome shows no permission prompt for a side panel, so the first request is
@@ -34,11 +38,48 @@ async function openTab(tabId) {
   });
 }
 
-/** Opens the sources and calls `onSamples` with 16 kHz mono samples of them mixed. */
-async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
+/** Logged to the panel's console, to tell a source that sends nothing from one that isn't heard. */
+function describeTrack(stream) {
+  const track = stream.getAudioTracks()[0];
+  const { label, muted, enabled, readyState } = track;
+  // Not all the settings: they hold Chrome's device ids, and this log gets shared.
+  const { sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl } =
+    track.getSettings();
+  return {
+    label,
+    muted,
+    enabled,
+    readyState,
+    sampleRate,
+    channelCount,
+    echoCancellation,
+    noiseSuppression,
+    autoGainControl,
+  };
+}
+
+/** Returns a function that gives the source's current loudness, 0..1. */
+function createLoudnessReader(source) {
+  const analyser = new AnalyserNode(source.context, { fftSize: 2048 });
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  return () => {
+    analyser.getFloatTimeDomainData(samples);
+    return loudness(samples);
+  };
+}
+
+/**
+ * Opens the sources and calls `onSamples` with 16 kHz mono samples of them mixed,
+ * and `onLevels` with how loud each one is, the microphone's null when it is left out.
+ */
+async function openCapture(options) {
+  const { tabId, includeMicrophone, microphoneId, onSamples, onLevels, onEnded } = options;
   const streams = [];
   const contexts = [];
+  let levelTimer = null;
   const close = () => {
+    clearInterval(levelTimer);
     for (const stream of streams) for (const track of stream.getTracks()) track.stop();
     for (const context of contexts) context.close().catch(() => {});
   };
@@ -54,9 +95,7 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     playback.createMediaStreamSource(tab).connect(playback.destination);
 
     if (includeMicrophone) {
-      microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      microphone = await openMicrophone(microphoneId);
       streams.push(microphone);
     }
 
@@ -73,7 +112,22 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     // A node with no path to the output may never be processed.
     const mute = new GainNode(speech, { gain: 0 });
     capture.connect(mute).connect(speech.destination);
-    for (const stream of streams) speech.createMediaStreamSource(stream).connect(capture);
+    const listenTo = (stream) => {
+      const source = speech.createMediaStreamSource(stream);
+      source.connect(capture);
+      return createLoudnessReader(source);
+    };
+    const readTab = listenTo(tab);
+    const readMicrophone = microphone && listenTo(microphone);
+    levelTimer = setInterval(
+      () => onLevels({ tab: readTab(), microphone: readMicrophone?.() ?? null }),
+      LEVEL_INTERVAL_MS,
+    );
+    console.info("[listen] capturing", {
+      tab: describeTrack(tab),
+      microphone: microphone && describeTrack(microphone),
+      contexts: contexts.map((context) => `${context.state} at ${context.sampleRate} Hz`),
+    });
 
     tab
       .getAudioTracks()[0]
@@ -88,20 +142,30 @@ async function openCapture({ tabId, includeMicrophone, onSamples, onEnded }) {
     close();
     throw error;
   }
-  return close;
+  const microphoneLabel = microphone && (microphone.getAudioTracks()[0].label || "unnamed");
+  return { close, microphoneLabel };
 }
 
 /**
  * Starts listening. Rejects when the sound can't be captured; after that,
- * `onEnd` is called once, with a message when it wasn't the user who stopped.
+ * `onEnd` is called once, with a message when it failed or no text came
+ * of it, and null otherwise or when it was stopped before listening began.
  *
  * `ask(op, fields, onEvent)` and `cancel(id)` are the panel's requests to the
  * server. `onState` gets "listening", "hearing" or "finishing", and `onTurn`
- * the text of each turn. `onWarning` says that something was missed; the
+ * the text of each turn. `onLevels` gets `{ tab, microphone }` loudness, 0..1,
+ * about ten times a second. `onWarning` says that something was missed; the
  * capture goes on unless its tab or microphone is what stopped.
  */
 export async function listenToTab(options) {
-  const { tabId, includeMicrophone, ask, cancel, onState, onTurn, onWarning, onEnd } = options;
+  const { tabId, includeMicrophone, microphoneId, ask, cancel } = options;
+  const { onState, onTurn, onLevels, onEnd } = options;
+  const stats = createCaptureStats();
+  let warning = null;
+  const onWarning = (message) => {
+    warning = message;
+    options.onWarning(message);
+  };
   let listenId = null;
   let finishing = false;
   let ended = false;
@@ -112,11 +176,20 @@ export async function listenToTab(options) {
     },
   );
 
-  const closeCapture = await openCapture({
+  const capture = await openCapture({
     tabId,
     includeMicrophone,
+    microphoneId,
     onSamples: (samples) => {
-      if (listenId && !finishing) sender.push(samples);
+      if (!listenId || finishing) return;
+      stats.samples += samples.length;
+      sender.push(samples);
+    },
+    onLevels: (levels) => {
+      if (!listenId || finishing) return;
+      stats.tabPeak = Math.max(stats.tabPeak, levels.tab);
+      stats.microphonePeak = Math.max(stats.microphonePeak, levels.microphone ?? 0);
+      onLevels(levels);
     },
     onEnded: (message) => {
       onWarning(message);
@@ -124,18 +197,26 @@ export async function listenToTab(options) {
     },
   });
 
+  stats.microphoneLabel = capture.microphoneLabel;
+
   const end = (message) => {
     if (ended) return;
     ended = true;
-    closeCapture();
-    onEnd(message);
+    capture.close();
+    console.info("[listen] ended", { ...stats, error: message });
+    const reason = message ?? (listenId ? explainNoText(stats) : null);
+    // The panel shows one note, so the warning on screen goes in front of the reason.
+    onEnd(reason && warning ? `${warning} ${reason}` : reason);
   };
 
   const request = ask("listen", {}, (event) => {
     if (event?.type === "listening") listenId = event.id;
+    if (event?.type === "speech_start") stats.speechStarts += 1;
     // A turn that was only noise comes back empty.
-    if (event?.type === "turn" && event.text) onTurn(event.text);
-    else if (event?.type === "warning") onWarning(event.message);
+    if (event?.type === "turn" && event.text) {
+      stats.textTurns += 1;
+      onTurn(event.text);
+    } else if (event?.type === "warning") onWarning(event.message);
     else if (event?.type === "error") end(event.message);
     if (finishing || ended) return;
     if (event?.type === "speech_start") onState("hearing");
@@ -150,7 +231,7 @@ export async function listenToTab(options) {
   async function finish() {
     if (finishing || ended) return;
     finishing = true;
-    closeCapture();
+    capture.close();
     if (!listenId) {
       cancel(request.id);
       end(null);

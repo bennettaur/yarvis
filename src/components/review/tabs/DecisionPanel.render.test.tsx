@@ -1,6 +1,12 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { NewComment, PrRef } from "../../../lib/pr/types";
+import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
+import type { ReviewDraft, ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
+import {
+  type FeedbackInput,
+  feedbackItemKey,
+  type RejectedBefore,
+} from "../../../lib/reviewWorkspaces/feedback";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -10,6 +16,7 @@ import {
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, textOf, waitFor } from "../../../test/render";
 import DecisionPanel from "./DecisionPanel";
+import { pageOf } from "./reviewPageFixture";
 
 const prRef: PrRef = { provider: "github", owner: "o", repo: "r", number: 7 };
 const seen = { headSha: "h".repeat(40), mergeBaseSha: "b".repeat(40) };
@@ -82,12 +89,14 @@ const ranAll: ChecklistItem[] = DEFAULT_SECTIONS.map((section) => ({
 
 let reviews: { action: string; body?: string }[] = [];
 let comments: NewComment[] = [];
+let recorded: FeedbackInput[] = [];
 let unmount = () => {};
 
 afterEach(() => {
   unmount();
   reviews = [];
   comments = [];
+  recorded = [];
   resetPrApi();
 });
 afterAll(resetPrApi);
@@ -112,21 +121,43 @@ function stubReview({
   });
 }
 
-async function mount(over: { report?: VerificationReport; items?: ChecklistItem[] } = {}) {
-  const opened: unknown[] = [];
+const NO_DRAFTS = { data: { headSha: null, drafts: [] }, error: null };
+
+async function mount(
+  over: {
+    report?: VerificationReport;
+    items?: ChecklistItem[];
+    evidence?: EvidenceItem[];
+    seen?: SeenCommits;
+    currentSections?: string[];
+    failRecording?: boolean;
+    reviewDrafts?: { data: ReviewDrafts | null; error: string | null };
+  } = {},
+) {
   const mounted = await mountForInteraction(
     createElement(DecisionPanel, {
       prRef,
-      seen,
+      seen: over.seen ?? seen,
+      page: pageOf(over.report ?? report, {
+        evidence: over.evidence ?? green,
+        items: over.items ?? ranAll,
+      }),
       report: over.report ?? report,
       evidence: green,
-      items: over.items ?? ranAll,
-      currentSections: new Set(["claims", "changeMap"]),
-      onOpen: { open: (path, line) => opened.push([path, line]), canOpen: () => true },
+      currentSections: new Set(over.currentSections ?? ["claims", "changeMap"]),
+      reviewDrafts: over.reviewDrafts ?? NO_DRAFTS,
+      feedback: {
+        runFor: (section) => `run-${section}`,
+        get: () => undefined,
+        save: async (input) => {
+          if (over.failRecording) throw new Error("no database");
+          recorded.push(input);
+        },
+      },
     }),
   );
   unmount = mounted.unmount;
-  return { host: mounted.host, opened };
+  return { host: mounted.host };
 }
 
 const button = (host: Element, label: string) =>
@@ -147,15 +178,6 @@ async function openRequestChanges(host: HTMLElement) {
 }
 
 describe("DecisionPanel", () => {
-  it("leads with the suggestion, the PR's intent and every reason", async () => {
-    const { host } = await mount();
-    const text = textOf(host.innerHTML);
-    expect(text).toContain("Changes needed");
-    expect(text).toContain("Cache user lookups.");
-    expect(text).toContain("Claim missing: Invalidates on write");
-    expect(text).toContain("1 change doesn't seem to belong to the PR's goal: Bump timeout");
-  });
-
   it("posts the ticked comments on their lines, then requests changes with the summary", async () => {
     stubReview();
     const { host } = await mount();
@@ -174,6 +196,55 @@ describe("DecisionPanel", () => {
       },
     ]);
     await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+  });
+
+  const kept = () => recorded.map((r) => [r.runId, r.kind, r.item.title, r.action]);
+
+  it("keeps each comment as posted once it is up, and only once across a retry", async () => {
+    stubReview({ failComment: "src/http.ts" });
+    const { host } = await mount();
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => !!host.querySelector('[role="alert"]'), "the error");
+    const claim = ["run-claims", "claim", "Invalidates on write", "posted-pr"];
+    expect(kept()).toEqual([claim]);
+
+    stubReview();
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(kept()).toEqual([claim, ["run-changeMap", "theme", "Bump timeout", "posted-pr"]]);
+  });
+
+  it("keeps a comment sent in the summary, unless the reviewer wrote it out", async () => {
+    stubReview();
+    const { host } = await mount({ currentSections: [] });
+    await openRequestChanges(host);
+    const summary = field(host, "Review summary");
+    typeInto(summary, summary.value.slice(0, summary.value.indexOf("**Bump timeout**")));
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(comments).toEqual([]);
+    expect(kept()).toEqual([["run-claims", "claim", "Invalidates on write", "posted-pr"]]);
+  });
+
+  it("doesn't keep a ticked comment the reviewer emptied", async () => {
+    stubReview();
+    const { host } = await mount({ currentSections: [] });
+    await openRequestChanges(host);
+    typeInto(field(host, "Comment on Bump timeout"), " ");
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(kept()).toEqual([["run-claims", "claim", "Invalidates on write", "posted-pr"]]);
+  });
+
+  it("still requests changes when what was posted can't be kept", async () => {
+    stubReview();
+    const { host } = await mount({ failRecording: true });
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+    expect(reviews).toHaveLength(1);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("sizes the drafted comments and the summary to their text", async () => {
@@ -201,6 +272,53 @@ describe("DecisionPanel", () => {
     await waitFor(() => reviews.length > 0, "the verdict");
     expect(comments.find((c) => c.path === "src/http.ts")?.body).toBe("Please split this out.");
     expect(reviews[0]?.body).toBe("Two things to fix.");
+  });
+
+  it("leaves out a finding already posted as a draft comment", async () => {
+    stubReview();
+    const draft: ReviewDraft = {
+      id: "d",
+      source: "verification",
+      sourceKey: "claim:src/users.ts:invalidates on write",
+      label: "Claim missing",
+      path: "src/users.ts",
+      line: 28,
+      headSha: "older",
+      title: "Invalidates on write",
+      body: "b",
+      editedBody: null,
+      status: "posted",
+      outcome: "accepted",
+      stale: false,
+    };
+    const { host } = await mount({
+      reviewDrafts: { data: { headSha: null, drafts: [draft] }, error: null },
+      currentSections: ["changeMap"],
+    });
+    button(host, "Request changes").click();
+    await waitFor(() => !!button(host, "Request changes (1)"), "the drafted comments");
+    const tick = host.querySelector(
+      'input[aria-label="Include Invalidates on write"]',
+    ) as HTMLInputElement;
+    expect([tick.checked, tick.disabled]).toEqual([false, true]);
+    expect(tick.closest("li")?.textContent).toContain("posted");
+    button(host, "Request changes (1)").click();
+    await waitFor(() => reviews.length > 0, "the verdict");
+    expect(comments.map((c) => c.path)).toEqual(["src/http.ts"]);
+    expect(reviews[0]?.body).not.toContain("Invalidates on write");
+  });
+
+  it("waits until it knows which findings are posted as draft comments", async () => {
+    const { host } = await mount({ reviewDrafts: { data: null, error: null } });
+    await openRequestChanges(host);
+    expect(button(host, "Request changes (2)").disabled).toBe(true);
+  });
+
+  it("warns and lets the reviewer go on when the draft comments can't be read", async () => {
+    const { host } = await mount({ reviewDrafts: { data: null, error: "server down" } });
+    await openRequestChanges(host);
+    expect(button(host, "Request changes (2)").disabled).toBe(false);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("server down");
   });
 
   it("won't send an empty summary", async () => {
@@ -244,6 +362,109 @@ describe("DecisionPanel", () => {
     expect(comments).toHaveLength(2);
   });
 
+  it("keeps a posted finding, gap and concern under the key each has on the page", async () => {
+    const at = { detail: "d", severity: "high" as const, path: "src/users.ts" };
+    const raised: VerificationReport = {
+      ...report,
+      changeMap: undefined,
+      claims: { items: [], gaps: [{ title: "Gap", ...at, line: 31 }] },
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at, line: 32, fix: "Fix it." }] },
+      risk: {
+        level: "high",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at, line: 33 }],
+      },
+    };
+    stubReview({ failVerdict: true });
+    const { host } = await mount({ report: raised });
+    button(host, "Request changes").click();
+    await waitFor(() => !!button(host, "Request changes (3)"), "the drafted comments");
+    button(host, "Request changes (3)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("GitHub said no"), "the error");
+    // Bugs and risk have no current result here, so they go in the summary, which wasn't sent.
+    expect(recorded.map((r) => r.item.title)).toEqual(["Gap"]);
+
+    stubReview();
+    button(host, "Request changes (3)").click();
+    await waitFor(() => recorded.length === 3, "the ones in the summary");
+    expect(recorded.map((r) => [r.runId, r.kind, r.action])).toEqual([
+      ["run-claims", "gap", "posted-pr"],
+      ["run-bugs", "finding", "posted-pr"],
+      ["run-risk", "concern", "posted-pr"],
+    ]);
+    // The key the finding has on the page, where it reads as posted.
+    const onPage = pageOf(raised).needsAnswer.find((i) => i.target?.item.title === "Bug")?.target;
+    expect(recorded[1]?.itemKey).toBe(feedbackItemKey("finding", onPage!.item));
+    expect(recorded[1]?.item.detail).toBe(onPage!.item.detail);
+  });
+
+  it("keeps a comment the reviewer ticked or edited when its finding folds, and drops the rest", async () => {
+    stubReview();
+    const reportWith = (folded?: true, rejectedBefore?: RejectedBefore): VerificationReport => ({
+      mustRead: [],
+      bugs: {
+        status: "issues",
+        findings: ["Ticked", "Edited", "Untouched"].map((title) => ({
+          title,
+          detail: "d",
+          severity: "medium",
+          folded,
+          rejectedBefore,
+        })),
+      },
+    });
+    const panel = (r: VerificationReport) =>
+      createElement(DecisionPanel, {
+        prRef,
+        seen,
+        page: pageOf(r),
+        report: r,
+        evidence: green,
+        currentSections: new Set(["bugs"]),
+        reviewDrafts: NO_DRAFTS,
+      });
+    const mounted = await mountForInteraction(panel(reportWith()));
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const box = (title: string) =>
+      host.querySelector(`input[aria-label="Include ${title}"]`) as HTMLInputElement | null;
+    button(host, "Request changes").click();
+    await waitFor(() => !!box("Untouched"), "the drafts");
+    box("Ticked")?.click();
+    box("Edited")?.click();
+    await waitFor(() => !!field(host, "Comment on Edited"), "the comment to edit");
+    typeInto(field(host, "Comment on Edited"), "My words.");
+    box("Edited")?.click();
+    await waitFor(() => !field(host, "Comment on Edited"), "it to be unticked");
+
+    mounted.rerender(panel(reportWith(true)));
+    await waitFor(() => !box("Untouched"), "the untouched one to go");
+    expect(box("Ticked")?.checked).toBe(true);
+    expect(box("Edited")?.checked).toBe(false);
+    expect(textOf(host.innerHTML)).toContain("disproved by the second opinion");
+    mounted.rerender(panel(reportWith(true, { reason: "no", answers: [], folds: true })));
+    await waitFor(() => textOf(host.innerHTML).includes("you rejected this"), "why it folded");
+    expect(textOf(host.innerHTML)).not.toContain("disproved by");
+    box("Edited")?.click();
+    await waitFor(() => field(host, "Comment on Edited")?.value === "My words.", "their words");
+  });
+
+  it("sends nothing while the PR is still being cloned", async () => {
+    stubReview();
+    const { host } = await mount({ seen: { headSha: null } });
+    const refusals = () => textOf(host.innerHTML).split("still being fetched").length - 1;
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => refusals() === 1, "the refused request");
+    button(host, "Approve").click();
+    await waitFor(() => !!button(host, "Submit approval"), "the approval form");
+    button(host, "Submit approval").click();
+    await waitFor(() => refusals() === 1, "the refused approval");
+    expect(comments).toEqual([]);
+    expect(reviews).toEqual([]);
+  });
+
   it("leaves out an unticked comment", async () => {
     stubReview();
     const { host } = await mount();
@@ -260,11 +481,21 @@ describe("DecisionPanel", () => {
     const { host } = await mount();
     button(host, "Approve").click();
     await waitFor(() => !!button(host, "Submit approval"), "the approval form");
-    expect(textOf(host.innerHTML)).toContain("The report raised 2 things above.");
+    expect(textOf(host.innerHTML)).toContain("2 things above need an answer.");
     typeInto(field(host, "Approval comment"), "  Fine by me.  ");
     button(host, "Submit approval").click();
     await waitFor(() => reviews.length > 0, "the approval");
     expect(reviews).toEqual([{ action: "approve", body: "Fine by me." }]);
+  });
+
+  it("warns before approving while CI is still running", async () => {
+    const { host } = await mount({
+      report: { mustRead: [] },
+      evidence: green.map((e) => ({ ...e, tone: "muted" as const, summary: "1 still running" })),
+    });
+    button(host, "Approve").click();
+    await waitFor(() => !!button(host, "Submit approval"), "the approval form");
+    expect(textOf(host.innerHTML)).toContain("CI or a check above hasn't given a clean result.");
   });
 
   it("warns before approving when checks haven't run, and shows a failed approval", async () => {
@@ -273,7 +504,6 @@ describe("DecisionPanel", () => {
       report: { mustRead: [] },
       items: ranAll.map((i) => ({ ...i, result: null })),
     });
-    expect(textOf(host.innerHTML)).toContain("Run the checks first");
     button(host, "Approve").click();
     await waitFor(() => !!button(host, "Submit approval"), "the approval form");
     // Improvements are follow-ups, so a run not had isn't one to wait on.
@@ -283,15 +513,5 @@ describe("DecisionPanel", () => {
     await waitFor(() => !!host.querySelector('[role="alert"]'), "the error");
     expect(textOf(host.innerHTML)).toContain("GitHub said no");
     expect(textOf(host.innerHTML)).not.toContain("Approved.");
-  });
-
-  it("lists where to look deeper, each opening the diff", async () => {
-    const { host, opened } = await mount();
-    button(host, "Review deeper").click();
-    await waitFor(() => !!button(host, "src/http.ts:4"), "the places");
-    expect(textOf(host.innerHTML)).toContain("Outlier: Bump timeout");
-    expect(textOf(host.innerHTML)).toContain("the eviction logic");
-    button(host, "src/http.ts:4").click();
-    expect(opened).toEqual([["src/http.ts", 4]]);
   });
 });

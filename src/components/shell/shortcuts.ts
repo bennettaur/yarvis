@@ -102,6 +102,17 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
+    title: "PRs",
+    shortcuts: [
+      { keys: ["↓"], description: "Pick the next PR in the list (↑ for the previous one)" },
+      { keys: ["Enter"], description: "Open the picked PR" },
+      { keys: ["J"], description: "Next changed file (K for the previous one)" },
+      { keys: ["N"], description: "Next file not yet viewed" },
+      { keys: ["V"], description: "Mark the picked file viewed, or unviewed" },
+      { keys: ["Esc"], description: "Back to the list" },
+    ],
+  },
+  {
     title: "Anywhere on the machine",
     shortcuts: [
       { keys: ["Ctrl", "Shift", "Space"], browserKeys: null, description: "Summon Omni Chat" },

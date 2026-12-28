@@ -8,17 +8,19 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::ModelCapability;
 use crate::complexity::{ModelSelection, present};
 use crate::error::{LlmError, TransportKind};
+use crate::gemini_decisions::gemini_decisions_ask;
 use crate::generate::{GenerateOptions, generate_text};
 use crate::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
 use crate::registry::{
-    ProviderContext, available_providers, resolve_model_with_ollama, system_one_target_for,
+    ProviderContext, available_providers, gemini_decisions_target_for, resolve_model_with_ollama,
+    system_one_target_for,
 };
 use crate::system_one::{NoulQuestion, SystemOneRequest, system_one_ask};
 use crate::types::{JsonSchemaFormat, Message};
@@ -29,22 +31,47 @@ use crate::types::{JsonSchemaFormat, Message};
 pub enum DecisionMode {
     #[default]
     Off,
-    /// Asks and records the answer, but does nothing with it.
+    /// Asks and shows or records the answer, but does nothing with it.
     Trial,
     On,
+}
+
+/// Reads a mode saved while the setting was a checkbox: `true` is `On`.
+fn mode_or_flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecisionMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Mode(DecisionMode),
+        Flag(bool),
+    }
+    Ok(match Saved::deserialize(deserializer)? {
+        Saved::Mode(mode) => mode,
+        Saved::Flag(true) => DecisionMode::On,
+        Saved::Flag(false) => DecisionMode::Off,
+    })
+}
+
+fn some_mode_or_flag<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DecisionMode>, D::Error> {
+    mode_or_flag(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DecisionModelConfig {
     pub model: Option<ModelSelection>,
-    /// Let the decision model approve an MCP tool call before the user is asked.
-    pub auto_approve_tools: bool,
+    /// Let the decision model approve an MCP tool call before the user is
+    /// asked. On trial or on, its verdict is shown with every approval in chat.
+    #[serde(deserialize_with = "mode_or_flag")]
+    pub auto_approve_tools: DecisionMode,
     /// Let it approve an MCP tool call a heads-down pass would otherwise queue
     /// for the user, when the user has approved that tool in related
     /// situations before. Separate from `auto_approve_tools`: nobody is
-    /// watching a pass.
-    pub auto_approve_heads_down: bool,
+    /// watching a pass. On trial or on, its verdict is shown with every
+    /// approval a pass queues.
+    #[serde(deserialize_with = "mode_or_flag")]
+    pub auto_approve_heads_down: DecisionMode,
     /// Let it pick the complexity tier for a delegated run whose specialist
     /// names no model or tier of its own.
     pub route_complexity: bool,
@@ -55,6 +82,9 @@ pub struct DecisionModelConfig {
     /// Let it save a fact the assistant missed, and replace a stored memory
     /// that a new one makes out of date.
     pub decide_memory: DecisionMode,
+    /// Let it say whether a web page the assistant fetched looks malicious or
+    /// like a prompt injection. Its answer can only add a warning.
+    pub check_web_pages: bool,
 }
 
 /// A partial save. `model: null` clears the selection; a field left out
@@ -64,12 +94,15 @@ pub struct DecisionModelConfig {
 pub struct DecisionModelConfigPatch {
     #[serde(default, deserialize_with = "present")]
     pub model: Option<Option<ModelSelection>>,
-    pub auto_approve_tools: Option<bool>,
-    pub auto_approve_heads_down: Option<bool>,
+    #[serde(default, deserialize_with = "some_mode_or_flag")]
+    pub auto_approve_tools: Option<DecisionMode>,
+    #[serde(default, deserialize_with = "some_mode_or_flag")]
+    pub auto_approve_heads_down: Option<DecisionMode>,
     pub route_complexity: Option<bool>,
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
     pub decide_memory: Option<DecisionMode>,
+    pub check_web_pages: Option<bool>,
 }
 
 impl DecisionModelConfig {
@@ -78,42 +111,46 @@ impl DecisionModelConfig {
             self.model = model;
         }
         let flags = [
-            (&mut self.auto_approve_tools, patch.auto_approve_tools),
-            (
-                &mut self.auto_approve_heads_down,
-                patch.auto_approve_heads_down,
-            ),
             (&mut self.route_complexity, patch.route_complexity),
             (&mut self.pick_specialists, patch.pick_specialists),
+            (&mut self.check_web_pages, patch.check_web_pages),
         ];
         for (field, value) in flags {
             if let Some(value) = value {
                 *field = value;
             }
         }
-        if let Some(mode) = patch.triage_attention {
-            self.triage_attention = mode;
-        }
-        if let Some(mode) = patch.decide_memory {
-            self.decide_memory = mode;
+        let modes = [
+            (&mut self.auto_approve_tools, patch.auto_approve_tools),
+            (
+                &mut self.auto_approve_heads_down,
+                patch.auto_approve_heads_down,
+            ),
+            (&mut self.triage_attention, patch.triage_attention),
+            (&mut self.decide_memory, patch.decide_memory),
+        ];
+        for (field, value) in modes {
+            if let Some(value) = value {
+                *field = value;
+            }
         }
         self
     }
 }
 
-/// Long enough for a small local model to load and answer, short enough that
-/// a stuck one falls back to the user's prompt before they wonder what
-/// happened.
+/// How long a call may take when its caller names no limit. Long enough for a
+/// small local model to load and answer, short enough that a stuck one falls
+/// back to the user's prompt before they wonder what happened.
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Ollama's context window for a decision call. Its default can be smaller
 /// than a review prompt, and Ollama drops the overflow from the front without
 /// an error, which is where the instructions sit.
-const OLLAMA_NUM_CTX: u32 = 8192;
+pub const OLLAMA_NUM_CTX: u32 = 8192;
 
 /// A verdict is a few booleans and a sentence; anything longer is a model
 /// looping.
-const OLLAMA_NUM_PREDICT: u32 = 256;
+pub const OLLAMA_NUM_PREDICT: u32 = 256;
 
 /// The saved decision model, or `None` when none is saved or it is no longer
 /// a usable `decision` model: untagged in the catalogue, or its provider lost
@@ -133,8 +170,8 @@ pub fn resolve_decision_model(
 /// Maps each question's probability of yes, by name, to the answer.
 pub type ToAnswer<T> = dyn Fn(&BTreeMap<String, f64>) -> T + Send + Sync;
 
-/// The same judgement as yes/no questions, for a System One model, which
-/// can't answer to a schema.
+/// The same judgement as yes/no questions, for a System One or Gemini
+/// Decision model, which can't answer to a schema.
 pub struct SystemOneDecision<T> {
     pub questions: BTreeMap<String, NoulQuestion>,
     pub to_answer: Box<ToAnswer<T>>,
@@ -145,12 +182,19 @@ pub struct DecisionRequest<'a, T> {
     pub prompt: &'a str,
     /// The JSON schema of `T`, sent to the model to hold its answer to.
     pub schema: &'a Value,
-    /// A request without this fails on a System One model.
+    /// A request without this fails on a System One or Gemini Decision model.
     pub system_one: Option<SystemOneDecision<T>>,
     /// The most tokens an Ollama model may reply with. Defaults to a
     /// verdict's worth; a caller whose answer carries free text and URLs
     /// needs more, or the JSON is cut off mid-answer.
     pub ollama_max_tokens: Option<u32>,
+    /// How often a call through a [`crate::model::LanguageModel`] is retried
+    /// on a passing failure. `None` is the usual number. Ollama, System One
+    /// and Gemini Decision calls are never retried.
+    pub max_retries: Option<u32>,
+    /// Defaults to [`DECISION_TIMEOUT`]; a caller with nobody waiting on the
+    /// answer can give a slow model longer.
+    pub timeout: Option<Duration>,
     /// Cancels the call along with the turn it serves.
     pub cancel: CancellationToken,
 }
@@ -164,17 +208,18 @@ pub async fn decide<T: DeserializeOwned>(
     request: DecisionRequest<'_, T>,
 ) -> Result<T, LlmError> {
     let cancel = request.cancel.clone();
+    let timeout = request.timeout.unwrap_or(DECISION_TIMEOUT);
     // Dropping the call at the deadline drops its request with it.
     tokio::time::timeout(
-        DECISION_TIMEOUT,
-        decide_inner(ctx, selection, request, &cancel),
+        timeout,
+        decide_inner(ctx, selection, request, timeout, &cancel),
     )
     .await
     .unwrap_or_else(|_| {
         Err(LlmError::Transport {
             message: format!(
                 "the decision model gave no answer within {}s",
-                DECISION_TIMEOUT.as_secs()
+                timeout.as_secs()
             ),
             kind: TransportKind::Timeout,
             url: None,
@@ -186,26 +231,30 @@ async fn decide_inner<T: DeserializeOwned>(
     ctx: &ProviderContext,
     selection: &ModelSelection,
     request: DecisionRequest<'_, T>,
+    timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<T, LlmError> {
-    if let Some(target) = system_one_target_for(ctx, &selection.provider, &selection.model) {
-        let Some(system_one) = request.system_one else {
+    let system_one_target = system_one_target_for(ctx, &selection.provider, &selection.model);
+    let gemini_target = gemini_decisions_target_for(ctx, &selection.provider, &selection.model);
+    if let Some(target) = gemini_target.as_ref().or(system_one_target.as_ref()) {
+        let Some(decision) = request.system_one else {
             return Err(LlmError::Config(
-                "this decision can't be asked of a System One model".into(),
+                "this decision can't be asked of a System One or Gemini Decision model".into(),
             ));
         };
-        let probabilities = system_one_ask(
-            &ctx.http,
-            SystemOneRequest {
-                target: &target,
-                state: request.prompt,
-                questions: &system_one.questions,
-                timeout: DECISION_TIMEOUT,
-                cancel,
-            },
-        )
-        .await?;
-        return Ok((system_one.to_answer)(&probabilities));
+        let ask = SystemOneRequest {
+            target,
+            state: request.prompt,
+            questions: &decision.questions,
+            timeout,
+            cancel,
+        };
+        let probabilities = if gemini_target.is_some() {
+            gemini_decisions_ask(&ctx.http, ask).await?
+        } else {
+            system_one_ask(&ctx.http, ask).await?
+        };
+        return Ok((decision.to_answer)(&probabilities));
     }
 
     let resolved =
@@ -229,7 +278,7 @@ async fn decide_inner<T: DeserializeOwned>(
                     num_predict: request.ollama_max_tokens.unwrap_or(OLLAMA_NUM_PREDICT),
                     temperature: Some(0.0),
                 },
-                timeout: DECISION_TIMEOUT,
+                timeout,
                 cancel,
             },
         )
@@ -245,6 +294,9 @@ async fn decide_inner<T: DeserializeOwned>(
         schema: request.schema.clone(),
     });
     options.cancel = cancel.clone();
+    if let Some(max_retries) = request.max_retries {
+        options.max_retries = max_retries;
+    }
     let result = generate_text(options).await?;
     parse_answer(&result.text)
 }

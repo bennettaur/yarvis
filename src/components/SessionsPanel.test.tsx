@@ -123,7 +123,8 @@ describe("SessionsPanel", () => {
     const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
     try {
       const says = (text: string) => host.textContent?.includes(text) ?? false;
-      await waitFor(() => says("sessions unreadable") && says("plans unreadable"), "the errors");
+      await waitFor(() => says("sessions unreadable"), "the error");
+      expect(says("plans unreadable")).toBe(false);
       expect(says("No sessions in this project.")).toBe(false);
 
       pick(host, "other");
@@ -150,6 +151,10 @@ describe("SessionsPanel", () => {
       await waitFor(() => says("sessions unreadable"), "the error");
       expect(says("Fix the flaky test")).toBe(false);
       expect(says("No sessions in this project.")).toBe(false);
+
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Plans")?.click();
+      await waitFor(() => says("No saved plans."), "the plans tab");
+      expect(says("sessions unreadable")).toBe(false);
     } finally {
       unmount();
     }
@@ -199,6 +204,23 @@ describe("SessionsPanel", () => {
       press("Ship it");
       await waitFor(() => says("the plan's text"), "the plan");
       expect(says("plan is gone")).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("shows each tab only its own errors", async () => {
+    failure = "projects unreadable";
+    plansFailure = "plans unreadable";
+    const { host, unmount } = await mountForInteraction(createElement(SessionsPanel));
+    try {
+      const says = (text: string) => host.textContent?.includes(text) ?? false;
+      await waitFor(() => says("projects unreadable"), "the projects error");
+      expect(says("plans unreadable")).toBe(false);
+
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Plans")?.click();
+      await waitFor(() => says("plans unreadable"), "the plans error");
+      expect(says("projects unreadable")).toBe(false);
     } finally {
       unmount();
     }

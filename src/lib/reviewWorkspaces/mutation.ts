@@ -12,12 +12,7 @@ import { ensureOk, sidecarFetch, streamSSE } from "../api";
  */
 
 export type MutantOutcome =
-  | "killed"
-  | "survived"
-  | "timeout"
-  | "error"
-  | "uncovered"
-  | "equivalent";
+  "killed" | "survived" | "timeout" | "error" | "uncovered" | "equivalent";
 
 export interface BaselineResult {
   id: string;
@@ -83,13 +78,7 @@ export interface MutationFinding {
 }
 
 export type MutationPhase =
-  | "copying"
-  | "planning"
-  | "baseline"
-  | "control"
-  | "mutants"
-  | "explaining"
-  | "done";
+  "copying" | "planning" | "baseline" | "control" | "mutants" | "explaining" | "done";
 
 export type MutationRunStatus = "running" | "succeeded" | "failed" | "cancelled";
 
@@ -175,3 +164,7 @@ export async function* followMutationProgress(
     yield JSON.parse(data) as MutationProgressEvent;
   }
 }
+
+/** The result the verdict may use: null until a pass succeeds on the PR's head. */
+export const currentMutationSummary = (run: MutationRun | null): MutationSummary | null =>
+  run?.isCurrentHead && run.status === "succeeded" ? run.summary : null;

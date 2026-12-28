@@ -24,8 +24,10 @@ croner = "5"
 # Decodes `read_web_page` bodies in whatever charset the page declares.
 encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-hkdf = "0.12"
-hmac = "0.12"
+# Matches changed files against a decision check's path patterns.
+globset = { version = "0.4", default-features = false }
+hkdf = "0.13"
+hmac = "0.13"
 html5gum = "0.9"
 http-body-util = "0.1"
 libc = "0.2"
@@ -35,7 +37,7 @@ portable-pty = "0.9"
 # Stdio MCP children run in their own process group, so npx grandchildren
 # die with the connection.
 process-wrap = { version = "11", features = ["tokio1", "process-group"] }
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
 # Credential screening's and memory ingest's patterns; no lookaround, so
@@ -53,8 +55,8 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 signature = "2"
 similar = "3"
 # Runtime queries only, so builds need no database.
@@ -76,6 +78,7 @@ url = "2"
 uuid = { version = "1", features = ["serde"] }
 yarvis-agent-cli = { path = "../yarvis-agent-cli" }
 yarvis-bridge = { path = "../yarvis-bridge", features = ["host"] }
+yarvis-code-mode = { path = "../yarvis-code-mode" }
 yarvis-db = { path = "../yarvis-db" }
 yarvis-forge = { path = "../yarvis-forge" }
 yarvis-git = { path = "../yarvis-git" }
@@ -89,5 +92,6 @@ keyring = { version = "3", features = ["apple-native"] }
 [dev-dependencies]
 yarvis-server = { path = ".", features = ["testing"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["test-util"] }
 # Reads back what the server compressed.
 tower-http = { version = "0.6", features = ["decompression-br", "decompression-gzip"] }

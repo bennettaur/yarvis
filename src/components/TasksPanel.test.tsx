@@ -51,6 +51,23 @@ const requested: string[] = [];
 /** What the mocked server returns for tasks; a test may swap it and must restore it. */
 let currentTasks: Task[] = TASKS;
 
+const WIP = {
+  items: [
+    { id: "pr", source: "pr", title: "Faster checkout", subtitle: null, navTarget: null },
+    {
+      id: "task:task-today",
+      source: "task",
+      title: "In a group",
+      subtitle: null,
+      navTarget: null,
+      related: [
+        { id: "w", source: "workspace", title: "Checkout", subtitle: null, navTarget: null },
+      ],
+    },
+  ],
+  unavailable: ["azure devops (request failed)"],
+};
+
 stubSidecarApi({
   getHealth: async () => ({
     status: "ok",
@@ -68,6 +85,10 @@ stubSidecarApi({
   streamSSE: async function* streamSSE() {},
   sidecarFetch: async (path: string, init?: RequestInit) => {
     requested.push(`${init?.method ?? "GET"} ${path}${init?.body ? ` ${init.body}` : ""}`);
+    if (path === "/api/wip/overview") return new Response(JSON.stringify(WIP));
+    if (path === "/api/wip/overview?refresh=true") {
+      return new Response(JSON.stringify({ items: [WIP.items[0]], unavailable: [] }));
+    }
     const query = new URL(path, "http://sidecar").searchParams;
     const listed = currentTasks.filter(
       (t) => t.status === query.get("status") && t.owner === (query.get("owner") ?? "user"),
@@ -89,6 +110,45 @@ describe("TasksPanel", () => {
 
     const html = await renderToHtml(createElement(TasksPanel));
     expect(html).not.toContain("Loading tasks…");
+  });
+
+  it("lists other work in progress, without the tasks, only when it can open it", async () => {
+    clearResourceCache();
+    const html = await renderToHtml(createElement(TasksPanel, { onOpenWip: () => {} }));
+    expect(html).toContain("Faster checkout");
+    expect(html).not.toContain("In a group");
+    expect(html).toContain("Checkout");
+    expect(textOf(html)).toContain("Couldn't read azure devops (request failed).");
+    expect(await renderToHtml(createElement(TasksPanel))).not.toContain("Faster checkout");
+  });
+
+  it("shows the refreshed list, asking the server for fresh answers", async () => {
+    clearResourceCache();
+    const { host, unmount } = await mountForInteraction(
+      createElement(TasksPanel, { onOpenWip: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Couldn't read") ?? false, "the list");
+    const refresh = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Refresh",
+    );
+    refresh?.click();
+    await waitFor(() => !host.textContent?.includes("Couldn't read"), "the refreshed list");
+    expect(host.textContent).toContain("Faster checkout");
+    unmount();
+  });
+
+  it("keeps today's tasks under today until local midnight", async () => {
+    const noon = new Date();
+    try {
+      // Already June 18th in UTC, still the evening of the 17th in Toronto.
+      setSystemTime(new Date("2026-06-17T23:30:00"));
+      expect(await renderToHtml(createElement(TasksPanel))).not.toContain("Overdue");
+      setSystemTime(new Date("2026-06-18T00:30:00"));
+      clearResourceCache();
+      expect(await renderToHtml(createElement(TasksPanel))).toContain("Overdue");
+    } finally {
+      setSystemTime(noon);
+    }
   });
 
   it("shows Upcoming only when a task is due on a later day", async () => {

@@ -1,6 +1,9 @@
 import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
+import type { PrGuideGraph } from "../pr/flowDiagram";
 import type { RunChoice } from "../pr/models";
+import type { PrRef } from "../pr/types";
+import type { RejectedBefore } from "./feedback";
 
 /**
  * Client for a review PR's verification checklist: starting a run for each
@@ -11,16 +14,15 @@ import type { RunChoice } from "../pr/models";
 
 export type Severity = "high" | "medium" | "low";
 
-/**
- * What the second opinion made of another check's finding. It only adds to
- * the finding: a disagreement never lowers or hides one.
- */
+/** What the second opinion made of another check's finding. */
 export interface FindingOpinion {
   verdict: "agree" | "disagree" | "unsure";
   reason: string;
   /** The code that backs the verdict. */
   path?: string;
   line?: number;
+  /** That line, which the server found in the checkout. Only on a disagreement. */
+  quote?: string;
   /** Set when the check that found it ran on the second opinion's model. */
   sameModel?: true;
 }
@@ -58,6 +60,10 @@ export interface VerificationFinding {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
+  folded?: true;
+  /** Set by the server when the reviewer rejected it, or one like it. */
+  rejectedBefore?: RejectedBefore;
 }
 
 /**
@@ -131,6 +137,10 @@ export interface VerificationConcern {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
+  folded?: true;
+  /** Set by the server when the reviewer rejected it, or one like it. */
+  rejectedBefore?: RejectedBefore;
 }
 
 /**
@@ -149,12 +159,7 @@ export const asMitigation = (m: string | VerificationMitigation): VerificationMi
   typeof m === "string" ? { text: m, addresses: "" } : m;
 
 export type ChangeKind =
-  | "passive"
-  | "reorganization"
-  | "addition"
-  | "removal"
-  | "interface"
-  | "logic";
+  "passive" | "reorganization" | "addition" | "removal" | "interface" | "logic";
 
 export type ImpactBand = 1 | 2 | 3 | 4 | 5;
 
@@ -236,12 +241,15 @@ export const coverageKnown = (
   c: VerificationCoverage | UnknownCoverage | undefined,
 ): c is VerificationCoverage => !!c && !("unknown" in c);
 
-/** A Mermaid flowchart of the flow the change sits in. `mermaid` is empty when there was none to draw. */
+/** The flow the change sits in. It has no `graph` and an empty `mermaid` when there was none to draw. */
 export interface VerificationFlow {
   title: string;
   explanation: string;
+  /** Its steps, the changed ones marked by the server from the diff. */
+  graph?: PrGuideGraph;
+  /** An older report's drawing, as a Mermaid flowchart. */
   mermaid: string;
-  /** The agent's diagram was over the size limit, so it was dropped. */
+  /** An older report's drawing was over the size limit, so it was dropped. */
   tooLarge?: boolean;
 }
 
@@ -309,14 +317,56 @@ export const MAX_NAMED_TICKETS = 5;
 
 export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | "unverifiable";
 
+/** How well a claim is backed by the code. Whether its test proves it is `proof`'s to say. */
+export type ClaimSupport = "tested" | "argued" | "unverified";
+
+export type ProofOutcome =
+  "proved" | "weak" | "unchanged" | "not-proved" | "failed" | "flaky" | "couldnt-run" | "not-run";
+
+export const PROOF_LABEL: Record<ProofOutcome, string> = {
+  proved: "Proved",
+  weak: "Weaker proof",
+  unchanged: "Unchanged",
+  "not-proved": "Not proved",
+  failed: "Test fails",
+  flaky: "Flaky test",
+  "couldnt-run": "Couldn't run",
+  "not-run": "Not run",
+};
+
+export interface ClaimProof {
+  outcome: ProofOutcome;
+  reason: string;
+  /** False once the PR has moved past the commit it ran on; it counts for nothing then. */
+  current: boolean;
+}
+
+export type WrongProof = ClaimProof & { outcome: "not-proved" | "failed" | "flaky" };
+
+/** The proof that counts against a claim: its test ran on this head and didn't show it. */
+export function wrongProof({ proof }: { proof?: ClaimProof }): WrongProof | null {
+  const wrong = ["not-proved", "failed", "flaky"].includes(proof?.outcome ?? "");
+  return proof?.current && wrong ? (proof as WrongProof) : null;
+}
+
 export interface VerificationClaim {
   claim: string;
   /** "title", "description", or a ticket's key. */
   source: string;
   status: ClaimStatus;
+  /** Absent on a report from before the claim ledger. */
+  support?: ClaimSupport;
   evidence: string;
   path?: string;
   line?: number;
+  /** The test that checks it, on a `tested` claim. */
+  test?: { path: string; line?: number };
+  /** The test at `test` whose run could prove it. */
+  proofTest?: { name: string; reason: string; slow?: boolean | null; keepsBehaviour: boolean };
+  /** What running that test on the base and head showed. */
+  proof?: ClaimProof;
+  /** What the code does that this claim accounts for. */
+  behaviours?: SeenBehaviour[];
   /**
    * For an unmet claim, the list holding a finding about the same problem
    * (see `findingListLabel`). That finding is the one drafted as a comment.
@@ -324,11 +374,29 @@ export interface VerificationClaim {
   coveredBy?: string;
 }
 
-/** The PR's claims checked against the code, and what they were checked against. */
+/** Something the code does, from an agent that hasn't seen what the PR says. */
+export interface SeenBehaviour {
+  behaviour: string;
+  path: string;
+  line?: number;
+  /** A reviewer wouldn't need to be told. */
+  minor?: boolean;
+}
+
+/** The claim ledger: the PR's claims matched against what the code does. */
 export interface VerificationClaims {
   items: VerificationClaim[];
   /** Unfinished work no claim covers. */
   gaps: VerificationFinding[];
+  /**
+   * What no claim accounts for: a place to look deeper, not a problem. Absent on
+   * a report from before the claim ledger.
+   */
+  unclaimed?: SeenBehaviour[];
+  /** Claims past the limit or passed over, any of which could cover something in `unclaimed`. */
+  claimsNotMatched?: number;
+  /** What the ledger missed, left out or saw too much of. */
+  blindNotes?: string[];
   /** The tickets the claims run read; absent on a run that read none. */
   tickets?: { key: string; title: string; url: string }[];
   /** Tickets named but not read, and why. */
@@ -464,7 +532,7 @@ export function secondOpinionSummary(second: SecondOpinionCheck): string[] {
   if (unjudged > 0) lines.push(`It gave no verdict on ${unjudged} it was given.`);
   if (tally.outdated > 0) {
     lines.push(
-      `${tally.outdated} of its verdicts are about results that have been replaced since. Run it again to judge the new ones.`,
+      `${tally.outdated} of its verdicts are about results that have been replaced since, so they aren't shown.`,
     );
   }
   return lines;
@@ -497,12 +565,22 @@ export type ReportSection = (typeof REPORT_SECTIONS)[number];
 export const SECTION_LABEL: Record<ReportSection, string> = {
   summary: "Summary and must-read files",
   changeMap: "Change map",
-  claims: "Claims",
+  claims: "Claim ledger",
   risk: "Risk",
   ...CHECK_LABEL,
   approach: "Simpler approach",
   flow: "Flow diagram",
 };
+
+/** What a claim, or a report's claims, came from: the claim ledger, or the Claims check it replaced. */
+export function claimsLabel(from: { support?: unknown; unclaimed?: unknown }): string {
+  return from.support || from.unclaimed ? SECTION_LABEL.claims : "Claims";
+}
+
+/** What `unclaimed` can say it is. With claims left unmatched, one of them may cover it. */
+export function unclaimedLabel(claims: VerificationClaims | undefined): string {
+  return claims?.claimsNotMatched ? "No listed claim covers this" : "Not in the description";
+}
 
 /** The checks that follow instructions written for the repo; mirrors the server's `ReportSection::is_repo_section`. */
 export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookVerify"];
@@ -510,7 +588,7 @@ export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookV
 /**
  * What runs when no sections are picked, for a repo with no checks of its own
  * picked: everything but the diagram, the second opinion, which judges the
- * others once they have finished, and the repo's own checks.
+ * others by itself once they have finished, and the repo's own checks.
  */
 export const DEFAULT_SECTIONS: readonly ReportSection[] = REPORT_SECTIONS.filter(
   (s) => s !== "flow" && s !== "secondOpinion" && !REPO_SECTIONS.includes(s),
@@ -552,8 +630,10 @@ export interface ChecklistRun {
   live: boolean;
   /** The commit it ran against. */
   headSha: string | null;
-  /** True when that is the PR's head now. */
+  /** True when that is the PR's head now, or nothing it read has changed since. */
   current: boolean;
+  /** The commit it ran against, when nothing it read has changed since. */
+  reusedFrom?: string;
   error: string | null;
   costUsd: number | null;
   startedAt: string;
@@ -591,6 +671,63 @@ export interface VerificationChecklist {
   namedTickets: string[];
   /** The sections the PR's repo runs when none are picked. */
   defaultSections: ReportSection[];
+  /** What would stop a finding in the report from recurring, newest first. */
+  prevention?: PreventionSuggestion[];
+  /** What looking for those cost at this head, over every run. */
+  preventionCostUsd?: number | null;
+  /** Set when a session on those would run on an agent whose tools Yarvis can't limit. */
+  preventionUnlimitedTools?: true;
+  /** Set while the second opinion waits for the checks, or runs. */
+  secondOpinionPending?: true;
+  /** The newest run of the shown claims' tests. Its results are on the claims. */
+  claimProof?: ClaimProofRun;
+}
+
+/** Mirrors the server's `PreventionSuggestion` (`review_workspaces/verification/prevention.rs`). */
+export interface PreventionSuggestion {
+  id: string;
+  kind: "lint-rule" | "hook" | "test" | "custom-tool";
+  change: string;
+  /** The report's findings it would have caught, most severe first. */
+  findings: { section: string; title: string; path: string | null; line: number | null }[];
+  /** The command it joins, and the line that defines it. */
+  check: { name: string; path: string; line: number };
+  /** Problems on the repo's other PRs that the reviewer agreed with. */
+  pastCases: { pr: PrRef; title: string; path: string | null; line: number | null }[];
+  falseAlarms: { path: string; line: number }[];
+  /** The reviewer sent it to a session. */
+  started: boolean;
+  /** The session's workspace, until it is deleted. */
+  workspaceId: string | null;
+}
+
+/** Dismisses a suggestion for the whole repo: one like it isn't made again. */
+export async function dismissPreventionSuggestion(id: string): Promise<void> {
+  const res = await sidecarFetch(`/api/prevention-suggestions/${id}/dismiss`, { method: "POST" });
+  await ensureOk(res, "dismiss the suggestion");
+}
+
+/** Opens a workspace on the PR's repo for the ticked suggestions. */
+export async function startPreventionSession(
+  workspaceId: string,
+  prId: string,
+  suggestionIds: string[],
+): Promise<void> {
+  const url = `/api/review-workspaces/${workspaceId}/prs/${prId}/prevention/start`;
+  const res = await sidecarFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suggestionIds }),
+  });
+  await ensureOk(res, "start a session");
+}
+
+export interface ClaimProofRun {
+  id: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  /** Why no test ran. */
+  error: string | null;
+  current: boolean;
 }
 
 const path = (workspaceId: string, prId: string) =>
@@ -610,6 +747,26 @@ export async function verificationChecklist(
     : checklist;
 }
 
+/** Runs the shown claims' tests on the PR's base and head. */
+export async function startClaimProof(
+  workspaceId: string,
+  prId: string,
+  body: { headSha: string; claimsRunId: string; confirmRunTests: boolean },
+): Promise<{ runId: string; existing: boolean }> {
+  const res = await sidecarFetch(`/api/review-workspaces/${workspaceId}/prs/${prId}/claim-proofs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  await ensureOk(res, "run the claims' tests");
+  return res.json();
+}
+
+export async function cancelClaimProof(workspaceId: string, prId: string): Promise<void> {
+  const url = `/api/review-workspaces/${workspaceId}/prs/${prId}/claim-proofs/cancel`;
+  await ensureOk(await sidecarFetch(url, { method: "POST" }), "stop the claims' tests");
+}
+
 export type EvidenceSeverity = "high" | "medium" | "low" | "info";
 
 /** One thing a CI check, scanner or bot reported. Every string is theirs, so it is shown as plain text. */
@@ -624,11 +781,7 @@ export interface EvidenceEntry {
 }
 
 export type EvidenceId =
-  | "ci-checks"
-  | "code-scanning"
-  | "security-bots"
-  | "coverage-bots"
-  | "other-bots";
+  "ci-checks" | "code-scanning" | "security-bots" | "coverage-bots" | "other-bots";
 
 /** What other tools said about the PR, shown on the checklist under its theme. */
 export interface EvidenceItem {
@@ -715,13 +868,15 @@ export function changedUpstack(
 export interface StartedCheck {
   section: ReportSection;
   runId: string;
-  /** True when a run writing this section was already going, and nothing new started. */
+  /** True when nothing new started: a run was already going, or the last result was reused. */
   existing: boolean;
+  /** Its last result is shown again, since nothing it read has changed. */
+  reused?: boolean;
 }
 
 /**
  * Starts a run for each of `sections`; a section with a run already going
- * joins it. `failed` names the sections whose run couldn't start; it throws
+ * joins it, and one whose last result still holds keeps it. `failed` names the sections whose run couldn't start; it throws
  * only when none started or joined a run.
  */
 export async function startVerification(
@@ -734,12 +889,15 @@ export async function startVerification(
   override: RunChoice = {},
   /** The harness every section started runs with, over the setting. */
   harness?: string,
+  /** Run even where nothing a section read has changed. Unset, true for one section on its own. */
+  fresh?: boolean,
 ): Promise<{ runs: StartedCheck[]; failed: { section: ReportSection; error: string }[] }> {
   const res = await sidecarFetch(path(workspaceId, prId), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sections,
+      ...(fresh !== undefined && { fresh }),
       ...(namedTickets.length > 0 && { namedTickets }),
       ...((override.model || override.effort) && { override }),
       ...(harness && { harness }),

@@ -219,6 +219,8 @@ pub fn llm_decider(state: AppState) -> Decider {
                     schema: &call.schema,
                     system_one: None,
                     ollama_max_tokens: call.ollama_max_tokens,
+                    max_retries: None,
+                    timeout: None,
                     cancel: CancellationToken::new(),
                 },
             )
@@ -565,7 +567,7 @@ pub async fn create_stream_for_kind(
         priority: Some(proposal.priority),
         // A workspace is where the user's own code gets written.
         category: has_workspace.then_some(AttentionCategory::Build),
-        note: Some("Added from Omni Chat.".into()),
+        note: Some("Added by the user.".into()),
         ..CreateStreamInput::new(&proposal.title)
     };
     match proposal.kind {

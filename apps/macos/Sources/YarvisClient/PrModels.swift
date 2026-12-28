@@ -530,12 +530,19 @@ public struct AskAboutLines: Sendable, Equatable {
     /// The selected lines as shown, so the agent sees what the reader sees.
     public var selection: String
     public var question: String
+    /// The commit the lines were read at. The server refuses the question once the PR has moved past it.
+    public var headSha: String?
+    /// What the question is about, such as a verification finding on the lines.
+    public var about: String?
 
-    public init(path: String, startLine: Int, endLine: Int, selection: String, question: String) {
+    public init(path: String, startLine: Int, endLine: Int, selection: String, question: String,
+                headSha: String? = nil, about: String? = nil) {
         self.path = path
         self.startLine = startLine
         self.endLine = endLine
         self.selection = selection
         self.question = question
+        self.headSha = headSha
+        self.about = about
     }
 }

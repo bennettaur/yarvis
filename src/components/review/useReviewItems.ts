@@ -5,6 +5,7 @@ import { tabPanelId } from "./ReviewTabGroups";
 import {
   type DraftCursor,
   draftsInFileOrder,
+  findingPlace,
   focusedItem,
   focusWhenShown,
   inView,
@@ -41,7 +42,7 @@ export function useReviewItems(options: ReviewItemsOptions): (action: ReviewItem
   const live = useRef(options);
   live.current = options;
   const draftCursor = useRef<DraftCursor | null>(null);
-  const lastFinding = useRef<HTMLElement | null>(null);
+  const lastFinding = useRef<{ prId: string; item: HTMLElement; place: number } | null>(null);
   const cancelFocus = useRef(() => {});
   const steps = useRef<(1 | -1)[]>([]);
   useEffect(() => () => cancelFocus.current(), []);
@@ -122,10 +123,17 @@ export function useReviewItems(options: ReviewItemsOptions): (action: ReviewItem
             toDraft(dir).catch((e) => onError(e instanceof Error ? e.message : String(e)));
             break;
           }
-          const next = panel && stepFinding(panel, focusedItem() ?? lastFinding.current, dir);
+          if (!panel) break;
+          // Another PR's report starts from its first item.
+          const last = lastFinding.current?.prId === current.prId ? lastFinding.current : null;
+          const next = stepFinding(panel, focusedItem() ?? last?.item ?? null, dir, last?.place);
           if (!next) break;
           cancelFocus.current();
-          lastFinding.current = next;
+          lastFinding.current = {
+            prId: current.prId,
+            item: next,
+            place: findingPlace(panel, next),
+          };
           next.focus({ preventScroll: true });
           scrollToItem(next);
           break;
@@ -139,6 +147,9 @@ export function useReviewItems(options: ReviewItemsOptions): (action: ReviewItem
           if (!inView(item, panel)) {
             scrollToItem(item);
             break;
+          }
+          if (current?.kind === "verification") {
+            lastFinding.current = { prId: current.prId, item, place: findingPlace(panel, item) };
           }
           // Not reported: failing only costs the place, and the drop reports its own errors.
           if (action === "drop") keepPlace(item).catch(() => {});

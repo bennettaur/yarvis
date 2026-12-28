@@ -37,7 +37,7 @@ struct WorkspaceStatusChip: View {
 }
 
 /// A small spinner while a workspace's agent works, or an orange ring while it
-/// waits on a permission prompt. Nothing when it is idle.
+/// waits on the user. Nothing when it is idle.
 struct AgentActivityIndicator: View {
     let activity: WorkspaceAgentActivity?
 
@@ -96,6 +96,26 @@ struct PrGlanceBadge: View {
             .font(.caption)
             .foregroundStyle(prGlanceColor(glance))
             .help(prGlanceTooltip(pr))
+    }
+}
+
+/// A list row's PR badges, or a count per state once there are too many to show.
+struct PrGlanceBadges: View {
+    let prs: [WorkspaceSummaryPr]
+
+    var body: some View {
+        if prs.count <= maxPrBadges {
+            ForEach(Array(prs.enumerated()), id: \.offset) { PrGlanceBadge(pr: $0.element) }
+        } else {
+            ForEach(prGlanceCounts(prs), id: \.glance) { state in
+                Text("\(state.glance.icon) \(state.count)")
+                    .font(.caption)
+                    .foregroundStyle(prGlanceColor(state.glance))
+                    .fixedSize()
+                    .help("\(state.glance.label): \(state.count)")
+                    .accessibilityLabel("\(state.glance.label): \(state.count)")
+            }
+        }
     }
 }
 

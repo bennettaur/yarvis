@@ -1108,7 +1108,7 @@ async fn verification_offers_only_claude_code_and_opencode_harnesses_that_run_th
 }
 
 #[tokio::test]
-async fn verification_keeps_the_second_opinion_off_until_it_is_turned_on_and_names_shared_models() {
+async fn verification_has_the_second_opinion_on_until_it_is_turned_off_and_names_shared_models() {
     let api = Api::without_db().await;
     write_settings(
         &api,
@@ -1117,7 +1117,7 @@ async fn verification_keeps_the_second_opinion_off_until_it_is_turned_on_and_nam
         }),
     );
     let (_, body) = api.get("/api/pr-models/verification").await;
-    assert_eq!(body["secondOpinion"], json!({ "enabled": false }));
+    assert_eq!(body["secondOpinion"], json!({ "enabled": true }));
     assert_eq!(body["secondOpinionSameModel"], json!(["risk", "malice"]));
 
     let (_, on) = patch_verification(
@@ -1155,7 +1155,26 @@ async fn verification_keeps_the_second_opinion_off_until_it_is_turned_on_and_nam
         json!({ "prVerification": { "secondOpinion": { "enabled": "yes", "harness": 4 } } }),
     );
     let (_, odd) = api.get("/api/pr-models/verification").await;
-    assert_eq!(odd["secondOpinion"], json!({ "enabled": false }));
+    assert_eq!(odd["secondOpinion"], json!({ "enabled": true }));
+}
+
+#[tokio::test]
+async fn verification_stores_the_second_opinions_switch_only_once_the_user_sets_it() {
+    let api = Api::without_db().await;
+    let stored = async || {
+        let file = std::fs::read(api.state.settings.path()).unwrap();
+        let settings: Value = serde_json::from_slice(&file).unwrap();
+        settings["prVerification"]["secondOpinion"]["enabled"].clone()
+    };
+    let budget = json!({ "maxBudgetUsd": 2 });
+    let (status, _) = patch_verification(&api, budget.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(stored().await, Value::Null);
+
+    patch_verification(&api, json!({ "secondOpinion": { "enabled": false } })).await;
+    let (_, kept) = patch_verification(&api, budget).await;
+    assert_eq!(kept["secondOpinion"], json!({ "enabled": false }));
+    assert_eq!(stored().await, false);
 }
 
 #[tokio::test]

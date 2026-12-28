@@ -217,6 +217,8 @@ export default function SessionsPanel() {
               )}
             </>
           )}
+          {projectsError && <p className="text-sm text-red-400">{projectsError}</p>}
+          {sessionsError && <p className="text-sm text-red-400">{sessionsError}</p>}
         </div>
       )}
 
@@ -253,12 +255,9 @@ export default function SessionsPanel() {
               ))}
             </ul>
           )}
+          {plansError && <p className="text-sm text-red-400">{plansError}</p>}
         </div>
       )}
-
-      {projectsError && <p className="text-sm text-red-400">{projectsError}</p>}
-      {sessionsError && <p className="text-sm text-red-400">{sessionsError}</p>}
-      {plansError && <p className="text-sm text-red-400">{plansError}</p>}
     </div>
   );
 }

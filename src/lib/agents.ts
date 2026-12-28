@@ -60,6 +60,8 @@ export interface JobStatus {
   lastError: string | null;
   running: boolean;
   due: boolean;
+  /** When it next comes due, or came due. Null when it has never run. */
+  nextRunAt: string | null;
 }
 
 export interface JobRunResult {

@@ -40,6 +40,9 @@ On this page:
      PRs run when none are picked, by review prep among others. Untouched, it
      uses Yarvis's defaults. Repo verification runs only when ticked here; see
      [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification).
+   - **Decision checks** (optional, experimental). Your own yes/no questions
+     about its PRs. See
+     [Decision checks](review-workspaces.md#decision-checks-experimental).
 3. Optional: install the GitHub CLI and the stack extension for the
    [Stack tab](#stacked-pull-requests)'s grouping and merge button:
    ```bash
@@ -145,6 +148,10 @@ Repositories → Playbooks**:
 - **Tooling**: the tools to use in the repo and what each is for, such as
   CLIs, internal dashboards and MCP servers by name. The factory's briefs
   carry it too.
+- **Test environment**: what to test a change against and how, such as a URL, how
+  to get a test user and how to seed data. Factory builders try the change there
+  before they report it done. Builders that are locked down or in a container
+  can't reach a URL.
 - **Container setup**: a shell script run as root when the repo's
   [container image](factory.md#container-builders) is built. It shows only
   for a repo that builds in a container.
@@ -530,15 +537,59 @@ that tab. No shell tab opens with it. Press `+` or Cmd+T when you want one.
   The relaunched session doesn't have Remote Control on. This needs the
   workspace's registration hooks (see [Sending an instruction to a running session](#sending-an-instruction-to-a-running-session)),
   and a Claude Code harness: another agent isn't relaunched. The session is
-  relaunched with the harness it was started with.
+  relaunched with the harness it was started with. In an agent team it's the
+  lead that comes back, never a teammate from a tmux pane. A session
+  running inside tmux in the agent tab isn't relaunched either, whether you or
+  your shell started tmux. Nor is one Yarvis can't tell was running in the tab
+  itself.
 
 Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file
-editor, setup logs, and the **Run** pane for a repo's run script.
+editor, setup logs, its agent team, and the **Run** pane for a repo's run script.
 
 To keep a file or diff open beside the agent, drag its tab over the content
 area. See [Two tabs at once](terminals.md#two-tabs-at-once). Each workspace
 remembers its own split.
+
+### Agent teams
+
+When Claude Code runs an [agent team](https://code.claude.com/docs/en/agent-teams)
+with teammates in split panes, it keeps their terminals in a tmux server of its
+own. That takes `"teammateMode": "tmux"` in `~/.claude/settings.json`, and tmux
+on the server's machine.
+
+Press **Teammates** in the workspace's header to see them in a tab, one card
+each, with the teammate's name, what it is doing and its model. The terminals
+are the real ones: click into one and type, and the teammate gets it. Until it
+has the keyboard focus, a terminal gets nothing from you, and scrolling over it
+scrolls the tab. If the connection to a terminal is lost, its card says so. The `tmux attach` command Claude Code prints still works beside the
+tab, and the tab never resizes a window you have open that way. With no such
+window open, tmux may resize the panes to make room for every teammate.
+
+- **Layout.** Switch between **Grid** and **Row**, and drag **Card size** to
+  set how wide a card is, or in the grid how narrow one may get. tmux decides
+  how many columns a terminal has, so a wider card means bigger text, up to your
+  terminal font size. A card too narrow to read scrolls sideways.
+- **Fold or widen a card.** Click a card's header to fold it, and the button on
+  its right to give it the full width. Folding only hides the terminal. The
+  teammate keeps working.
+- **Beside the lead.** Drag the tab over the content area to see the team next
+  to the agent tab. See [Two tabs at once](terminals.md#two-tabs-at-once).
+- **Scrolled back in tmux.** While a tmux window of yours is scrolled back in a
+  teammate's pane, typing in its card does nothing, and the card says so. Press
+  `q` in that window to leave scrollback.
+
+The tab says so when it finds no team, and when the server can't find tmux.
+Teammates that run inside the lead's own terminal have no terminal to show. The
+tab can't find a team whose lead you started inside your own tmux, since its
+panes are in your session, or one whose lead started before the workspace had
+the hooks from [Sending an instruction to a running
+session](#sending-an-instruction-to-a-running-session). The Mac app has the
+same tab.
+
+In the Android app, **Teammates** on a workspace lists them, and tapping one opens
+its terminal. Text shrinks to fit the columns tmux gives it. **A+** makes it
+bigger, and you can then drag it sideways. Tap the terminal before you type.
 
 ### Remote Control
 
@@ -564,7 +615,7 @@ group of their own. Once the list has a workspace a
 run** to put each run's planning and build workspaces under one heading, newest
 run first. The heading is the ticket's title and its issue number, and clicking
 it opens the run's page. Workspaces that belong to no run stay grouped by repo
-below. This browser remembers the choice.
+below. This browser remembers the choice, and so does the Android app.
 
 A workspace with a linked pull request shows its number after the name, such as
 `#123`, both in the list and in the open workspace's header. With several, a PR
@@ -578,13 +629,15 @@ straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A factory build that runs in a container shows **In container**: its
-code is in the container, not on this Mac, so the workspace has no files,
-changes or worktrees column, and you can't start a session in it (see
-[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
-same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
-an approved PR still reads as failing. Hover a badge to see the repo, PR number
-and state.
+to it. A workspace with more than 5 shows a count for each state instead, such
+as `✗ 2  ◆ 4`. A factory build that runs in a container shows **In
+container**: its code is in the container, not on this Mac, so the workspace has
+no files, changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A
+repo can have several PRs: one per layer of a stack, an earlier PR on the same
+branch, or one linked by number. The badge shows whatever needs acting on first,
+so a red build on an approved PR still reads as failing. Hover a badge to see
+the repo, PR number and state, or a count's state name.
 
 | Badge | Meaning |
 | --- | --- |
@@ -616,7 +669,8 @@ Badges come from a background PR poll, paced to stay under your GitHub and
 Azure DevOps rate limits:
 
 - Every linked PR that isn't merged refreshes every 15 minutes, even while
-  Yarvis is in the background. For GitHub, all of them are read in one request.
+  Yarvis is in the background. Merged PRs are not read again. GitHub PRs are
+  read 25 to a request. Azure DevOps PRs are read one at a time.
 - While you're in a workspace with Yarvis in front of you, its PRs refresh
   about once a minute, or every 15 minutes once merged or closed. Its branches
   are also searched about once a minute, which is how a new PR gets picked up.
@@ -1290,10 +1344,21 @@ archived to free its disk space.
 
 While a workspace's agent is in the middle of a turn, a small spinner shows
 on its row in the list and beside its name in the header. An amber ring in
-the same place means the agent is waiting on a permission prompt. It shows
-only for a workspace whose agent tab is running. Yarvis infers this from the
-session's hooks and transcript writes, checked every 5 seconds while the
-window is in front, so it can lag a few seconds behind the agent.
+the same place means the agent is waiting on you: at a permission prompt, at a
+question from Claude Code's own question tool, or for the answer to an
+`ask_user` question it can't go on without. It shows only for a workspace whose
+agent tab is running. Yarvis reads this from what the session's hooks report,
+checked every 5 seconds while the window is in front, so it can lag behind the
+agent:
+
+- After you interrupt a turn, the spinner stays until Claude Code says it is
+  waiting at its prompt.
+- After you approve a tool in the terminal rather than in Yarvis, or choose
+  **Answer in terminal** and approve it there, the ring stays until that tool
+  finishes. If the tool fails, or you turned it down there, the ring stays until
+  Claude Code reports the turn finished or you send the next prompt.
+- After Yarvis restarts, a running agent shows no spinner until its next prompt
+  or tool call.
 
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
@@ -1394,6 +1459,30 @@ coding agents, verification reports that are ready, things Yarvis flagged for
 you to do, and notes it left you are in the bell too. Work that is only in
 progress, such as a guided review you're partway through, is in the bar's
 **In progress** list instead.
+
+### In progress
+
+The **In progress** list shows what you have in flight. Choose its sources under
+**Settings → Work in progress**:
+
+- your open pull requests on GitHub and Azure DevOps, and the ones you starred
+- guided reviews you haven't read to the end
+- issues you started work on from Yarvis, JIRA and Azure Boards tickets assigned
+  to you and in progress, GitHub issues with a label you choose, and starred
+  issues
+- tasks due today, overdue or marked in progress
+- active workspaces
+
+One piece of work shows once. A pull request's ticket, task and workspace sit
+under it when they are linked to the same workspace; similar titles are never
+enough. Without a pull request, the ticket leads, then the task. Click any of them to open it.
+
+A service you haven't set up is left out. One that couldn't be read is named
+above the list, so you know something may be missing. What JIRA, Azure DevOps
+and GitHub's label searches said is kept for four minutes, so opening the list
+often doesn't use up their rate limits. Press **Refresh** under the list to ask them again at once.
+
+### The attention bar
 
 The bar sits beside the page, so you can leave it open and watch items come in
 while you work. Press the bell again, or **»** in the bar, to collapse it when

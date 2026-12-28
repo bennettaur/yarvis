@@ -1,10 +1,14 @@
 //! Review workspaces: PR checkouts for verification reports, re-reviews and mutation testing.
 
 pub mod agent_context;
+pub mod blind_copy;
 pub mod cache;
 pub mod checklist;
+pub mod claim_proof;
 pub mod claude_session;
+pub mod comments;
 pub mod coverage;
+pub mod decision_checks;
 pub mod definitions;
 pub mod drafts;
 pub mod evidence_routes;
@@ -21,9 +25,11 @@ pub mod mutation_prompts;
 pub mod mutation_report;
 pub mod mutation_routes;
 pub mod mutation_testing;
+pub mod outcomes;
 pub mod patch_files;
 pub mod progress;
 pub mod queue;
+pub mod replay;
 pub mod repo_commands;
 pub mod repo_instructions;
 pub mod rereview;

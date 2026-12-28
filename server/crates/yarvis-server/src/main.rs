@@ -8,6 +8,12 @@ use yarvis_server::config::{Config, SecretBackendKind};
 use yarvis_server::database_url::{self, DatabaseUrl, UrlSource};
 use yarvis_server::devices::{add_token_device, parse_scope_list};
 use yarvis_server::events::EventLog;
+#[cfg(feature = "testing")]
+use yarvis_server::features::heads_down::replay::cli::{
+    self as heads_down_replay_cli, HeadsDownReplayCommand,
+};
+use yarvis_server::features::review_workspaces::replay::REPLAY_MIGRATION;
+use yarvis_server::features::review_workspaces::replay::cli::{self as replay_cli, ReplayCommand};
 use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_migration::{self, Migrated, OnConflict};
 use yarvis_server::settings::SettingsStore;
@@ -22,6 +28,14 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server secrets migrate --from STORE --to STORE [--force-source | --force-dest]
                      [--passphrase-stdin] [--config PATH]
          (STORE is keychain, onepassword or vault)
+       yarvis-server replay candidates|list [--config PATH]
+       yarvis-server replay add|remove PR HEAD [--config PATH]
+       yarvis-server replay run --label NAME [--config PATH]
+       yarvis-server replay results NAME NAME [--config PATH]
+         (runs the PR verification checks again on past PRs; see `bun run review:replay`)
+       yarvis-server heads-down-replay run --label NAME [--config PATH]
+       yarvis-server heads-down-replay compare NAME NAME [--config PATH]
+         (tries heads-down mode on made-up situations; see `bun run headsdown:replay`)
        yarvis-server browser-host
          (the Chrome extension's native-messaging host; Chrome starts it)
        yarvis-server channel-relay
@@ -61,6 +75,11 @@ enum Command {
         /// Also revokes every device, for a reset after a compromise.
         sign_out_all: bool,
     },
+    /// Runs the PR verification checks again on past PRs, to compare a change to them.
+    Replay(ReplayCommand),
+    /// Runs heads-down passes over invented situations, to compare a change to them.
+    #[cfg(feature = "testing")]
+    HeadsDownReplay(HeadsDownReplayCommand),
 }
 
 #[tokio::main]
@@ -113,8 +132,9 @@ async fn main() {
     use tracing_subscriber::prelude::*;
     let registry = tracing_subscriber::registry().with(filter);
     // A CLI command's stdout is its result (a token, a code), so its logs go
-    // to stderr. Only the server feeds the tail /api/logs serves, and its
-    // console copy is redacted too, since that copy reaches the log file.
+    // to stderr. Only the server feeds the tail /api/logs serves. Both console
+    // copies are redacted: the server's reaches the log file, and a command's
+    // may be pasted elsewhere.
     if let Command::Serve = command {
         registry
             .with(tracing_subscriber::fmt::layer().with_writer(
@@ -124,7 +144,9 @@ async fn main() {
             .init();
     } else {
         registry
-            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .with(tracing_subscriber::fmt::layer().with_writer(
+                yarvis_server::features::logs::RedactingWriter::new(std::io::stderr),
+            ))
             .init();
     }
     let config = Config::load(&config_path).unwrap_or_else(|e| fail(e));
@@ -134,6 +156,16 @@ async fn main() {
             config.server.data_dir.display()
         ))
     });
+    // Before the app's database is found, which it never opens.
+    #[cfg(feature = "testing")]
+    let command = match command {
+        Command::HeadsDownReplay(command) => {
+            return heads_down_replay_cli::run(&config, command, replay_stop_signal())
+                .await
+                .unwrap_or_else(|e| fail(e));
+        }
+        other => other,
+    };
     note_ignored_server_db(&config.server.data_dir);
     let database = find_database(&config).await;
     let store =
@@ -168,7 +200,23 @@ async fn main() {
             wait_for_database(&store, &database).await;
             auth_reset(&config, store, sign_out_all).await
         }
+        Command::Replay(command) => replay(config, store, database, command).await,
+        #[cfg(feature = "testing")]
+        Command::HeadsDownReplay(_) => unreachable!("handled before the database is opened"),
     }
+}
+
+async fn replay(config: Config, store: Store, database: DatabaseUrl, command: ReplayCommand) {
+    let mut state = AppState::new(config, store);
+    yarvis_server::connect_database(&mut state, database).unwrap_or_else(|e| fail(e));
+    state
+        .db
+        .open_without_migrating(REPLAY_MIGRATION)
+        .await
+        .unwrap_or_else(|e| fail(e));
+    replay_cli::run(&state, command, replay_stop_signal())
+        .await
+        .unwrap_or_else(|e| fail(e));
 }
 
 /// For a CLI command. Each try can itself take up to the pool's acquire
@@ -365,6 +413,21 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Also the terminal closing, so a replay's checks don't run on unseen.
+async fn replay_stop_signal() {
+    #[cfg(unix)]
+    {
+        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("SIGHUP handler");
+        tokio::select! {
+            _ = shutdown_signal() => {}
+            _ = hangup.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    shutdown_signal().await;
 }
 
 async fn add_device(store: Store, name: &str, scopes: &str) {
@@ -753,11 +816,28 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<(Command, PathBuf), 
     let (mut words, mut config, mut name, mut scopes) = (Vec::new(), None, None, None);
     let (mut passphrase_stdin, mut sign_out_all) = (false, false);
     let (mut from, mut to, mut force_source, mut force_dest) = (None, None, false, false);
+    let mut replay = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or(format!("{flag} needs a value"));
         match arg.as_str() {
             "--config" => config = Some(value("--config")?),
+            // Its flags are its own, so the rest is parsed there.
+            "replay" | "heads-down-replay" if words.is_empty() => {
+                let mut rest = Vec::new();
+                while let Some(arg) = args.next() {
+                    if arg == "--config" {
+                        config = Some(args.next().ok_or("--config needs a value")?);
+                    } else {
+                        rest.push(arg);
+                    }
+                }
+                replay = Some(if arg == "replay" {
+                    Command::Replay(replay_cli::parse(&rest)?)
+                } else {
+                    parse_heads_down_replay(&rest)?
+                });
+            }
             "--name" => name = Some(value("--name")?),
             "--scopes" => scopes = Some(value("--scopes")?),
             "--passphrase-stdin" => passphrase_stdin = true,
@@ -783,7 +863,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<(Command, PathBuf), 
         return Err("--sign-out-all goes with `auth reset`".into());
     }
     let command = match words.as_slice() {
-        [] if name.is_none() && scopes.is_none() => Command::Serve,
+        [] if name.is_none() && scopes.is_none() => replay.unwrap_or(Command::Serve),
         [] => return Err("--name and --scopes go with `device add`".into()),
         [auth, reset] if auth == "auth" && reset == "reset" => {
             if name.is_some() || scopes.is_some() {
@@ -832,6 +912,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<(Command, PathBuf), 
         .map(PathBuf::from)
         .unwrap_or_else(default_config_path);
     Ok((command, config))
+}
+
+#[cfg(feature = "testing")]
+fn parse_heads_down_replay(args: &[String]) -> Result<Command, String> {
+    heads_down_replay_cli::parse(args).map(Command::HeadsDownReplay)
+}
+
+#[cfg(not(feature = "testing"))]
+fn parse_heads_down_replay(_: &[String]) -> Result<Command, String> {
+    Err("the app can't replay heads-down mode: use `bun run headsdown:replay` in a checkout".into())
 }
 
 fn default_config_path() -> PathBuf {
@@ -926,6 +1016,29 @@ mod tests {
         );
         assert!(parse(&["device", "remove"]).is_err());
         assert!(matches!(parse(&[]).unwrap().0, Command::Serve));
+    }
+
+    #[test]
+    fn hands_replay_its_own_flags_but_keeps_the_config() {
+        let (command, config) =
+            parse(&["replay", "run", "--config", "x.toml", "--label", "a"]).unwrap();
+        assert!(
+            matches!(command, Command::Replay(ReplayCommand::Run { ref label }) if label == "a")
+        );
+        assert_eq!(config, PathBuf::from("x.toml"));
+        assert!(parse(&["replay", "run", "--name", "x"]).is_err());
+        assert!(parse(&["replay"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_closed_terminal_stops_a_replay() {
+        let sent = async {
+            // Until something listens, the signal would end the test process.
+            tokio::task::yield_now().await;
+            assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+        };
+        tokio::join!(biased; replay_stop_signal(), sent);
     }
 
     #[test]

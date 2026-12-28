@@ -243,7 +243,20 @@ public func toolActivitySummary(_ tools: [ToolActivity], thought: Bool) -> Strin
     if tools.isEmpty { return "Thought about it" }
     let count = "\(tools.count) tool call\(tools.count == 1 ? "" : "s")"
     let failed = tools.filter { $0.status == "error" || $0.status == "denied" }.count
+    let flagged = tools.filter { pageFlag($0) != nil }.count
     return (thought ? "Thought, " : "Used ") + count + (failed > 0 ? " · \(failed) failed" : "")
+        + (flagged > 0 ? " · \(flagged) page\(flagged == 1 ? "" : "s") flagged" : "")
+}
+
+/// What the decision model flagged on a page this call read, or nil. The
+/// server writes the verdict first, so it survives the cut a stored result
+/// gets. An MCP server's tool may share the name, so only the built-in one counts.
+public func pageFlag(_ tool: ToolActivity) -> String? {
+    guard tool.name == "read_web_page", (tool.server ?? "").isEmpty, tool.status == "ok",
+          let result = tool.result else { return nil }
+    if result.hasPrefix(#"{"check":"injection""#) { return "Possible prompt injection" }
+    if result.hasPrefix(#"{"check":"malicious""#) { return "Possibly malicious page" }
+    return nil
 }
 
 /// A tool call's duration: whole milliseconds under a second, else tenths of a second.
@@ -317,6 +330,29 @@ public func linkWorkspaceMentions(_ text: String, names: [String: String]) -> St
     return parts.enumerated().map { i, part in
         i % 2 == 1 ? part : linkMentions(in: part, names: names)
     }.joined(separator: "`")
+}
+
+/// Names each workspace link after its workspace, whatever label the text gave
+/// it, and unlinks one whose name isn't known, so a made-up label never opens
+/// anything. Works on parsed markdown, so it covers a reference-style link as
+/// well as an inline one.
+public func nameWorkspaceLinks(_ text: AttributedString, names: [String: String]) -> AttributedString {
+    let lowered = Dictionary(names.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a })
+    var out = AttributedString()
+    for (link, range) in text.runs[\.link] {
+        guard let link, case .workspace(let id)? = YarvisPlace(link) else {
+            out += AttributedString(text[range])
+            continue
+        }
+        if let name = lowered[id], let attributes = text[range].runs.first?.attributes {
+            out += AttributedString(name, attributes: attributes)
+        } else {
+            var label = AttributedString(text[range])
+            label.link = nil
+            out += label
+        }
+    }
+    return out
 }
 
 /// A known workspace id found standing alone in text.

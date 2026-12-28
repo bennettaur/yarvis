@@ -1,12 +1,21 @@
 package dev.yarvis.android.api
 
+import dev.yarvis.android.data.CodePromptState
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -110,7 +119,7 @@ class YarvisClientTest {
             json(
                 200,
                 """[
-                  {"id":"m1","sessionId":"s1","role":"user","content":"What's on today?","toolCalls":null,"metadata":null,"createdAt":"2026-11-20T10:00:00.000Z"},
+                  {"id":"m1","sessionId":"s1","role":"user","content":"What's on today?","toolCalls":null,"metadata":{"source":"voice"},"createdAt":"2026-11-20T10:00:00.000Z"},
                   {"id":"m2","sessionId":"s1","role":"assistant","content":"Two meetings.","metadata":null,"createdAt":"2026-11-20T10:00:05.000Z",
                    "toolCalls":[{"id":"call_1","name":"list_events","server":"calendar","args":{"day":"today"},"status":"ok","result":"2 events","durationMs":412}]}
                 ]""",
@@ -119,6 +128,7 @@ class YarvisClientTest {
         val messages = client.messages("s1")
 
         assertEquals(listOf("user", "assistant"), messages.map { it.role })
+        assertEquals(listOf("voice", null), messages.map { it.metadata?.source })
         val call = messages[1].toolCalls!!.single()
         assertEquals("list_events", call.name)
         assertEquals("ok", call.status)
@@ -306,6 +316,21 @@ class YarvisClientTest {
     }
 
     @Test
+    fun `rating a tool and trusting its server ask for a code when one is due`() = runTest {
+        repeat(2) {
+            server.enqueue(json(403, """{"error":"reauth_required"}"""))
+            server.enqueue(json(200, """{"verifiedAt":1}"""))
+            server.enqueue(json(200, """{"updated":["mcp:slack:send"]}"""))
+            codes.add("123456")
+        }
+        client.rateTool(SeenTool("mcp:slack:send", "h1"), suggestedRisk = "write", risk = "read")
+        client.trustMcpServer(McpServer("s1", "Slack", endpointHash = "e1"), trusted = true)
+
+        assertEquals(2, prompts)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
     fun `a mistyped code asks again`() = runTest {
         server.enqueue(json(403, """{"error":"reauth_required"}"""))
         server.enqueue(json(403, """{"error":"wrong code"}"""))
@@ -427,31 +452,6 @@ class YarvisClientTest {
     }
 
     @Test
-    fun `heads-down questions are found by id, answered with a choice, and dismissed`() = runTest {
-        server.enqueue(
-            json(
-                200,
-                """[{"id":"h1","kind":"approval","streamId":null,"question":"Merge #12?","situation":null,"options":["approve","deny"],
-                   "action":"merge","toolArgs":null,"status":"open","choice":null,"answer":null,"answeredBy":null,"argsHash":null,
-                   "usedAt":null,"createdAt":"2026-11-20T10:00:00.000Z","answeredAt":null}]""",
-            ),
-        )
-        server.enqueue(json(200, "{}"))
-        server.enqueue(json(200, """{"dismissed":true}"""))
-
-        val question = client.headsDownQuestion("h1")!!
-        client.answerHeadsDown(question.id, HeadsDownAnswer(choice = "approve"))
-        client.dismissHeadsDown(question.id)
-
-        assertEquals(listOf("approve", "deny"), question.options)
-        assertEquals("/api/sidecar/api/heads-down/questions", server.next().url.encodedPath)
-        val answer = server.next()
-        assertEquals("/api/sidecar/api/heads-down/questions/h1/answer", answer.url.encodedPath)
-        assertEquals(Json.parseToJsonElement("""{"choice":"approve"}"""), bodyOf(answer))
-        assertEquals("/api/sidecar/api/heads-down/questions/h1/dismiss", server.next().url.encodedPath)
-    }
-
-    @Test
     fun `a dot id is refused before a request is made`() = runTest {
         try {
             client.answerQuestion("..", emptyList())
@@ -514,5 +514,35 @@ class YarvisClientTest {
         server.enqueue(json(200, "[]"))
         client.permissions("ws 1/claude")
         assertEquals("/api/sidecar/api/attention/permissions?sessionKey=ws%201%2Fclaude", server.next().target)
+    }
+
+    @Test
+    fun `an answer waiting for a code is dropped when its scope ends, whatever is typed after`() = runBlocking {
+        server.enqueue(json(403, """{"error":"reauth_required"}"""))
+        val prompt = CodePromptState()
+        val client = YarvisClient(server.url("/"), "tok-123", testHttp, codePrompt = prompt)
+        val answer = launch { client.answerApproval("ap1", approve = true) }
+        prompt.asking.first { it }
+
+        answer.cancelAndJoin()
+        prompt.submit("123456")
+
+        assertFalse(prompt.asking.value)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `answers are decoded off the caller's thread`() = runBlocking {
+        var decodedOn: Thread? = null
+        val recording = object : DeserializationStrategy<String> by String.serializer() {
+            override fun deserialize(decoder: Decoder): String {
+                decodedOn = Thread.currentThread()
+                return decoder.decodeString()
+            }
+        }
+        server.enqueue(json(200, "\"hi\""))
+
+        assertEquals("hi", Rest(server.url("/"), testHttp, null).get("api/x", recording))
+        assertNotEquals(Thread.currentThread(), decodedOn)
     }
 }

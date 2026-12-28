@@ -21,6 +21,7 @@
       <ol id="thread" class="thread" aria-live="polite"></ol>
       <div id="approval" class="approval" role="alertdialog" aria-labelledby="approval-text" hidden>
         <p id="approval-text"></p>
+        <p id="approval-review" class="approval-review" hidden></p>
         <pre id="approval-args"></pre>
         <div class="approval-actions">
           <button id="deny" type="button">Deny</button>
@@ -33,11 +34,18 @@
           <input id="listen-microphone" type="checkbox" checked />
           <span>Include my microphone</span>
         </label>
+        <select id="listen-microphone-pick" aria-label="Microphone" hidden></select>
         <label class="share">
           <input id="listen-continuous" type="checkbox" />
           <span>Continuous: send each turn as people talk</span>
         </label>
         <p id="listen-status" class="hint" role="status" hidden></p>
+        <div id="listen-levels" class="levels" hidden>
+          <label class="level">Tab <meter id="level-tab" value="0"></meter></label>
+          <label id="level-microphone-row" class="level">
+            Microphone <meter id="level-microphone" value="0"></meter>
+          </label>
+        </div>
         <p id="listen-note" class="hint" role="status" hidden></p>
       </div>
       <form id="composer" class="composer">

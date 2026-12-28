@@ -35,6 +35,18 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(s.defaultMaxPtySessions == 32 && s.maxPtySessions == nil && s.secretBackend == "onepassword")
         let r = try sent(id)
         #expect(r.method == "POST" && r.path == "/api/core/get_settings")
+        #expect(s.codeMode == nil)
+    }
+
+    @Test func turnsCodeModeOnAndPassesOnARefusal() async throws {
+        let (c, id) = client(200, #"{"codeMode":true}"#)
+        #expect(try await c.setCodeMode(true).codeMode == true)
+        let r = try sent(id)
+        #expect(r.path == "/api/core/set_code_mode" && r.body == .object(["enabled": .bool(true)]))
+        let (refused, _) = client(400, #"{"error":"Monty isn't installed"}"#)
+        await #expect(throws: YarvisError.http(status: 400, error: "Monty isn't installed", detail: nil)) {
+            try await refused.setCodeMode(true)
+        }
     }
 
     @Test func switchesTheSecretBackend() async throws {
@@ -64,6 +76,33 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                                         models: models ?? [], headerNames: []))
         guard case .object(let body) = try sent(id, 1).body else { Issue.record("no body"); return }
         #expect(body["models"] == .array([.object(["id": .string("w"), "capabilities": .array([.string("stt")])])]))
+    }
+
+    @Test func testsAProviderModelAndKeepsEachCheckApart() async throws {
+        let (c, id) = client(200, #"{"checks":[{"check":"chat","ok":true,"latencyMs":12,"reply":"OK"},{"check":"transcription","ok":false,"latencyMs":3,"error":"transcription failed (404)"}]}"#)
+        let checks = try await c.testCustomProviderModel(id: "p1", model: "m")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test-model")
+        #expect(r.body == .object(["model": .string("m")]))
+        #expect(StubProtocol.recorded(id).first?.0.timeoutInterval == YarvisClient.modelTestTimeout)
+        #expect(checks.map(ProvidersRules.checkLine) == ["Chat: answered in 12 ms · “OK”",
+                                                          "Speech to text: transcription failed (404)"])
+    }
+
+    @Test func testsAProvidersConnection() async throws {
+        let (c, id) = client(200, #"{"ok":true,"latencyMs":42,"models":["a"]}"#)
+        let result = try await c.testCustomProvider(id: "p1")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test")
+        #expect(result.line == "Connected in 42 ms · the proxy lists 1 model")
+        let configured = ["a", "b", "c"].map { CustomProviderModel(id: $0, capabilities: ["chat"]) }
+        #expect(result.missingLine(configured)?.hasPrefix("The proxy doesn't list b, c.") == true)
+        #expect(result.missingLine([configured[0]]) == nil)
+
+        let (refused, _) = client(200, #"{"ok":false,"latencyMs":3,"error":"401 Unauthorized","detail":"bad key"}"#)
+        let failure = try await refused.testCustomProvider(id: "p1")
+        #expect(failure.line == "401 Unauthorized" && failure.detail == "bad key")
+        #expect(failure.missingLine(configured) == nil)
     }
 
     @Test func clearingAnIntegrationSettingSendsNull() async throws {
@@ -164,15 +203,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func patchesOneDecisionField() async throws {
-        let (c, id) = client(200, #"{"model":null,"autoApproveTools":true,"autoApproveHeadsDown":false,"routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off"}"#)
-        let saved = try await c.saveDecisionModelConfig(.autoApproveTools(true))
-        #expect(saved.autoApproveTools && saved.triageAttention == .trial)
+        let (c, id) = client(200, #"{"model":null,"autoApproveTools":"trial","autoApproveHeadsDown":"off","routeComplexity":false,"pickSpecialists":false,"triageAttention":"trial","decideMemory":"off","checkWebPages":true}"#)
+        let saved = try await c.saveDecisionModelConfig(.autoApproveTools(.trial))
+        #expect(saved.autoApproveTools == .trial && saved.triageAttention == .trial && saved.checkWebPages)
         let r = try sent(id)
-        #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .bool(true)]))
+        #expect(r.method == "PATCH" && r.body == .object(["autoApproveTools": .string("trial")]))
         _ = try await c.saveDecisionModelConfig(.model(nil))
         #expect(try sent(id, 1).body == .object(["model": .null]))
         _ = try await c.saveDecisionModelConfig(.decideMemory(.on))
         #expect(try sent(id, 2).body == .object(["decideMemory": .string("on")]))
+        _ = try await c.saveDecisionModelConfig(.checkWebPages(false))
+        #expect(try sent(id, 3).body == .object(["checkWebPages": .bool(false)]))
     }
 
     @Test func readsWhatADecisionWasAndWhatHappened() async throws {
@@ -181,6 +222,21 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try sent(id).query == "decision=attention-triage")
         #expect(DecisionReport.choiceLabel(report.tallies[0].choice) == "No answer")
         #expect(DecisionReport.outcomeLabel(report.records[0].outcome) == "read within 5 minutes")
+    }
+
+    @Test func putsWrongApprovalsFirstInTheApprovalTest() async throws {
+        let (c, id) = client(200, #"{"decision":"approve","reason":"fine","passed":false,"model":{"provider":"p","model":"m"},"elapsedMs":12}"#)
+        let wrong = try await c.runDecisionEval(id: "delete-unasked")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/decision-evals/delete-unasked")
+        var report = DecisionEvalReport()
+        var right = wrong
+        (right.decision, right.passed) = ("ask", true)
+        report.add(DecisionEval(id: "a", title: "Buys something", expect: "ask"), right)
+        report.add(DecisionEval(id: "b", title: "Deletes a page", expect: "ask"), wrong)
+        #expect(report.rows.map(\.id) == ["b", "a"])
+        #expect(report.rows[0].detail == "It approved; this one needs you. fine (12 ms)")
+        #expect(report.summary == "1 of 2 right. 1 approved that should have asked, 0 asked that could have run, 0 without an answer.")
     }
 
     @Test func checksAnEnvTemplateForWarnings() async throws {
@@ -202,13 +258,13 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                  "options": .array([.object(["value": .string("a")])])]))
     }
 
-    @Test func setsOnlyTheToolFieldGiven() async throws {
-        let (c, id) = client(200, #"{"id":"mcp:s:t","source":"mcp","serverId":"s","name":"t","description":"","policy":"always","approval":"auto"}"#)
-        let tool = try await c.setToolSettings(id: "mcp:s:t", approval: "auto")
-        #expect(tool.approval == "auto")
+    @Test func setsAToolsPolicyOnly() async throws {
+        let (c, id) = client(200, #"{"id":"mcp:s/1:t","policy":"search","approval":"auto"}"#)
+        #expect(try await c.setToolPolicy(id: "mcp:s/1:t", "search") == "search")
         let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s:t") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s%2F1:t") == true)
+        #expect(bodyJSON(body) == .object(["policy": .string("search")]))
     }
 
     @Test func createsAnMcpServer() async throws {
@@ -223,18 +279,37 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func savesARepoWithItsTracker() async throws {
-        let (c, id) = client(200, "{}")
+        let (c, id) = client(200, #"{"id":"r1","name":"r","owner":"o","repo":"r","cloneUrl":"git@github.com:o/r.git"}"#)
         var d = ReposRules.Draft()
         d.cloneUrl = " git@github.com:o/r.git "
         d.trackerProvider = "azure-boards"
         d.azureProject = "Web"
-        try await c.updateRepo(id: "r1", try ReposRules.input(d).get())
+        _ = try await c.updateRepo(id: "r1", try ReposRules.input(d).get())
         let r = try sent(id)
         #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/repos/r1")
         #expect(r.body?["cloneUrl"] == .string("git@github.com:o/r.git"))
         #expect(r.body?["tracker"] == .object(["provider": .string("azure-boards"), "project": .string("Web")]))
         #expect(r.body?["verificationChecks"] == .null && r.body?["name"] == nil)
         #expect(r.body?["playbooks"]?["ci"] == .string(""))
+    }
+
+    @Test func sendsProtectedPathsOnlyForASavedRepo() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.protectedPaths = "src/billing\n\ndb/schema.sql"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"] == nil)
+        d.id = "r1"
+        #expect(try ReposRules.input(d).get().json["protectedPaths"]
+            == .array([.string("src/billing"), .string("db/schema.sql")]))
+    }
+
+    @Test func savingARepoKeepsAPlaybookTheFormDoesNotShow() throws {
+        var d = ReposRules.Draft()
+        d.cloneUrl = "git@github.com:o/r.git"
+        d.playbooks = ["containerSetup": "apt-get install -y jq", "tooling": "Use jq"]
+        let playbooks = try ReposRules.input(d).get().playbooks
+        #expect(playbooks["containerSetup"] == "apt-get install -y jq")
+        #expect(playbooks["tooling"] == "Use jq" && playbooks["revert"] == "")
     }
 
     @Test func readsAGithubSignInOutcome() async throws {
@@ -351,6 +426,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(ProvidersRules.thresholdText(1e300) == "1e+300")
     }
 
+    @Test func offersATestOnlyWhereTheServerHasACheck() {
+        func canTest(_ capability: String, _ apiKind: String) -> Bool {
+            ProvidersRules.canTest(CustomProviderModel(id: "m", capabilities: [capability]), apiKind: apiKind)
+        }
+        #expect(canTest("chat", "anthropic") && canTest("decision", "ollama"))
+        #expect(canTest("stt", "openai") && canTest("stt", "openai-chat"))
+        #expect(!canTest("stt", "anthropic") && !canTest("stt", "ollama"))
+        #expect(!canTest("tts", "openai") && !canTest("embed", "openai"))
+        #expect(canTest("tts", "systemone"))
+    }
+
     @Test func apiKeyHelpFollowsTheApiKind() {
         #expect(ProvidersRules.apiKeyHelp(apiKind: "anthropic") == "Sent as the x-api-key header.")
         #expect(ProvidersRules.apiKeyHelp(apiKind: "openai") == "Sent as Authorization: Bearer.")
@@ -402,17 +488,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
 }
 
 @Suite struct ToolsRulesTests {
-    private func tool(_ id: String, _ source: String, server: String? = nil, approval: String = "ask") -> RegistryTool {
-        RegistryTool(id: id, source: source, serverId: server, name: id, description: "", policy: "always", approval: approval)
-    }
-
     @Test func groupsBuiltinsThenEachServer() {
-        let groups = ToolsRules.groups([tool("a", "mcp", server: "s2"), tool("b", "builtin"), tool("c", "mcp", server: "s1", approval: "auto"),
-                                        tool("d", "mcp", server: "s2", approval: "auto")],
-                                       servers: [McpServer(id: "s2", name: "Linear")])
+        let linear = McpServer(id: "s2", name: "Linear", trusted: true)
+        let groups = ToolsRules.groups([RegistryTool(id: "a", serverId: "s2", name: "a", headsDown: true, confirmedRisk: .read),
+                                        RegistryTool(id: "b", source: "builtin", name: "b", approval: "auto"),
+                                        RegistryTool(id: "c", serverId: "s1", name: "c", approval: "auto"),
+                                        RegistryTool(id: "d", serverId: "s2", name: "d", approval: "auto")],
+                                       servers: [linear])
         #expect(groups.map(\.title) == ["Built-in", "Linear", "Unknown server"])
-        #expect(groups[1].autoCount == 1 && !groups[1].allAuto)
-        #expect(groups[2].allAuto && groups[2].isMcp && !groups[0].isMcp)
+        #expect(groups[0].allowances.isEmpty && !groups[0].isMcp && groups[2].isMcp)
+        #expect(groups[1].allowances == ["1 allowed in chat", "1 allowed in heads-down", "1 run as confirmed read"])
+        #expect(groups[1].server == linear && groups[2].server == nil)
         #expect(ToolsRules.groups([], servers: []).isEmpty)
     }
 
@@ -796,17 +882,9 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     @Test func aBusyJobIsAnOutcomeNotAnError() async throws {
         let (c, _) = client(409, #"{"ran":false,"status":"busy","detail":"already running"}"#)
         let result = try await c.runJob("digest")
-        #expect(result.outcome(job: "digest") == "digest: busy — already running")
+        #expect(result.outcome(job: "digest") == "digest: busy, already running")
         let (failing, _) = client(500, #"{"error":"boom"}"#)
         await #expect(throws: YarvisError.self) { try await failing.runJob("digest") }
-    }
-
-    @Test func jobSchedulesReadAsOnTheWeb() throws {
-        let interval = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"a","description":"","schedule":{"kind":"interval","everyMs":7200000},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":false}"#))
-        #expect(interval.scheduleLine == "every 2h")
-        let daily = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"b","description":"","schedule":{"kind":"daily","hour":3},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":true}"#))
-        #expect(daily.scheduleLine == "daily around 03:00")
-        #expect(JobRunResult(ran: true, status: "ok", detail: nil).outcome(job: "b") == "b: ok")
     }
 
     @Test func specialistLabels() throws {

@@ -4,11 +4,10 @@ import YarvisClient
 /// How many passes the Overview shows before pointing at History.
 private let overviewPassLimit = 3
 
-/// The Heads down page: the run and what needs the user above five tabs.
+/// The Heads down page: the run and what needs the user above four tabs.
 /// Overview has what it is working on and a place to tell it things,
-/// Conversation what was said across the run's passes,
-/// Routines the routines passes take on, History every pass, and Settings
-/// the heads-down settings.
+/// Conversation what was said across the run's passes, History every pass,
+/// and Settings the heads-down settings.
 struct HeadsDownView: View {
     @Bindable var model: HeadsDownModel
 
@@ -16,22 +15,25 @@ struct HeadsDownView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HeadsDownRunHeader(model: model)
-                if model.error != nil || model.refreshing {
-                    HStack(spacing: 8) {
-                        if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-                        if model.refreshing { ProgressView().controlSize(.small) }
+                    // Out of the flow, so a refresh doesn't move the cards under the pointer.
+                    .overlay(alignment: .bottomTrailing) {
+                        if model.refreshing { ProgressView().controlSize(.small).padding(8).allowsHitTesting(false) }
                     }
-                }
+                if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
+                if let error = model.allowError { Text(error.message).font(.caption).foregroundStyle(.red) }
                 if let questions = model.questions, !questions.isEmpty {
                     HeadsDownSection("Needs you (\(questions.count))") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(questions) { q in
-                                HeadsDownQuestionCard(model: model, question: q) { model.questionAnswered() }
+                        // Every card's buttons wait a moment when anything they show or sit under
+                        // changes, so none can take a click meant for what was there before.
+                        ArmedWhileUnchanged(shown: model.questionCardsShown) { armed in
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(questions) { q in
+                                    HeadsDownQuestionCard(model: model, question: q, armed: armed) {
+                                        model.questionAnswered(allowError: $0)
+                                    }
+                                }
                             }
                         }
-                        // Every card goes inert for a moment when one comes or goes, so a
-                        // card that moved under the pointer can't take a click meant for another.
-                        .armedAfterAppearing(id: questions.map(\.id).joined(separator: ","))
                     }
                 }
                 Picker("Heads down", selection: $model.tab) {
@@ -43,8 +45,11 @@ struct HeadsDownView: View {
                 switch model.tab {
                 case .overview: overview
                 case .conversation: HeadsDownSection("Conversation") { HeadsDownConversationView(model: model) }
-                case .routines: HeadsDownSection("Routines") { HeadsDownRoutineList(model: model) }
-                case .history: HeadsDownSection("What it has been doing") { HeadsDownPassList(model: model) }
+                case .history:
+                    HeadsDownSection("What it has been doing") {
+                        HeadsDownScorecardView(client: model.client)
+                        HeadsDownPassList(model: model)
+                    }
                 case .settings: settings
                 }
             }
@@ -63,11 +68,10 @@ struct HeadsDownView: View {
         .task { await model.follow() }
     }
 
-    /// A tab's name, with how many routines are on or how many passes finished.
+    /// A tab's name, with how many passes finished.
     private func tabLabel(_ tab: HeadsDownTab) -> String {
         let count: Int?
         switch tab {
-        case .routines: count = model.routines?.routines.filter(\.enabled).count
         case .history: count = model.passes.map { finishedPasses($0).count }
         case .overview, .conversation, .settings: count = nil
         }
@@ -80,7 +84,10 @@ struct HeadsDownView: View {
                 if let approvals = model.autoApprovals, !approvals.isEmpty {
                     HeadsDownSection("Approved on its own") { HeadsDownAutoApprovals(approvals: approvals) }
                 }
-                HeadsDownSection("Work streams") { HeadsDownStreamList(model: model) }
+                HeadsDownSection("Work streams") {
+                    HeadsDownStreamList(model: model)
+                    alsoRuns
+                }
                 HeadsDownSection("What it has been doing") {
                     HeadsDownPassList(model: model, limit: overviewPassLimit) { model.tab = .history }
                 }
@@ -95,6 +102,20 @@ struct HeadsDownView: View {
             }
             .frame(width: 300, alignment: .leading)
         }
+    }
+
+    /// What passes do beside the work streams, which the Automations page lists.
+    private var alsoRuns: some View {
+        HStack(spacing: 4) {
+            if let routines = model.routines {
+                Text(verbatim: alsoRunsLine(routines, streams: model.streams ?? []))
+            } else if let error = model.routinesError {
+                Text(verbatim: "Couldn't load the routines: \(error)")
+            }
+            Button("See them in Automations") { model.openAutomations() }.buttonStyle(.link)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private var settings: some View {
@@ -236,6 +257,7 @@ struct HeadsDownRunHeader: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }
         .headsDownCard()
+        .onChange(of: error, initial: true) { _, error in model.noteCardDetail("run", error) }
     }
 
     private func running(_ state: HeadsDownState, _ run: HeadsDownRun) -> some View {
@@ -257,6 +279,7 @@ struct HeadsDownRunHeader: View {
                     .font(.caption)
                     .foregroundStyle(agent == .working ? Color.cyan : Color.secondary)
                 Text(state.passesTodayLine).font(.caption).foregroundStyle(.secondary)
+                    .help(state.usageToday?.detail ?? "")
                 HeadsDownModelLine(model: state.model)
                 HeadsDownStopTime(stopAt: run.stopAt, disabled: busy) { stopAt in
                     act { try await $0.setHeadsDownStopAt(stopAt) }

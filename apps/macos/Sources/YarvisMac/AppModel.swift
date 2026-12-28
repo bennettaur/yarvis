@@ -7,9 +7,9 @@ import YarvisClient
 /// Settings sit in their own group at the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, omni, terminal, workspaces, tasks, prs, review, issues, memory, calendar, alarms, jobs, sessions
+    case chat, omni, terminal, workspaces, tasks, prs, review, reflect, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case voice, field, dashboard, settings
+    case factory, voice, field, dashboard, settings
 
     static let top: [Section] = [
         .chat,
@@ -19,6 +19,7 @@ enum Section: String, Hashable, CaseIterable {
         .tasks,
         .prs,
         .review,
+        .reflect,
         .issues,
         .memory,
         .calendar,
@@ -26,6 +27,7 @@ enum Section: String, Hashable, CaseIterable {
         .jobs,
         .sessions,
         .headsDown,
+        .factory,
         .voice,
         .field,
     ]
@@ -45,13 +47,15 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "Tasks"
         case .prs: return "PRs"
         case .review: return "Review"
+        case .reflect: return "Reflect"
         case .issues: return "Issues"
         case .memory: return "Memory"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
-        case .jobs: return "Jobs"
+        case .jobs: return "Automations"
         case .headsDown: return "Heads down"
+        case .factory: return "Factory"
         case .dashboard: return "Dashboard"
         case .field: return "Agent Field"
         case .voice: return "Voice"
@@ -68,6 +72,7 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "checkmark.circle"
         case .prs: return "arrow.triangle.pull"
         case .review: return "checklist"
+        case .reflect: return "chart.bar.xaxis"
         case .issues: return "smallcircle.filled.circle"
         case .memory: return "brain"
         case .calendar: return "calendar"
@@ -75,6 +80,7 @@ enum Section: String, Hashable, CaseIterable {
         case .sessions: return "clock.arrow.circlepath"
         case .jobs: return "timer"
         case .headsDown: return "scope"
+        case .factory: return "hammer"
         case .dashboard: return "gauge.with.dots.needle.50percent"
         case .field: return "sparkles"
         case .voice: return "waveform"
@@ -110,6 +116,7 @@ final class AppModel {
     private(set) var terminals: TerminalsModel?
     private(set) var workspaces: WorkspacesModel?
     private(set) var review: ReviewModel?
+    private(set) var reflect: ReflectModel?
     private(set) var issues: IssuesModel?
     private(set) var prs: PrsModel?
     private(set) var mergeQueue: MergeQueueModel?
@@ -117,8 +124,9 @@ final class AppModel {
     private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
-    private(set) var jobs: JobsModel?
+    private(set) var automations: AutomationsModel?
     private(set) var headsDown: HeadsDownModel?
+    private(set) var factory: FactoryModel?
     private(set) var tasks: TasksModel?
     private(set) var sessions: SessionsModel?
     private(set) var field: AgentFieldModel?
@@ -190,6 +198,7 @@ final class AppModel {
         terminals = TerminalsModel(app: self, client: client)
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
+        reflect = ReflectModel(app: self, client: client)
         issues = IssuesModel(app: self, client: client)
         let mergeQueue = MergeQueueModel(client: client)
         self.mergeQueue = mergeQueue
@@ -198,8 +207,9 @@ final class AppModel {
         memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
-        jobs = JobsModel(client: client)
+        automations = AutomationsModel(app: self, client: client)
         headsDown = HeadsDownModel(app: self, client: client)
+        factory = FactoryModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
         sessions = SessionsModel(app: self, client: client)
         field = AgentFieldModel(client: client)
@@ -207,9 +217,15 @@ final class AppModel {
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
-        if device == nil {
-            Task { self.device = try? await client.me() }
-        }
+        Task { await loadDevice() }
+    }
+
+    /// Reads this device unless it is already known. The read at launch fails
+    /// while the server is down, so what needs its scopes asks again.
+    func loadDevice() async {
+        guard device == nil, let client else { return }
+        guard let read = try? await client.me(), self.client === client else { return }
+        device = read
     }
 
     private func startEvents(server: URL, token: String, connection: UUID) {
@@ -253,6 +269,7 @@ final class AppModel {
         terminals?.resync()
         workspaces?.resync()
         review?.resync()
+        reflect?.resync()
         issues?.resync()
         prs?.resync()
         mergeQueue?.resync()
@@ -260,8 +277,9 @@ final class AppModel {
         memory?.resync()
         calendar?.resync()
         alarms?.resync()
-        jobs?.resync()
+        automations?.resync()
         headsDown?.resync()
+        factory?.resync()
         tasks?.resync()
         sessions?.resync()
     }
@@ -312,14 +330,16 @@ final class AppModel {
         terminals?.stop()
         workspaces?.stop()
         review?.stop()
+        reflect?.stop()
         issues?.stop()
         prs?.stop()
         settings?.stop()
         memory?.stop()
         calendar?.stop()
         alarms?.stop()
-        jobs?.stop()
+        automations?.stop()
         headsDown?.stop()
+        factory?.stop()
         tasks?.stop()
         sessions?.stop()
         field?.close()
@@ -342,6 +362,8 @@ final class AppModel {
         terminals = nil
         workspaces = nil
         review = nil
+        reflect = nil
+        ReviewDraftEdits.shared.byId = [:]
         issues = nil
         prs = nil
         mergeQueue = nil
@@ -349,8 +371,9 @@ final class AppModel {
         memory = nil
         calendar = nil
         alarms = nil
-        jobs = nil
+        automations = nil
         headsDown = nil
+        factory = nil
         tasks = nil
         sessions = nil
         field = nil
@@ -500,6 +523,12 @@ final class AppModel {
         workspaces?.open(id: id, focusSessionKey: focusSessionKey)
     }
 
+    func openFactory(runId: String) {
+        section = .factory
+        factory?.openShapingId = nil
+        factory?.openRunId = runId
+    }
+
     /// Opens the page that owns a PTY session, as the web's
     /// `attentionSurfaceOf` routes it: a workspace's agent or panes go to the
     /// Workspaces page, `tab:terminal/…` panes to the Terminal page. False for
@@ -528,6 +557,11 @@ final class AppModel {
     func openReview(_ request: OpenReviewRequest) {
         section = .review
         review?.open(request)
+    }
+
+    func openReflect(reportId: String) {
+        section = .reflect
+        reflect?.open(reportId)
     }
 
     func openSettings(tab: String? = nil) {

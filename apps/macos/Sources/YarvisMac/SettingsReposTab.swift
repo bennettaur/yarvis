@@ -2,7 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Repositories, as the web's `ReposSection`, `AgentSection`
-/// (with `AgentHarnessesField`), `TerminalSection` and `DiskSection`.
+/// (with `AgentHarnessesField`), the factory sections, `TerminalSection` and
+/// `DiskSection`.
 struct SettingsReposTab: View {
     @State private var model: ReposTabModel
 
@@ -15,6 +16,9 @@ struct SettingsReposTab: View {
             Text("Repositories").font(.title2.bold())
             ReposCard(model: model)
             AgentCard(model: model)
+            FactoryLinesCard(client: model.client, core: model.core, repos: model.repos,
+                             onImported: model.refreshRepos)
+            FactoryContainersCard(client: model.client, repos: model.repos)
             TerminalsCard(model: model)
             DiskCard(model: model)
         }
@@ -43,6 +47,7 @@ private struct ReposCard: View {
                 if model.draft?.id != r.id { RepoCard(model: model, repo: r) }
             }
         }
+        .disabled(model.savingRepo)
         .confirmationDialog("Remove this repo from the registry? Existing clones on disk are left alone.",
                             isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
                             presenting: model.deleting) { r in
@@ -111,8 +116,24 @@ private struct RepoEditor: View {
                     TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
                 }
             }
+            if model.draft?.id != nil { factoryIdentity }
+            if model.draft?.id != nil && model.draft?.buildsAsApp == true {
+                Toggle(isOn: field(\.requireSignedApproval, false)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Require a signed approval")
+                        Text("Yarvis approves factory PRs on this repo only with a security key. It doesn't stop a merge on GitHub itself. Add your keys in Settings → Devices first. Changing this may ask for a code from your authenticator app.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            if model.draft?.id != nil {
+                builderIsolation
+                protectedPaths
+            }
             playbooks
             verificationChecks
+            decisionChecks
             HStack {
                 Spacer()
                 Button("Cancel") { model.cancelEdit() }
@@ -122,6 +143,31 @@ private struct RepoEditor: View {
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
         .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
+    }
+
+    private var factoryIdentity: some View {
+        LabeledField(label: "Factory builds as") {
+            Picker("Factory builds as", selection: field(\.githubIdentity, "user")) {
+                ForEach(ReposRules.githubIdentityChoices, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            .labelsHidden()
+            SettingsHint("With the app, Yarvis commits and opens the PR as the bot, and merges only once you approve it in Yarvis (Factory page or the bell) and CI passes. That protects the merge, not the build: the builder still runs as you, and can reach your credentials, above all the GitHub login in your login Keychain, or an SSH agent your setup lets it reach. Each publish also runs its code in CI, with the repo's secrets, before you approve. Needs the app's client ID and private key in Settings → Credentials, and the app installed on this repo.")
+        }
+    }
+
+    @ViewBuilder private var builderIsolation: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            IsolationPicker(label: "Least builder isolation", none: "No floor: the line decides",
+                            selection: field(\.minBuilderIsolation, ""))
+            SettingsHint("A factory build on this repo never runs less isolated than this, whatever its line says. Container builders can't be picked yet.")
+        }
+        Toggle(isOn: field(\.containerBuilds, false)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Builds on Linux")
+                SettingsHint("The repo builds and tests in a Linux container. The factory refuses container builds on a repo without this.")
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 
     private func script(_ label: String, _ helper: String, _ placeholder: String, _ text: Binding<String>) -> some View {
@@ -135,9 +181,9 @@ private struct RepoEditor: View {
     private var playbooks: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("PLAYBOOKS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text("Your own instructions for shipping a PR in this repo. Agents read them as written here and never from the repo itself.")
+            Text("Your own instructions for working in this repo and shipping a PR from it. Agents read them as written here and never from the repo itself.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(ReposRules.playbookFields) { f in
+            ForEach(ReposRules.playbookFields(for: model.draft)) { f in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(f.label.uppercased()).font(.caption)
                     Text(f.hint).font(.caption).foregroundStyle(.secondary)
@@ -147,6 +193,60 @@ private struct RepoEditor: View {
                 }
             }
         }
+    }
+
+    private var protectedPaths: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("PROTECTED PATHS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            BorderedEditor(text: Binding(
+                get: { model.draft?.protectedPaths ?? "" },
+                set: { model.draft?.protectedPaths = $0 }),
+                placeholder: "src/billing\ndb/schema.sql", monospaced: true)
+            Text("One file or folder per line, from the repo's root. A factory PR that changes one always waits for you, whatever its reviewer says.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The repo's own yes/no checks, which the decision model answers from the Verification tab.
+    private var decisionChecks: some View {
+        let checks = model.draft?.decisionChecks ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("DECISION CHECKS (EXPERIMENTAL)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(checks.indices, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        TextField("Check name", text: decisionCheck(i, \.name), prompt: Text("No tokens in logs"))
+                            .textFieldStyle(.roundedBorder)
+                        Button("Remove") { model.draft?.decisionChecks.remove(at: i) }.controlSize(.small)
+                    }
+                    BorderedEditor(text: decisionCheck(i, \.question),
+                                   placeholder: "Does this change write an access token or password to a log?")
+                        .accessibilityLabel("Question")
+                    BorderedEditor(text: decisionCheck(i, \.paths),
+                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
+                                   monospaced: true)
+                        .accessibilityLabel("Paths")
+                }
+                .padding(8)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            }
+            Button("Add check") { model.draft?.decisionChecks.append(DecisionCheckDraft()) }.controlSize(.small)
+        }
+    }
+
+    /// A removed row's fields can be read once more before the list redraws.
+    private func decisionCheck(_ i: Int, _ key: WritableKeyPath<DecisionCheckDraft, String>) -> Binding<String> {
+        Binding(
+            get: {
+                guard let checks = model.draft?.decisionChecks, checks.indices.contains(i) else { return "" }
+                return checks[i][keyPath: key]
+            },
+            set: {
+                guard model.draft?.decisionChecks.indices.contains(i) == true else { return }
+                model.draft?.decisionChecks[i][keyPath: key] = $0
+            })
     }
 
     /// The checks a PR here runs when a run names none. Repo verification

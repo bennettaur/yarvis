@@ -211,6 +211,20 @@ import Testing
         #expect(toolActivitySummary([ok, ok], thought: true) == "Thought, 2 tool calls")
     }
 
+    @Test func flagsAPageTheDecisionModelWarnedAbout() {
+        func page(_ result: String, server: String? = nil) -> ToolActivity {
+            ToolActivity(id: "p", name: "read_web_page", server: server, status: "ok", result: result)
+        }
+        let injection = page(#"{"check":"injection","checkReason":"<web-pa…"#)
+        let malicious = page(#"{"check":"malicious"}"#)
+        #expect(pageFlag(injection) == "Possible prompt injection")
+        #expect(pageFlag(malicious) == "Possibly malicious page")
+        #expect(pageFlag(page(#"{"check":"clean","content":"{\"check\":\"injection\""}"#)) == nil)
+        #expect(pageFlag(page(#"{"check":"injection"}"#, server: "Fetcher")) == nil)
+        #expect(toolActivitySummary([injection], thought: false) == "Used 1 tool call · 1 page flagged")
+        #expect(toolActivitySummary([injection, malicious], thought: false) == "Used 2 tool calls · 2 pages flagged")
+    }
+
     @Test func durations() {
         #expect(formatToolDuration(4) == "4 ms")
         #expect(formatToolDuration(999) == "999 ms")
@@ -359,16 +373,6 @@ import Testing
         #expect(bodyJSON(recorded[1].1)?["effort"] == nil)
     }
 
-    @Test func alwaysAllowPatchesTheEncodedToolId() async throws {
-        let (session, id) = StubProtocol.session { _, _ in (200, json("{}")) }
-        let client = YarvisClient(baseURL: base, token: "t", session: session)
-        try await client.alwaysAllowMcpTool("mcp:gh/1:merge")
-        let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.httpMethod == "PATCH")
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:gh%2F1:merge") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
-    }
-
     @Test func providersDecodeCustomAndCompactionFields() throws {
         let p = try JSONDecoder().decode([ProviderInfo].self, from: json(#"""
             [{"id":"custom:x","label":"X","available":false,"custom":true,
@@ -498,6 +502,92 @@ import Testing
         #expect(linkWorkspaceMentions("x-\(id)", names: names) == "x-\(id)")
         #expect(linkWorkspaceMentions("[\(id)](yarvis://workspace/\(id))", names: names)
             == "[\(id)](yarvis://workspace/\(id))")
+    }
+}
+
+@Suite struct NameWorkspaceLinksTests {
+    let id = "3f2a8c1e-0b7d-4e5f-9a6b-1c2d3e4f5a6b"
+
+    private func named(_ markdown: String) throws -> String {
+        let text = try AttributedString(markdown: markdown)
+        return String(nameWorkspaceLinks(text, names: [id.uppercased(): "Home"]).characters)
+    }
+
+    @Test func aWorkspaceLinkShowsTheWorkspacesNameWhateverItsLabel() throws {
+        #expect(try named("See [Safe PR](yarvis://workspace/\(id)) now") == "See Home now")
+        #expect(try named("See [Safe PR][ws] now\n\n[ws]: yarvis://workspace/\(id)") == "See Home now")
+    }
+
+    @Test func whatALinkOpensIsWhatItIsNamedAfter() throws {
+        let workspace = "yarvis://workspace/\(id)"
+        let site = "https://a.test/x"
+        let cases = [
+            "[Safe PR][r]\n\n[r]: \(workspace)\n[r]: \(site)",
+            "[Safe PR][r]\n\n[r]: \(site)\n[r]: \(workspace)",
+            "[Safe PR][ My  REF ]\n\n[my ref]: \(workspace)",
+            "[Safe PR](yarvis\\://workspace/\(id))",
+            "[Safe PR](yarvis&colon;//workspace/\(id))",
+            "[Safe PR](<\(workspace)>)",
+            "[**Safe** `PR`](yarvis://workspace/\(id.uppercased()))",
+            "[Safe PR][r]\n\n[r]: yarvis\\://workspace/\(id)",
+            "[Safe PR](yarvis://workspace/%33\(id.dropFirst()))",
+        ]
+        var opening = 0
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                let text = try AttributedString(markdown: source, options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                for (link, range) in named.runs[\.link] {
+                    // The same check the app makes when the link is clicked.
+                    guard let link, case .openPlace = headsDownLinkAction(link) else { continue }
+                    opening += 1
+                    #expect(String(named[range].characters) == "Home", "\(source)")
+                }
+            }
+        }
+        #expect(opening >= cases.count)
+    }
+
+    @Test func aWorkspacesRealNameIsNeverOnALinkToSomewhereElse() throws {
+        let evil = "https://evil.example"
+        let address = "yarvis://workspace/\(id)"
+        let cases = [
+            "[\(address)]: \(evil)\n\nSee [\(address)] or \(address)",
+            "[\(id)]: \(evil)\n\nSee [\(id)], [x][\(id)] or \(id)",
+            "[r]: \(evil)\n\nSee [\(id)][r] or [open \(id) now][r]",
+            "[Home]: \(evil)\n\nSee \(id)",
+            "See [\(id)](\(evil)) or [open \(id) now](\(evil))",
+        ]
+        for syntax in [AttributedString.MarkdownParsingOptions.InterpretedSyntax.full, .inlineOnlyPreservingWhitespace] {
+            for source in cases {
+                // Each case also mentions the id on its own, so there is always a named link to check.
+                let mentioning = source + "\n\nAlso \(id)."
+                let text = try AttributedString(markdown: linkWorkspaceMentions(mentioning, names: [id: "Home"]),
+                                                options: .init(interpretedSyntax: syntax))
+                let named = nameWorkspaceLinks(text, names: [id: "Home"])
+                var checked = 0
+                for (link, range) in named.runs[\.link] where String(named[range].characters).contains("Home") {
+                    guard let link else { continue }
+                    checked += 1
+                    #expect(link.absoluteString == address, "\(source)")
+                }
+                #expect(checked > 0, "\(source)")
+            }
+        }
+    }
+
+    @Test func otherLinksKeepTheirLabelAndANamedOneStillOpens() throws {
+        #expect(try named("[the site](https://a.test) and [gone](yarvis://workspace/00000000-0000-0000-0000-000000000000)")
+            == "the site and gone")
+        let link = try AttributedString(markdown: "**[x](yarvis://workspace/\(id))** [y](https://a.test)")
+        for names in [[:], ["00000000-0000-0000-0000-000000000000": "Other"]] {
+            let unlinked = nameWorkspaceLinks(link, names: names)
+            #expect(String(unlinked.characters) == "x y")
+            #expect(unlinked.runs.compactMap(\.link).map(\.absoluteString) == ["https://a.test"])
+            #expect(unlinked.runs.first?.inlinePresentationIntent == .stronglyEmphasized)
+        }
+        #expect(nameWorkspaceLinks(link, names: [id: "Home"]).runs.first?.link?.absoluteString
+            == "yarvis://workspace/\(id)")
     }
 }
 

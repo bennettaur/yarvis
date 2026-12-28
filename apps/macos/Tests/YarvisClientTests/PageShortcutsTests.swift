@@ -2,8 +2,8 @@ import Testing
 @testable import YarvisClient
 
 @Suite struct PageShortcutsTests {
-    @Test func reviewTakesNoDigit() {
-        #expect(digitShortcutPageIds(["chat", "tasks", "review", "calendar"]) == ["chat", "tasks", "calendar"])
+    @Test func reviewReflectAndFactoryTakeNoDigit() {
+        #expect(digitShortcutPageIds(["chat", "tasks", "review", "reflect", "factory", "calendar"]) == ["chat", "tasks", "calendar"])
     }
 
     @Test func onlyTheFirstNineGetOne() {

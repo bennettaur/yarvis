@@ -33,6 +33,7 @@
   --color-primary-foreground: var(--color-white);
   --color-secondary: var(--color-zinc-800);
   --color-secondary-foreground: var(--color-zinc-100);
+  --color-muted: var(--color-zinc-800);
   --color-muted-foreground: var(--color-zinc-400);
   --color-accent: var(--color-zinc-800);
   --color-accent-foreground: var(--color-zinc-100);
@@ -414,7 +415,7 @@
  */
 :is(li, section):has(> [data-review-item="finding"]:focus-within) {
   outline: 2px solid var(--color-sky-400);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 
 /* The shell owns the full viewport and manages its own scroll regions. */

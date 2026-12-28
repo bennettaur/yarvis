@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { assessReview, draftComments, reviewSummary, whereToLook } from "./decision";
+import { assessReview, draftComments, postedAsDraft, reviewSummary } from "./decision";
+import type { ReviewDraft } from "./drafts";
 import type { MutationRun } from "./mutation";
 import type { VerificationUpstack } from "./verification";
 import {
@@ -150,6 +151,8 @@ describe("the suggested decision", () => {
         "Repo verification: 1 command didn't run, so nothing is known from it",
       ]);
     }
+    const noCommands = { ...clean, repoVerify: { status: "incomplete" as const, findings: [] } };
+    expect(assessReview(noCommands, green, items()).suggestion).toBe("review_deeper");
   });
 
   it("still suggests approving beside improvements, which are follow-ups", () => {
@@ -189,7 +192,6 @@ describe("the suggested decision", () => {
       ["Improvements", "high", false],
       ["Improvements", "medium", false],
     ]);
-    expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
   });
 
   it("holds the PR on a security finding", () => {
@@ -251,6 +253,29 @@ describe("the suggested decision", () => {
       ["Reaches an old bug", undefined, undefined],
       ["In the change", "src/new.ts", 7],
     ]);
+  });
+
+  it("doesn't count or draft what the second opinion disproved", () => {
+    const at = { detail: "d", severity: "medium" as const, path: "src/new.ts", line: 7 };
+    const report = (folded?: true): VerificationReport => ({
+      ...clean,
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at, folded }] },
+      claims: { items: [], gaps: [{ title: "Gap", ...at, folded }] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at, folded }],
+      },
+    });
+    const titles = (r: VerificationReport) =>
+      draftComments(r, [], new Set(["bugs", "claims", "risk"]))
+        .filter((d) => !d.folded)
+        .map((d) => d.title);
+    expect(titles(report()).sort()).toEqual(["Bug", "Concern", "Gap"]);
+    expect(titles(report(true))).toEqual([]);
+    expect(assessReview(report(), green, items()).concerns).toEqual(["2 medium findings"]);
+    expect(assessReview(report(true), green, items()).suggestion).toBe("approve");
   });
 
   it("asks for changes for a high bug, like any other high finding", () => {
@@ -595,6 +620,46 @@ describe("drafting a request for changes", () => {
       ["Risk", "Nit", "low", false, "src/chat.tsx", 5],
       ["CI", "tests: failed", "high", true, undefined, undefined],
     ]);
+    const [ledger] = draftComments(
+      {
+        mustRead: [],
+        claims: {
+          items: [
+            {
+              claim: "Logs misses",
+              source: "title",
+              status: "partial",
+              support: "argued",
+              evidence: "e",
+            },
+          ],
+          gaps: [],
+          unclaimed: [],
+        },
+      },
+      [],
+      all,
+    );
+    expect(ledger?.source).toBe("Claim ledger: partial");
+    const contradicted = (support: "argued" | "unverified") =>
+      draftComments(
+        {
+          mustRead: [],
+          claims: {
+            items: [
+              { claim: "Retries", source: "title", status: "contradicted", support, evidence: "e" },
+              { claim: "Logs", source: "title", status: "partial", support, evidence: "e" },
+              { claim: "Caches", source: "title", status: "missing", support, evidence: "e" },
+            ],
+            gaps: [],
+          },
+        },
+        [],
+        all,
+      ).map((d) => d.pickedByDefault);
+    expect(contradicted("argued")).toEqual([true, false, true]);
+    // Its line wasn't found, so the reviewer picks it. A missing claim never has one.
+    expect(contradicted("unverified")).toEqual([false, false, true]);
     // No fix, no "Suggested fix" line.
     expect(drafts[5]?.body).not.toContain("Suggested fix");
     expect(drafts[2]?.body).toContain("> Why the timeout?");
@@ -680,47 +745,105 @@ describe("drafting a request for changes", () => {
   });
 });
 
-describe("where to look", () => {
-  it("lists outliers, then high-risk themes, must-reads and high findings, each file once", () => {
-    const report: VerificationReport = {
+describe("findings already posted as drafts", () => {
+  const finding = (title: string, line = 3) => ({
+    title,
+    detail: "d",
+    severity: "high" as const,
+    path: "src/a.ts",
+    line,
+  });
+  const comments = draftComments(
+    {
       ...clean,
-      mustRead: [
-        { path: "src/cache.ts", reason: "the eviction logic" },
-        { path: "src/users.ts", reason: "write path" },
-      ],
-      changeMap: {
-        intent: "i",
-        unmapped: [],
-        themes: [
+      claims: {
+        items: [
           {
-            title: "Cache",
-            description: "",
-            risk: "high",
-            cohesion: "core",
-            question: "",
-            files: [{ path: "src/cache.ts", lines: { start: 5, end: 9 } }],
-          },
-          {
-            title: "Timeout",
-            description: "",
-            risk: "low",
-            cohesion: "outlier",
-            question: "?",
-            files: [{ path: "src/http.ts" }],
+            claim: "Clears it",
+            source: "s",
+            status: "missing",
+            evidence: "",
+            path: "src/a.ts",
+            line: 1,
           },
         ],
+        gaps: [finding("Half done")],
       },
-      performance: {
+      risk: { level: "low", clientImpact: "", mitigations: [], concerns: [finding("Slow")] },
+      tests: {
         status: "issues",
-        findings: [{ title: "N+1", detail: "", severity: "high", path: "src/db.ts", line: 4 }],
+        findings: [
+          { ...finding("No line"), line: undefined },
+          finding("No  Test"),
+          finding("no test", 8),
+          { ...finding("Low"), severity: "low" },
+          finding("Low", 9),
+          { ...finding("Folded"), folded: true },
+          finding("Folded", 10),
+          finding("No line", 11),
+          { ...finding("Folded later"), folded: true },
+        ],
       },
-    };
-    expect(whereToLook(report)).toEqual([
-      { path: "src/http.ts", line: undefined, reason: "Outlier: Timeout" },
-      { path: "src/cache.ts", line: 5, reason: "High risk: Cache" },
-      { path: "src/users.ts", line: undefined, reason: "write path" },
-      { path: "src/db.ts", line: 4, reason: "Performance: N+1" },
+    },
+    [],
+    new Set(),
+  );
+  const titles = (
+    sourceKey: string,
+    status: ReviewDraft["status"] = "posted",
+    source = "verification",
+  ) => {
+    const ids = postedAsDraft(comments, [
+      {
+        id: "d",
+        source,
+        sourceKey,
+        label: "",
+        path: "src/a.ts",
+        line: 1,
+        headSha: "older",
+        title: "",
+        body: "",
+        editedBody: null,
+        status,
+        outcome: null,
+        stale: false,
+      },
     ]);
-    expect(whereToLook(null)).toEqual([]);
+    return comments.filter((c) => ids.has(c.id)).map((c) => c.title);
+  };
+  const ids = (sourceKey: string) =>
+    comments.filter((c) => c.draftKey === sourceKey).map((c) => c.id);
+
+  it("matches them by the key the server gives the draft", () => {
+    expect(titles("claim:src/a.ts:clears it")).toEqual(["Clears it"]);
+    expect(titles("gap:src/a.ts:half done")).toEqual(["Half done"]);
+    expect(titles("risk:src/a.ts:slow")).toEqual(["Slow"]);
+    expect(titles("tests:src/b.ts:no test")).toEqual([]);
+  });
+
+  it("counts only the first of two findings sharing a key, which is the one that had a draft", () => {
+    expect(titles("tests:src/a.ts:no test")).toEqual(["No  Test"]);
+  });
+
+  it("skips the findings the server makes no draft from", () => {
+    expect(ids("tests:src/a.ts:no line")).toEqual(["tests:src/a.ts:11:No line"]);
+    expect(ids("tests:src/a.ts:folded")).toEqual(["tests:src/a.ts:10:Folded"]);
+  });
+
+  it("still counts a finding posted before it folded", () => {
+    expect(titles("tests:src/a.ts:folded later")).toEqual(["Folded later"]);
+  });
+
+  it("doesn't take a finding for posted when a low one, not offered here, had the draft", () => {
+    expect(titles("tests:src/a.ts:low")).toEqual([]);
+  });
+
+  it("leaves out a draft that hasn't posted", () => {
+    expect(titles("tests:src/a.ts:no test", "accepted")).toEqual([]);
+  });
+
+  it("leaves out a draft that came from somewhere else", () => {
+    expect(titles("tests:src/a.ts:no test", "posted", "other")).toEqual([]);
   });
 });

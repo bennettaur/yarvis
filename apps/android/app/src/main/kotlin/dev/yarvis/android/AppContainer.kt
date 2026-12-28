@@ -17,22 +17,26 @@ import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.CodePromptState
 import dev.yarvis.android.data.SavedSession
 import dev.yarvis.android.data.SessionStore
+import dev.yarvis.android.data.WorkspaceListPrefs
 import dev.yarvis.android.lock.AppLock
 import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockPrefs
 import dev.yarvis.android.notify.AttentionNotifier
 import dev.yarvis.android.ui.signin.SignInGateway
+import dev.yarvis.android.ui.voice.phoneVoiceDevices
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.UUID
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -45,7 +49,23 @@ class SignedInSession(
     /** Chat turns, which outlive the thread that started them until sign-out. */
     val chatTurns: ChatTurns,
     val id: String = UUID.randomUUID().toString(),
-)
+) {
+    /** The user tapped Sign out. The screens stay up until the server has answered the revoke. */
+    val signingOut = MutableStateFlow(false)
+
+    /**
+     * Where a page sends the user's changes and answers. One finishes after its page is
+     * left, and none is sent once the user signs out, even one waiting for a fresh code.
+     */
+    val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Ends everything the user had started, so nothing is sent after they tap Sign out. */
+    fun startSigningOut() {
+        signingOut.value = true
+        writes.cancel()
+        chatTurns.stopAll()
+    }
+}
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -74,6 +94,16 @@ class AppContainer(private val context: Context) {
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
+    // Longer than the server's own limit on a transcription, which can take a minute. Its own
+    // dispatcher, since a long reply queues many calls and a host gets only a few at once.
+    private val voiceHttp: OkHttpClient = http.newBuilder()
+        .callTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .dispatcher(Dispatcher())
+        .build()
+
+    val voiceDevices = phoneVoiceDevices(context)
+
     /** Kept across sign-outs, since it guards the device rather than one account. */
     val appLock = AppLock(
         object : LockPrefs {
@@ -92,6 +122,11 @@ class AppContainer(private val context: Context) {
         override suspend fun save(provider: String, model: String) = store.saveChatModel(provider, model)
     }
 
+    val workspaceListPrefs = object : WorkspaceListPrefs {
+        override suspend fun groupByRun() = store.groupWorkspacesByRun()
+        override suspend fun saveGroupByRun(byRun: Boolean) = store.saveGroupWorkspacesByRun(byRun)
+    }
+
     val signInGateway = object : SignInGateway {
         override suspend fun isSetupRequired(server: HttpUrl) = AuthClient(server, http).status().setupRequired
 
@@ -108,7 +143,7 @@ class AppContainer(private val context: Context) {
     private var stopStreamsJob: Job? = null
 
     /** The session [signOut] is revoking, so a 401 or 4401 it causes is not a second sign-out. */
-    private var signingOut: SignedInSession? = null
+    private var revoking: SignedInSession? = null
 
     init {
         scope.launch {
@@ -150,6 +185,7 @@ class AppContainer(private val context: Context) {
             token,
             http.newBuilder().addInterceptor(signOutOn401).build(),
             streamHttp = streamHttp.newBuilder().addInterceptor(signOutOn401).build(),
+            voiceHttp = voiceHttp.newBuilder().addInterceptor(signOutOn401).build(),
             codePrompt = codePrompt,
         )
         val events = ServerEventsSocket(server, token, streamHttp)
@@ -163,8 +199,9 @@ class AppContainer(private val context: Context) {
     /** Revokes the device on the server when it can, then forgets the token. */
     fun signOut() {
         val session = (auth.value as? AuthState.SignedIn)?.session ?: return
-        if (signingOut === session) return
-        signingOut = session
+        if (revoking === session) return
+        revoking = session
+        session.startSigningOut()
         // Close the streams first so they don't reconnect on the 4401. The guard is what
         // keeps that 4401, or a 401, from signing out a second time.
         session.attention.stop()
@@ -196,11 +233,12 @@ class AppContainer(private val context: Context) {
      */
     private suspend fun forget(session: SignedInSession, notice: String? = null, bySignOut: Boolean = false) {
         if ((auth.value as? AuthState.SignedIn)?.session !== session) return
-        if (signingOut === session && !bySignOut) return
-        signingOut = null
+        if (revoking === session && !bySignOut) return
+        revoking = null
         // Signed out before the first suspension, so a second forget() that was
         // waiting can't pass the identity check above and overwrite the notice.
         _auth.value = AuthState.SignedOut(session.serverUrl.toString(), notice)
+        session.writes.cancel()
         session.attention.stop()
         session.chatTurns.stopAll()
         notifier.stopFollowing()

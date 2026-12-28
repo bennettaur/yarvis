@@ -150,6 +150,25 @@ extension YarvisClient {
         try await send("POST", Self.headsDownPath("/questions/\(encodePathSegment(id))/answer"), body: .object(body))
     }
 
+    /// Approves an MCP tool's call, then lets heads-down mode call the tool
+    /// without asking, and chat as well when `inChatToo`. In that order, so a refused answer allows nothing.
+    /// Allows only the definition `hash` names, the one the user was asked about.
+    /// Returns why the tool still asks when only the second step failed.
+    public func approveAndAlwaysAllow(_ tool: String, hash: String, questionId: String,
+                                      inChatToo: Bool = false) async throws -> ToolAllowError? {
+        try await answerHeadsDownQuestion(id: questionId, choice: "approve")
+        let why: String
+        do {
+            let outcome = try await setToolsConsent([ShownTool(id: tool, contentHash: hash)],
+                                                    ToolConsent(chat: inChatToo ? "auto" : nil, headsDown: true))
+            if !outcome.updated.isEmpty { return nil }
+            why = "it or its suggested risk changed after this prompt was shown, or the server removed it."
+        } catch {
+            why = error.localizedDescription
+        }
+        return ToolAllowError(tool: tool, message: "The call was approved, but \(showInvisible(tool)) still asks each time: \(why)")
+    }
+
     public func dismissHeadsDownQuestion(id: String) async throws {
         try await send("POST", Self.headsDownPath("/questions/\(encodePathSegment(id))/dismiss"), body: .object([:]))
     }
@@ -166,6 +185,32 @@ extension YarvisClient {
         if let status { body["status"] = .string(status) }
         if let paused { body["paused"] = .bool(paused) }
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
+    }
+
+    /// The head commit GitHub shows for a ship stream's PR now, to show before marking it.
+    public func safeToShipHead(id: String) async throws -> String {
+        struct Head: Decodable { var headSha: String }
+        return try await get(Head.self, Self.safeToShipPath(id)).headSha
+    }
+
+    /// Marks a ship stream's PR safe to ship at `headSha`. Refused when the PR has a newer commit.
+    /// Returns the stream's `ship` with the mark on it.
+    public func markSafeToShip(id: String, headSha: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("POST", id: id, body: .object(["headSha": .string(headSha)]))
+    }
+
+    public func unmarkSafeToShip(id: String) async throws -> WorkStreamShip {
+        try await changeSafeToShip("DELETE", id: id)
+    }
+
+    private static func safeToShipPath(_ id: String) -> String {
+        sidecar("/api/work-streams/\(encodePathSegment(id))/safe-to-ship")
+    }
+
+    private func changeSafeToShip(_ method: String, id: String, body: JSONValue? = nil) async throws -> WorkStreamShip {
+        // The answer is a stream without its links, so it doesn't decode as a `WorkStream`.
+        struct Changed: Decodable { var ship: WorkStreamShip }
+        return try Self.decode(Changed.self, await send(method, Self.safeToShipPath(id), body: body)).ship
     }
 
     /// Review prep's PRs, shown on the Overview.
@@ -194,21 +239,21 @@ public struct HeadsDownLoad: Sendable {
     public var reviewStream: ReviewStream?
     /// Why the first of the main lists (state, questions, streams, passes,
     /// messages) failed. Auto-approvals only add to the page, so a failed read
-    /// of them leaves the last list up without an error; routines show their
-    /// own error in place of the list.
+    /// of them leaves the last list up without an error; routines have
+    /// their own error, shown on the line that counts them.
     public var failure: String?
     public var routinesFailure: String?
 
     /// Reads every list at once.
     public static func read(_ client: YarvisClient) async -> HeadsDownLoad {
-        async let state = outcome { try await client.headsDownState() }
-        async let questions = outcome { try await client.headsDownQuestions() }
-        async let streams = outcome { try await client.workStreams() }
-        async let passes = outcome { try await client.headsDownPasses() }
-        async let messages = outcome { try await client.headsDownMessages() }
-        async let approvals = outcome { try await client.headsDownAutoApprovals() }
-        async let routines = outcome { try await client.headsDownRoutines() }
-        async let reviewStream = outcome { try await client.reviewStream() }
+        async let state = asyncResult { try await client.headsDownState() }
+        async let questions = asyncResult { try await client.headsDownQuestions() }
+        async let streams = asyncResult { try await client.workStreams() }
+        async let passes = asyncResult { try await client.headsDownPasses() }
+        async let messages = asyncResult { try await client.headsDownMessages() }
+        async let approvals = asyncResult { try await client.headsDownAutoApprovals() }
+        async let routines = asyncResult { try await client.headsDownRoutines() }
+        async let reviewStream = asyncResult { try await client.reviewStream() }
 
         var load = HeadsDownLoad()
         var failures: [String] = []
@@ -230,13 +275,5 @@ public struct HeadsDownLoad: Sendable {
         case .failure(let e): load.routinesFailure = e.localizedDescription
         }
         return load
-    }
-}
-
-private func outcome<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, Error> {
-    do {
-        return .success(try await body())
-    } catch {
-        return .failure(error)
     }
 }

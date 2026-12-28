@@ -14,6 +14,8 @@ public struct FindingOpinion: Codable, Sendable, Equatable, Hashable {
     /// The code that backs the verdict.
     public var path: String?
     public var line: Int?
+    /// The text of the line it cites, as the server found it there.
+    public var quote: String?
     /// True when the check that found it ran on the second opinion's model.
     public var sameModel: Bool?
 
@@ -61,7 +63,7 @@ public struct SecondOpinionCheck: Codable, Sendable, Equatable {
         if let sameModelWarning { lines.append(sameModelWarning) }
         if unjudged > 0 { lines.append("It gave no verdict on \(unjudged) it was given.") }
         if tally.outdated > 0 {
-            lines.append("\(tally.outdated) of its verdicts are about results that have been replaced since. Run it again to judge the new ones.")
+            lines.append("\(tally.outdated) of its verdicts are about results that have been replaced since, so they aren't shown.")
         }
         return lines
     }
@@ -72,6 +74,18 @@ public func secondOpinionSameModelText(_ sections: [String]) -> String? {
     if sections.isEmpty { return nil }
     let labels = sections.map { key in ReposRules.reportSections.first { $0.key == key }?.label ?? key }
     return "Same model as \(labels.joined(separator: ", ")), so it may share their blind spots."
+}
+
+/// A finding's text with its fix, for a comment. Mirrors the server's review drafts.
+private func commentText(_ detail: String, fix: String?) -> String {
+    guard let fix, !fix.isEmpty else { return detail }
+    return detail.isEmpty ? "Suggested fix: \(fix)" : "\(detail)\n\nSuggested fix: \(fix)"
+}
+
+/// The same as the web stores it with feedback and shows it. Mirrors its `withFix`.
+private func textWithFix(_ detail: String, fix: String?) -> String {
+    guard let fix, !fix.isEmpty else { return detail }
+    return "\(detail)\nSuggested fix: \(fix)"
 }
 
 public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
@@ -91,12 +105,34 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var quote: String?
     /// The server found no line for what it quotes, so it has none to open or post on.
     public var noLine: Bool?
+    /// Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view.
+    public var folded: Bool?
+    /// Set by the server when the reviewer rejected it, or one like it.
+    public var rejectedBefore: RejectedBefore?
 
-    /// `detail` with the fix, for a comment. Mirrors the server's review drafts.
-    public var commentDetail: String {
-        guard let fix, !fix.isEmpty else { return detail }
-        return detail.isEmpty ? "Suggested fix: \(fix)" : "\(detail)\n\nSuggested fix: \(fix)"
+    public var commentDetail: String { commentText(detail, fix: fix) }
+    public var detailWithFix: String { textWithFix(detail, fix: fix) }
+}
+
+/// The reviewer's rejections that match a finding, on this run or an earlier one.
+public struct RejectedBefore: Codable, Sendable, Equatable, Hashable {
+    /// What to clear to take one of them back.
+    public struct Answer: Codable, Sendable, Equatable, Hashable {
+        public var runId: String
+        public var section: String
+        public var kind: String
+        public var itemKey: String
+        public var item: FeedbackItem
     }
+
+    /// The closest one's, then the newest's.
+    public var reason: String?
+    /// Empty when they were only of findings like it.
+    public var answers: [Answer]
+    /// Set when they are why the finding is out of view. Without it they are only noted on it.
+    public var folds: Bool?
+
+    public var note: String { answers.isEmpty ? "You rejected one like this before" : "You rejected this before" }
 }
 
 /// One check's verdict and what it found.
@@ -159,6 +195,13 @@ public struct RepoVerifyCheck: Codable, Sendable, Equatable {
     public var skipped: [SkippedStep]?
 }
 
+/// The check that follows the user's playbook for the repo.
+public struct PlaybookVerifyCheck: Codable, Sendable, Equatable {
+    public var status: String
+    public var findings: [VerificationFinding]
+    public var skipped: [SkippedStep]?
+}
+
 /// The malicious-intent check, plus what the server's fixed rules found.
 public struct MaliceCheck: Codable, Sendable, Equatable {
     public var status: String
@@ -190,6 +233,59 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var quote: String?
     /// The server found no line for what it quotes, so it has none to open or post on.
     public var noLine: Bool?
+    /// "high", "medium" or "low". Nil on a report from before concerns carried it.
+    public var severity: String?
+    /// Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view.
+    public var folded: Bool?
+    /// Set by the server when the reviewer rejected it, or one like it.
+    public var rejectedBefore: RejectedBefore?
+
+    public var commentDetail: String { commentText(detail, fix: fix) }
+    public var detailWithFix: String { textWithFix(detail, fix: fix) }
+}
+
+/// A place in the code backing a claim: the test that proves a change, or the guard that contains it.
+public struct VerificationProof: Codable, Sendable, Equatable, Hashable {
+    public var text: String
+    public var path: String?
+    public var line: Int?
+
+    public init(text: String, path: String? = nil, line: Int? = nil) {
+        self.text = text
+        self.path = path
+        self.line = line
+    }
+}
+
+/// A control that limits a risk. `addresses` is the title of the concern or
+/// change it limits, empty when the agent didn't say.
+public struct VerificationMitigation: Codable, Sendable, Equatable, Hashable, ExpressibleByStringLiteral {
+    public var text: String
+    public var addresses: String
+    public var path: String?
+    public var line: Int?
+
+    public init(text: String, addresses: String = "", path: String? = nil, line: Int? = nil) {
+        self.text = text
+        self.addresses = addresses
+        self.path = path
+        self.line = line
+    }
+
+    public init(stringLiteral value: String) { self.init(text: value) }
+
+    /// A report from before mitigations were tied to a risk stores a bare string.
+    public init(from decoder: Decoder) throws {
+        if let text = try? decoder.singleValueContainer().decode(String.self) {
+            self.init(text: text)
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(text: try c.decode(String.self, forKey: .text),
+                  addresses: try c.decodeIfPresent(String.self, forKey: .addresses) ?? "",
+                  path: try c.decodeIfPresent(String.self, forKey: .path),
+                  line: try c.decodeIfPresent(Int.self, forKey: .line))
+    }
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
@@ -209,6 +305,10 @@ public struct VerificationChange: Codable, Sendable, Equatable, Hashable {
     public var path: String?
     public var line: Int?
     public var band: Int
+    /// The test that shows it works. Nil when there is none, and on older reports.
+    public var proof: VerificationProof?
+    /// What to add to the PR to prove or contain it; empty or nil for a proven change.
+    public var fix: String?
 }
 
 public struct VerificationImpact: Codable, Sendable, Equatable {
@@ -221,13 +321,15 @@ public struct VerificationImpact: Codable, Sendable, Equatable {
     public var counts: [String: Int]
     /// Highest band first.
     public var changes: [VerificationChange]
+    /// The band with no change proven: the risk before the PR's tests count. Nil on older reports.
+    public var potentialBand: Int?
 }
 
 public struct VerificationRisk: Codable, Sendable, Equatable {
     /// "low", "medium" or "high".
     public var level: String
     public var clientImpact: String
-    public var mitigations: [String]
+    public var mitigations: [VerificationMitigation]
     public var concerns: [VerificationConcern]
     public var impact: VerificationImpact?
 }
@@ -244,6 +346,8 @@ public struct VerificationMustRead: Codable, Sendable, Equatable, Hashable {
     public var reason: String
     public var lines: LineRange?
     public var flags: [Flag]?
+    /// What goes wrong if a mistake here is missed. Nil or empty on older reports.
+    public var why: String?
 }
 
 /// Which changed files the run's agents read, counted by the server. When
@@ -274,13 +378,17 @@ public struct ReportCoverage: Codable, Sendable, Equatable {
     public var isKnown: Bool { unknown != true && examined != nil }
 }
 
-/// A Mermaid flowchart of the flow the change sits in; `mermaid` is empty
-/// when there was none to draw.
+/// The flow the change sits in. It has no `graph` and an empty `mermaid` when
+/// there was none to draw.
 public struct VerificationFlow: Codable, Sendable, Equatable {
     public var title: String
     public var explanation: String
+    /// An older report's drawing, as a Mermaid flowchart.
     public var mermaid: String
+    /// An older report's drawing was over the size limit, so it was dropped.
     public var tooLarge: Bool?
+    /// Its steps, the changed ones marked by the server from the diff.
+    public var graph: PrGuideGraph?
 }
 
 /// `rating` is "no-simpler", "simpler", "much-simpler" or "unrated".
@@ -292,6 +400,9 @@ public struct VerificationApproach: Codable, Sendable, Equatable {
     public var line: Int?
 }
 
+/// "none" is for a theme no mistake in can hurt anyone: accurate docs, tests, a passive rename.
+public func themeRiskLabel(_ risk: String) -> String { risk == "none" ? "no risk" : "\(risk) risk" }
+
 public struct ChangeTheme: Codable, Sendable, Equatable, Hashable {
     public struct File: Codable, Sendable, Equatable, Hashable {
         public var path: String
@@ -300,13 +411,21 @@ public struct ChangeTheme: Codable, Sendable, Equatable, Hashable {
 
     public var title: String
     public var description: String
-    /// "low", "medium" or "high".
+    /// "none", "low", "medium" or "high".
     public var risk: String
     /// "core", "supporting" or "outlier".
     public var cohesion: String
     /// For an outlier, what to ask the author; empty otherwise.
     public var question: String
     public var files: [File]
+    /// What breaks, and for whom, if the theme is wrong. Nil on older reports.
+    public var riskWhy: String?
+    /// What in the PR shows the risk is handled. Nil on older reports.
+    public var proofs: [VerificationProof]?
+    /// What the proofs leave uncovered, as what to add. Nil on older reports.
+    public var unmitigated: String?
+
+    public var riskLabel: String { themeRiskLabel(risk) }
 }
 
 public struct VerificationChangeMap: Codable, Sendable, Equatable {
@@ -314,6 +433,31 @@ public struct VerificationChangeMap: Codable, Sendable, Equatable {
     public var themes: [ChangeTheme]
     /// Changed files no theme names.
     public var unmapped: [String]
+}
+
+/// What running a claim's test on the base and head showed.
+public struct ClaimProof: Codable, Sendable, Equatable, Hashable {
+    /// "proved", "weak", "unchanged", "not-proved", "failed", "flaky", "couldnt-run" or "not-run".
+    public var outcome: String
+    public var reason: String
+    /// False once the PR has moved past the commit it ran on; it counts for nothing then.
+    public var current: Bool
+
+    /// Its test ran on this head and didn't show the claim, so it counts against it.
+    public var isWrong: Bool { current && ["not-proved", "failed", "flaky"].contains(outcome) }
+
+    public var label: String { Self.labels[outcome] ?? outcome }
+
+    static let labels = [
+        "proved": "Proved",
+        "weak": "Weaker proof",
+        "unchanged": "Unchanged",
+        "not-proved": "Not proved",
+        "failed": "Test fails",
+        "flaky": "Flaky test",
+        "couldnt-run": "Couldn't run",
+        "not-run": "Not run",
+    ]
 }
 
 public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
@@ -328,6 +472,40 @@ public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     /// For an unmet claim, the list holding a finding about the same problem
     /// (see `findingListLabel`). That finding is the one drafted as a comment.
     public var coveredBy: String?
+    /// How well the code backs it: "tested", "argued" or "unverified". Nil on a
+    /// report from before the claim ledger.
+    public var support: String?
+    /// The test that checks it, on a "tested" claim.
+    public var test: TestPlace?
+    public var proof: ClaimProof?
+    /// A test that could show it, which the reviewer can have run.
+    public var proofTest: ProofTest?
+    /// What the code does that this claim accounts for.
+    public var behaviours: [SeenBehaviour]?
+
+    public struct TestPlace: Codable, Sendable, Equatable, Hashable {
+        public var path: String
+        public var line: Int?
+    }
+
+    public struct ProofTest: Codable, Sendable, Equatable, Hashable {
+        public var name: String
+        public var reason: String
+        public var slow: Bool?
+        /// It checks something the change leaves alone, so it should pass either way.
+        public var keepsBehaviour: Bool?
+
+        public var summary: String {
+            let speed = slow.map { $0 ? " (slow)" : " (quick)" } ?? ""
+            return "\(name): \(reason)\(speed)"
+        }
+    }
+
+    /// The proof that counts against it.
+    public var wrongProof: ClaimProof? { proof.flatMap { $0.isWrong ? $0 : nil } }
+
+    /// The check it came from: the claim ledger, or the Claims check it replaced.
+    public var sourceLabel: String { support?.isEmpty == false ? claimLedgerLabel : "Claims" }
 }
 
 public struct VerificationClaims: Codable, Sendable, Equatable {
@@ -343,7 +521,24 @@ public struct VerificationClaims: Codable, Sendable, Equatable {
     public var tickets: [Ticket]?
     /// Tickets named but not read, and why.
     public var ticketNotes: [String]?
+    /// What no claim accounts for: a place to look deeper, not a problem. Nil on
+    /// a report from before the claim ledger.
+    public var unclaimed: [SeenBehaviour]?
+    /// Claims past the limit or passed over, any of which could cover something in `unclaimed`.
+    public var claimsNotMatched: Int?
+    /// What the ledger missed, left out or saw too much of.
+    public var blindNotes: [String]?
+
+    /// What the section is called: the claim ledger, or the Claims check it replaced.
+    public var label: String { unclaimed != nil ? claimLedgerLabel : "Claims" }
+
+    /// With claims left unmatched, one of them may cover what `unclaimed` lists.
+    public var unclaimedLabel: String {
+        (claimsNotMatched ?? 0) > 0 ? "No listed claim covers this" : "Not in the description"
+    }
 }
+
+public let claimLedgerLabel = "Claim ledger"
 
 /// Each section's newest result put together. A section with no result is absent.
 public struct VerificationReport: Codable, Sendable, Equatable {
@@ -361,7 +556,10 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var comments: VerificationCheck?
     public var observability: VerificationCheck?
     public var quality: VerificationCheck?
+    public var bugs: VerificationCheck?
+    public var improvements: VerificationCheck?
     public var repoVerify: RepoVerifyCheck?
+    public var playbookVerify: PlaybookVerifyCheck?
     public var secondOpinion: SecondOpinionCheck?
     public var approach: VerificationApproach?
     public var flow: VerificationFlow?
@@ -380,6 +578,9 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         case "observability": return observability
         case "quality": return quality
         case "repoVerify": return repoVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
+        case "bugs": return bugs
+        case "improvements": return improvements
+        case "playbookVerify": return playbookVerify.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         case "secondOpinion": return secondOpinion.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         default: return nil
         }
@@ -401,7 +602,7 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     /// this server is running it, so its events can be followed.
     public var live: Bool
     public var headSha: String?
-    /// True when `headSha` is the PR's head now.
+    /// True when `headSha` is the PR's head now, or nothing it read has changed since.
     public var current: Bool
     public var error: String?
     public var costUsd: Double?
@@ -409,6 +610,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var finishedAt: String?
     /// Why its answer covers only part of the change, on a result where it does.
     public var incomplete: String?
+    /// The commit the answer is from, when nothing the check read has changed since.
+    public var reusedFrom: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {
@@ -422,6 +625,13 @@ public struct ChecklistItem: Codable, Sendable, Equatable {
     public var latest: ChecklistRun?
     /// The newest run that answered for it: the one the report shows.
     public var result: ChecklistRun?
+}
+
+/// The runs whose results the Verification tab shows. The flow diagram has a
+/// tab of its own.
+public func shownVerificationRuns(_ items: [ChecklistItem]) -> [String] {
+    var seen: Set<String> = []
+    return items.compactMap { $0.section == "flow" ? nil : $0.result?.id }.filter { seen.insert($0).inserted }
 }
 
 public struct VerificationChecklist: Codable, Sendable, Equatable {
@@ -439,16 +649,160 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
     public var size: VerificationSize?
     /// The tickets named for the newest run that read tickets, to offer again.
     public var namedTickets: [String]
+    /// The sections the PR's repo runs when none are picked.
+    public var defaultSections: [String]?
+    /// Set while the second opinion waits for the checks, or runs.
+    public var secondOpinionPending: Bool?
+    /// What would stop a finding in the report from recurring, newest first.
+    public var prevention: [PreventionSuggestion]?
+    /// What looking for those cost at this head, over every run.
+    public var preventionCostUsd: Double?
+    /// Set when a session on those would run on an agent whose tools Yarvis can't limit.
+    public var preventionUnlimitedTools: Bool?
+    /// The newest run of the shown claims' tests. Its results are on the claims.
+    public var claimProof: ClaimProofRun?
+}
+
+public struct ClaimProofRun: Codable, Sendable, Equatable {
+    public var id: String
+    /// "running", "succeeded", "failed" or "cancelled".
+    public var status: String
+    /// Why no test ran.
+    public var error: String?
+    public var current: Bool
+}
+
+/// A check that would have caught some of the report's findings.
+public struct PreventionSuggestion: Codable, Sendable, Equatable, Identifiable {
+    public struct Finding: Codable, Sendable, Equatable {
+        public var section: String
+        public var title: String
+        public var path: String?
+        public var line: Int?
+    }
+
+    public struct JoinedCheck: Codable, Sendable, Equatable {
+        public var name: String
+        public var path: String
+        public var line: Int
+    }
+
+    public struct PastCase: Codable, Sendable, Equatable {
+        public var pr: PrRef
+        public var title: String
+        public var path: String?
+        public var line: Int?
+    }
+
+    public struct Place: Codable, Sendable, Equatable {
+        public var path: String
+        public var line: Int
+    }
+
+    public var id: String
+    /// "lint-rule", "hook", "test" or "custom-tool".
+    public var kind: String
+    public var change: String
+    /// The report's findings it would have caught, most severe first.
+    public var findings: [Finding]
+    /// The command it joins, and the line that defines it.
+    public var check: JoinedCheck
+    /// Problems on the repo's other PRs that the reviewer agreed with.
+    public var pastCases: [PastCase]
+    public var falseAlarms: [Place]
+    /// The reviewer sent it to a session.
+    public var started: Bool
+    /// The session's workspace, until it is deleted.
+    public var workspaceId: String?
+
+    public var kindLabel: String { Self.kindLabels[kind] ?? kind }
+
+    static let kindLabels = [
+        "lint-rule": "a lint rule", "hook": "a hook", "test": "a test", "custom-tool": "a custom check",
+    ]
+
+    /// How often it came up and what it would cost, as "seen on 2 other PRs · …".
+    public var facts: String {
+        let prs = Set(pastCases.map(\.pr)).count
+        var parts = ["seen on \(reportPlural(prs, "other PR", "other PRs"))"]
+        if !falseAlarms.isEmpty { parts.append(reportPlural(falseAlarms.count, "likely false alarm", "likely false alarms")) }
+        parts.append("runs in \(check.name)")
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The claims whose tests can be run at this commit, and their newest run.
+public struct ClaimTests: Sendable, Equatable {
+    public var headSha: String
+    public var claimsRunId: String
+    public var runnable: [VerificationClaim]
+    public var run: ClaimProofRun?
+
+    /// A start the server refused, with the claims and newest run it was asked for with.
+    public struct StartFailure: Sendable, Equatable {
+        var headSha: String
+        var claimsRunId: String
+        var runId: String?
+        var message: String
+
+        public init(_ tests: ClaimTests, message: String) {
+            headSha = tests.headSha
+            claimsRunId = tests.claimsRunId
+            runId = tests.run?.id
+            self.message = message
+        }
+    }
+
+    /// Nil without a claims result for the PR's head.
+    public init?(_ checklist: VerificationChecklist) {
+        guard let head = checklist.headSha, let result = checklist.items.first(where: { $0.section == "claims" })?.result,
+              result.current else { return nil }
+        headSha = head
+        claimsRunId = result.id
+        runnable = (checklist.report?.claims?.items ?? []).filter { $0.proofTest != nil }
+        run = checklist.claimProof
+    }
+
+    /// How many haven't been run on this commit.
+    public var unproven: Int {
+        runnable.filter { $0.proof?.current != true || $0.proof?.outcome == "not-run" }.count
+    }
+
+    /// Why the tests didn't run. A refused start says nothing about another commit's claims or a later run.
+    public func failure(_ start: StartFailure?) -> String? {
+        if let start, start.headSha == headSha, start.claimsRunId == claimsRunId, start.runId == run?.id {
+            return start.message
+        }
+        return run?.error
+    }
+
+    /// The last run left no claim to try again.
+    public var isDone: Bool {
+        guard let run else { return false }
+        return run.status != "running" && run.error == nil && unproven == 0
+    }
+
+    /// Once done, running them again is a detail of the claims, if any are listed.
+    public func isInFold(of claims: [VerificationClaim]) -> Bool { isDone && !claims.isEmpty }
+
+    public var title: String {
+        let count = runnable.count
+        if unproven == 0 { return "Run the claims' tests again" }
+        if unproven < count { return "\(unproven) of \(count) claims' tests haven't run yet" }
+        return count == 1 ? "1 claim has a test that could prove it" : "\(count) claims have a test that could prove them"
+    }
 }
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "security", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "secondOpinion"]
+    public static let checks = ["malice", "security", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "playbookVerify", "improvements", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
-    /// What runs when none are picked: everything but the diagram, the repo's
-    /// own check, and the second opinion, which judges the others once they
-    /// have finished.
-    public static let defaults = all.filter { !["flow", "repoVerify", "secondOpinion"].contains($0) }
+    /// The checks that follow instructions written for the repo.
+    public static let repoSections = ["repoVerify", "playbookVerify"]
+    /// What runs when none are picked, for a repo with no checks of its own
+    /// picked: everything but the diagram, the second opinion, which judges the
+    /// others once they have finished, and the repo's own checks.
+    public static let defaults = all.filter { !(["flow", "secondOpinion"] + repoSections).contains($0) }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -456,7 +810,10 @@ public enum VerificationSections {
 public struct StartedCheck: Codable, Sendable, Equatable {
     public var section: String
     public var runId: String
+    /// True when nothing new started: a run was already going, or the last result was reused.
     public var existing: Bool
+    /// Its last result is shown again, since nothing it read has changed.
+    public var reused: Bool?
 }
 
 public struct StartedVerification: Codable, Sendable, Equatable {
@@ -652,6 +1009,9 @@ public struct MutationRun: Codable, Sendable, Equatable {
     public var finishedAt: String?
     public var isCurrentHead: Bool
     public var live: Bool
+
+    /// The score, when a pass has finished for the PR's head.
+    public var currentSummary: MutationSummary? { isCurrentHead && status == "succeeded" ? summary : nil }
 }
 
 public struct MutationTestingState: Codable, Sendable, Equatable {
@@ -733,7 +1093,10 @@ public let verificationCheckLabels: [String: String] = [
     "comments": "Comment quality",
     "observability": "Observability",
     "quality": "Code quality",
+    "bugs": "Bugs",
+    "improvements": "Improvements",
     "repoVerify": "Repo verification",
+    "playbookVerify": "Playbook verification",
     "secondOpinion": "Second opinion",
 ]
 
@@ -744,9 +1107,6 @@ public func findingListLabel(_ key: String) -> String? {
     switch key {
     case "gaps": return "Unfinished work"
     case "concerns": return "Risk"
-    case "bugs": return "Bugs"
-    case "improvements": return "Improvements"
-    case "playbookVerify": return "Playbook verification"
     default: return verificationCheckLabels[key]
     }
 }
@@ -796,7 +1156,7 @@ public func fileNotes(_ report: VerificationReport?, path: String) -> [FileNote]
     for flag in report.mustRead?.first(where: { $0.path == path })?.flags ?? [] {
         if let line = flag.line, line > 0 { notes.append(FileNote(source: "Looks off", title: flag.note, line: line)) }
     }
-    for c in report.risk?.concerns ?? [] where c.path == path {
+    for c in report.risk?.concerns ?? [] where c.path == path && c.folded != true {
         if let line = c.line, line > 0 { notes.append(FileNote(source: "Risk", title: c.title, detail: c.detail, line: line)) }
     }
     // Skip a covered claim: its finding is already a note, so it would show twice.
@@ -806,14 +1166,14 @@ public func fileNotes(_ report: VerificationReport?, path: String) -> [FileNote]
             notes.append(FileNote(source: "Claim \(label)", title: c.claim, detail: c.evidence, line: line))
         }
     }
-    for g in report.claims?.gaps ?? [] where g.path == path {
+    for g in report.claims?.gaps ?? [] where g.path == path && g.folded != true {
         if let line = g.line, line > 0 {
             notes.append(FileNote(source: "Unfinished work", title: g.title, detail: g.detail, severity: g.severity,
                                   line: line))
         }
     }
     for key in VerificationSections.checks {
-        for f in report.check(key)?.findings ?? [] where f.path == path {
+        for f in report.check(key)?.findings ?? [] where f.path == path && f.folded != true {
             if let line = f.line, line > 0 {
                 notes.append(FileNote(source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.detail,
                                       severity: f.severity, line: line))

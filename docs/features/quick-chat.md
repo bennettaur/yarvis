@@ -142,7 +142,8 @@ The toolbar under the message box holds the rest:
 The Chat tab stays loaded when you switch to another page, so a long answer keeps
 streaming while you do something else. The thread follows a reply as it
 arrives. Scroll up and it stops following; the arrow button at the bottom of
-the thread jumps back to the newest message.
+the thread jumps back to the newest message. If you scroll up and switch to
+another chat or page, the thread is where you left it when you come back.
 
 ### Sending
 
@@ -204,8 +205,12 @@ the message box. It shows one call at a time, with a count of how many are waiti
   and for a moment after a new call appears, so a keystroke meant for something
   else doesn't answer it.
 - **Arguments** shows exactly what the tool will be called with.
-- **Always allow** (MCP tools only) saves your consent for that tool, so it
-  stops asking.
+- **Always allow in chat** (MCP tools only) saves your consent for that tool, so
+  it stops asking in chat. **Always allow in chat and heads-down** also lets
+  [heads-down mode](heads-down.md) call it without asking. It isn't offered for
+  a high-risk tool, which always asks there.
+- The tool's risk and whether you trust its server are shown under the buttons,
+  and you can [change both there](mcp.md#risk-and-trust) (MCP tools only).
 
 See [What it asks before doing](assistant.md#what-it-asks-before-doing) for
 which calls ask.

@@ -185,12 +185,93 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         func files(_ incomplete: Bool) throws -> PrFileSet {
             try JSONDecoder().decode(PrFileSet.self, from: Data(#"{"headSha":"abc","files":[],"incomplete":\#(incomplete)}"#.utf8))
         }
-        let whole = prsMergePin(try files(false))
+        let whole = prsMergePin(try files(false), provider: .github)
         #expect(whole.head == "abc" && whole.refusal == nil)
-        let partial = prsMergePin(try files(true))
+        let partial = prsMergePin(try files(true), provider: .github)
         #expect(partial.head == nil && partial.refusal == tooManyFilesToMerge)
-        let none = prsMergePin(nil)
+        let none = prsMergePin(nil, provider: .github)
         #expect(none.head == nil && none.refusal == nil)
+    }
+
+    private func diff(at head: String?) -> PrDiffCommit {
+        var diff = PrDiffCommit()
+        diff.loaded(PrFileSet(headSha: head, files: [], incomplete: false))
+        return diff
+    }
+
+    @Test func aPushLeavesTheDiffsCommitUntilTheNewOnesAreLoaded() {
+        var diff = diff(at: "old")
+        let current = diff.admits(polled: "old", shown: "old")
+        #expect(current)
+        #expect(diff.newCommitsText(shown: "old", provider: .github) == nil)
+
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        #expect(diff.head == "old")
+        let text = diff.newCommitsText(shown: "old", provider: .github)
+        #expect(text?.contains("stays at old until") == true)
+        #expect(text?.contains("checks") == false)
+
+        diff.loaded(PrFileSet(headSha: "new", files: [], incomplete: false))
+        #expect(diff.head == "new")
+        #expect(diff.newCommitsText(shown: "new", provider: .github) == nil)
+    }
+
+    @Test func aDetailReadAfterAReviewIsLabelledAsNewer() {
+        var diff = diff(at: "old")
+        #expect(diff.differs(from: "new"))
+        #expect(diff.newCommitsText(shown: "new", provider: .github)?
+            .contains("checks and reviews shown are for the new commits") == true)
+        // Polls go on updating a detail that is already for the new commit.
+        let sameAsShown = diff.admits(polled: "new", shown: "new")
+        #expect(sameAsShown)
+        let newerStill = diff.admits(polled: "newer", shown: "new")
+        #expect(!newerStill)
+        #expect(diff.head == "old")
+    }
+
+    @Test func anAzureVoteIsSaidToCoverTheNewCommits() {
+        let text = diff(at: "old").newCommitsText(shown: "new", provider: .azure)
+        #expect(text?.contains("diff stays at old") == true)
+        #expect(text?.contains("your vote covers the whole PR") == true)
+        #expect(text?.contains("anything you approve") == false)
+    }
+
+    @Test func aDiffWithNoCommitCantBeReviewed() {
+        #expect(diff(at: "old").reviewRefusal == nil)
+        let unknown = diff(at: nil)
+        #expect(unknown.reviewRefusal != nil)
+        for provider in [PrProvider.github, .azure] {
+            #expect(unknown.newCommitsText(shown: "new", provider: provider)?.contains("Reload it") == true)
+        }
+        // Still loading: nothing to reload yet, and nothing to review.
+        #expect(PrDiffCommit().reviewRefusal != nil)
+        #expect(PrDiffCommit().newCommitsText(shown: "new", provider: .github) == nil)
+    }
+
+    @Test func aServerThatCantNameTheCommitIsToBeUpdatedNotReloaded() {
+        var old = PrDiffCommit()
+        old.loaded(PrFileSet(headSha: nil, files: [], incomplete: false, outdatedServer: true))
+        #expect(old.reviewRefusal == outdatedServerRefusal)
+        #expect(old.newCommitsText(shown: "new", provider: .azure) == outdatedServerRefusal)
+        #expect(old.loadLabel == nil)
+        #expect(diff(at: nil).loadLabel == "Reload the diff")
+        #expect(diff(at: "old").loadLabel == "Load new commits")
+    }
+
+    @Test func aPushUndoneByAForcePushClearsTheLine() {
+        var diff = diff(at: "old")
+        let pushed = diff.admits(polled: "new", shown: "old")
+        #expect(!pushed)
+        let undone = diff.admits(polled: "old", shown: "old")
+        #expect(undone)
+        #expect(diff.newCommitsText(shown: "old", provider: .github) == nil)
+    }
+
+    @Test func azureNeverHasACommitToMerge() {
+        let files = PrFileSet(headSha: "abc", files: [], incomplete: false)
+        #expect(prsMergePin(files, provider: .github).head == "abc")
+        #expect(prsMergePin(files, provider: .azure).head == nil)
     }
 
     @Test func fileLinksComeFromThePrsOwnLink() {

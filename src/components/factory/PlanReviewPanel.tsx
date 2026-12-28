@@ -1,35 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
+import { acceptShapingPlan, getShapingPlan } from "../../lib/factoryShaping";
+import { showInvisible } from "../../lib/hiddenText";
 import {
-  acceptShapingPlan,
-  getShapingPlan,
-  type PlanReview,
-  type RepoPlan,
-} from "../../lib/factoryShaping";
-import { hiddenParts, showInvisible } from "../../lib/hiddenText";
+  clearPlanEdit,
+  editPlan,
+  type PlanDraft,
+  planAccepted,
+  planEdit,
+  type RepoDraft,
+} from "../../lib/shapingEdits";
 import { errorText } from "./board";
+import HiddenWarning from "./HiddenWarning";
 
 const BUTTON =
   "rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600 disabled:opacity-50";
 const FIELD =
   "w-full rounded-md border border-zinc-800 bg-zinc-950 p-2 text-xs text-zinc-100 outline-none focus:border-zinc-600";
-
-/** The parts of a repo's plan as they are typed, with one criterion a line. */
-interface RepoDraft extends Omit<RepoPlan, "criteria"> {
-  key: number;
-  criteria: string;
-  registered: string | null;
-}
-
-/** Says what a rendered page would hide in `text`. */
-function HiddenWarning({ text }: { text: string }) {
-  const hidden = hiddenParts(text);
-  if (hidden.length === 0) return null;
-  return (
-    <p role="alert" className="text-xs text-amber-400">
-      This has {hidden.join(", ")}.
-    </p>
-  );
-}
 
 function TextField({
   label,
@@ -125,42 +111,56 @@ function RepoFields({
  */
 export default function PlanReviewPanel({
   runId,
+  edited,
   onClose,
   onAccepted,
 }: {
   runId: string;
+  /** The plan as the user has changed it, which shows in place of the one loaded. */
+  edited: PlanDraft | undefined;
   onClose: () => void;
   onAccepted: () => Promise<unknown>;
 }) {
-  const [plan, setPlan] = useState<PlanReview | null>(null);
-  const [title, setTitle] = useState("");
-  const [lineId, setLineId] = useState("");
-  const [repos, setRepos] = useState<RepoDraft[]>([]);
+  const [loaded, setLoaded] = useState<PlanDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setBusy(true);
     setError(null);
+    const replaced = planEdit(runId);
     try {
       const next = await getShapingPlan(runId);
-      setPlan(next);
-      setTitle(next.title);
-      setLineId(next.lines[0]?.id ?? "");
-      setRepos(
-        next.repos.map((repo, key) => ({
+      setLoaded({
+        plan: next,
+        title: next.title,
+        lineId: next.lines[0]?.id ?? "",
+        repos: next.repos.map((repo, key) => ({
           ...repo,
           key,
           criteria: repo.criteria.filter((c) => c.trim() !== "").join("\n"),
         })),
-      );
+      });
+      // Edits made while it loaded stay.
+      if (planEdit(runId) === replaced) clearPlanEdit(runId);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }, [runId]);
-  useEffect(() => void load(), [load]);
+  const draft = edited ?? loaded;
+  // The edits can also go while the panel is open, when a request sent before
+  // the user left the page finishes.
+  const missing = draft === null && !busy && error === null;
+  useEffect(() => {
+    if (missing) void load();
+  }, [missing, load]);
+
+  const { plan = null, title = "", lineId = "", repos = [] } = draft ?? {};
+  const change = (next: (draft: PlanDraft) => Partial<PlanDraft>) => {
+    if (draft) editPlan(runId, draft, next);
+  };
 
   // A line builds only in its own repos.
   const lines = (plan?.lines ?? []).filter(
@@ -186,6 +186,7 @@ export default function PlanReviewPanel({
           tooling: registered ? "" : tooling,
         })),
       });
+      planAccepted(runId);
       await onAccepted();
     } catch (e) {
       setError(errorText(e));
@@ -212,8 +213,8 @@ export default function PlanReviewPanel({
       </div>
       <p className="text-xs text-zinc-500">
         Accepting starts one run with a build for each repo below, and approves the criteria. Each
-        build opens its own draft PR, and you merge it. On a public repo the title and criteria are
-        public once the PR opens.
+        build opens its own draft PR, which you merge unless the line does. On a public repo the
+        title and criteria are public once the PR opens.
       </p>
       {error ? (
         <p role="alert" className="text-xs text-red-400">
@@ -225,12 +226,20 @@ export default function PlanReviewPanel({
         <>
           <label className="block space-y-1 text-xs text-zinc-400">
             <span>Title</span>
-            <input className={FIELD} value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input
+              className={FIELD}
+              value={title}
+              onChange={(e) => change(() => ({ title: e.target.value }))}
+            />
             <HiddenWarning text={title} />
           </label>
           <label className="block space-y-1 text-xs text-zinc-400">
             <span>Line</span>
-            <select className={FIELD} value={line} onChange={(e) => setLineId(e.target.value)}>
+            <select
+              className={FIELD}
+              value={line}
+              onChange={(e) => change(() => ({ lineId: e.target.value }))}
+            >
               {lines.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.name}
@@ -248,9 +257,9 @@ export default function PlanReviewPanel({
               key={repo.key}
               repo={repo}
               onChange={(next) =>
-                setRepos((all) => all.map((r) => (r.key === repo.key ? next : r)))
+                change((d) => ({ repos: d.repos.map((r) => (r.key === repo.key ? next : r)) }))
               }
-              onDrop={() => setRepos((all) => all.filter((r) => r.key !== repo.key))}
+              onDrop={() => change((d) => ({ repos: d.repos.filter((r) => r.key !== repo.key) }))}
             />
           ))}
           <div className="space-y-1">

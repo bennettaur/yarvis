@@ -149,6 +149,7 @@ function HelpMenu({
       {open && (
         <div
           id={panelId}
+          data-page-keys-off
           className="absolute bottom-0 left-full z-40 ml-2 w-60 rounded-lg border border-zinc-700 bg-zinc-900 py-1 shadow-xl"
         >
           {items.map((item) => (
@@ -220,6 +221,9 @@ function KeepAwakeButton() {
   );
 }
 
+const waitingHint = (count = 0) =>
+  count === 1 ? "1 item needs your attention" : `${count} items need your attention`;
+
 /** Slim left icon rail. Primary views at the top, settings pinned to the bottom. */
 export default function NavRail({
   tab,
@@ -230,6 +234,7 @@ export default function NavRail({
   onOpenSetupGuide,
   onStartTour,
   attentionPending,
+  waiting = {},
   showHints = false,
 }: {
   tab: Tab;
@@ -241,6 +246,8 @@ export default function NavRail({
   onStartTour: () => void;
   /** When true, the Omni Chat launcher shows an attention dot. */
   attentionPending: boolean;
+  /** How many pending items open each page; a page with any shows a dot. */
+  waiting?: Partial<Record<Tab, number>>;
   /** Labels each button with the key that reaches it (the modifier is held). */
   showHints?: boolean;
 }) {
@@ -256,6 +263,8 @@ export default function NavRail({
           icon={item.icon}
           active={tab === item.id}
           onClick={() => onTabChange(item.id)}
+          badge={waiting[item.id] !== undefined}
+          badgeHint={waitingHint(waiting[item.id])}
           shortcutKey={tabShortcutDigit(item.id)}
           showHint={showHints}
           tourId={item.id}

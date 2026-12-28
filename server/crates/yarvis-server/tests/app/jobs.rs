@@ -705,12 +705,14 @@ async fn reports_each_registered_jobs_state_including_whether_it_is_due() {
     let before = job_statuses(&jobs, api.db(), Utc::now()).await.unwrap();
     assert!(before.iter().all(|s| s.due));
     assert!(before.iter().all(|s| !s.running));
+    assert!(before.iter().all(|s| s.next_run_at.is_none()));
 
     claim_job(api.db(), "test-a", DEFAULT_LEASE).await.unwrap();
     let after = job_statuses(&jobs, api.db(), Utc::now()).await.unwrap();
     let a = after.iter().find(|s| s.name == "test-a").unwrap();
     assert!(a.running);
     assert!(!a.due);
+    assert!(a.next_run_at.unwrap().0 > Utc::now());
     assert!(!after.iter().find(|s| s.name == "test-b").unwrap().running);
 }
 
@@ -1567,6 +1569,41 @@ mod agent_job_routes {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(updated["job"]["name"], "evening sweep");
         assert_eq!(updated["job"]["enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn turns_a_job_off_and_on_without_touching_the_rest() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        let (_, before) = api.get("/api/jobs/agent-jobs").await;
+        let path = format!("/api/jobs/agent-jobs/{id}/enabled");
+        for enabled in [false, true] {
+            // Long ago, so switching it back on has to anchor it again.
+            sqlx::query("UPDATE job_runs SET last_started_at = now() - interval '30 days'")
+                .execute(api.db())
+                .await
+                .unwrap();
+            let (status, saved) = api
+                .call("PUT", &path, Some(json!({ "enabled": enabled })))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(saved["job"]["enabled"], enabled);
+            assert_eq!(saved["job"]["prompt"], before["jobs"][0]["job"]["prompt"]);
+        }
+        let recent: bool = sqlx::query_scalar(
+            "SELECT last_started_at > now() - interval '1 minute' FROM job_runs WHERE name = $1",
+        )
+        .bind(format!("agent-job:{id}"))
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        assert!(recent);
+        let missing = "/api/jobs/agent-jobs/00000000-0000-0000-0000-000000000000/enabled";
+        let off = Some(json!({ "enabled": false }));
+        assert_eq!(
+            status_of(&api, "PUT", missing, off).await,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

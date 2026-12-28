@@ -3,9 +3,10 @@
 
 use serde_json::{Value, json};
 
-use super::answer::{MAX_MERMAID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
+use super::answer::{FLOW_ID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
 use super::report::*;
 use super::{REPORT_SECTIONS, ReportSection, default_sections, section_parts};
+use crate::features::pr::graph::MAX_DIAGRAM_NODES;
 
 fn limits_for(sections: Vec<ReportSection>) -> ReportLimits {
     ReportLimits {
@@ -458,7 +459,14 @@ fn refuses_values_outside_its_enums_and_missing_sections() {
 }
 
 fn flow() -> Value {
-    json!({ "title": "How uploads retry", "explanation": "e", "mermaid": "flowchart TD\n a --> b" })
+    json!({
+        "title": "How uploads retry", "explanation": "e",
+        "nodes": [
+            { "id": "upload()", "kind": "function", "file": "src/a.ts", "line": 4, "endLine": 9 },
+            { "id": "Failed?", "kind": "decision", "file": null, "line": null, "endLine": null },
+        ],
+        "edges": [{ "from": "upload()", "to": "Failed?", "kind": "calls" }],
+    })
 }
 
 #[test]
@@ -468,7 +476,7 @@ fn asks_for_only_the_picked_sections_and_drops_any_it_wasnt_asked_for() {
     let mut keys: Vec<&String> = parsed.keys().collect();
     keys.sort();
     assert_eq!(keys, ["flow", "tests"]);
-    assert_eq!(parsed["flow"], flow());
+    assert_eq!(parsed["flow"]["title"], "How uploads retry");
     assert!(fails(&picked, report_with(json!({}))));
     // Only the picked sections are required of the answer.
     let mut required: Vec<String> =
@@ -533,31 +541,121 @@ fn keeps_the_simpler_way_only_when_the_rating_says_there_is_one() {
     );
 }
 
-#[test]
-fn drops_a_diagram_too_long_to_render_rather_than_cutting_it() {
-    let picked = limits_for(vec![ReportSection::Flow]);
-    let parsed = parse_with(
-        &picked,
-        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": "x".repeat(MAX_MERMAID_CHARS + 1) } }),
-    )
-    .0;
-    assert_eq!(parsed["flow"]["mermaid"], "");
-    assert_eq!(parsed["flow"]["tooLarge"], true);
+/// A flow answer as the report keeps it, checked against a diff that changes `src/a.ts` 5-6 and
+/// has only part of `src/cut.ts`, where it changes line 1.
+fn checked_flow(nodes: Value, edges: Value) -> Value {
+    let picked = ReportLimits {
+        checkout_dir: Some("/tmp/co".into()),
+        ..limits_for(vec![ReportSection::Flow])
+    };
+    let answer = json!({ "title": "t", "explanation": "e", "nodes": nodes, "edges": edges });
+    let mut flow = parse_with(&picked, json!({ "flow": answer })).0["flow"].clone();
+    let changed = [
+        ("src/a.ts".to_string(), vec![(5, 6)]),
+        ("src/cut.ts".to_string(), vec![(1, 1)]),
+    ];
+    let partial = ["src/cut.ts".to_string()];
+    mark_changed_steps(&mut flow, &changed.into(), &partial.into()).unwrap();
+    flow
 }
 
 #[test]
-fn keeps_a_diagram_right_at_the_limit_trimmed() {
-    // With its trailing newline the answer is exactly MAX_MERMAID_CHARS long.
-    let mermaid = format!("flowchart TD\n{}", "x".repeat(MAX_MERMAID_CHARS - 14));
-    let picked = limits_for(vec![ReportSection::Flow]);
-    let parsed = parse_with(
-        &picked,
-        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": format!("{mermaid}\n") } }),
-    )
-    .0;
+fn doesnt_call_a_step_unchanged_when_its_files_diff_is_cut_short() {
+    let flow = checked_flow(
+        json!([
+            { "id": "seen", "kind": "function", "file": "src/cut.ts", "line": 1 },
+            { "id": "unseen", "kind": "function", "file": "src/cut.ts", "line": 900 },
+        ]),
+        json!([]),
+    );
+    let nodes = &flow["graph"]["nodes"];
+    assert_eq!(nodes[0]["changed"], true);
+    assert_eq!(nodes[1].get("changed"), None);
+}
+
+#[test]
+fn marks_a_flows_steps_changed_by_the_diff_never_by_the_agents_word() {
+    let flow = checked_flow(
+        json!([
+            { "id": "claimed", "kind": "function", "file": "src/a.ts", "line": 20, "changed": true },
+            { "id": "upload()", "kind": "function", "file": "/tmp/co/src/a.ts", "line": 4, "endLine": 9 },
+            { "id": "Failed?", "kind": "decision", "file": null, "line": null, "endLine": null },
+        ]),
+        json!([
+            { "from": "claimed", "to": "upload()", "kind": "calls" },
+            { "from": "upload()", "to": "Failed?", "kind": "yes" },
+        ]),
+    );
     assert_eq!(
-        parsed["flow"],
-        json!({ "title": "t", "explanation": "e", "mermaid": mermaid })
+        flow,
+        json!({
+            "title": "t", "explanation": "e", "mermaid": "",
+            "graph": {
+                "nodes": [
+                    { "id": "claimed", "kind": "function", "file": "src/a.ts", "line": 20, "changed": false },
+                    {
+                        "id": "upload()", "kind": "function", "file": "src/a.ts", "line": 4,
+                        "endLine": 9, "changed": true,
+                    },
+                    { "id": "Failed?", "kind": "decision", "changed": false },
+                ],
+                "edges": [
+                    { "from": "claimed", "to": "upload()", "kind": "calls" },
+                    { "from": "upload()", "to": "Failed?", "kind": "yes" },
+                ],
+            },
+        })
+    );
+}
+
+#[test]
+fn asks_a_flows_agent_where_each_steps_code_is() {
+    let picked = limits_for(vec![ReportSection::Flow]);
+    let schema = section_answer_schema(ReportSection::Flow, &picked);
+    let mut required: Vec<String> =
+        serde_json::from_value(schema["properties"]["nodes"]["items"]["required"].clone()).unwrap();
+    required.sort();
+    assert_eq!(required, ["endLine", "file", "id", "kind", "line"]);
+}
+
+#[test]
+fn keeps_the_changed_steps_of_a_flow_with_too_many() {
+    let mut nodes: Vec<Value> = (0..MAX_DIAGRAM_NODES)
+        .map(|i| json!({ "id": format!("step {i}"), "kind": "function" }))
+        .collect();
+    nodes.push(json!({ "id": "last", "kind": "function", "file": "src/a.ts", "line": 5 }));
+    let flow = checked_flow(json!(nodes), json!([]));
+    let kept = flow["graph"]["nodes"].as_array().unwrap();
+    assert_eq!(kept.len(), MAX_DIAGRAM_NODES);
+    assert_eq!(kept.last().unwrap()["id"], "last");
+}
+
+#[test]
+fn cuts_a_long_step_name_the_same_way_where_an_arrow_names_it() {
+    let long = "x".repeat(FLOW_ID_CHARS + 50);
+    let flow = checked_flow(
+        json!([{ "id": long, "kind": "function" }, { "id": "b", "kind": "function" }, { "id": " ", "kind": "k" }]),
+        json!([
+            { "from": long, "to": "b", "kind": "calls" },
+            { "from": "", "to": "b", "kind": "calls" },
+            { "from": "b", "to": "b()", "kind": "calls" },
+        ]),
+    );
+    let nodes = flow["graph"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(
+        nodes[0]["id"].as_str().unwrap().chars().count(),
+        FLOW_ID_CHARS
+    );
+    assert_eq!(flow["graph"]["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(flow["graph"]["edges"][0]["from"], nodes[0]["id"]);
+}
+
+#[test]
+fn keeps_no_graph_when_there_is_no_flow_to_draw() {
+    assert_eq!(
+        checked_flow(json!([]), json!([])),
+        json!({ "title": "t", "explanation": "e", "mermaid": "" })
     );
 }
 
@@ -569,7 +667,7 @@ fn strips_a_section_it_didnt_ask_for_unread_so_a_malformed_one_cant_fail_the_run
         json!({
             "summary": "s",
             "mustRead": [],
-            "flow": { "title": "t", "explanation": "e", "mermaid": "flowchart TD\n a --> b" },
+            "flow": flow(),
             "tests": { "status": "ok", "findings": "not a list" },
             "risk": { "level": "extreme" },
         }),
@@ -1278,6 +1376,19 @@ fn tells_the_same_problem_from_a_different_one_at_the_same_place() {
 }
 
 #[test]
+fn what_the_reviewer_agreed_with_is_known_by_its_file_and_title_wherever_it_is() {
+    let item =
+        |path: &str, line: u64, title: &str| json!({ "path": path, "line": line, "title": title });
+    let agreed = item("a.ts", 4, "Typo");
+    assert!(alike(&item("a.ts", 90, "Typo"), &agreed));
+    assert!(!alike(&item("b.ts", 4, "Typo"), &agreed));
+    assert!(!alike(
+        &item("a.ts", 4, "The lock is never released"),
+        &agreed
+    ));
+}
+
+#[test]
 fn paths_are_made_relative_to_the_checkout_before_must_reads_are_matched_and_duplicates_found() {
     let root = "/work/checkout";
     let picked = ReportLimits {
@@ -1492,48 +1603,21 @@ fn claims_make_cited_paths_relative_to_the_checkout() {
 }
 
 #[test]
-fn makes_a_verdict_about_the_code_with_no_place_in_it_unverifiable_and_records_it() {
-    let claim = |status: &str, path: Option<&str>| {
-        let mut c = json!({ "claim": format!("{status} claim"), "source": "description", "status": status, "evidence": "e" });
-        if let Some(path) = path {
-            c["path"] = path.into();
-            c["line"] = 3.into();
-        }
-        c
-    };
-    let (parsed, audit) = parse_with(
-        &limits_for(vec![ReportSection::Claims]),
-        json!({ "claims": {
-            "items": [
-                claim("verified", None),
-                claim("contradicted", None),
-                claim("verified", Some("src/a.ts")),
-                claim("missing", None),
-                claim("unverifiable", None),
-            ],
-            "gaps": [],
-        }}),
-    );
-    let statuses: Vec<&str> = parsed["claims"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["status"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        statuses,
-        [
-            "unverifiable",
-            "unverifiable",
-            "verified",
-            "missing",
-            "unverifiable"
-        ]
-    );
-    assert_eq!(
-        audit.unplaced_claims,
-        ["verified claim", "contradicted claim"]
-    );
+fn a_ledger_keeps_what_the_server_settled() {
+    let seen = |text: &str| json!({ "behaviour": text, "path": "src/a.ts", "line": 4 });
+    let claims = json!({
+        "items": [{
+            "claim": "Retries uploads", "source": "title", "status": "contradicted",
+            "evidence": "e", "support": "unverified", "behaviours": [seen("Retries twice")],
+        }],
+        "gaps": [],
+        "unclaimed": [seen("Deletes the draft")],
+        "claimsNotMatched": 2,
+        "blindNotes": ["n"],
+    });
+    let picked = limits_for(vec![ReportSection::Claims]);
+    let (parsed, _) = parse_with(&picked, json!({ "claims": claims }));
+    assert_eq!(parsed["claims"], claims);
 }
 
 // ---------------------------------------------------------------------------
@@ -1662,7 +1746,7 @@ fn moves_a_whole_pr_sections_answer_into_place() {
         combine_section_answers(ReportSection::Summary, std::slice::from_ref(&summary), &[]),
         summary
     );
-    let flow = json!({ "title": "t", "explanation": "e", "mermaid": "flowchart TD" });
+    let flow = flow();
     assert_eq!(
         combine_section_answers(ReportSection::Flow, std::slice::from_ref(&flow), &[]),
         json!({ "flow": flow })
@@ -1850,6 +1934,28 @@ fn the_second_opinion_never_replaces_what_another_check_said() {
 }
 
 #[test]
+fn a_kept_finding_may_be_a_security_problem_when_a_dropped_copy_may() {
+    let copy = |security: Value| {
+        finding(
+            "Migration locks the users table",
+            json!({ "path": "src/a.ts", "line": 4, "security": security }),
+        )
+    };
+    let kept = |of_copy: Value| {
+        let report = report_with(json!({
+            "bugs": { "status": "issues", "findings": [copy(json!(false))] },
+            "quality": { "status": "issues", "findings": [copy(of_copy)] },
+        }));
+        let deduped = dedupe_findings(report.as_object().unwrap(), &mut ReportAudit::default());
+        assert!(titles(&deduped, "quality").is_empty());
+        deduped["bugs"]["findings"][0]["security"].clone()
+    };
+    assert_eq!(kept(json!(true)), true);
+    assert_eq!(kept(Value::Null), true);
+    assert_eq!(kept(json!(false)), false);
+}
+
+#[test]
 fn keeps_a_security_hole_as_a_finding_that_holds_the_pr_not_as_a_risk_concern() {
     let hole = || {
         at(
@@ -1890,6 +1996,26 @@ fn keeps_one_copy_of_what_a_follow_up_pass_reports_again() {
     // One pass's own findings both stay, and the more severe copy wins.
     assert_eq!(kept, [(12, "high"), (90, "medium"), (11, "low")]);
 
+    // Whichever wins, it stays a possible security problem when one of them was.
+    for (first, again) in [("low", "high"), ("high", "low")] {
+        let copy = |severity: &str, security: Value| {
+            let mut copy = finding("saveFeedback drops the second save", 10, severity);
+            copy["security"] = security;
+            json!({ "status": "issues", "findings": [copy] })
+        };
+        let security = |of: [Value; 2]| {
+            let [a, b] = of;
+            let answers = [copy(first, a), copy(again, b)];
+            combine_section_answers(ReportSection::Bugs, &answers, &[false, false])["bugs"]
+                ["findings"][0]["security"]
+                .clone()
+        };
+        assert_eq!(security([json!(true), json!(false)]), true);
+        assert_eq!(security([json!(false), json!(true)]), true);
+        assert_ne!(security([Value::Null, json!(false)]), false);
+        assert_eq!(security([json!(false), json!(false)]), false);
+    }
+
     let risk = |title: &str| {
         json!({
             "level": "low", "clientImpact": "", "mitigations": [], "concerns": [],
@@ -1923,7 +2049,9 @@ fn asks_every_finding_gap_and_concern_for_its_place_quote_and_fix() {
         (ReportSection::Risk, "concerns"),
     ] {
         let required = required(section, list);
-        for key in ["title", "detail", "fix", "path", "line", "quote"] {
+        for key in [
+            "title", "detail", "fix", "path", "line", "quote", "security",
+        ] {
             let times = required.iter().filter(|r| *r == key).count();
             assert_eq!(times, 1, "{section:?} {key}: {required:?}");
         }

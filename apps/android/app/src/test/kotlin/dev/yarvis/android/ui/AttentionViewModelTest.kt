@@ -4,8 +4,6 @@ import dev.yarvis.android.FakeAttentionApi
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.AgentQuestion
 import dev.yarvis.android.api.ApiException
-import dev.yarvis.android.api.HeadsDownAnswer
-import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
 import dev.yarvis.android.api.QuestionAnswer
@@ -16,12 +14,14 @@ import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.approval
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionViewModel
 import dev.yarvis.android.ui.attention.groupAttentionItems
 import dev.yarvis.android.ui.attention.ItemDetail
 import dev.yarvis.android.ui.attention.permissionAnswers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -38,10 +38,11 @@ class AttentionViewModelTest {
     val main = MainDispatcherRule()
 
     private val api = FakeAttentionApi()
+    private val writes = testWrites()
 
     private fun TestScope.viewModel(): Pair<AttentionViewModel, AttentionRepository> {
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return AttentionViewModel(api, repo) to repo
+        return AttentionViewModel(api, repo, writes) to repo
     }
 
     private fun permission(id: String, key: String = "ws-1:claude") =
@@ -144,7 +145,7 @@ class AttentionViewModelTest {
     fun `the banner answers approvals and reports one answered elsewhere`() = runTest {
         api.pendingApprovals += listOf(approval("ap1"), approval("ap2"))
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
@@ -165,7 +166,7 @@ class AttentionViewModelTest {
         api.pendingApprovals += approval("ap1")
         api.approvalError = ApiException(500, "boom", null)
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
@@ -180,7 +181,7 @@ class AttentionViewModelTest {
     fun `the banner sends nothing when the code prompt is closed`() = runTest {
         api.pendingApprovals += approval("ap1")
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         api.approvalError = ReauthCancelledException()
@@ -219,28 +220,25 @@ class AttentionViewModelTest {
     }
 
     @Test
-    fun `a heads-down item loads its question, and answering closes it`() = runTest {
-        api.headsDown = HeadsDownQuestion(id = "h1", kind = "approval", question = "Merge #12?", options = listOf("approve", "deny"), status = "open", createdAt = "")
-        api.pending += item("a1", 1, kind = "permission", sessionKey = "heads-down:h1")
+    fun `a heads-down question opens its tab and stays until it is answered there`() = runTest {
+        val question = item("a1", 1, kind = "permission", sessionKey = "heads-down:h1")
+        api.pending += question
         val (vm, repo) = viewModel()
         repo.reloadAttention()
-        vm.openItem(api.pending.single())
-        advanceUntilIdle()
-        assertEquals("h1", (vm.opened.value!!.detail as ItemDetail.HeadsDown).question!!.id)
 
-        vm.answerHeadsDown(api.headsDown!!, HeadsDownAnswer(choice = "approve"))
+        assertEquals(AttentionDestination.HeadsDown, vm.open(question))
         advanceUntilIdle()
 
-        assertEquals(listOf("headsdown:h1:approve"), api.calls)
+        assertTrue(api.calls.isEmpty())
         assertNull(vm.opened.value)
-        assertTrue(repo.state.value.items.isEmpty())
+        assertEquals(listOf("a1"), repo.state.value.items.map { it.id })
     }
 
     @Test
     fun `a detail that fails to load says so`() = runTest {
         api.detailError = java.io.IOException("timeout")
         val (vm, _) = viewModel()
-        vm.openItem(item("a1", 1, kind = "permission", sessionKey = "heads-down:h1"))
+        vm.openItem(item("a1", 1, kind = "permission", sessionKey = "ws-1:claude", source = "claude-hook"))
         advanceUntilIdle()
 
         assertEquals(ItemDetail.Failed("timeout"), vm.opened.value!!.detail)
@@ -342,5 +340,22 @@ class AttentionViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("status:n1:read", "status:i1:dismissed"), api.calls)
+    }
+
+    @Test
+    fun `nothing in the bell or the banner is sent once sign-out starts`() = runTest {
+        api.permissionList += permission("r1")
+        val (vm, repo) = viewModel()
+        val (dismissing, _) = viewModel()
+        val banner = ApprovalBannerViewModel(repo, writes)
+        writes.cancel()
+
+        vm.decidePermission(permission("r1"), PermissionDecision.Allow)
+        dismissing.open(item("a", 1).copy(navTarget = Json.parseToJsonElement("""{"type":"workspace-claude","workspaceId":"w1"}""")))
+        dismissing.dismiss(item("b", 2))
+        banner.answer(approval("ap1"), approve = true, allowForSecs = null)
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), api.calls)
     }
 }

@@ -73,16 +73,10 @@ function linkNode(workspaceId: string, name: string): MdNode {
 }
 
 function replaceMentions(node: MdNode, names: WorkspaceNames): void {
-  if (!node.children || node.type === "linkReference") return;
+  if (!node.children) return;
   node.children = node.children.flatMap((child): MdNode[] => {
-    if (child.type === "link") {
-      // A workspace link the text wrote itself opens only a known workspace,
-      // and shows its real name rather than whatever label the text chose.
-      const id = parseWorkspaceLink(child.url);
-      if (id === null) return [child];
-      const name = names.get(id);
-      return name === undefined ? (child.children ?? []) : [linkNode(id, name)];
-    }
+    // An id in a link's own label isn't a mention; `rehypeWorkspaceLinkNames` names the link.
+    if (child.type === "link" || child.type === "linkReference") return [child];
     // A bare id in backticks becomes the link; code with more in it stays code.
     if (child.type === "inlineCode" && child.value) {
       const [first, ...rest] = splitWorkspaceMentions(child.value.trim(), names);
@@ -110,5 +104,41 @@ function replaceMentions(node: MdNode, names: WorkspaceNames): void {
 export function remarkWorkspaceMentions(names: WorkspaceNames) {
   return () => (tree: MdNode) => {
     replaceMentions(tree, names);
+  };
+}
+
+// The hast shape the link plugin touches.
+interface HtmlNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: { href?: unknown };
+  children?: HtmlNode[];
+}
+
+function nameLinks(node: HtmlNode, names: WorkspaceNames): void {
+  if (!node.children) return;
+  node.children = node.children.flatMap((child): HtmlNode[] => {
+    const href = child.tagName === "a" ? child.properties?.href : undefined;
+    const id = typeof href === "string" ? parseWorkspaceLink(href) : null;
+    if (id === null) {
+      nameLinks(child, names);
+      return [child];
+    }
+    const name = names.get(id);
+    if (name === undefined) return child.children ?? [];
+    return [{ ...child, children: [{ type: "text", value: name }] }];
+  });
+}
+
+/**
+ * A rehype plugin that shows the real name of each workspace link, whatever
+ * label the text chose, and unlinks one to a workspace the user doesn't have.
+ * It runs on the links markdown has already resolved, so what it names is
+ * always what a click opens, however the text wrote the link.
+ */
+export function rehypeWorkspaceLinkNames(names: WorkspaceNames) {
+  return () => (tree: HtmlNode) => {
+    nameLinks(tree, names);
   };
 }

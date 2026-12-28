@@ -91,6 +91,7 @@ let settings: Settings = {
   allowedSlashCommands: null,
   defaultAllowedSlashCommands: ["compact"],
   channelMessaging: null,
+  codeMode: null,
   diskWarningFreeGb: null,
   diskCriticalFreeGb: null,
   defaultDiskWarningFreeGb: 100,
@@ -141,6 +142,8 @@ function handleCommand(cmd: string, args: CommandArgs): unknown {
       return updateSettings({ attentionAnimation: args.value as boolean | null });
     case "set_channel_messaging":
       return updateSettings({ channelMessaging: args.enabled as boolean });
+    case "set_code_mode":
+      return updateSettings({ codeMode: args.enabled as boolean });
     case "set_agent":
       // The core stores a blank field as unset.
       return updateSettings({

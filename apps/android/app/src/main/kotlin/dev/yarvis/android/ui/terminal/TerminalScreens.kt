@@ -56,6 +56,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.yarvis.android.api.PtyApi
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.PtySession
+import kotlinx.coroutines.CoroutineScope
 
 @Composable
 fun TerminalScreen(
@@ -72,6 +73,7 @@ fun TerminalScreen(
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val signedOut by rememberUpdatedState(onSignedOut)
+    val isTeammate = PtyIds.isTeammate(sessionId)
     LaunchedEffect(state.status) {
         if (state.status == TerminalStatus.SignedOut) signedOut()
     }
@@ -92,13 +94,17 @@ fun TerminalScreen(
             else -> Unit
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            TerminalPage(vm, state.fontSize, state.wordInput)
+            TerminalPage(vm, state.fontSize, state.wordInput, serverSized = isTeammate)
         }
         when (val status = state.status) {
             is TerminalStatus.Exited -> Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        status.code?.let { "The shell exited with code $it." } ?: "The shell exited.",
+                        when {
+                            isTeammate -> "This teammate's terminal closed."
+                            status.code != null -> "The shell exited with code ${status.code}."
+                            else -> "The shell exited."
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     if (state.canStartNewShell) Button(onClick = vm::startNewShell) { Text("Start a new shell") }
@@ -116,7 +122,7 @@ fun TerminalScreen(
  * new one is filled from the view model's replay buffer.
  */
 @Composable
-private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolean) {
+private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolean, serverSized: Boolean) {
     var generation by remember { mutableIntStateOf(0) }
     key(generation) {
         AndroidView(
@@ -136,7 +142,7 @@ private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolea
                         generation++
                     }
                 }
-                view = TerminalWebView(context, listener, fontSize)
+                view = TerminalWebView(context, listener, fontSize, serverSized)
                 // A WebView left at AndroidView's default WRAP_CONTENT lays the page out
                 // with zero height, so xterm never fits and stays at 80x24.
                 view.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -205,11 +211,12 @@ private fun KeyButton(label: String, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 fun TerminalSessionsScreen(
     pty: PtyApi,
+    writes: CoroutineScope,
     onOpen: (sessionId: String, title: String) -> Unit,
     modifier: Modifier = Modifier,
     viewModelKey: String = "",
 ) {
-    val vm = viewModel(key = "terminal-sessions:$viewModelKey") { TerminalSessionsViewModel(pty) }
+    val vm = viewModel(key = "terminal-sessions:$viewModelKey") { TerminalSessionsViewModel(pty, writes) }
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmKill by remember { mutableStateOf<PtySession?>(null) }
     LifecycleResumeEffect(vm) {

@@ -416,10 +416,91 @@ public let tooManyFilesToMerge = "GitHub lists only the first 3,000 changed file
     + "here. Merge it on GitHub."
 
 /// The commit a merge from the PRs page is pinned to: the diff's, and only
-/// when the diff holds every file. Otherwise why there is none.
-public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?) {
+/// when the diff holds every file. Otherwise why there is none. Azure has
+/// none, since merging there isn't supported.
+public func prsMergePin(_ files: PrFileSet?, provider: PrProvider) -> (head: String?, refusal: String?) {
+    guard provider == .github else { return (nil, nil) }
     if files?.incomplete == true { return (nil, tooManyFilesToMerge) }
     return (files?.headSha, nil)
+}
+
+/// Why Azure reviews are refused on a server that can't name the diff's commit.
+public let outdatedServerRefusal = "This Yarvis server is too old to say which commit an Azure DevOps diff is of. "
+    + "Update the server to approve or comment."
+
+/// The commit the PRs page's diff was read at, which a review, comment or
+/// merge acts on. A push never moves it: only loading the files again does,
+/// when the user asks for the new commits.
+public struct PrDiffCommit: Sendable, Equatable {
+    /// Nil until a diff is in, or when its list came without a commit.
+    public private(set) var head: String?
+    private var hasDiff = false
+    private var outdatedServer = false
+    /// A newer head a poll saw, whose detail was kept off the screen.
+    private var pushed: String?
+
+    public init() {}
+
+    /// The files on screen are now `files`.
+    public mutating func loaded(_ files: PrFileSet?) {
+        head = files?.headSha
+        hasDiff = files != nil
+        outdatedServer = files?.outdatedServer == true
+        pushed = nil
+    }
+
+    /// Whether a polled detail may replace the one on screen, whose head is
+    /// `shown`. Not when it is for a newer commit, since its checks and
+    /// threads would then sit beside a diff they don't belong to.
+    public mutating func admits(polled: String?, shown: String?) -> Bool {
+        if let head, polled != head, polled != shown {
+            pushed = polled
+            return false
+        }
+        pushed = nil
+        return true
+    }
+
+    /// Whether the detail on screen is for another commit than the diff, as
+    /// after a review, which reads the detail again.
+    public func differs(from shown: String?) -> Bool {
+        guard let head, let shown else { return false }
+        return shown != head
+    }
+
+    /// Why a review or comment can't be sent: there is no commit to put it on.
+    public var reviewRefusal: String? {
+        if head != nil { return nil }
+        if outdatedServer { return outdatedServerRefusal }
+        return "The commit of the diff on this page isn't known, so there's nothing to review yet. "
+            + "Wait for the diff, or reload it, then try again."
+    }
+
+    /// The button beside `newCommitsText`. Nil when loading the diff again can't help.
+    public var loadLabel: String? {
+        if head != nil { return "Load new commits" }
+        return outdatedServer ? nil : "Reload the diff"
+    }
+
+    /// The line that says the PR was pushed to, or that the diff's commit
+    /// isn't known. Nil when the diff is current.
+    public func newCommitsText(shown: String?, provider: PrProvider) -> String? {
+        guard let head else {
+            if outdatedServer { return outdatedServerRefusal }
+            return hasDiff ? "The diff's commit isn't known, most likely because of a push while it was loading. "
+                + "Reload it to approve or comment." : nil
+        }
+        guard differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
+        let sha = head.prefix(7)
+        // An Azure vote names no commit.
+        let text = provider == .azure
+            ? "New commits were pushed. The diff stays at \(sha) until you load them, but your vote covers the "
+                + "whole PR, new commits included."
+            : "New commits were pushed. The diff, and anything you approve or merge, stays at \(sha) until you "
+                + "load them."
+        return differs(from: shown)
+            ? text + " The status, checks and reviews shown are for the new commits." : text
+    }
 }
 
 // MARK: Keyboard and filtering

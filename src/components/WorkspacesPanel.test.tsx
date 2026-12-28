@@ -189,6 +189,8 @@ stubSidecarApi({
       return json({ [EXISTING.id]: "working", [JUST_CREATED.id]: "blocked" });
     if (url === `/api/workspaces/live-sessions?workspaceId=${JUST_CREATED.id}`)
       return json([LIVE_SESSION]);
+    if (path === `/api/workspaces/${JUST_CREATED.id}/teammates`)
+      return json({ teammates: [], tmuxMissing: false });
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
     if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
@@ -294,9 +296,7 @@ describe("WorkspacesPanel", () => {
     );
     try {
       await waitFor(
-        () =>
-          host.querySelector('main [aria-label="Agent is waiting on a permission prompt"]') !==
-          null,
+        () => host.querySelector('main [aria-label="Agent is waiting on you"]') !== null,
         "the open workspace's activity in its header",
       );
       const row = [...host.querySelectorAll("aside li button")].find((b) =>
@@ -356,6 +356,9 @@ describe("WorkspacesPanel", () => {
     expect(html).toContain("The code lives in this build");
     expect(html).not.toContain("All files");
     expect(html).not.toMatch(/>Run</);
+    expect(html).not.toContain(">Teammates<");
+    const normal = await renderToHtml(<WorkspacesPanel requested={{ id: JUST_CREATED.id }} />);
+    expect(normal).toContain(">Teammates<");
   });
 
   it("shows no badge and keeps the repo code controls for a normal workspace", async () => {
@@ -417,6 +420,30 @@ describe("WorkspacesPanel agent tab", () => {
       path: `/api/workspaces/${JUST_CREATED.id}/agent/stop`,
       method: "POST",
     });
+  });
+
+  it("opens the teammates tab from the header, and goes back to it when asked again", async () => {
+    const mounted = await mountForInteraction(
+      <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
+    );
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const shown = () => !!host.textContent?.includes("No agent team found");
+    const tab = (title: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-tab-strip] button[title^="${title}"]`);
+    const open = () =>
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "Teammates" && !b.closest("[data-tab-strip]"))
+        ?.click();
+    await waitFor(() => tab("Claude") !== null, "the agent tab");
+    open();
+    await waitFor(shown, "the teammates tab");
+    tab("Claude")?.click();
+    await waitFor(() => !shown(), "the agent tab in front");
+    open();
+    await waitFor(shown, "the teammates tab again");
+    const tabs = [...host.querySelectorAll("[data-tab-strip] button")];
+    expect(tabs.filter((b) => b.textContent === "Teammates")).toHaveLength(1);
   });
 
   it("titles the agent tab after the harness the live session runs", async () => {

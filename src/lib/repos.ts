@@ -1,4 +1,5 @@
-import { sidecarFetch } from "./api";
+import { SidecarError, sidecarFetch } from "./api";
+import { withFreshCode } from "./auth";
 import type { PrRef } from "./pr/types";
 import type { ReportSection } from "./reviewWorkspaces/verification";
 import type { BuilderIsolation } from "./settings";
@@ -17,6 +18,11 @@ export const PLAYBOOK_FIELDS = [
     key: "tooling",
     label: "Tooling",
     hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
+  },
+  {
+    key: "testEnvironment",
+    label: "Test environment",
+    hint: "What to test a change against and how: a URL, how to get a test user, how to seed data. Factory builders try each acceptance criterion there before they report done.",
   },
   {
     key: "containerSetup",
@@ -83,6 +89,14 @@ export type PlaybookKey = (typeof PLAYBOOK_FIELDS)[number]["key"];
 /** Only prompts with text are present. */
 export type RepoPlaybooks = Partial<Record<PlaybookKey, string>>;
 
+/** A yes/no question the decision model answers about a PR. "Yes" means it breaks the rule. */
+export interface DecisionCheck {
+  name: string;
+  question: string;
+  /** Globs from the repo's root; empty covers every changed file. */
+  paths: string[];
+}
+
 /** A repo yarvis manages a primary clone + worktrees for. */
 export interface Repo {
   id: string;
@@ -100,12 +114,15 @@ export interface Repo {
   playbooks: RepoPlaybooks;
   /** The verification sections its PRs run when none are picked; null for Yarvis's defaults. */
   verificationChecks: ReportSection[] | null;
+  decisionChecks: DecisionCheck[];
   /** How factory builds reach GitHub: the user's own login, or the GitHub App. */
   githubIdentity: GithubIdentity;
   /** The least isolation a factory build on this repo gets; null for none. */
   minBuilderIsolation: BuilderIsolation | null;
   /** Whether the repo builds and tests on Linux, which container builds need. */
   containerBuilds: boolean;
+  /** Files and folders whose changes a person always looks at before a factory PR ships. */
+  protectedPaths: string[];
   /** `KEY=op://vault/item/field` and `KEY=value` lines, made into an env file on request; null for none. */
   envTemplate: string | null;
   /** Where the filled file goes in a worktree; null for `.env`. */
@@ -134,6 +151,7 @@ export interface CreateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  decisionChecks?: DecisionCheck[];
   envTemplate?: string | null;
   envPath?: string | null;
   envTtlMinutes?: number | null;
@@ -148,12 +166,16 @@ export interface UpdateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  decisionChecks?: DecisionCheck[];
   githubIdentity?: GithubIdentity;
   minBuilderIsolation?: BuilderIsolation | null;
   containerBuilds?: boolean;
+  protectedPaths?: string[];
   envTemplate?: string | null;
   envPath?: string | null;
   envTtlMinutes?: number | null;
+  /** Leave it out to keep the setting: changing it needs a recent code. */
+  requireSignedApproval?: boolean;
 }
 
 /**
@@ -270,8 +292,9 @@ export function repoPrRef(repo: Repo, prNumber: number): PrRef {
 async function readError(res: Response, action: string): Promise<never> {
   const body = await res.json().catch(() => null);
   const detail = body && typeof body === "object" && "error" in body ? body.error : res.status;
-  throw new Error(
+  throw new SidecarError(
     `${action} failed: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`,
+    res.status,
   );
 }
 
@@ -291,15 +314,32 @@ export async function createRepo(input: CreateRepoInput): Promise<Repo> {
   return res.json();
 }
 
-export async function updateRepo(id: string, patch: UpdateRepoInput): Promise<Repo> {
-  const res = await sidecarFetch(`/api/repos/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
+/**
+ * Saves all of `patch` or none of it. Changing `requireSignedApproval` may ask
+ * for a code. `maybeStored` is called when the save fails in a way that leaves
+ * it unknown whether the server saved.
+ */
+export const updateRepo = (
+  id: string,
+  patch: UpdateRepoInput,
+  maybeStored?: () => void,
+): Promise<Repo> =>
+  // Only the save itself counts: a code check that fails stored nothing.
+  withFreshCode(async () => {
+    try {
+      const res = await sidecarFetch(`/api/repos/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) return await readError(res, "update repo");
+      return await res.json();
+    } catch (e) {
+      const refused = e instanceof SidecarError && e.status < 500;
+      if (!refused) maybeStored?.();
+      throw e;
+    }
   });
-  if (!res.ok) return readError(res, "update repo");
-  return res.json();
-}
 
 export interface EnvTemplateWarning {
   /** Counted from 1. */

@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.chat
 
+import dev.yarvis.android.api.ToolActivity
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -19,6 +20,16 @@ fun waitingLabel(runningTool: String?, hasText: Boolean, seconds: Long): String 
  */
 fun isNearBottom(itemCount: Int, lastVisibleIndex: Int, lastItemEnd: Int, viewportEnd: Int, slack: Int): Boolean =
     itemCount == 0 || (lastVisibleIndex >= itemCount - 1 && lastItemEnd - viewportEnd <= slack)
+
+/**
+ * Whether new content moves the list straight to its end, rather than animating
+ * to the top of its last item. A streaming reply jumps because an animation per
+ * chunk would stutter. A turn that ends takes its waiting line with it, which
+ * leaves the last visible index at or past the last item. That jumps too, or
+ * the list would go back to the first line of the reply being read.
+ */
+fun jumpsToEnd(streaming: Boolean, itemCount: Int, lastVisibleIndex: Int): Boolean =
+    streaming || lastVisibleIndex >= itemCount - 1
 
 /**
  * Whether a chat has had no activity for two weeks, which the list folds under "Older".
@@ -47,5 +58,19 @@ fun relativeTime(iso: String, now: Instant, zone: ZoneId = ZoneId.systemDefault(
         ago.toDays() < 2 -> "yesterday"
         ago.toDays() < 7 -> "${ago.toDays()} days ago"
         else -> dateFormat.format(then.atZone(zone))
+    }
+}
+
+/**
+ * What the decision model flagged on a page this call read, or null. The server writes the verdict first, so
+ * it survives the cut a stored result gets. An MCP server's tool may share the name, so only the built-in one counts.
+ */
+fun pageFlag(call: ToolActivity): String? {
+    if (call.name != "read_web_page" || call.server != null || call.status != "ok") return null
+    val result = call.result ?: return null
+    return when {
+        result.startsWith("{\"check\":\"injection\"") -> "Possible prompt injection"
+        result.startsWith("{\"check\":\"malicious\"") -> "Possibly malicious page"
+        else -> null
     }
 }

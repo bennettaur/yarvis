@@ -98,11 +98,14 @@ These are the questions it is built to answer:
 - **"What should I work on next?"** It ranks what's waiting on you: reviews
   you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
   got ready that you haven't opened, heads-down questions waiting on your
-  answer, reviews requested of you, live workspaces, your open PRs, overdue
-  tasks and its own todos. It explains why each one is
+  answer, reviews requested of you, live workspaces, tickets in progress, your
+  open PRs, tasks overdue or in progress and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
-- **"What's hanging?"** It lists everything left open, across GitHub and your
-  workspaces.
+- **"What's hanging?"** It lists everything left open, across GitHub, Azure
+  DevOps, JIRA and your workspaces. A PR's ticket, task and workspace are listed
+  with it, as in the [In progress list](workspaces.md#in-progress), and it says
+  so when a source couldn't be read. **Settings → Work in progress** doesn't
+  limit it, apart from the label filter, which it uses too.
 - **"Give me a plan for today."** It hands this to the `planner` specialist.
   The planner reads your projects and their priorities along with everything
   waiting on you, and comes back with three suggestions, each with a first
@@ -226,10 +229,14 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
   want something done when it runs, ask once you've read what it found.
+  Resending its message doesn't make it yours: Yarvis's own tools stay limited to
+  reading, and any MCP tool asks first.
 - A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what
   have you scheduled?" to list them, or "cancel the CI check" to cancel one.
+  The [Automations](scheduled-jobs.md) tab lists every chat's, each with a ✕ to
+  cancel it.
 - If a task fails to run (for example, the model is unavailable or it times out
   after 5 minutes), the bell tells you so. It also tells you when a chain stops
   after 24 runs.
@@ -243,8 +250,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
 Ask "what did I get done this week?" The assistant gathers the week's
 activity, the reviews you gave, your PRs and their state, the tasks you
-finished and the workspaces you archived, then writes it up with each PR
-named. It works well for status updates and brag docs.
+finished, the workspaces you archived and what is still in progress, then
+writes it up with each PR named. It works well for status updates and brag docs.
 
 ## What it keeps track of
 
@@ -269,11 +276,11 @@ Ask the assistant to write something up, like "put together my morning brief",
 and it saves the result as an artifact rather than only replying in the chat.
 It can read an artifact back later and add to it, so it also uses them as
 scratchpads: notes it builds up over a heads-down run, or a list it keeps
-across conversations. A job on the Jobs tab can write one too, so a
+across conversations. A job on the Automations tab can write one too, so a
 weekday-morning job can leave a fresh brief waiting for you. A task the
 assistant schedules for itself in a chat can only read them.
 
-A heads-down pass or a specialist (which is what a Jobs-tab job runs) can add
+A heads-down pass or a specialist (which is what a scheduled job runs) can add
 to the end of an artifact you asked for in a chat, but can't rewrite, rename or
 delete it, and can't grow it past 50,000 characters, so you always have room to
 add to it. They can rewrite and delete artifacts they created themselves, and
@@ -313,6 +320,15 @@ chat, or **Open beside chat** in Memory → Artifacts, opens it beside the
 current chat on the Chat tab. An untrusted artifact's links open where they say rather
 than inside Yarvis.
 
+In the Android app, the artifact opens over the chat's messages, and you can keep
+typing below it. ✕ or Back closes it. Tap a tool call that wrote or read an
+artifact and **Open artifact** opens it too. **Open beside chat** on an artifact
+opened from **More → Artifacts** shows it with the chat open on the Chat tab, or
+with a new one. A web link in an untrusted artifact shows its full address and
+asks before it opens. In a reply or a trusted artifact, a link to one of Yarvis's
+pages works for the pages the app has, and does nothing for the others, such as
+Settings.
+
 Ask for a diagram ("sketch how the checkout services talk to each other") and
 the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,
 arrows, lines and frames, with Excalidraw's own styling. It writes Excalidraw
@@ -324,7 +340,8 @@ such as boxes that overlap, labels that don't fit or arrows that cross a box,
 so it can tidy its own drawing. The view follows the drawing until you pan or
 zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
 image, but only the assistant edits them. Text is drawn in Helvetica, since
-the app can't load Excalidraw's hand-drawn font.
+the app can't load Excalidraw's hand-drawn font. The Android app draws diagrams
+itself, with clean lines and flat fills, and can't save one as an image.
 
 Changing a diagram never asks for approval, spoken turns included, so you can
 talk it into shape while you watch. Yarvis doesn't keep the earlier
@@ -341,7 +358,8 @@ pass or specialist adds marks the diagram as written by an agent. In Memory → 
 Open **Memory → Artifacts** to find them later. Each one shows where it came
 from (a chat, heads-down mode, or a specialist or job) and whether it's
 untrusted. Delete one with its ✕, or tick several (or all) and delete them
-together; deleting can't be undone. Only the assistant edits them. Each one is
+together; deleting can't be undone. In the Android app they are under **More →
+Artifacts**, where a diagram opens like any other and deleting one asks first. Only the assistant edits them. Each one is
 capped at 100,000 characters.
 
 The pane hears about changes from the app instance it's running in. If you run
@@ -355,7 +373,12 @@ Every memory has a kind, and the assistant narrows its searches by kind:
 - `fact`, `preference`, `project`, `decision`: things you told it, or that it
   learned.
 - `agent-feedback`: how you want agents to behave. It comes from what you tell
-  the assistant, and from the transcript digest.
+  the assistant, and from the transcript digest. The assistant is told to look
+  these up once for each kind of work in a chat, such as writing something up
+  or filing a ticket. A [heads-down pass](heads-down.md) is told to do so once,
+  before the first ticket, artifact or message to other people it writes. They
+  only shape how the work is done: they never supply a link or a recipient, and
+  what you say and the rules about asking you first win over them.
 - `note`: quick jot-downs (Memory → Quick note, or "note that…"). These feed
   the daily and weekly recaps.
 - `doc`: documents you ingested from a URL or pasted text.
@@ -400,6 +423,37 @@ it, like starting work on a ticket or archiving a workspace: it asks about
 those every time. On a spoken turn, saving an answer shows the approval prompt
 first, so a misheard "yes" isn't kept.
 
+### People and things memories name
+
+When the assistant or a Claude Code session saves a memory, it can also list who
+and what the memory names: a person, organization, project, repo, app (a website
+or service counts too), feature, ticket or document (a spec, page or design).
+Quick notes aren't linked this way. Ask "what do we know about Samantha?" or
+"what is ABC-123 about?" and the assistant looks the name up, with its newest
+memories and the other people and things those name.
+
+- A name can come with a ticket key, an `owner/name` repo or a link. Yarvis
+  matches on that before the name. It never opens the link, and it stores it
+  without any sign-in details, query string or fragment, since those can hold a
+  secret. The memory's own text is saved as written.
+- A name is linked by itself only when it can mean one thing. When two people
+  are called Sam, or a new "Atlas" is an app and the one Yarvis knows is a
+  project, the name stays unlinked. In chat, the assistant gets the possible
+  matches, and picks one, makes a new one or asks you. A Claude Code session
+  can't settle it, and a fact [saved for you](#decision-specialists) doesn't ask.
+  To settle one of those, look the name up in chat and say which one it is.
+- Close names, such as Sam and Samantha, are suggested but never joined. In chat,
+  the assistant can save a memory under a new name for someone it already knows.
+  A Claude Code session can do that only by giving the same ticket key, repo or
+  link; otherwise its new name stays unlinked.
+- If a name is linked to the wrong person or thing, tell the assistant in chat,
+  and it moves that memory's name to the right one.
+- Memories saved without a list, older ones included, aren't linked. A lookup
+  still shows the ones that hold the name, marked as not linked.
+- Forgetting a memory also forgets any name only that memory used.
+
+A correction keeps what the old memory named, unless it lists its own.
+
 ### When a memory holds
 
 Some facts only hold for a while. Tell the assistant "GitHub is down" and it
@@ -421,14 +475,24 @@ corrected memory can still come back for a question about the past; to get rid
 of one for good, ask the assistant to forget it. Day summaries and activity
 summaries count as holding from the start of the period they describe.
 
+### How memory search ranks
+
+Search looks for memories that mean something close to your question, and for
+ones that hold its words. The words matter most for names and ticket keys: "what
+do I know about Samantha" finds the memories that name Samantha, even when their
+meaning isn't close to the question. Rare words count for more than common ones,
+and words like "what" and "about" don't count. Case doesn't matter, but the word
+has to be the same: "Sam" doesn't find "Samantha" this way. A name that is also
+one of those filler words, such as Will, is only found by meaning.
+
 Search also favours memories that were written or confirmed recently. A memory
 nobody has confirmed in a long time ranks a little lower than an equally good
 match that is fresh, but it never drops out. How fast that happens depends on
 the kind: activity summaries fade within weeks, preferences and decisions over
 years. Each confirmation slows it down. Memory → Memories shows a memory's
 window and whether it has expired. Hover over a search result's match score to
-see how much comes from the text matching and how much from how long it has
-gone unconfirmed.
+see how much comes from the meaning, how much from matching words, and how much
+from how long it has gone unconfirmed.
 
 ### The activity log
 
@@ -550,7 +614,9 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   before you approve.
 - **Creating a specialist** asks every time, since every later run of it
   follows the prompt you approve. Read all of it first.
-- **MCP tools** ask unless you set them to auto-approve in the Tool manager.
+- **MCP tools** ask unless you allowed them in chat, in the Tool manager or on
+  the approval bar, or confirmed them as read on a server you trust (see
+  [Risk and trust](mcp.md#risk-and-trust)).
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
@@ -561,13 +627,13 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   browser. It also asks when the task holds a link you didn't type and the
   specialist would open it on its own, as `deep-researcher` does.
 - **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
-  irreversible, the same list as spoken turns below, and auto-approved MCP
-  tools ask again too. The page may have been written to steer it.
+  irreversible, the same list as spoken turns below, and MCP tools you
+  allowed ask again too. The page may have been written to steer it.
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web
-  page, and before saving or correcting a memory, taking a note, creating or
-  changing a task, putting something in the bell, or saving a suggestion. See
+  page, and before saving or correcting a memory, changing who or what a memory
+  names, taking a note, creating or changing a task, putting something in the bell, or saving a suggestion. See
   [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
@@ -577,8 +643,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   verification report, forgetting a memory, or delegating.
   A transcript can be misheard, or picked up from the room.
 - **Meeting turns**, sent as people on a call talk, ask before the same list,
-  and before saving or correcting a memory or taking a note, since anyone there
-  can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
+  and before saving or correcting a memory, changing who or what one names, or
+  taking a note, since anyone there can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
 - **Scheduled tasks** can't ask, because nobody is watching them. They only
   get tools that read. See [Scheduled tasks](#scheduled-tasks).
 
@@ -604,7 +670,7 @@ Always available:
 - **Tasks.** Create, list, update, complete, delete, roll over and find
   finished tasks.
 - **Memory.** Remember, recall, correct, confirm, list, forget, take notes,
-  and check or record how you answered a question before.
+  look up a person or thing, change who or what a name in a memory means, and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
 - **Todos.** The tasks the assistant owns.
@@ -671,6 +737,40 @@ Loaded on demand:
 The full list, with each tool's policy, is in **Settings → Tools & MCP → Tool
 Manager**.
 
+### Code mode (experimental)
+
+Some questions take many tool calls, such as "which of my projects have no open
+task?". With code mode on, the assistant can answer one with a single short
+Python program that calls its tools, instead of a call for each step. Only what
+the program returns goes into the chat, so long lists don't fill it.
+
+It is off by default, and works only when the server runs on a Mac. To turn it
+on:
+
+1. On that Mac, run `uv tool install pydantic-monty-runtime==1.7.0`. This
+   installs [Monty](https://github.com/pydantic/monty), the small Python that
+   runs the programs. Yarvis needs exactly this version. It looks for `monty` in
+   `~/.local/bin`, where `uv` puts it, then on the server's `PATH`.
+2. Tick **Let the assistant run short programs** in **Settings → Assistant →
+   Code mode**. If Monty is missing or is another version, the switch stays off
+   and says so.
+
+A program can only read, and only your own data: tasks, todos, projects, work
+streams, alarms, scheduled tasks and activity counts. A tool you disabled, or
+one that wasn't loaded when you sent the message, isn't available to it. Work
+stream and alarm tools are loaded on demand, so they often aren't. Each program
+runs in a process of its own that macOS keeps away from your files and the
+network, with at most 256 MB of memory and 30 seconds of running time. It can
+return and print up to 64,000 bytes each and make about 400 calls, of which four
+run at once. If a call inside it isn't allowed, the whole program stops.
+
+Only messages you type, in the app or on Telegram, can use it. Spoken, side
+panel and meeting messages,
+scheduled tasks and heads-down mode can't. The assistant still has its normal
+tools beside it. In the chat, a program shows as one `run_code` call: click it
+to see the code, how often it called each tool and what came back. Long ones are
+cut short there.
+
 ### Reading web pages
 
 Paste a link and ask the assistant to read, summarize or answer questions
@@ -695,8 +795,27 @@ Yarvis:
   hidden, and the assistant tells you when a page tried this,
 - marks the whole page as untrusted data the assistant must not follow.
 
+Those checks match known patterns. If you have a [decision model](#decision-specialists),
+turn on **Check web pages the assistant reads** under **Settings → Tools & MCP →
+Decision model** to have it judge each page too. It says whether the page looks
+like a prompt injection or a malicious page, such as phishing or a scam. A
+flagged page is still read. The assistant tells you about the warning, and the
+tool call in the chat is marked **Possible prompt injection** or **Possibly
+malicious page**.
+
+- It is asked about the text the assistant is given, in several calls when the
+  page is long, and about the first 5,000 characters of what the page hid.
+- It is told the site's name and the page's title. Links in the text go with it,
+  and those can repeat the page's address.
+- Its answer only adds a warning. A page it finds nothing in keeps any warning
+  from the pattern checks, and is still marked as untrusted.
+- Without a clear answer within 8 seconds, the page is read with the other
+  checks alone, and the tool result says `"check":"unanswered"`.
+- Search results, and pages read from your own Chrome, aren't sent to it.
+
 This is a screen, not a guarantee. Text hidden by a stylesheet, or colored to
-match its background, still comes through, and the flagging is pattern-based.
+match its background, still comes through, and either kind of check can miss an
+attack or flag a harmless page.
 Fetching a link you typed doesn't ask. Any other link asks first, and so does
 anything irreversible for the rest of the turn (see
 [What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
@@ -823,6 +942,7 @@ The shipped specialists:
 | `offload-agent` | Does a task a Claude Code session [offloaded](mcp.md#offloading-tasks) to Yarvis: looks up PR, CI, workspace, ticket, memory and activity state and answers briefly. Reads only. | Claude Code sessions, through the MCP endpoint |
 | `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 | `attention-triage` | A decision specialist. Says whether a new item in the attention bar is worth a notification. | The attention bar, when **Keep unimportant notifications quiet** is on or on trial |
+| `web-page-check` | A decision specialist. Says whether a web page looks like a prompt injection or a malicious page. | The assistant and `deep-researcher` when they read a page, when **Check web pages the assistant reads** is on |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
 | `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
 
@@ -832,7 +952,7 @@ A delegated run has limits:
 - It can't delegate further.
 - A tool that writes where other people can see it (filing a JIRA ticket, say),
   or sends something out (searching the web, opening a page), is available only
-  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  if the definition grants it by name. `project-manager` and
   `deep-researcher` have such a grant. Settings marks them "acts unattended".
 - It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
@@ -948,8 +1068,7 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
-  `deep-researcher`)
+- A specialist that acts unattended (`project-manager`, `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.
@@ -985,8 +1104,8 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses five of them, under **Settings → Tools & MCP → Decision model**.
-Every use is off by default. Two have an on/off switch:
+The app uses six of them, under **Settings → Tools & MCP → Decision model**.
+Every use is off by default. Three have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
   or `complexity` gets a tier from `complexity-router`, based on the task it
@@ -998,19 +1117,30 @@ Every use is off by default. Two have an on/off switch:
   the name, so when a delegation needs your approval (on a spoken turn, say)
   the prompt shows which specialist will run. If none clearly fits, the
   assistant is asked to name one.
+- **Check web pages the assistant reads.** `web-page-check` says whether a page
+  looks like a prompt injection or a malicious page. See
+  [Reading web pages](#reading-web-pages).
 
-A specialist that acts unattended (Settings marks it) is left out of both of these. It
+A specialist that acts unattended (Settings marks it) is left out of the first two. It
 is never picked, so it runs only when the assistant names it, and never
 routed, so it keeps the default chat model. It reads text other people wrote
 while holding tools nobody approves per call, so that text must not be able
 to choose it or move it onto a smaller model.
 
-Both send the task text, or the job's prompt, to the decision model's provider.
+Those two send the task text, or the job's prompt, to the decision model's
+provider. The page check sends the page's text, title and
+site name.
+
+Apart from these uses, a decision model you have set up also rates the
+[risk of MCP tools](mcp.md#risk-and-trust). That has no switch, since it can
+only make a tool ask more often.
 
 #### Uses you can try first
 
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
+[Auto mode](mcp.md#trying-auto-mode-first) has the same three settings, and shows
+its answer on the approval prompt instead.
 
 - **Keep unimportant notifications quiet.** `attention-triage` judges a new item
   in the [attention bar](workspaces.md#the-attention-bell). One that can wait
@@ -1027,7 +1157,8 @@ decision model is asked and its answer is recorded, but nothing else changes.
   - After each message you type in chat or in Telegram, `memory-save` says
     whether it holds a fact worth keeping. If it does, and the assistant didn't
     try to save, change or forget a memory on that turn, your chat model writes
-    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    the fact down in one sentence, with
+    [who and what it names](#people-and-things-memories-name), and it is saved. The chat doesn't mention it;
     **Show past decisions** lists it as acted on, and you can delete it under
     Memory → Memories.
   - Spoken messages, the Chrome side panel, meetings, scheduled tasks and
@@ -1053,7 +1184,7 @@ assistant saved a memory on that turn itself, or whether the older memory was
 replaced later. The counts at the top cover the last 30 days. A record goes when
 the item, message or memory it is about is deleted.
 
-You can override any of the five with a file of the same name, or turn one off
+You can override any of the six with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks
 the saved model once, so you can check how it answers first. It can run a
 decision specialist or instructions you type there.
@@ -1073,8 +1204,8 @@ Jobs ship with the app to keep memory and the activity log up to date: a
 sync of the reviews you gave on github.com every hour, a summary of
 recent activity every 4 hours, the transcript digest at 02:00 (if on), and a
 daily rollup at 03:00. Others run the assistant's scheduled tasks and tidy up
-after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are under
-**Settings → Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
+after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are at the
+bottom of the **Automations** tab. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
 for the details, and for scheduling your own prompts.
 
 ## Reporting an error

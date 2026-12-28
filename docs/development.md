@@ -40,6 +40,7 @@ Run these from the repo root.
 bun run tauri dev                 # the full app: builds server/, starts Vite, then the Tauri app starts the server
 bun run tauri:build               # a release bundle with the server (see Nightly builds)
 bun run dev:instance <name>       # a second copy beside your main one
+bun run dev:server <name>         # a second server and web app with its own data
 bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
@@ -200,6 +201,27 @@ to run code. A Pi run (`pi.rs`) is the same: a fake `pi` in the
 tests, the real `sandbox-exec` running Node under its profile, and a real Pi
 by hand after upgrading it.
 
+Code mode's sandbox (`server/crates/yarvis-code-mode`) is tested with real
+programs in a real Monty worker. Those tests are ignored by default, since they
+need a Mac and Monty. The ones that use the sandbox fail inside another
+Seatbelt sandbox, such as a Claude Code session's, so run them from a normal
+terminal:
+
+```bash
+uv tool install pydantic-monty-runtime==1.7.0
+MONTY_BIN=~/.local/bin/monty cargo test --manifest-path server/Cargo.toml -p yarvis-code-mode -- --include-ignored
+MONTY_BIN=~/.local/bin/monty cargo test --manifest-path server/Cargo.toml -p yarvis-server --lib -- --ignored seatbelt_run_code
+```
+
+CI's `Code mode sandbox (macOS)` job runs the first command's sandbox tests. The
+second runs a program through the server's own `run_code` tool, and nothing in CI
+does, so run it after changing `features/code_mode.rs`.
+
+The worker's version and the `monty-pool` and `monty-types` versions have to
+match. To change it, change `MONTY_VERSION`, both crates, the version CI
+installs (`ci.yml`), the one in the Code mode section of the web and Mac
+settings, and the docs.
+
 Frontend tests use `bun test` with happy-dom. The preload in
 `src/test/setup.ts` registers the DOM, pins the timezone and stubs the Tauri
 APIs. Component tests stub the feature API client (`src/lib/api`) through
@@ -212,8 +234,11 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 
 - `biome check --write`, re-staging what it fixes,
 - a check that `bun.lock` names no private registry (see `AGENTS.md`),
-- `cargo fmt`, re-staging what it fixes,
-- `cargo clippy -D warnings`, which blocks the commit if it fails.
+- `cargo fmt`, re-staging what it fixes.
+
+It doesn't run `cargo clippy`, which can take minutes. CI runs it. To catch lint
+errors before you push, run `cargo clippy --all-targets --no-deps -- -D warnings`
+in `server/` or `src-tauri/`.
 
 CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 (against a `pgvector/pgvector:pg16` container whose role can create
@@ -231,6 +256,10 @@ The server's checks are split over several jobs:
   edit the `shard` list in `ci.yml`.
 - **Server (fmt, clippy, test)** passes only when all of those did. Use this
   one as the required check.
+- **Server lint on macOS** runs `cargo clippy` on the macOS-only code, which
+  Linux skips. It runs on pushes to main and nightly, not on pull requests,
+  because a macOS runner isn't always free. Run clippy yourself on a Mac when
+  you change that code.
 
 The archive is kept for three days. After that, re-run every job rather than
 only the failed ones.
@@ -247,10 +276,16 @@ the native macOS and Android app jobs work the same way for `apps/macos/` and
 `apps/android/`. `cargo audit` always runs, since a new advisory doesn't need a
 code change.
 
+The end-to-end job runs on every change, but builds the server only when
+something it is built from changed. Otherwise it reuses the binary a run on
+main saved. `scripts/e2e-server-cache.ts` works out the key: `server/`,
+`.cargo/`, `ci.yml`, the Rust toolchain, the runner image, and the names of the
+files in `docs/`. The text of the docs isn't in it, so an end-to-end test that
+reads a page through the server needs `docs` moved to `BY_CONTENT` there. Only
+main saves a binary, and the nightly run always builds.
+
 Every night the same workflow runs everything on main. It also does when
-started by hand (`gh workflow run ci.yml`), and on every push to main once
-`VERIFY_MODE` is `enforce`, because the automatic revert of a bad auto-merge
-acts on the push's own run. GitHub emails a failed nightly run to whoever last
+started by hand (`gh workflow run ci.yml`). GitHub emails a failed nightly run to whoever last
 edited the schedule in `ci.yml`.
 
 Dependabot (`.github/dependabot.yml`) opens weekly version updates for Bun,
@@ -278,46 +313,34 @@ the changed lines the tests catch (mutation testing with Stryker, for
 TypeScript), reliability, security, complexity, maintainability and UI. It runs
 locally, since it needs the test database and the demo harness.
 `scripts/verify/` holds the parts that measure and post.
-[How PRs merge through verification](verification.md) shows how the report,
-the CI gate, the merge reviewer and `/approve` fit together, and why reports
-are signed. This section is the reference for the settings and rules.
+Nothing merges on the report. It is there for whoever approves the PR.
 
 Only run it on another contributor's PR the way the skill says to. Their
 tests and scripts would run with your `gh` login, so the skill measures their
 PR without running any of its code.
 
-The `Verify` workflow (`.github/workflows/verify.yml`) reacts to two kinds of
-PR comment from users with write access, and acts as the yarvis GitHub App:
+The report's verdict says what the PR still needs:
 
-- **A report** from a user in `VERIFY_TRUSTED_USER_IDS`, signed by a key in
-  `VERIFY_ALLOWED_SIGNERS`, for this PR and its current head. The workflow
-  sets a `Verification report` commit status on that commit. The status is
-  always a success: it records that a current report exists, and its
-  description carries the verdict. If the PR is a maintainer's, not a draft,
-  low or standard risk, and the report's verdict is `auto`, the bot also
-  approves it and turns on squash auto-merge. A `visual` verdict waits for you
-  to look at the screenshots and comment `/approve`. A push makes the report
-  stale, so run `/verify-pr` again, or `/verify-pr <N> --recheck` to
-  re-verify only what the last report flagged plus the new commits.
-- **`/approve`** from a trusted user. The bot approves the current head and
-  turns on auto-merge, marking a draft ready first. This is how a maintainer
-  merges their own PR, since GitHub won't let them approve it. On an outside
-  contributor's PR, write `/approve <sha>` with the commit you reviewed, so a
-  push made after you read the diff isn't approved with it. Anything else after
-  `/approve` is ignored.
+- `auto`: nothing beyond a normal approval.
+- `visual`: someone should look at the screenshots first.
+- `agent`: something specific to fix or check, listed in the report.
+- `human`: a person has to read the change.
 
-Low- and standard-risk PRs can merge on a report alone; high-risk ones need
-`/approve`. A PR's tier is the strictest of three things:
+A push makes the report stale, so run `/verify-pr` again, or
+`/verify-pr <N> --recheck` to re-verify only what the last report flagged plus
+the new commits.
+
+A high-risk PR always gets `human`. A PR's tier is the stricter of the risk
+assessment and the floor:
 
 - **The risk assessment** in the report: how much harm the change could do,
   judged from what it does, whatever part of the app it is in. A UI change
   that writes a secret, launches a command, changes which tools ask before
   running, or sends data somewhere new is high risk. One that only moves
-  things around on screen is low. The `/verify-pr` skill makes this call and
-  signs it into the report.
+  things around on screen is low. The `/verify-pr` skill makes this call.
 - **A floor from the changed paths** (`scripts/verify/tier.ts`, from both
   sides of any rename), which the assessment can't lower. It is high for the
-  verifier itself and its workflows, agent instructions and hooks
+  verifier itself, the signed approval check, agent instructions and hooks
   (`CLAUDE.md`, `AGENTS.md`, `.claude/`), secrets and shell access, app
   permissions, feature request handling, agent tool approvals, the MCP
   server, settings, or what the Chrome extension may do. A dependency change
@@ -336,8 +359,7 @@ Low- and standard-risk PRs can merge on a report alone; high-risk ones need
   hooks, build and test config, the database schema, other migrations, and
   any other dependency-file edit (a script, a hook, a git or path source) are
   flagged rather than marked high. The skill rates each one standard or high
-  from what the change does, and signs the paths it rated; the gate counts a
-  flagged file the report didn't rate as high. Anything else starts low: no area is presumed
+  from what the change does, and one it didn't rate counts as high. Anything else starts low: no area is presumed
   safe or risky.
 
 Tests, docs and lockfiles don't count toward the line limits.
@@ -348,7 +370,7 @@ each independent change with its kind (passive, reorganization, addition,
 removal, interface or logic), its reach (leaf, local, shared or core, helped
 by the importer counts `collect` takes from the import graph), and whether
 tests prove it. Unlike the review workspace's report, it takes no `internal`
-flag, since this band can auto-merge. `scripts/verify/shared/impact.ts` turns
+flag, since nothing here can confirm one. `scripts/verify/shared/impact.ts` turns
 that into a band from 1 to 5 with a fixed table, then raises it when the PR
 bundles many changes. Additions don't count toward that, since only other
 new code reaches them. The report checks the classification against the facts and never scores below
@@ -359,104 +381,18 @@ changed code file the review left out counts as an unlisted logic change,
 at `shared` reach when the import graph doesn't cover it. Only a logic or
 interface entry can cover a folder. A band of 4 makes the verdict at least `agent`, and the report lists those
 changes under "Needs attention" with what to check. A band of 5 makes it
-`human`. The table and thresholds are first guesses. The band is signed into
+`human`. The table and thresholds are first guesses. The band is kept in
 the report data so calibration can later check them against reverts.
 
-The workflow and the gate always run as they are on the default branch, so a
-change to either takes effect once it merges. They need these repository
-settings:
-
-- `YARVIS_BOT_CLIENT_ID` (variable) and `YARVIS_BOT_PRIVATE_KEY` (secret): the
-  yarvis GitHub App's client ID and private key. The app needs read and write
-  access to actions, contents, pull requests, issues and commit statuses. The
-  key is a secret of the `yarvis-bot` environment, not of the repo, and that
-  environment only accepts runs on `main`. Only `verify.yml` and
-  `verify-revert.yml` name it, so no other workflow, and no PR branch, can
-  read the key.
-- `VERIFY_TRUSTED_USER_IDS` (variable): comma-separated numeric GitHub user
-  IDs whose reports and `/approve` count (`gh api users/<login> --jq .id`).
-  IDs, not logins, because a login freed by a rename can be taken by someone
-  else. Defaults to `2670128` (bennettaur).
-- `VERIFY_MODE` (variable): `shadow` (the default) sets the status but never
-  auto-approves. `enforce` lets a passing report approve. `/approve` works in
-  both. Before switching to `enforce`, make `Verification report` a required
-  status check in the `Protect Main` ruleset. Once it is required, nothing
-  merges, `/approve` included, without a signed report for the current head.
-- `VERIFY_ALLOWED_SIGNERS` (variable): the public keys allowed to sign, one
-  OpenSSH allowed_signers line each. With none, the gate accepts no report.
-
-#### Signing reports
-
-`verify:report` signs each report's data block, which names the repo, the PR
-and the commit, with your git SSH signing key (`user.signingkey`, through
-`gpg.ssh.program`, so a key in 1Password works). Set `yarvis.verifySigningKey`
-to use a different key. The gate checks the signature with `ssh-keygen -Y
-verify`, so a report posted with a stolen GitHub token, or by a test running
-under your `gh` login, isn't accepted unless it was also signed on your
-machine. Each key is limited to one namespace, so a key allowed to approve
-merges can't sign a report.
-
-What a signature proves is narrower than it sounds. It shows the report was
-signed on a machine holding your key, after 1Password let that session use
-it. It doesn't show the report came from an honest `/verify-pr` run: a
-prompt-injected agent in a session 1Password has approved could sign other
-text. The gate's own tier and checks are the backstop, so approve 1Password
-for the shortest time it offers. A signed report also counts for only six
-hours after it was signed, so an old one can't be re-posted later to merge.
-
-To allow your key, print its line and add it to the variable:
-
-```bash
-bun run --silent verify:signers
-gh variable set VERIFY_ALLOWED_SIGNERS --body "$(bun run --silent verify:signers)"
-```
-
-The second command replaces the variable's whole value, so use it only for
-the first key; otherwise add the line in the repo's settings.
-
-### The merge reviewer
-
-A report's `agent` verdict means it looks right but someone should read the
-diff before it merges. That someone can be Yarvis's `merge-reviewer`
-specialist (see `docs/features/pr-review.md`). It posts a signed agent-review
-comment, and the gate approves on it in enforce mode only when:
-
-- the comment is from a trusted user and signed by a key allowed for agent
-  reviews (namespace `yarvis-agent-review`);
-- it names the PR, its current commit and the exact latest signed report, so
-  a new report needs a new review;
-- that report's verdict is `agent` with no blocking finding, the change isn't
-  high risk by the stricter of the gate's own floor and the report's signed
-  tier, the author is trusted and it isn't a draft.
-
-Each review also counts for only six hours after it was signed, and a signed
-reject of a report stands even if an approve of the same report is posted
-after it. Reviews must be signed by the principal `yarvis-merge-reviewer` and
-reports by `verify-pr` (or `verify-pr-<name>` for another maintainer), so even an allowed_signers line missing its
-`namespaces=` limit can't let one key do the other's job.
-
-Its key lives in Yarvis's Settings → Credentials. `bun run verify:agent-key`
-writes one to `merge-reviewer.key`, readable only by you, and prints its
-`VERIFY_ALLOWED_SIGNERS` line. Add that line beside your report key's line in
-the repo's settings rather than with `gh variable set`, which would replace
-it. Paste the key file's line into Settings, then delete the file. The bot's approval on
-these starts `Agent-approved:`, which calibration reports as its own path and
-auto-revert treats like an auto-merge.
-
-### When an auto-merge breaks main
-
-The `Verify revert` workflow (`.github/workflows/verify-revert.yml`) runs when
-CI fails on a push to `main`. If the gate auto-approved the PR behind that
-commit, CI was passing on the commit before it, and no revert exists yet, it
-re-runs the failed jobs once. If they fail again, it opens a revert PR through
-GitHub's own revert and comments on the original. A maintainer merges the
-revert, or closes it and fixes forward. PRs a person approved, `/approve`
-included, are left alone.
+`VERIFY_TRUSTED_USER_IDS` is an optional repository variable: comma-separated
+numeric GitHub user IDs whose PRs the skill may run code from, and whose
+reports calibration counts (`gh api users/<login> --jq .id`). IDs, not logins,
+because a login freed by a rename can be taken by someone else. It defaults to
+`2670128` (bennettaur).
 
 ### Checking the thresholds
 
-`bun run verify:calibrate --days 60` lists each verdict, and each way PRs were
-approved, against how many of those merges were later reverted or caused a
+`bun run verify:calibrate --days 60` lists each verdict against how many of those merges were later reverted or caused a
 regression. Reverts are found from GitHub's `Reverts owner/repo#N` line. For a
 fix that doesn't revert, add a line `Regression-from: #N` to the fix PR's
 description, so it counts too.
@@ -604,6 +540,118 @@ workspace poller also doubles GitHub API traffic against your rate limit.
 Workspaces are shared too: both instances create worktrees under
 `YARVIS_WORKSPACES_ROOT`. Point one elsewhere to keep them apart.
 
+## Trying a branch in a browser
+
+`bun run dev:server` runs a second yarvis-server and the web app, with its own
+database, settings and secrets, so a branch doesn't use your real data. It
+doesn't start the desktop app.
+
+```bash
+bun run dev:server migration-test
+```
+
+You need `psql` on your `PATH`, and pgvector installed for that Postgres. The
+command builds the server, creates the database if it's missing, starts the
+server, then Vite. The first run also asks for a passphrase for the instance's
+own vault and shows a recovery key once. Write it down, since nothing stores it
+for you. When both are up it prints:
+
+- the web address, in the same port range `dev:instance` uses;
+- the server's own address, 6000 ports above, for the Mac app;
+- the file holding the setup code. Open the web address and enter the code to
+  create this instance's account;
+- the instance's name, folder and database, and whether the background workers
+  run.
+
+Ctrl-C stops the server and Vite, and nothing else. On the next start you
+unlock the vault in the web app with its passphrase. The same name can't run twice at
+once.
+
+| Option | Effect |
+| --- | --- |
+| `--workers` | Also run the pollers, jobs, alarms and Telegram bot, and resume agent sessions after a restart. They are off otherwise. |
+| `--origin <url>` | Another address the server is reached on. Repeat it for more than one. Pass it on every start. |
+| `YARVIS_DEV_POSTGRES_URL` | The Postgres server to use, such as `postgres://me@localhost:5433`. Default `postgres://localhost:5432`. A database name in it is ignored. |
+
+To use the Android app with it, publish the server's port, not Vite's, with
+`tailscale serve`, on an HTTPS port your main server doesn't use. Start the
+instance once to see its port. If a later start prints a different one, because
+something else was using it, run `tailscale serve` again:
+
+```bash
+tailscale serve --bg --https=8443 <server port>
+bun run dev:server migration-test --origin https://my-mac.tail1234.ts.net:8443
+```
+
+### Where it keeps things
+
+The name is lowercased, anything but letters and digits becomes a dash, and it is
+cut at 48 characters, so `Feature/X` becomes `feature-x`. Keep the name and your
+home folder's path under 56 characters together, or locked Factory builders may
+not start: their socket's path gets too long.
+
+Everything is in `~/.yarvis-dev/<name>/`: `server.toml` (rewritten on every
+start), `data/` with the vault and setup code, `settings/`, `workspaces/`,
+`agents/`, `routines/` and `browser/`. The database is `yarvis_dev_<name>`, with
+underscores for dashes. The command never drops or resets it. It marks the
+database with a comment holding the id in `database-id`, and won't use one of
+that name without it. Your shell's other `YARVIS_*`
+variables aren't passed on, so nothing points it at your main instance. That
+includes `YARVIS_DEV_PORT`: the port can't be pinned.
+
+`server.toml` holds the database URL, with its password if it has one, and only
+your user can read it.
+
+### What isn't isolated
+
+- **Real accounts.** A GitHub token you save in it acts on the real GitHub, and
+  the same goes for any other service. `--workers` with your main Telegram bot's
+  token splits that bot's messages between the two servers.
+- **Your logins.** Claude Code sessions use your own `~/.claude`: its login,
+  settings and session history. `git`, `gh` and your SSH agent are yours too,
+  except a Yarvis server's own ssh-agent, which is left out. That goes by the
+  socket: any named `ssh-agent.sock` or in `~/.yarvis`, so one of your own with
+  that name is left out too.
+- **The shell's environment.** Provider keys exported there
+  (`ANTHROPIC_API_KEY` and the like) are used when the vault has none. So are
+  `GITHUB_TOKEN`, `AZURE_DEVOPS_TOKEN` and the `AWS_*`
+  variables. Unset them first if the test server shouldn't act as you.
+- **The Postgres login.** A terminal or agent in the instance can reach your
+  other databases if that login can, as in any shell.
+- **The Cargo target folder.** If your main app is `tauri dev` from the same
+  checkout, or from one with the same `CARGO_TARGET_DIR`, this build replaces the
+  `yarvis-server` binary it runs. Use a separate worktree, and unset
+  `CARGO_TARGET_DIR` if a Yarvis terminal set it.
+- **Its files aren't hidden from agents.** The rules that keep agents out of
+  `~/.yarvis` don't cover `~/.yarvis-dev`, so an agent run by either instance
+  may be able to read `server.toml`, the setup code and the settings there. Use
+  tokens with limited access in a test server.
+- **The speech server's port.** Both default to 8000, so whichever starts first
+  serves both. Change the port in one of them to run two.
+- **Shared folders.** The Hugging Face model cache, `~/Downloads/Yarvis Voice`,
+  the system temp folder and the container images the Factory builds.
+- **The Chrome extension** doesn't find this instance, so browser tools don't
+  work in it.
+- **Migrations go one way.** A database a newer branch has migrated may not
+  start on an older one. Use a different name per branch, or remove the
+  instance and start again.
+
+### Removing an instance
+
+Stop it first, and use the folder and database names it printed. This deletes its
+data, secrets and workspaces for good, including uncommitted work in those
+workspaces:
+
+```bash
+rm -rf ~/.yarvis-dev/migration-test
+dropdb yarvis_dev_migration_test
+```
+
+If you set `YARVIS_DEV_POSTGRES_URL`, give `dropdb` that server with `-h`, `-p`
+and `-U`.
+
+If you published it, also run `tailscale serve --https=8443 off`.
+
 ## Nightly builds
 
 `.github/workflows/nightly.yml` publishes a `.dmg` to the
@@ -618,7 +666,7 @@ builds `server/` in release mode (`bun run server:compile`), bundles it as
 `binaries/yarvis-server` with `externalBin`, and ships the built UI (`dist/`)
 as a resource. Those entries stay out of `tauri.conf.json` because `tauri-build`
 checks that an `externalBin` exists on every cargo build, including `cargo
-clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
+clippy`. In local mode the app writes the bundle's paths
 into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
 server with the `PATH` of your login shell (`src-tauri/src/login_path.rs`),
 since an app opened from Finder gets one without Homebrew or mise on it. The
@@ -674,12 +722,14 @@ src/            React frontend (Vite + TS + Tailwind)
   components/   one panel per tab (Chat, Tasks, PRs, Memory, Calendar, Terminal,
                 Workspaces, …)
     voice/      the mic button and voice controls shared by the chat surfaces
-    ai-elements/ chat building blocks adapted from Vercel's AI Elements
-                (conversation, message, reasoning, tool, prompt input), on the
-                app's own types and `Markdown`
-    ui/         the shadcn/ui primitives those need (button, badge,
-                collapsible); their colour names map onto the zinc/indigo
-                scale in `index.css`, so themes reach them
+    ai-elements/ chat building blocks (conversation, message, reasoning, tool,
+                prompt input) that follow shadcn/ui's AI Elements patterns, on
+                the app's own types and `Markdown`
+    ui/         the shadcn/ui primitives those need (message scroller,
+                message, bubble, trace, code block, input group, collapsible,
+                button), in the Radix flavour and cut down to what is used;
+                their colour names map onto the zinc/indigo scale in
+                `index.css`, so themes reach them
     pr/         PR dashboard and embedded review: lists, diffs, context expansion,
                 change minimap, guide panel, insight cards, stack list
     issue/      Issues tab views
@@ -784,7 +834,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       browser/       the browser tools, the side panel's chat and tab
                      listening, the browsing history, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
-    assets/voice/  the turn detector's Python script, embedded in the binary
+    assets/voice/  the turn detector's Python script and the clip a
+                   speech-to-text model is tested with, embedded in the binary
   crates/yarvis-db/
     migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database
@@ -794,6 +845,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
   crates/yarvis-git/   hardened git and gh runners, and the symlink scan
   crates/yarvis-agent-cli/ headless Claude Code, OpenCode and Pi launches, their
                        lockdown, and the Claude Code plugins shipped to them
+  crates/yarvis-code-mode/ runs the assistant's programs in a sandboxed Monty
+                       worker, with its tools as their functions
   crates/yarvis-bridge/ the factory container bridge: the container side (built
                        into the base image) and the host end (`host/`)
 src-tauri/      thin desktop client (Tauri v2)
@@ -805,7 +858,7 @@ src-tauri/      thin desktop client (Tauri v2)
   src/instance.rs       which instance this process is, and what it owns
   src/alarms.rs         rings a due alarm: full-screen takeover, notification, sound
   src/clipboard.rs      clipboard read/write and in-memory clip history
-scripts/        dev tooling (dev-instance.ts)
+scripts/        dev tooling (dev-instance.ts, dev-server.ts)
 demo/           Playwright demo recordings: mocked Rust core, seeded demo DB (see demo/README.md)
 video/          the showcase video: a standalone Remotion package (see video/README.md)
 ```

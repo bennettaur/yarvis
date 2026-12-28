@@ -65,10 +65,11 @@ private let toronto: Calendar = {
         #expect(!taskIsOverdue(nil, today: "2026-11-27"))
     }
 
-    @Test func todayIsTheUTCDay() {
+    @Test func todayIsTheUsersOwnDay() {
         // 20:00 in Toronto on the 27th is already the 28th in UTC.
         let evening = toronto.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 20))!
-        #expect(taskToday(now: evening) == "2026-11-28")
+        #expect(taskToday(now: evening, timeZone: toronto.timeZone) == "2026-11-27")
+        #expect(taskToday(now: evening, timeZone: .gmt) == "2026-11-28")
     }
 
     @Test func datesReadRelativeToToday() {

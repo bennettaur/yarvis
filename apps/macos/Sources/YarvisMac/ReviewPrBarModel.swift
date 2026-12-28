@@ -28,6 +28,9 @@ final class ReviewPrBarModel {
     /// Set by an approval, until the detail reads it back.
     private(set) var justApproved = false
 
+    /// Where a registered key can sign an approval; nil until read, and when none can.
+    private(set) var signingPage: URL?
+
     /// The Yarvis workspace on the PR's branch; nil when there is none.
     private(set) var linkedWorkspace: WorkspaceForPr?
     private(set) var workspaceLookedUp = false
@@ -119,6 +122,10 @@ final class ReviewPrBarModel {
 
     func submitPrompt() {
         guard let prompt else { return }
+        if prompt != .close, let refusal = source?.reviewRefusal {
+            actionError = refusal
+            return
+        }
         let body = promptBody.trimmingCharacters(in: .whitespacesAndNewlines)
         switch prompt {
         case .approve:
@@ -230,6 +237,21 @@ final class ReviewPrBarModel {
     /// The detail read back: an approval it shows no longer needs holding.
     func detailChanged() {
         justApproved = false
+    }
+
+    /// Only a device with `admin` can read the keys, so for any other the
+    /// button stays hidden, as on the web.
+    var canReadKeys: Bool { app.device?.has(.admin) == true }
+
+    /// A failed read keeps the last answer.
+    func loadSigningPage() async {
+        await app.loadDevice()
+        guard case .github = source?.ref, canReadKeys else {
+            signingPage = nil
+            return
+        }
+        guard let export = try? await client.exportSecurityKeys() else { return }
+        signingPage = SecurityKeyRules.signingPage(origins: export.origins, server: client.baseURL)
     }
 
     // MARK: The PR's workspace

@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::HashSet;
@@ -55,7 +55,8 @@ const HIDDEN_WHILE_BOUND: [&str; 11] = [
     "offload_status",
     "offload_cancel",
 ];
-const HIDDEN_ON_PUBLIC_REPOS: [&str; 3] = ["recall", "list_memories", "list_tasks"];
+const HIDDEN_ON_PUBLIC_REPOS: [&str; 4] =
+    ["recall", "list_memories", "lookup_entity", "list_tasks"];
 
 /// A building run, its workspace, and the endpoint, with no background tick.
 struct Build {
@@ -1165,7 +1166,7 @@ impl Build {
 
 /// Whether `text` is fenced under the nonce `warning` names: opened at the
 /// start and closed once, at the end, whatever closing tags the text tried.
-fn fenced(text: &Value, warning: &Value) -> bool {
+pub(crate) fn fenced(text: &Value, warning: &Value) -> bool {
     let warning = warning.as_str().unwrap();
     let tag = warning
         .split('<')
