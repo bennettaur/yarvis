@@ -1303,13 +1303,10 @@ agent:
 
 - After you interrupt a turn, the spinner stays until Claude Code says it is
   waiting at its prompt.
-- After you approve a tool in the terminal rather than in Yarvis, the ring
-  stays until that tool finishes. If the tool fails, or you turned it down
-  there, the ring stays until Claude Code reports the turn finished or you send
-  the next prompt.
-- After you choose **Answer in terminal**, the ring can go away while the prompt
-  still waits there. The spinner shows instead, or nothing once Claude Code
-  reports itself idle.
+- After you approve a tool in the terminal rather than in Yarvis, or choose
+  **Answer in terminal** and approve it there, the ring stays until that tool
+  finishes. If the tool fails, or you turned it down there, the ring stays until
+  Claude Code reports the turn finished or you send the next prompt.
 - After Yarvis restarts, a running agent shows no spinner until its next prompt
   or tool call.
 

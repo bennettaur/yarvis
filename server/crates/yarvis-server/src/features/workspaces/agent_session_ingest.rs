@@ -182,6 +182,7 @@ async fn ingest_route(
         return Err(ApiError::new(StatusCode::NOT_FOUND, "workspace not found"));
     }
 
+    state.attention_permissions.forget_handed_back(session_key);
     match input.hook_event_name {
         HookEvent::SessionStart => {
             record_agent_session_start(

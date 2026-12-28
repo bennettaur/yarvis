@@ -150,7 +150,8 @@ async fn ingest_route(
     };
     // Claude Code also sends its idle notification while a permission prompt
     // sits unanswered. The turn isn't over then: it carries on once answered.
-    if !(hook.is_idle_prompt() && state.attention_permissions.has_pending(session_key)) {
+    let permissions = &state.attention_permissions;
+    if !(hook.is_idle_prompt() && permissions.waiting_sessions().contains(session_key)) {
         state.activity.sessions.apply(session_key, &hook);
     }
     // Nobody is watching the page, so skip the lookup.

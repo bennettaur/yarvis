@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 use yarvis_server::features::activity::classify::ClaudeHook;
-use yarvis_server::features::attention::permissions::{NewPermissionRequest, PermissionDecision};
+use yarvis_server::features::attention::permissions::{
+    NewPermissionRequest, ParkedPermission, PermissionDecision,
+};
 use yarvis_server::features::attention::service::{
     AttentionCategory, AttentionKind, AttentionSource, NewAttention, create_attention,
 };
@@ -417,6 +419,26 @@ fn prompt_submitted() -> serde_json::Value {
     serde_json::json!({ "hook_event_name": "UserPromptSubmit" })
 }
 
+fn bash_input(command: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([("command".to_string(), command.into())])
+}
+
+/// Holds a Bash prompt with no attention item, as once the user has seen it.
+fn hold_prompt(api: &Api, key: &str, command: &str) -> ParkedPermission {
+    let request = NewPermissionRequest {
+        session_key: key.to_string(),
+        workspace_id: None,
+        workspace_name: None,
+        tool_name: "Bash".into(),
+        tool_input: bash_input(command),
+        cwd: None,
+        permission_mode: None,
+        last_reply: None,
+        last_prompt: None,
+    };
+    api.state.attention_permissions.park(request).unwrap()
+}
+
 /// What the indicator shows for `ws`; null is nothing.
 async fn shown(api: &Api, ws: Uuid) -> serde_json::Value {
     let (status, body) = api.get("/api/workspaces/agent-activity").await;
@@ -521,20 +543,7 @@ async fn shows_a_held_permission_prompt_as_waiting_until_it_is_answered() {
     let (ws, key) = running_agent(&api).await;
     report(&api, &key, AGENT_SESSION, prompt_submitted());
     let store = &api.state.attention_permissions;
-    // No pending attention item, as once the user has seen it.
-    let parked = store
-        .park(NewPermissionRequest {
-            session_key: key.clone(),
-            workspace_id: Some(ws.to_string()),
-            workspace_name: None,
-            tool_name: "Bash".into(),
-            tool_input: serde_json::Map::new(),
-            cwd: None,
-            permission_mode: None,
-            last_reply: None,
-            last_prompt: None,
-        })
-        .unwrap();
+    let parked = hold_prompt(&api, &key, "bun test");
     assert_eq!(shown(&api, ws).await, "blocked");
     let (_, sessions) = api.get("/api/workspaces/live-sessions").await;
     assert_eq!(sessions[0]["blocked"], true);
@@ -548,6 +557,43 @@ async fn shows_a_held_permission_prompt_as_waiting_until_it_is_answered() {
     };
     assert!(store.decide(&parked.info.id, allow));
     assert_eq!(shown(&api, ws).await, "working");
+}
+
+#[tokio::test]
+async fn shows_a_prompt_handed_back_to_the_terminal_as_waiting_until_the_session_moves_on() {
+    let api = Api::new().await;
+    let (ws, key) = running_agent(&api).await;
+    report(&api, &key, AGENT_SESSION, prompt_submitted());
+    let store = &api.state.attention_permissions;
+    let hand_back = |command: &str| {
+        let parked = hold_prompt(&api, &key, command);
+        assert!(store.decide(&parked.info.id, PermissionDecision::Terminal));
+    };
+
+    hand_back("bun test");
+    assert!(!store.has_pending(&key), "it can't be answered here now");
+    assert_eq!(shown(&api, ws).await, "blocked");
+
+    // Only the call it asked about answers it.
+    store.settle(&key, Some(("Bash", &bash_input("ls"))));
+    store.settle("ws-claude:another", None);
+    assert_eq!(shown(&api, ws).await, "blocked");
+    store.settle(&key, Some(("Bash", &bash_input("bun test"))));
+    assert_eq!(shown(&api, ws).await, "working");
+
+    // As when the turn ends or the user sends the next prompt.
+    hand_back("bun test");
+    hand_back("ls");
+    store.settle(&key, None);
+    assert_eq!(shown(&api, ws).await, "working");
+
+    // A call that matches a held request settles that one alone.
+    hand_back("bun test");
+    let mut held = hold_prompt(&api, &key, "bun test");
+    store.settle(&key, Some(("Bash", &bash_input("bun test"))));
+    let settled = (&mut held.decision).await.unwrap();
+    assert_eq!(settled, PermissionDecision::Settled);
+    assert_eq!(shown(&api, ws).await, "blocked");
 }
 
 #[tokio::test]

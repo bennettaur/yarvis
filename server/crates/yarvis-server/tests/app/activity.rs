@@ -189,7 +189,7 @@ mod activity_ingest {
     }
 
     #[tokio::test]
-    async fn an_idle_notification_ends_the_turn_unless_a_permission_prompt_is_held() {
+    async fn an_idle_notification_ends_the_turn_unless_a_permission_prompt_is_open() {
         let api = Api::without_db().await;
         let key = session_key(WORKSPACE_ID);
         let session = "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc";
@@ -205,19 +205,18 @@ mod activity_ingest {
         ingest(&api, &pre_tool_use()).await;
 
         let store = &api.state.attention_permissions;
-        let parked = store
-            .park(NewPermissionRequest {
-                session_key: key.clone(),
-                workspace_id: None,
-                workspace_name: None,
-                tool_name: "Bash".into(),
-                tool_input: serde_json::Map::new(),
-                cwd: None,
-                permission_mode: None,
-                last_reply: None,
-                last_prompt: None,
-            })
-            .unwrap();
+        let request = NewPermissionRequest {
+            session_key: key.clone(),
+            workspace_id: None,
+            workspace_name: None,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::Map::new(),
+            cwd: None,
+            permission_mode: None,
+            last_reply: None,
+            last_prompt: None,
+        };
+        let parked = store.park(request.clone()).unwrap();
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Research));
         // A Stop is the turn's real end, whatever is still held.
@@ -233,7 +232,12 @@ mod activity_ingest {
         };
         assert!(store.decide(&parked.info.id, allow));
         ingest(&api, &pre_tool_use()).await;
+        let handed_back = store.park(request).unwrap();
+        assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
+        ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Research));
+
+        store.settle(&key, Some(("Bash", &serde_json::Map::new())));
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Idle));
     }
