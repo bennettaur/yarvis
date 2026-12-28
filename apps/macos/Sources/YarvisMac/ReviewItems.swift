@@ -27,8 +27,8 @@ final class ReviewItems {
     @ObservationIgnored private var showing: Task<Void, Never>?
     @ObservationIgnored fileprivate var cursor: DraftCursor?
     @ObservationIgnored fileprivate var lastFinding: (tab: String, id: ReviewItemID, place: Int?)?
-    /// Steps pressed while the drafts load, taken together once they have.
-    @ObservationIgnored fileprivate var steps: [Bool] = []
+    /// Steps pressed while the drafts load (true is forward), taken together once they have.
+    @ObservationIgnored fileprivate var pendingSteps: [Bool] = []
 
     private struct WeakAnchor {
         weak var view: ReviewItemAnchor?
@@ -69,18 +69,23 @@ final class ReviewItems {
         if let focused, anchor(focused, in: tab) == nil { clearFocus() }
     }
 
-    /// Moves to the item under a click, or to none. `tabs` are the ones showing.
-    func clicked(at point: NSPoint, in window: NSWindow, tabs: [String]) {
-        let hit = anchors.keys.first { id in
-            if case .decision = id { return false }
-            guard let view = tabs.lazy.compactMap({ self.anchor(id, in: $0) }).first,
-                  view.window === window else { return false }
-            return view.visibleRect.contains(view.convert(point, from: nil))
+    /// Moves to the item under a click, or to none. `tabs` are the ones
+    /// showing; the answer is the one the item is in.
+    func clicked(at point: NSPoint, in window: NSWindow, tabs: [String]) -> String? {
+        var hit: (id: ReviewItemID, tab: String)?
+        for tab in tabs {
+            for id in anchors.keys {
+                if case .decision = id { continue }
+                guard let view = anchor(id, in: tab), view.window === window,
+                      view.visibleRect.contains(view.convert(point, from: nil)) else { continue }
+                hit = (id, tab)
+            }
         }
-        if hit != focused {
+        if hit?.id != focused {
             clearFocus()
-            focused = hit
+            focused = hit?.id
         }
+        return hit?.tab
     }
 
     /// Focuses an item and scrolls it into view, waiting for it: its tab may
@@ -89,6 +94,7 @@ final class ReviewItems {
         clearFocus()
         focused = id
         showing = Task {
+            // In view for three checks running: a row that just opened can still move it.
             var settled = 0
             // As long as the web waits for a tab to load what it wants to focus.
             for _ in 0..<100 {
@@ -207,40 +213,30 @@ extension ReviewWorkspaceModel {
 
     private func stepToDraft(forward: Bool) async {
         guard let prId = frontPrId, let pr = prs[prId] else { return }
-        let left = items.focused
+        let leaving = items.focused
         // A draft being left must not take an accept or drop meant for the next one.
         items.clearFocus()
-        items.steps.append(forward)
-        guard items.steps.count == 1 else { return }
+        items.pendingSteps.append(forward)
+        guard items.pendingSteps.count == 1 else { return }
         let from = layout.activeTab?.id
         let drafts: [ReviewDraft]
         do {
             drafts = try await pr.draftsToStep()
+            error = nil
         } catch {
-            items.steps = []
+            items.pendingSteps = []
             if !stopped { self.error = error.localizedDescription }
             return
         }
-        let steps = items.steps
-        items.steps = []
+        let steps = items.pendingSteps
+        items.pendingSteps = []
         // The reader went on to something else while the drafts loaded.
         guard !stopped, frontPrId == prId, layout.activeTab?.id == from, items.focused == nil else { return }
-        let paths = pr.fileOrder
-        let order = drafts.map(\.id)
-        let path = layout.activeTab.flatMap { $0.kind == .diff ? $0.path : nil }
-        var cursor = items.cursor
-        if let focused = drafts.first(where: { .draft($0.id) == left }) {
-            cursor = DraftCursor(id: focused.id, path: focused.path, order: order)
-        } else if path != nil, cursor?.path != path {
-            // Opening another file by hand moves the starting point there.
-            cursor = nil
-        }
-        var next: ReviewDraft?
-        for forward in steps {
-            next = stepDraft(drafts, cursor: cursor, paths: paths, path: path, forward: forward)
-            if let next { cursor = DraftCursor(id: next.id, path: next.path, order: order) }
-        }
-        guard let next else { return }
+        var focused: String?
+        if case .draft(let id)? = leaving { focused = id }
+        let cursor = takeDraftSteps(steps, drafts: drafts, cursor: items.cursor, focused: focused, paths: pr.fileOrder,
+                                    path: layout.activeTab.flatMap { $0.kind == .diff ? $0.path : nil })
+        guard let cursor, let next = drafts.first(where: { $0.id == cursor.id }) else { return }
         items.cursor = cursor
         let spec = ReviewTabSpec.diff(prId: prId, path: next.path, revealLine: next.line)
         openTab(spec)

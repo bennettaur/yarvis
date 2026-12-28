@@ -44,6 +44,26 @@ private func draft(_ id: String, _ path: String, _ line: Int = 1, headSha: Strin
         #expect(stepDraft([], cursor: nil, paths: paths, path: "c", forward: true) == nil)
     }
 
+    private func take(_ steps: [Bool], cursor: String? = nil, focused: String? = nil, path: String? = nil) -> String? {
+        let cursor = cursor.map { id in
+            DraftCursor(id: id, path: drafts.first { $0.id == id }?.path ?? "a", order: drafts.map(\.id))
+        }
+        return takeDraftSteps(steps, drafts: drafts, cursor: cursor, focused: focused, paths: paths, path: path)?.id
+    }
+
+    @Test func pressesGoOnFromTheOutlinedDraftOrTheLastPlace() {
+        #expect(take([true, true], focused: "a1") == "b2")
+        #expect(take([true, false], focused: "b1") == "b1")
+        #expect(take([true], cursor: "a1", focused: "b2", path: "b") == "c1")
+        #expect(take([true], cursor: "b1", path: "b") == "b2")
+        #expect(take([true], cursor: "b1") == "b2")
+    }
+
+    @Test func openingAnotherFileByHandStartsThere() {
+        #expect(take([true], cursor: "a1", path: "c") == "c1")
+        #expect(takeDraftSteps([true], drafts: [], cursor: nil, focused: nil, paths: paths, path: nil) == nil)
+    }
+
     @Test func findingsWrapAndGoOnFromWhereOneFoldedAway() {
         let shown = ["a", "b", "c"]
         #expect(stepFinding(shown, from: nil, place: nil, forward: true) == "a")

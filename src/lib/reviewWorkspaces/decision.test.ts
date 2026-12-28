@@ -787,11 +787,15 @@ describe("findings already posted as drafts", () => {
     [],
     new Set(),
   );
-  const titles = (sourceKey: string, status: ReviewDraft["status"] = "posted") => {
+  const titles = (
+    sourceKey: string,
+    status: ReviewDraft["status"] = "posted",
+    source = "verification",
+  ) => {
     const ids = postedAsDraft(comments, [
       {
         id: "d",
-        source: "verification",
+        source,
         sourceKey,
         label: "",
         path: "src/a.ts",
@@ -832,5 +836,9 @@ describe("findings already posted as drafts", () => {
 
   it("leaves out a draft that hasn't posted", () => {
     expect(titles("tests:src/a.ts:no test", "accepted")).toEqual([]);
+  });
+
+  it("leaves out a draft that came from somewhere else", () => {
+    expect(titles("tests:src/a.ts:no test", "posted", "other")).toEqual([]);
   });
 });

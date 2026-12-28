@@ -213,8 +213,10 @@ final class ReviewKeyMonitor {
               let window = event.window, window.isKeyWindow, window.attachedSheet == nil,
               window === (NSApp.mainWindow ?? window) else { return false }
         if event.type == .leftMouseDown {
-            model.items.clicked(at: event.locationInWindow, in: window,
-                                tabs: model.layout.groups.compactMap(\.activeId))
+            let groups = model.layout.groups
+            let tab = model.items.clicked(at: event.locationInWindow, in: window, tabs: groups.compactMap(\.activeId))
+            // The diff's rows are AppKit views, so their clicks may not reach the group's own tap.
+            if let tab, let group = groups.firstIndex(where: { $0.activeId == tab }) { model.focusGroup(group) }
             return false
         }
         let flags = event.modifierFlags

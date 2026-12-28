@@ -57,6 +57,24 @@ public func stepDraft(_ drafts: [ReviewDraft], cursor: DraftCursor?, paths: [Str
     return ordered.first { ((paths.firstIndex(of: $0.path) ?? -1) - file) * dir >= 0 } ?? ordered.first
 }
 
+/// Where `steps` (true is forward) lead. They start at the `focused` draft, or
+/// at the cursor, unless the reader has opened another file by hand since.
+public func takeDraftSteps(_ steps: [Bool], drafts: [ReviewDraft], cursor: DraftCursor?, focused: String?,
+                           paths: [String], path: String?) -> DraftCursor? {
+    let order = drafts.map(\.id)
+    var cursor = cursor
+    if let draft = drafts.first(where: { $0.id == focused }) {
+        cursor = DraftCursor(id: draft.id, path: draft.path, order: order)
+    } else if path != nil, cursor?.path != path {
+        cursor = nil
+    }
+    for forward in steps {
+        guard let next = stepDraft(drafts, cursor: cursor, paths: paths, path: path, forward: forward) else { return nil }
+        cursor = DraftCursor(id: next.id, path: next.path, order: order)
+    }
+    return cursor
+}
+
 /// The report item after or before `from` among those on screen, wrapping
 /// round. When `from` isn't there any more it goes on from `place`, where it was.
 public func stepFinding<ID: Equatable>(_ shown: [ID], from: ID?, place: Int?, forward: Bool) -> ID? {

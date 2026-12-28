@@ -31,7 +31,7 @@ final class ReviewDraftActions {
     func saveEdit(_ pr: ReviewPrModel, _ edit: DraftEdit) async {
         let id = edit.shown.id
         guard let saved = await answer(pr, edit.shown, .accept(body: edit.text)) else { return }
-        if edits[id]?.text == edit.text { edits[id] = nil } else { edits[id]?.shown = saved }
+        edits[id] = edits[id]?.afterSaving(edit.text, saved: saved)
     }
 
     /// The saved draft, or nil when it was refused or failed.

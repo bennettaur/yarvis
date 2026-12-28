@@ -188,8 +188,8 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
     // As the server's `verification_drafts` has it: a draft needs a line, and
     // the first item with a key keeps it, a low one included.
     var keys = Set<String>()
-    func claimKey(_ kind: String, _ title: String, path: String?, line: Int?) -> String? {
-        guard let path, !path.isEmpty, let line, line != 0 else { return nil }
+    func takeDraftKey(_ kind: String, _ title: String, path: String?, line: Int?, folded: Bool? = nil) -> String? {
+        guard folded != true, let path, !path.isEmpty, let line, line != 0 else { return nil }
         let words = title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let key = "\(kind):\(path):\(words)"
         return keys.insert(key).inserted ? key : nil
@@ -202,7 +202,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             let severity = c.status == "partial" ? "medium" : "high"
             add(section: "claims", source: "Claims: \(c.status)", title: c.claim, detail: c.evidence,
                 severity: severity, path: c.path, line: c.line, pickedByDefault: severity == "high",
-                draftKey: claimKey("claim", c.claim, path: c.path, line: c.line))
+                draftKey: takeDraftKey("claim", c.claim, path: c.path, line: c.line))
         }
         for t in report.changeMap?.themes ?? [] {
             guard t.cohesion == "outlier", !t.question.isEmpty, let first = t.files.first else { continue }
@@ -210,14 +210,14 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
                 path: first.path, line: first.lines?.start ?? 1, pickedByDefault: true)
         }
         for g in report.claims?.gaps ?? [] {
-            let draftKey = claimKey("gap", g.title, path: g.path, line: g.line)
+            let draftKey = takeDraftKey("gap", g.title, path: g.path, line: g.line, folded: g.folded)
             if g.severity == "low" { continue }
             add(section: "claims", source: "Unfinished work", title: g.title, detail: g.commentDetail, severity: g.severity,
                 path: g.path, line: g.line, pickedByDefault: g.severity == "high", draftKey: draftKey)
         }
         for key in VerificationSections.checks {
             for f in report.check(key)?.findings ?? [] {
-                let draftKey = claimKey(key, f.title, path: f.path, line: f.line)
+                let draftKey = takeDraftKey(key, f.title, path: f.path, line: f.line, folded: f.folded)
                 if f.severity == "low" { continue }
                 add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.commentDetail,
                     severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high",
@@ -227,7 +227,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
         for c in report.risk?.concerns ?? [] {
             add(section: "risk", source: "Risk", title: c.title, detail: c.detail, severity: "medium",
                 path: c.path, line: c.line, pickedByDefault: false,
-                draftKey: claimKey("risk", c.title, path: c.path, line: c.line))
+                draftKey: takeDraftKey("risk", c.title, path: c.path, line: c.line, folded: c.folded))
         }
     }
 

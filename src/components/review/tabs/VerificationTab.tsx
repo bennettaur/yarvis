@@ -1083,7 +1083,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           evidence={currentEvidence}
           currentSections={currentSections}
           changedPaths={changedPaths}
-          reviewDrafts={reviewDrafts.data?.drafts}
+          reviewDrafts={reviewDrafts}
           feedback={reportActions.feedback}
         />
       </div>

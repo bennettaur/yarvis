@@ -91,6 +91,8 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var quote: String?
     /// The server found no line for what it quotes, so it has none to open or post on.
     public var noLine: Bool?
+    /// Taken out of view: the second opinion disproved it, or the reviewer rejected it.
+    public var folded: Bool?
 
     /// `detail` with the fix, for a comment. Mirrors the server's review drafts.
     public var commentDetail: String {
@@ -190,6 +192,8 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var quote: String?
     /// The server found no line for what it quotes, so it has none to open or post on.
     public var noLine: Bool?
+    /// Taken out of view: the second opinion disproved it, or the reviewer rejected it.
+    public var folded: Bool?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.

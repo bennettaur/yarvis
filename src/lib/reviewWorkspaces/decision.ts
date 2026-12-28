@@ -299,7 +299,7 @@ export function draftComments(
   // As the server's `verification_drafts` has it: a draft needs a line, and the
   // first item with a key keeps it, a low one included.
   const keys = new Set<string>();
-  const claimKey = (
+  const takeDraftKey = (
     kind: string,
     { folded, path, line, title }: Pick<DraftInput, "folded" | "path" | "line" | "title">,
   ) => {
@@ -318,7 +318,7 @@ export function draftComments(
       add({
         section: "claims",
         kind: "claim",
-        draftKey: claimKey("claim", { ...c, title: c.claim }),
+        draftKey: takeDraftKey("claim", { ...c, title: c.claim }),
         rating: c.status,
         source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
@@ -348,7 +348,7 @@ export function draftComments(
       });
     }
     for (const g of report.claims?.gaps ?? []) {
-      const draftKey = claimKey("gap", g);
+      const draftKey = takeDraftKey("gap", g);
       if (g.severity === "low") continue;
       add({
         ...g,
@@ -363,7 +363,7 @@ export function draftComments(
     }
     for (const key of VERIFICATION_CHECKS) {
       for (const f of report[key]?.findings ?? []) {
-        const draftKey = claimKey(key, f);
+        const draftKey = takeDraftKey(key, f);
         if (f.severity === "low") continue;
         add({
           ...f,
@@ -386,7 +386,7 @@ export function draftComments(
         detail: withFix(c),
         section: "risk",
         kind: "concern",
-        draftKey: claimKey("risk", c),
+        draftKey: takeDraftKey("risk", c),
         rating: c.severity,
         source: "Risk",
         severity,

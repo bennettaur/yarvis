@@ -249,7 +249,10 @@ final class ReviewPrModel {
             let reads = (changedFilesRead, draftsRead)
             await reads.0?.value
             await reads.1?.value
-            if reads == (changedFilesRead, draftsRead) { break }
+            if reads != (changedFilesRead, draftsRead) { continue }
+            // A new head dropped the files while they were read.
+            guard changedFiles.value == nil, changedFiles.error == nil, pr.headSha != nil else { break }
+            loadChangedFiles()
         }
         if let error = drafts.error ?? changedFiles.error { throw ReadFailed(errorDescription: error) }
         return draftsInFileOrder(drafts.value?.drafts ?? [], paths: fileOrder, headSha: pr.headSha)

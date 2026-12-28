@@ -126,6 +126,17 @@ public struct DraftEdit: Sendable, Equatable {
     }
 }
 
+extension DraftEdit {
+    /// What is left of the edit once `sent` was saved over the draft: nothing,
+    /// or the text typed since, which now belongs over the `saved` draft.
+    public func afterSaving(_ sent: String, saved: ReviewDraft) -> DraftEdit? {
+        guard text != sent else { return nil }
+        var rest = self
+        rest.shown = saved
+        return rest
+    }
+}
+
 /// A PR's edits whose draft has no row to edit it in: its finding is gone, it
 /// was answered somewhere else, or it is on another commit than the page.
 public func homelessEdits(_ edits: [String: DraftEdit], drafts: [ReviewDraft], refKey: String,

@@ -64,6 +64,17 @@ private let draftJSON = #"""
         #expect(DraftEdit(refKey: "p", draft: draft("a", edited: "mine")).text == "mine")
     }
 
+    @Test func savingAnEditKeepsWhatWasTypedSince() {
+        var edit = DraftEdit(refKey: "p", draft: draft("a"))
+        edit.text = "sent"
+        let saved = draft("a", edited: "sent")
+        #expect(edit.afterSaving("sent", saved: saved) == nil)
+        edit.text = "sent and more"
+        let rest = edit.afterSaving("sent", saved: saved)
+        #expect(rest?.text == "sent and more")
+        #expect(rest?.shown == saved)
+    }
+
     @Test func anEditWithNoCardLeftIsHomeless() {
         let ids = ["open", "accepted", "dropped", "posted", "stale", "old", "gone"]
         var edits = Dictionary(uniqueKeysWithValues: ids.map { ($0, DraftEdit(refKey: "p", draft: draft($0))) })
@@ -89,6 +100,8 @@ private let draftJSON = #"""
         func finding(_ title: String, line: Int? = 3, severity: String = "high") -> VerificationFinding {
             VerificationFinding(title: title, detail: "d", severity: severity, path: "src/a.ts", line: line)
         }
+        var folded = finding("Folded")
+        folded.folded = true
         let report = VerificationReport(
             claims: VerificationClaims(
                 items: [VerificationClaim(claim: "Clears it", source: "s", status: "missing", evidence: "", path: "src/a.ts", line: 1)],
@@ -97,7 +110,8 @@ private let draftJSON = #"""
                                    concerns: [VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 9)]),
             tests: check([finding("No  Test"), finding("no test", line: 8),
                           finding("Low", severity: "low"), finding("Low", line: 9),
-                          finding("No line", line: nil), finding("No line", line: 10)]))
+                          finding("No line", line: nil), finding("No line", line: 10),
+                          folded, finding("Folded", line: 11)]))
         let comments = draftComments(report: report, evidence: nil, currentSections: [])
         func posted(_ key: String, status: String = "posted") -> [String] {
             var d = draft("d", headSha: "older", status: status)
@@ -105,6 +119,10 @@ private let draftJSON = #"""
             let ids = postedAsDraft(comments, drafts: [d])
             return comments.filter { ids.contains($0.id) }.map(\.title)
         }
+        var elsewhere = draft("d", status: "posted")
+        elsewhere.source = "other"
+        elsewhere.sourceKey = "tests:src/a.ts:no test"
+        #expect(postedAsDraft(comments, drafts: [elsewhere]).isEmpty)
         // Only the first of two findings sharing a key had a draft.
         #expect(posted("tests:src/a.ts:no test") == ["No  Test"])
         #expect(posted("claim:src/a.ts:clears it") == ["Clears it"])
@@ -115,6 +133,7 @@ private let draftJSON = #"""
         #expect(posted("tests:src/a.ts:low").isEmpty)
         // One with no line has no draft, so the next has the key.
         #expect(comments.filter { $0.draftKey == "tests:src/a.ts:no line" }.map(\.id) == ["tests:src/a.ts:10:No line"])
+        #expect(comments.filter { $0.draftKey == "tests:src/a.ts:folded" }.map(\.id) == ["tests:src/a.ts:11:Folded"])
         #expect(posted("tests:src/a.ts:no test", status: "accepted").isEmpty)
     }
 

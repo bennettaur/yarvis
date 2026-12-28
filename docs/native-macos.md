@@ -156,7 +156,7 @@ Native:
   many went up. An accept and a post send the drafts as they were `shown`,
   and the server refuses them with a 409 if they changed; the drafts are then
   read again. Edits in progress are in `ReviewDraftEdits`, by draft id, so
-  they last until the app quits. A posted draft's `sourceKey` is how Request
+  they last until you sign out or the app quits. A posted draft's `sourceKey` is how Request
   changes leaves out its finding (`postedAsDraft`). The shortcuts for drafts
   and findings go through `ReviewItems`: a view marked `.reviewItem` is a stop,
   and hands over the buttons a key may press. The Verification tab's decision checks are
