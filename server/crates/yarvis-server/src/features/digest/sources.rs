@@ -314,7 +314,7 @@ async fn ask_provider<E: std::fmt::Display>(
 ) -> Items {
     let answers = &state.digest.answers;
     // Hashed, since an account is named by its token.
-    let key = format!("{:x}", Sha256::digest(format!("{question} {account:?}")));
+    let key = crate::features::hex(&Sha256::digest(format!("{question} {account:?}")));
     if refresh {
         answers.forget(&key);
     }

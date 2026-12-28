@@ -110,7 +110,7 @@ describe("testCommand", () => {
       expect(result.exitedDueToTimeout).toBeFalsy();
       // `ulimit -t` sets the soft and hard limits together. macOS sends SIGXCPU
       // at that point; Linux checks the hard limit first and sends SIGKILL.
-      expect(["SIGXCPU", "SIGKILL"]).toContain(result.signalCode ?? "");
+      expect(["SIGXCPU", "SIGKILL"]).toContain(String(result.signalCode ?? ""));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

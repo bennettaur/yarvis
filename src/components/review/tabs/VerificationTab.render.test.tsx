@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import { onOpenWorkspace } from "../../../lib/nav";
 import { type RunChoice, VERIFICATION_SETTINGS_KEY } from "../../../lib/pr/models";
 import type { NewComment, SeenCommits } from "../../../lib/pr/types";
 import { cachedFetch, invalidate, primeCache } from "../../../lib/resourceCache";
@@ -17,6 +18,7 @@ import {
   type ChecklistThemeId,
   DEFAULT_SECTIONS,
   type EvidenceItem,
+  type PreventionSuggestion,
   REPORT_SECTIONS,
   type ReportSection,
   type VerificationChecklist,
@@ -238,6 +240,19 @@ function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string):
 const pick = (host: HTMLElement, label: string) =>
   host.querySelector(`input[aria-label="Pick ${label}"]`) as HTMLInputElement;
 
+const recurring = (over: Partial<PreventionSuggestion> = {}): PreventionSuggestion => ({
+  id: "s1",
+  kind: "lint-rule",
+  change: "Ban Date.now() in jobs/",
+  findings: [{ section: "tests", title: "Reads the clock", path: "src/a.ts", line: null }],
+  check: { name: "bun run check", path: "package.json", line: 12 },
+  pastCases: [],
+  falseAlarms: [],
+  started: false,
+  workspaceId: null,
+  ...over,
+});
+
 describe("VerificationTab", () => {
   it("groups the checks by theme and says what each one's result found", async () => {
     const report: VerificationReport = {
@@ -283,20 +298,15 @@ describe("VerificationTab", () => {
     const host = await mount({
       ...state,
       prevention: [
-        {
-          id: "s1",
-          kind: "lint-rule",
-          change: "Ban Date.now() in jobs/",
-          findings: [{ section: "tests", title: "Reads the clock", path: "src/a.ts", line: null }],
-          check: { name: "bun run check", path: "package.json", line: 12 },
+        recurring({
+          falseAlarms: [{ path: "src/clock.ts", line: 4 }],
           pastCases: [3, 5, 5].map((number) => ({
             pr: { provider: "github", owner: "acme", repo: "web", number },
             title: `Clock in job ${number}`,
             path: null,
             line: null,
           })),
-          falseAlarms: [{ path: "src/clock.ts", line: 4 }],
-        },
+        }),
       ],
       preventionCostUsd: 0.12,
     });
@@ -322,6 +332,86 @@ describe("VerificationTab", () => {
     button(host, "Dismiss")?.click();
     await waitFor(() => line() === undefined);
     expect(dismissed).toEqual(["s1"]);
+  });
+
+  it("sends the ticked suggestions to one session, then links to its workspace", async () => {
+    const titles = ["Reads the clock", "Drops the error", "Sleeps in a test"];
+    const report: VerificationReport = {
+      ...goodReport,
+      tests: {
+        status: "issues",
+        findings: titles.map((title) => ({ title, detail: "d", severity: "high" })),
+      },
+    };
+    const about = (title: string) => ({
+      change: `Ban what ${title}`,
+      findings: [{ section: "tests", title, path: null, line: null }],
+    });
+    const [s1, s2, s3] = titles.map((t, i) => recurring({ id: `s${i + 1}`, ...about(t) }));
+    const state = checklist({ items: answered(report), report });
+    const sent: unknown[] = [];
+    let refuse = true;
+    stubReviewApi({
+      startPreventionSession: async (...args) => {
+        sent.push(args);
+        if (refuse) {
+          // Another window dismissed the second.
+          reread = { ...state, prevention: [s1, s3] };
+          throw new Error("one of these was already dismissed");
+        }
+        const inSession = { started: true, workspaceId: "w9" };
+        reread = {
+          ...state,
+          prevention: [
+            { ...s1, ...inSession },
+            { ...s3, started: true },
+          ],
+        };
+      },
+    });
+    const host = await mount({
+      ...state,
+      prevention: [s1, s2, s3],
+      preventionUnlimitedTools: true,
+    });
+    const ticks = () => [
+      ...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Send to a session"]'),
+    ];
+    const start = (n: number) => button(host, `Start a session with ${n}`);
+    expect(ticks()).toHaveLength(3);
+    expect(host.textContent).not.toContain("Start a session");
+    expect(host.textContent).not.toContain("can't limit its tools");
+
+    ticks()[0].click();
+    ticks()[1].click();
+    await waitFor(() => start(2) !== undefined);
+    expect(host.textContent).toContain("can't limit its tools");
+    start(2)?.click();
+    await waitFor(() => start(1)?.disabled === false, "the dismissed one to drop out");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "one of these was already dismissed",
+    );
+    expect(ticks().map((t) => t.checked)).toEqual([true, false]);
+
+    refuse = false;
+    start(1)?.click();
+    await waitFor(() => button(host, "Open workspace") !== undefined);
+    expect(sent).toEqual([
+      ["ws", "pr1", ["s1", "s2"]],
+      ["ws", "pr1", ["s1"]],
+    ]);
+    expect(host.textContent).not.toContain("Start a session");
+    expect(ticks()).toHaveLength(0);
+    // Only the one whose start was cut short, so it has no workspace.
+    expect(
+      [...host.querySelectorAll("button")].filter((b) => b.textContent === "Dismiss"),
+    ).toHaveLength(1);
+
+    const opened: string[] = [];
+    const stop = onOpenWorkspace(({ id }) => opened.push(id));
+    button(host, "Open workspace")?.click();
+    stop();
+    expect(opened).toEqual(["w9"]);
   });
 
   /** What a section or row of the page says, by its accessible name. */
@@ -805,6 +895,82 @@ describe("VerificationTab", () => {
     expect(startedSections[0]).toContain("risk");
     expect(startedSections[0]).not.toContain("performance");
     expect(startedSections[0]).not.toContain("summary");
+  });
+
+  it("says which commit a kept result is from, and runs the check anyway from its row", async () => {
+    let fresh: boolean | undefined;
+    stubReviewApi({
+      startVerification: async (_ws, _pr, _sections, _tickets, _override, _harness, anyway) => {
+        fresh = anyway;
+        return { runs: [{ section: "risk", runId: "r9", existing: false }], failed: [] };
+      },
+    });
+    const kept = run({ headSha: older, reusedFrom: older });
+    const host = await mount(checklist({ items: { risk: { latest: kept, result: kept } } }));
+    const riskRow = textOf(row(host, "Risk").innerHTML);
+    expect(riskRow).toContain("reused from ggggggg");
+    expect(riskRow).not.toContain("older head");
+    button(row(host, "Risk"), "Run anyway")?.click();
+    await waitFor(() => fresh !== undefined, "the start");
+    expect(fresh).toBe(true);
+  });
+
+  it("says which picked checks weren't run and offers to run them anyway", async () => {
+    const sent: { sections: readonly ReportSection[]; fresh?: boolean }[] = [];
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections, _tickets, _override, _harness, fresh) => {
+        sent.push({ sections, fresh });
+        const reused = (section: ReportSection) => !fresh && section !== "bugs";
+        return {
+          runs: sections.map((section) => ({
+            section,
+            runId: "r",
+            existing: reused(section),
+            ...(reused(section) && { reused: true }),
+          })),
+          failed: [],
+        };
+      },
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    const kept = (sent[0]?.sections ?? []).filter((s) => s !== "bugs");
+    expect(textOf(host.innerHTML)).toContain(
+      `${kept.length} checks not run: nothing they read has changed.`,
+    );
+    button(host, "Run anyway")?.click();
+    await waitFor(() => sent.length === 2, "the second start");
+    expect(sent[0]?.fresh).toBe(false);
+    expect(sent[1]).toEqual({ sections: kept, fresh: true });
+    await waitFor(() => !textOf(host.innerHTML).includes("not run: nothing"), "the note to go");
+  });
+
+  it("drops the note on kept checks once the PR moves to another commit", async () => {
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections) => ({
+        runs: sections.map((section) => ({ section, runId: "r", existing: true, reused: true })),
+        failed: [],
+      }),
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    reread = { ...checklist(), headSha: "e".repeat(40) };
+    invalidate(verificationKey(pr.id));
+    await waitFor(() => button(host, "Run anyway") === undefined, "the note to go");
+  });
+
+  it("reads the drafts again once a result holds at the PR's commit", () => {
+    const at = (current: boolean) =>
+      draftsKey(pr.id, HEAD, checklist({ items: { risk: { result: run({ current }) } } }));
+    expect(at(true)).not.toBe(at(false));
   });
 
   it("runs one check from its row and shows it running once the checklist is read again", async () => {

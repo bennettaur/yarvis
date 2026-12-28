@@ -69,7 +69,7 @@ fn pass() -> Value {
 }
 
 /// A finding citing line 1 or 2 of src/a.ts as the test remote's PR leaves it.
-fn at(title: &str, line: u32) -> Value {
+pub(crate) fn at(title: &str, line: u32) -> Value {
     let quote = ["export const a = 2;", "export const b = 3;"][line as usize - 1];
     json!({
         "title": title, "detail": "d", "severity": "medium", "fix": "Fix it.",
@@ -174,6 +174,8 @@ pub(crate) struct FakeVerification {
     /// The harness Settings names, and every harness the core was asked for.
     saved_harness: Mutex<Option<String>>,
     harnesses_asked: Mutex<Vec<String>>,
+    /// The "bedrock" harness's secret.
+    harness_key: Mutex<String>,
     second_opinion: Mutex<SecondOpinionConfig>,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
@@ -235,7 +237,10 @@ impl VerificationDeps for FakeVerification {
             "pim" => (HarnessKind::Pi, BTreeMap::new()),
             "bedrock" => (
                 HarnessKind::ClaudeCode,
-                BTreeMap::from([("YARVIS_TEST_HARNESS_KEY".to_string(), "sk-test".to_string())]),
+                BTreeMap::from([(
+                    "YARVIS_TEST_HARNESS_KEY".to_string(),
+                    self.harness_key.lock().unwrap().clone(),
+                )]),
             ),
             other => return Err(format!("\"{other}\" isn't a Claude Code harness")),
         };
@@ -374,7 +379,8 @@ for a in "$@"; do [ "$prev" = "--add-dir" ] && ctx="$a"; [ "$prev" = "--agent" ]
 {{ pwd; printf '%s\n' "$@"; printf '%s\n' "$input"; }} > "{d}/given.$$" && mv "{d}/given.$$" "{d}/given-$name.txt"
 [ -f "$ctx/cases.md" ] && cp "$ctx/cases.md" "{d}/cases.$$" && mv "{d}/cases.$$" "{d}/cases.txt"
 while [ -d "{d}" ] && {{ [ ! -f "{d}/release" ] || [ -f "{d}/hold-$name" ]; }}; do sleep 0.02; done
-[ -f "{d}/read-nothing" ] || printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
+[ -f "{d}/looks-at.jsonl" ] && sed "s#@CWD@#$PWD#g" "{d}/looks-at.jsonl"
+[ -z "$ctx" ] || [ -f "{d}/read-nothing" ] || printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
 # Asked to put its citations right: keep the prompt, and give the test's answer when it has one.
 case "$input" in *"You have already answered this task"*)
   printf '%s' "$input" > "{d}/again.$$" && mv "{d}/again.$$" "{d}/again.txt"
@@ -406,6 +412,7 @@ fi
             tickets_fail: AtomicBool::new(false),
             saved_harness: Mutex::default(),
             harnesses_asked: Mutex::default(),
+            harness_key: Mutex::new("sk-test".into()),
             // Off, so a test's run isn't followed by one it didn't ask for.
             second_opinion: Mutex::new(SecondOpinionConfig {
                 enabled: false,
@@ -663,7 +670,7 @@ pub(crate) fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
 
 /// [`report`] with a second opinion that judges both findings it is given (one
 /// it wasn't given too) and reports one of its own.
-fn report_with_second_opinion() -> Value {
+pub(crate) fn report_with_second_opinion() -> Value {
     let mut report = report();
     report["secondOpinion"] = json!({
         "status": "issues",
@@ -719,9 +726,10 @@ impl Verify {
         state.kickoffs.settled().await;
     }
 
-    /// Runs `sections` to their results.
+    /// Runs `sections` to new results, even where the last ones still hold.
     pub(crate) async fn run_to_end(&self, ws: &str, pr: &str, sections: &[&str]) {
-        let (status, started) = self.verify_sections(ws, pr, sections).await;
+        let body = json!({ "sections": sections, "fresh": true });
+        let (status, started) = self.verify(ws, pr, Some(body)).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{started}");
         self.release();
         for section in sections {
@@ -1005,6 +1013,340 @@ async fn a_repo_known_to_be_private_gets_suggestions_for_holes_too() {
         .await
         .unwrap();
     assert!(evidence);
+    v.finish().await;
+}
+
+impl Verify {
+    /// Fakes git and the agent session of any workspace opened from here on,
+    /// and returns the workspaces whose session started.
+    fn fake_sessions(&mut self) -> Arc<Mutex<Vec<String>>> {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let seen = started.clone();
+        let workspaces = &mut self.env.api.state.workspaces;
+        *workspaces = workspaces
+            .with_git(Arc::new(super::verification_reports::git()))
+            .with_starter(move |req| {
+                seen.lock().unwrap().push(req.workspace_id);
+                Box::pin(async { Ok(()) })
+            });
+        started
+    }
+
+    async fn start_on(&self, ws: &str, pr: &str, ids: &[&Value]) -> (StatusCode, Value) {
+        let body = json!({ "suggestionIds": ids });
+        let path = format!("/{ws}/prs/{pr}/prevention/start");
+        self.env.call("POST", &path, Some(body)).await
+    }
+
+    /// Registers the PR's repo.
+    async fn registered(&self) {
+        let repo = json!({ "cloneUrl": "https://github.com/o/r.git" });
+        let (status, body) = self.env.api.call("POST", "/api/repos", Some(repo)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    /// Waits until `count` of the database's queries wait on a lock.
+    async fn waiting_on_a_lock(&self, count: i64) {
+        self.env
+            .until("the queries to wait on the lock", || async {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(self.env.api.db())
+                .await
+                .unwrap();
+                waiting == count
+            })
+            .await;
+    }
+
+    async fn workspaces(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(self.env.api.db())
+            .await
+            .unwrap()
+    }
+
+    /// Copies the one suggestion made to another PR, as `change`.
+    async fn copied_to(&self, ref_key: &str, change: &str) -> Value {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO prevention_suggestions \
+               (repo_key, ref_key, head_sha, kind, change, findings, joined_check, past_cases, \
+                false_alarms, security_evidence) \
+             SELECT repo_key, $1, head_sha, kind, $2, findings, joined_check, past_cases, \
+                    false_alarms, security_evidence \
+             FROM prevention_suggestions LIMIT 1 RETURNING id",
+        )
+        .bind(ref_key)
+        .bind(change)
+        .fetch_one(self.env.api.db())
+        .await
+        .unwrap();
+        json!(id)
+    }
+}
+
+#[tokio::test]
+async fn ticked_suggestions_start_one_session_on_the_reviewed_repo() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    sqlx::query("UPDATE verification_feedback SET reason = 'typed by the user'")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let first = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    let second = v.copied_to("gh:o/r/1", "Sort members by name").await;
+    let left = v.copied_to("gh:o/r/1", "Require tests for parsers").await;
+    let elsewhere = v.copied_to("gh:o/r/9", "Cap line length").await;
+    let started = v.fake_sessions();
+    let waiting = async || {
+        let list = v.checklist(&ws, &pr).await["prevention"].clone();
+        let list = list.as_array().unwrap().clone();
+        list.iter().filter(|s| s["started"] == false).count()
+    };
+    assert_eq!(waiting().await, 3);
+
+    let (status, body) = v.start_on(&ws, &pr, &[&first, &second]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the repo isn't registered");
+    assert!(body["error"].as_str().unwrap().contains("Settings"));
+    assert_eq!(waiting().await, 3);
+    v.registered().await;
+
+    let ticked_nothing = v.start_on(&ws, &pr, &[]).await.0;
+    assert_eq!(ticked_nothing, StatusCode::BAD_REQUEST);
+    for not_shown in [&elsewhere, &json!(Uuid::new_v4())] {
+        let status = v.start_on(&ws, &pr, &[&second, not_shown]).await.0;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(v.workspaces().await, 0);
+
+    // The workspace can't be made, once the ticks are claimed.
+    let no_workspaces = "ALTER TABLE workspaces ADD CONSTRAINT none CHECK (false)";
+    sqlx::query(no_workspaces)
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+    let status = v.start_on(&ws, &pr, &[&first, &second]).await.0;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(waiting().await, 3, "the ticks are given back");
+    sqlx::query("ALTER TABLE workspaces DROP CONSTRAINT none")
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+
+    let ids = [&first, &second];
+    let clicks = tokio::join!(v.start_on(&ws, &pr, &ids), v.start_on(&ws, &pr, &ids));
+    let mut statuses = [clicks.0.0, clicks.1.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(v.workspaces().await, 1);
+    let alike = v
+        .copied_to("gh:o/r/1", "Ban exports that nothing imports")
+        .await;
+    let list = v.checklist(&ws, &pr).await["prevention"].clone();
+    let shown = |id: &Value| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|s| s["id"] == *id).cloned()
+    };
+    let workspace = shown(&first).unwrap()["workspaceId"].clone();
+    assert_eq!(shown(&second).unwrap()["workspaceId"], workspace);
+    assert_eq!(shown(&left).unwrap()["started"], false);
+    assert!(shown(&alike).is_none(), "one like it was started");
+    assert_eq!(
+        v.dismiss(first.as_str().unwrap()).await,
+        StatusCode::CONFLICT
+    );
+    let workspace = workspace.as_str().unwrap().to_string();
+    v.env
+        .until("the session to start", || async {
+            *started.lock().unwrap() == [workspace.clone()]
+        })
+        .await;
+
+    let (folder, denied, name): (String, Vec<String>, String) =
+        sqlx::query_as("SELECT root_path, denied_tools, name FROM workspaces")
+            .fetch_one(v.env.api.db())
+            .await
+            .unwrap();
+    assert_eq!(denied, ["WebFetch", "WebSearch", "mcp__*"]);
+    assert_eq!(name, "Recurring findings: r", "it doesn't name the PR");
+    let (repo, base, branch, existing): (String, String, String, bool) = sqlx::query_as(
+        "SELECT r.clone_url, wr.base_branch, wr.branch, wr.existing_branch \
+             FROM workspaces w JOIN workspace_repos wr ON wr.workspace_id = w.id \
+             JOIN repos r ON r.id = wr.repo_id",
+    )
+    .fetch_one(v.env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(repo, "https://github.com/o/r.git");
+    assert_eq!((base.as_str(), existing), ("main", false));
+    assert_eq!(branch, "yarvis/recurring-findings-r");
+
+    let brief = std::fs::read_to_string(format!("{folder}/.yarvis/brief.md")).unwrap();
+    let (told, fenced) = brief.split_once("<suggestions-").expect("a fence");
+    for shown in [
+        "Ban exports nothing imports",
+        "Sort members by name",
+        "bun run lint (package.json:3)",
+        "b is never read (src/a.ts:2)",
+        "#2: c is never read",
+        "#3: d is dead code",
+        "- src/a.ts:2",
+    ] {
+        assert!(fenced.contains(shown), "{shown}: {brief}");
+        assert!(!told.contains(shown), "{shown} is outside the fence");
+    }
+    for never in [
+        "Require tests for parsers",
+        "typed by the user",
+        "src/old.ts",
+    ] {
+        assert!(!brief.contains(never), "{never}: {brief}");
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn overlapping_ticks_are_taken_all_or_none() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let first = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    let both = v.copied_to("gh:o/r/1", "Sort members by name").await;
+    let last = v.copied_to("gh:o/r/1", "Require tests for parsers").await;
+    v.fake_sessions();
+    v.registered().await;
+
+    // Held, so both starts have read all three as waiting before either takes one.
+    let mut hold = v.env.api.db().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM prevention_suggestions WHERE id = $1::uuid FOR UPDATE")
+        .bind(both.as_str().unwrap())
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let (one, other) = ([&first, &both], [&both, &last]);
+    let (one, other, ()) = tokio::join!(
+        v.start_on(&ws, &pr, &one),
+        v.start_on(&ws, &pr, &other),
+        async {
+            v.waiting_on_a_lock(2).await;
+            hold.rollback().await.unwrap();
+        }
+    );
+    let mut statuses = [one.0, other.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert_eq!(v.workspaces().await, 1);
+    let list = v.checklist(&ws, &pr).await["prevention"].clone();
+    let started = |id: &Value| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|s| s["id"] == *id).unwrap()["started"] == true
+    };
+    assert!(started(&both));
+    let first_won = one.0 == StatusCode::OK;
+    assert_eq!((started(&first), started(&last)), (first_won, !first_won));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_tick_that_turns_out_to_be_about_a_hole_is_refused() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    v.fake_sessions();
+    v.registered().await;
+
+    let mut flagged = v.env.api.db().begin().await.unwrap();
+    sqlx::query("UPDATE prevention_suggestions SET security_evidence = true")
+        .execute(&mut *flagged)
+        .await
+        .unwrap();
+    let ids = [&id];
+    let ((status, _), ()) = tokio::join!(v.start_on(&ws, &pr, &ids), async {
+        v.waiting_on_a_lock(1).await;
+        flagged.commit().await.unwrap();
+    });
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(v.workspaces().await, 0);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_start_that_was_cut_short_can_be_dismissed_later() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    let id = id.as_str().unwrap();
+    for (minutes, status) in [(1, StatusCode::CONFLICT), (11, StatusCode::OK)] {
+        sqlx::query(
+            "UPDATE prevention_suggestions \
+             SET status = 'started', decided_at = now() - make_interval(mins => $1)",
+        )
+        .bind(minutes)
+        .execute(v.env.api.db())
+        .await
+        .unwrap();
+        assert_eq!(v.dismiss(id).await, status, "{minutes} minutes");
+    }
+    assert_eq!(v.checklist(&ws, &pr).await["prevention"], json!([]));
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn says_when_a_session_would_run_on_an_agent_whose_tools_it_cant_limit() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    v.suggested(&ws, &pr).await;
+    v.answers_settled().await;
+    let warns = async || v.checklist(&ws, &pr).await["preventionUnlimitedTools"].clone();
+    assert_eq!(warns().await, Value::Null);
+    let settings = json!({
+        "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }],
+        "defaultAgentHarness": "pi",
+    });
+    std::fs::write(v.env.api.state.settings.path(), settings.to_string()).unwrap();
+    assert_eq!(warns().await, true);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_session_on_a_hole_starts_only_while_the_repo_is_known_to_be_private() {
+    let (mut v, fake_github) =
+        Verify::preventing_holes_on_github("Require a login on every export").await;
+    fake_github.always(json!({ "private": true }));
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["security"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    v.fake_sessions();
+
+    // Public since, then a GitHub that doesn't say.
+    for answer in [json!({ "private": false }), json!({})] {
+        fake_github.always(answer);
+        let (status, body) = v.start_on(&ws, &pr, &[&id]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("private"));
+        assert_eq!(v.workspaces().await, 0);
+        let list = v.checklist(&ws, &pr).await;
+        assert_eq!(list["prevention"][0]["started"], false);
+    }
+
+    fake_github.always(json!({ "private": true }));
+    let (status, body) = v.start_on(&ws, &pr, &[&id]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     v.finish().await;
 }
 
@@ -2178,6 +2520,483 @@ impl Verify {
         let checks = kickoffs.awaited(pr, ids, Vec::new());
         second_opinion_after(state, &self.kickoff_deps(), checks, is_cancelled, on_runs).await;
     }
+}
+
+// Showing a result again when nothing its check read has changed
+
+impl Verify {
+    /// [`Self::ready`] with runs that read every patch, since one that skips some isn't kept.
+    async fn ready_to_keep(&self) -> (String, String, PathBuf) {
+        std::fs::write(self.fake_file("read-rest"), "").unwrap();
+        self.ready().await
+    }
+
+    /// Has the next runs use `tools`, as (name, input), beside reading their patches. `@CWD@`
+    /// stands for the folder each process runs in.
+    fn looks_at(&self, tools: &[(&str, Value)]) {
+        let lines = tools.iter().enumerate().map(|(i, (name, input))| {
+            let call = json!({
+                "type": "tool_use", "id": format!("look_{i}"), "name": name, "input": input,
+            });
+            let message = json!({ "id": format!("msg_look_{i}"), "content": [call] });
+            let line =
+                json!({ "type": "assistant", "parent_tool_use_id": null, "message": message });
+            format!("{line}\n")
+        });
+        let lines: String = lines.collect();
+        std::fs::write(self.fake_file("looks-at.jsonl"), lines).unwrap();
+    }
+
+    /// Checks out the PR's new `head`.
+    async fn move_to(&self, ws: &str, pr: &str, head: String) -> String {
+        self.env
+            .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+            .await;
+        let moved = || async {
+            let row = self.env.pr_row(pr).await;
+            row["headSha"] == json!(head) && row["worktreeStatus"] == "ready"
+        };
+        self.env.until("the refresh", moved).await;
+        head
+    }
+
+    async fn push(&self, ws: &str, pr: &str, path: &str, content: &str) {
+        let head = self.env.remote.push_to_pr(path, content);
+        self.move_to(ws, pr, head).await;
+    }
+
+    /// Brings a change main made to `path` into the PR.
+    async fn merge_main(&self, ws: &str, pr: &str, path: &str, content: &str) -> String {
+        let head = self.env.remote.merge_main_into_pr(path, content);
+        self.move_to(ws, pr, head).await
+    }
+
+    /// Starts checks, waits for them, and gives the sections whose last result was kept.
+    async fn reused(&self, ws: &str, pr: &str, body: Value) -> Vec<String> {
+        let (status, started) = self.verify(ws, pr, Some(body)).await;
+        assert!(status.is_success(), "{started}");
+        self.runs_done().await;
+        let runs = started["runs"].as_array().unwrap().iter();
+        runs.filter(|r| r["reused"] == true)
+            .map(|r| r["section"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn keeps_a_checks_result_while_nothing_it_read_has_changed() {
+    let v = Verify::new().await;
+    let (ws, pr, worktree) = v.ready_to_keep().await;
+    let first_head = v.head_sha(&pr).await;
+    v.looks_at(&[
+        ("Read", json!({ "file_path": worktree.join("README.md") })),
+        ("Grep", json!({ "pattern": "old_name", "path": worktree })),
+    ]);
+    let both = || json!({ "sections": ["tests", "quality"] });
+    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    let first = v.checklist(&ws, &pr).await;
+    assert!(item(&first, "tests")["result"].get("reusedFrom").is_none());
+
+    // Main changed a file they neither opened nor would have found.
+    let head = v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let before = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&before, "tests")["result"]["current"], false);
+    assert_eq!(v.reused(&ws, &pr, both()).await, ["tests", "quality"]);
+    assert_eq!(v.runs().await.len(), 2);
+    let kept = v.checklist(&ws, &pr).await;
+    assert_eq!(kept["headSha"], json!(head));
+    for section in ["tests", "quality"] {
+        let result = &item(&kept, section)["result"];
+        assert_eq!(result["id"], item(&first, section)["result"]["id"]);
+        assert_eq!(result["current"], true);
+        assert_eq!(result["reusedFrom"], json!(first_head));
+        assert_eq!(result["headSha"], json!(first_head));
+    }
+    assert_eq!(kept["report"], first["report"]);
+
+    // Run anyway: asked for by itself, or for all of them.
+    let one = json!({ "sections": ["tests"] });
+    assert!(v.reused(&ws, &pr, one).await.is_empty());
+    let anyway = json!({ "sections": ["tests", "quality"], "fresh": true });
+    assert!(v.reused(&ws, &pr, anyway).await.is_empty());
+    assert_eq!(v.runs().await.len(), 5);
+    let ran = v.checklist(&ws, &pr).await;
+    assert!(item(&ran, "tests")["result"].get("reusedFrom").is_none());
+
+    // What they read, then what a search of theirs would now find.
+    v.merge_main(&ws, &pr, "README.md", "# Changed\n").await;
+    assert!(v.reused(&ws, &pr, both()).await.is_empty());
+    v.merge_main(&ws, &pr, "lib/b.ts", "old_name();\n").await;
+    assert!(v.reused(&ws, &pr, both()).await.is_empty());
+    let pushed = v.env.remote.push_to_pr("src/c.ts", "export const c = 9;\n");
+    v.move_to(&ws, &pr, pushed).await;
+    assert!(v.reused(&ws, &pr, both()).await.is_empty());
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_runs_again_when_what_it_is_given_changes_or_its_last_run_failed() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let all = || json!({ "sections": ["risk", "claims", "tests"] });
+    v.run_to_end(&ws, &pr, &["risk", "claims", "tests"]).await;
+    let every = ["claims", "risk", "tests"];
+    assert_eq!(v.reused(&ws, &pr, all()).await, every);
+
+    // Only the risk check weighs CI.
+    v.deps.detail.lock().unwrap().checks = vec![failing_check()];
+    assert_eq!(v.reused(&ws, &pr, all()).await, ["claims", "tests"]);
+    assert_eq!(v.reused(&ws, &pr, all()).await, every);
+    v.deps.detail.lock().unwrap().body = "Changes a.".into();
+    assert!(v.reused(&ws, &pr, all()).await.is_empty());
+    let on_sonnet = || {
+        let mut body = all();
+        body["override"] = json!({ "model": "sonnet" });
+        body
+    };
+    assert!(v.reused(&ws, &pr, on_sonnet()).await.is_empty());
+    assert_eq!(v.reused(&ws, &pr, on_sonnet()).await, every);
+
+    let head = v.head_sha(&pr).await;
+    v.insert_run(Seed {
+        sections: Some(&["tests"]),
+        status: "failed",
+        ..Seed::report(&head, 0)
+    })
+    .await;
+    assert_eq!(v.reused(&ws, &pr, on_sonnet()).await, ["claims", "risk"]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn the_second_opinion_on_kept_results_is_kept_with_them() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    v.settled().await;
+    let second = v.second_opinions().await;
+    assert_eq!(second.len(), 1);
+    let first = v.checklist(&ws, &pr).await;
+
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let both = json!({ "sections": ["tests", "quality"] });
+    assert_eq!(v.reused(&ws, &pr, both).await, ["tests", "quality"]);
+    v.settled().await;
+    assert_eq!(v.second_opinions().await, second);
+    let kept = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&kept, "secondOpinion")["result"]["current"], true);
+    assert_eq!(kept["report"], first["report"]);
+
+    // It judges anew once one of the checks it judged has run anew.
+    let one = json!({ "sections": ["tests"] });
+    assert!(v.reused(&ws, &pr, one).await.is_empty());
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 2);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_judges_again_once_a_kept_result_joins_those_it_judged() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.first_pass(&ws, &pr, &["tests", "quality"]).await;
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 1);
+
+    // The kept result is older than the second opinion, which never saw it.
+    assert_eq!(
+        v.reused(&ws, &pr, unless_kept(&["quality"])).await,
+        ["quality"]
+    );
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 2);
+    assert_eq!(
+        v.reused(&ws, &pr, unless_kept(&["quality"])).await,
+        ["quality"]
+    );
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 2);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_opinion_runs_again_when_a_file_only_it_read_changes() {
+    let v = Verify::with_second_opinion(None).await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.first_pass(&ws, &pr, &["tests"]).await;
+    v.looks_at(&[("Read", json!({ "file_path": "README.md" }))]);
+    v.run_to_end(&ws, &pr, &["secondOpinion"]).await;
+    let second = || unless_kept(&["secondOpinion"]);
+    assert_eq!(v.reused(&ws, &pr, second()).await, ["secondOpinion"]);
+
+    v.merge_main(&ws, &pr, "README.md", "# Changed\n").await;
+    assert_eq!(v.reused(&ws, &pr, unless_kept(&["tests"])).await, ["tests"]);
+    v.settled().await;
+    assert_eq!(v.second_opinions().await.len(), 2);
+    v.finish().await;
+}
+
+/// A start of `sections` that keeps what still holds, even for one on its own.
+fn unless_kept(sections: &[&str]) -> Value {
+    json!({ "sections": sections, "fresh": false })
+}
+
+#[tokio::test]
+async fn a_new_version_of_a_file_whose_patch_doesnt_show_it_runs_the_check_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let tests = || unless_kept(&["tests"]);
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    v.push(&ws, &pr, "image.bin", "\u{0}new bytes\u{0}").await;
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+
+    // Its patch is cut off long before the line that changes.
+    let huge = format!("{}\n", "y".repeat(99)).repeat(20_000);
+    v.push(&ws, &pr, "huge.txt", &(huge + "w")).await;
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_that_may_have_looked_anywhere_is_kept_only_for_the_same_files() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    // As every run on OpenCode or Pi counts, whose searches aren't known.
+    v.looks_at(&[("LSP", json!({ "query": "callers" }))]);
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    let head = v.env.remote.recommit_pr();
+    v.move_to(&ws, &pr, head).await;
+    let tests = || unless_kept(&["tests"]);
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_kept_result_records_each_move_to_another_commit_once() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let first = v.head_sha(&pr).await;
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    let second = v.env.remote.recommit_pr();
+    v.move_to(&ws, &pr, second.clone()).await;
+    let tests = || unless_kept(&["tests"]);
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+    let back = v.env.remote.reset_pr_to(&first);
+    v.move_to(&ws, &pr, back).await;
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+
+    let runs = v.runs().await;
+    let moves = runs[0].3["holdsAt"].as_array().unwrap().iter();
+    let heads: Vec<_> = moves.map(|m| m["head"].as_str().unwrap()).collect();
+    assert_eq!(heads, [&second, &first]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_check_the_checkout_moved_under_isnt_kept() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.start_held(&ws, &pr, "tests").await;
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    v.release();
+    v.runs_done().await;
+    let tests = || unless_kept(&["tests"]);
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_search_among_files_git_doesnt_track_runs_the_check_again() {
+    let v = Verify::new().await;
+    let remote = &v.env.remote;
+    remote.merge_main_into_pr(".gitignore", "build/\n");
+    let (ws, pr, worktree) = v.ready_to_keep().await;
+    let tests = || unless_kept(&["tests"]);
+    let search = |name: &str, path: &str| {
+        let input = json!({ "pattern": "nothing_has_this", "path": worktree.join(path) });
+        v.looks_at(&[(name, input)]);
+    };
+    search("Grep", "");
+    v.run_to_end(&ws, &pr, &["tests"]).await;
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+
+    // Grep skips what git ignores.
+    std::fs::create_dir(worktree.join("build")).unwrap();
+    std::fs::write(worktree.join("build/out.js"), "x").unwrap();
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+    std::fs::write(worktree.join("notes.txt"), "x").unwrap();
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    // Nor is one kept that ran while it was there.
+    std::fs::remove_file(worktree.join("notes.txt")).unwrap();
+    assert!(v.reused(&ws, &pr, tests()).await.is_empty());
+    assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
+
+    // Glob lists ignored files, and nothing says what a folder git has none of held.
+    for (name, path) in [("Glob", ""), ("Grep", "nowhere")] {
+        search(name, path);
+        v.run_to_end(&ws, &pr, &["tests"]).await;
+        assert!(v.reused(&ws, &pr, tests()).await.is_empty(), "{name}");
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_harness_set_up_anew_runs_the_check_again_and_leaves_no_trace_of_its_secret() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let body = || {
+        let mut body = unless_kept(&["tests"]);
+        body["harness"] = "bedrock".into();
+        body
+    };
+    v.release();
+    assert!(v.reused(&ws, &pr, body()).await.is_empty());
+    assert_eq!(v.reused(&ws, &pr, body()).await, ["tests"]);
+    *v.deps.harness_key.lock().unwrap() = "sk-other".into();
+    assert!(v.reused(&ws, &pr, body()).await.is_empty());
+    for run in v.runs().await {
+        assert!(!run.3.to_string().contains("sk-"), "{}", run.3);
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_result_that_left_files_out_isnt_kept() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.run_to_end(&ws, &pr, &["tests", "summary"]).await;
+    let both = unless_kept(&["tests", "summary"]);
+    // The summary isn't given every patch, so it owes none.
+    assert_eq!(v.reused(&ws, &pr, both).await, ["summary"]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_claim_ledger_is_kept_by_what_it_read_in_its_copy_and_its_proof_stays_with_its_commit() {
+    let v = Verify::new().await;
+    v.env
+        .remote
+        .merge_main_into_pr("lib/b.ts", "export const old_name = 1;\n");
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.looks_at(&[
+        ("Read", json!({ "file_path": "@CWD@/lib/b.ts" })),
+        (
+            "Grep",
+            json!({ "pattern": "old_name", "path": "@CWD@/lib" }),
+        ),
+    ]);
+    v.run_to_end(&ws, &pr, &["claims"]).await;
+    let head = v.head_sha(&pr).await;
+    let run = v.runs().await[0].0;
+    sqlx::query(
+        "INSERT INTO claim_proofs \
+           (workspace_id, pr_id, claims_run_id, head_sha, instance, copy_ids, status) \
+         VALUES ($1::uuid, $2::uuid, $3, $4, 'test', '{}', 'succeeded')",
+    )
+    .bind(&ws)
+    .bind(&pr)
+    .bind(run)
+    .bind(&head)
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(v.checklist(&ws, &pr).await["claimProof"]["current"], true);
+
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let claims = || unless_kept(&["claims"]);
+    assert_eq!(v.reused(&ws, &pr, claims()).await, ["claims"]);
+    let kept = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&kept, "claims")["result"]["current"], true);
+    assert_eq!(kept["claimProof"]["current"], false);
+
+    v.merge_main(&ws, &pr, "lib/b.ts", "export const old_name = 2;\n")
+        .await;
+    assert!(v.reused(&ws, &pr, claims()).await.is_empty());
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn suggestions_stay_with_a_kept_result_and_arent_looked_for_again() {
+    let v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let first = v.suggested(&ws, &pr).await;
+    v.answers_settled().await;
+
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let quality = unless_kept(&["quality"]);
+    assert_eq!(v.reused(&ws, &pr, quality).await, ["quality"]);
+    let kept = v.checklist(&ws, &pr).await;
+    assert_eq!(kept["prevention"], json!(first));
+    assert_eq!(kept["preventionCostUsd"], 0.01);
+
+    // A check that runs at the new commit looks only for findings not asked about yet.
+    v.run_to_end(&ws, &pr, &["performance"]).await;
+    v.answers_settled().await;
+    assert_eq!(v.prevention_runs().await, 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_suggestion_kept_at_a_later_commit_can_be_started_there() {
+    let mut v = Verify::preventing(&["Ban exports nothing imports"]).await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.agreed_on_two_prs().await;
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    let id = v.suggested(&ws, &pr).await[0]["id"].clone();
+    v.answers_settled().await;
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let quality = unless_kept(&["quality"]);
+    assert_eq!(v.reused(&ws, &pr, quality).await, ["quality"]);
+
+    v.registered().await;
+    v.fake_sessions();
+    let (status, opened) = v.start_on(&ws, &pr, &[&id]).await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    let shown = v.checklist(&ws, &pr).await["prevention"][0].clone();
+    assert_eq!(shown["id"], id);
+    assert_eq!(shown["started"], true);
+    assert_eq!(shown["workspaceId"], opened["workspaceId"]);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn the_queue_says_how_many_results_are_from_an_earlier_commit() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
+    let one = unless_kept(&["tests"]);
+    assert_eq!(v.reused(&ws, &pr, one).await, ["tests"]);
+    v.run_to_end(&ws, &pr, &["quality"]).await;
+    sqlx::query(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path) \
+         VALUES ('r', 'o', 'r', 'https://github.com/o/r.git', '/nonexistent')",
+    )
+    .execute(v.env.api.db())
+    .await
+    .unwrap();
+    let options = VerifyAndWaitOptions {
+        sections: vec![ReportSection::Tests, ReportSection::Quality],
+        ..VerifyAndWaitOptions::default()
+    };
+    let (state, deps) = (&v.env.api.state, v.kickoff_deps());
+    let outcome = verify_and_wait(state, &github(1), &deps, options, &|| false, &|_| {}).await;
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.state, QueueItemState::Done);
+    assert_eq!(
+        outcome.note.as_deref(),
+        Some("1 of 2 checks reused from an earlier commit.")
+    );
+    v.finish().await;
 }
 
 #[tokio::test]

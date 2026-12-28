@@ -1,11 +1,13 @@
 //! The PR reviewer. After the build, a read-only Claude Code run reviews the
-//! draft PR against the approved criteria. A pass makes the run `pr_open` and
-//! hands the PR to a ship stream (`ship.rs`). A fix sends the findings back to
-//! the builder, in the same build workspace and session, up to the line's
-//! `fixRounds` times; past that the user decides. So does a PR that needs a
-//! person, whatever the verdict: one the reviewer flags (`needsHuman`), or
-//! one the app flags from the files it touches or a diff too big to show
-//! whole (`floor.rs`).
+//! draft PR against the approved criteria. Agents that never see the ticket
+//! first list what its code does, and what the reviewer can't tie to a
+//! criterion or to the user's words is a finding (`ledger.rs`). A pass makes
+//! the run `pr_open` and hands the PR to a ship stream (`ship.rs`). A fix
+//! sends the findings back to the builder, in the same build workspace and
+//! session, up to the line's `fixRounds` times; past that the user decides. So
+//! does a PR that needs a person, whatever the verdict: one the reviewer flags
+//! (`needsHuman`), or one the app flags from the files it touches or a diff
+//! too big to show whole (`floor.rs`).
 //!
 //! What it reviews is the PR's head commit as GitHub reports it
 //! (`snapshot.rs`): fetched into the build workspace's clone and exported,
@@ -18,10 +20,12 @@
 //!
 //! The run gets Read, Grep and Glob and nothing else: `--tools` removes the
 //! other built-ins, `--restricted` keeps the file tools inside its folders,
-//! and there are no MCP servers, no plugin and no settings files. The ticket
-//! and the criteria reach it fenced, it is told every file it reads was
-//! written by the builder it judges, and what it says reaches the builder
-//! fenced, labelled as its words.
+//! and there are no MCP servers, no settings files and no plugin but Yarvis's
+//! own, which holds the listing agents' prompt. Those agents get the same
+//! tools over a copy with no comments, docs or PR text. The ticket and the
+//! criteria reach it fenced, it is told every file it reads was written by the
+//! builder it judges, and what it says reaches the builder fenced, labelled as
+//! its words.
 //!
 //! [`advance`] is the one driver and is idempotent: the tick calls it for
 //! every run in PR review, and each reviewer run calls it again when it
@@ -30,25 +34,33 @@
 //! once; a second failure asks the user.
 
 mod floor;
+mod ledger;
 pub(super) mod reviewer;
 pub(super) mod snapshot;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use sqlx::PgPool;
 use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
+use yarvis_agent_cli::plugins::PluginName;
 use yarvis_db::Timestamp;
 
+use self::ledger::{NOT_ALL_CHECKED, UserWords, ledger_prompt, said_prompt, settle, user_words};
 use self::reviewer::DIFF_FILE;
-pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
-use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
+pub use self::reviewer::{
+    Covered, CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer,
+};
+use self::reviewer::{
+    DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt, split_scope,
+};
 use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
 use super::forge::{forge_head, forge_name, is_azure};
@@ -79,21 +91,25 @@ use super::store::{
 use crate::AppState;
 use crate::factory_lines::DEFAULT_FIX_ROUNDS;
 use crate::features::agent_runs::service::{
-    ClaudeRunOptions, OutputSpec, RunDeps, start_claude_run,
+    FanOutBackend, FanOutRunOptions, FinishOutput, LastPart, OutputSpec, RunDeps, RunPart,
+    start_claude_fan_out_run,
 };
 use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, raised_session_key, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::review_workspaces::verification::answer::SeenBehaviour;
+use crate::features::review_workspaces::verification::blind_side::{BlindSide, ask_for_the_rest};
 
 pub const PR_REVIEW_RUN_KIND: &str = "factory-pr-review";
 /// The prefix of a review's context folder in the temp folder, which the
 /// startup sweep clears after a crash.
 pub const PR_REVIEW_CONTEXT_DIR_PREFIX: &str = "yarvis-factory-pr-review-";
 /// Longer than the criteria checker's: it reads a whole change, not one
-/// corner of the repo.
-pub const PR_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-const REVIEW_MAX_TURNS: u32 = 100;
+/// corner of the repo, and it reads it twice, the blind readers first.
+pub const PR_REVIEW_TIMEOUT: Duration = Duration::from_secs(40 * 60);
+/// For the reviewer and each blind reader. A verification report's agents get as many.
+const REVIEW_MAX_TURNS: u32 = 150;
 
 /// The run's error when its build workspace went away before review.
 pub const BUILD_WORKSPACE_GONE: &str = "The build workspace is gone, so the PR can't be reviewed";
@@ -124,6 +140,17 @@ pub struct PrReview {
     /// The app's reason a person must look, from the files the PR touches.
     pub app_flag: Option<String>,
     pub diff_truncated: Option<bool>,
+    /// What the change does that nobody asked for, in the blind readers' words.
+    /// `None` on a review from before they were asked.
+    pub uncovered: Option<Json<Vec<SeenBehaviour>>>,
+    /// The rest of what it does, each with what asks for it.
+    pub covered: Option<Json<Vec<Covered>>>,
+    /// The app's words for what the blind readers left out.
+    pub ledger_notes: Option<Json<Vec<String>>>,
+    /// The app's words for which files they saw with their comments.
+    pub comments_note: Option<String>,
+    /// What the attempt's agents cost, once they ended.
+    pub cost_usd: Option<f64>,
     pub error: Option<String>,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -131,7 +158,9 @@ pub struct PrReview {
 
 pub async fn pr_reviews_for_runs(db: &PgPool, run_ids: &[Uuid]) -> sqlx::Result<Vec<PrReview>> {
     sqlx::query_as(
-        "SELECT * FROM factory_pr_reviews WHERE run_id = ANY($1) ORDER BY created_at, id",
+        "SELECT r.*, a.cost_usd FROM factory_pr_reviews r
+         LEFT JOIN agent_runs a ON a.id = r.agent_run_id
+         WHERE r.run_id = ANY($1) ORDER BY r.created_at, r.id",
     )
     .bind(run_ids)
     .fetch_all(db)
@@ -352,10 +381,7 @@ async fn settle_latest_attempt(state: &AppState, ticket_id: Uuid) -> sqlx::Resul
     else {
         return Ok(Due::Nothing);
     };
-    let answer = ended
-        .answer()
-        .and_then(|value| ReviewerAnswer::checked(value, run.criteria().len()));
-    let answer = match answer {
+    let answer = match ended.answer().and_then(ReviewerAnswer::stored) {
         Ok(answer) => answer,
         Err(e) => {
             mark_failed(&mut tx, Review::Pr, attempt.id, &e).await?;
@@ -367,8 +393,11 @@ async fn settle_latest_attempt(state: &AppState, ticket_id: Uuid) -> sqlx::Resul
             .bind(attempt.id)
             .fetch_one(&mut *tx)
             .await?;
-    let clean_pass =
-        answer.verdict == PrVerdict::Pass && !answer.needs_human && read.app_flag.is_none();
+    let passed = answer.verdict == PrVerdict::Pass;
+    let not_all_checked =
+        (passed && !answer.ledger_notes.is_empty()).then(|| NOT_ALL_CHECKED.to_string());
+    let app_flag = read.app_flag.or(not_all_checked);
+    let clean_pass = passed && !answer.needs_human && app_flag.is_none();
     if clean_pass {
         // A pass that ended after the unlocked read, or a GitHub that didn't
         // answer, waits for the next tick: neither is the reviewer's failure.
@@ -395,7 +424,7 @@ async fn settle_latest_attempt(state: &AppState, ticket_id: Uuid) -> sqlx::Resul
         step_id,
         workspace,
         attempt: &attempt,
-        app_flag: read.app_flag.as_deref(),
+        app_flag: app_flag.as_deref(),
     };
     settle_answer(state, tx, &ctx, answer).await?;
     Ok(Due::Nothing)
@@ -513,8 +542,8 @@ async fn end_merged(state: &AppState, ticket_id: Uuid) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the reviewer's Claude Code run for attempt `review_id`, and
-/// settles it when the run ends.
+/// Starts the Claude Code run for attempt `review_id`, the blind readers and
+/// then the reviewer, and settles it when the run ends.
 async fn launch(
     state: &AppState,
     ticket_id: Uuid,
@@ -599,20 +628,67 @@ async fn launch(
     }
 
     let context_dir = context.path().to_string_lossy().into_owned();
+    // A folder of its own: the reviewer's holds the whole diff, comments and all.
+    let blind_root = tempfile::Builder::new()
+        .prefix(PR_REVIEW_CONTEXT_DIR_PREFIX)
+        .tempdir()
+        .map_err(|e| format!("couldn't make the blind readers' folder: {e}"))?;
+    let blind = BlindSide::prepare(
+        blind_root.path(),
+        &context.path().join(EXPORT_DIR),
+        read.files,
+        read.sources,
+        &read.head_sha,
+    )
+    .await?;
+    let blind = Arc::new(blind);
+    let readers: Vec<RunPart> = blind.readers().collect();
+
+    let said = user_words(db, &run).await.map_err(|e| e.to_string())?;
+    let asked = UserWords::new(&run, &said);
     let criteria = run.criteria().len();
-    let output = OutputSpec::new(answer_schema(), move |value| {
+    let part_schema = OutputSpec::new(answer_schema(), move |value| {
         ReviewerAnswer::checked(value, criteria)
             .and_then(|answer| serde_json::to_value(answer).map_err(|e| e.to_string()))
     });
     let prompt = reviewer_prompt(
         &run,
+        &said_prompt(&said),
         pr_number,
         &DiffNote {
             context_dir: &context_dir,
             truncated: read.diff_truncated,
         },
     );
-    let options = ClaudeRunOptions {
+    let split = split_scope(&run).is_some();
+    let reviewer = {
+        let blind = blind.clone();
+        move |answers: &[Value]| RunPart {
+            description: "reviewing the PR".into(),
+            agent: None,
+            prompt: format!("{prompt}\n\n{}", ledger_prompt(&blind.seen(answers), split)),
+            fallback: None,
+            own: None,
+        }
+    };
+    // A PR with no code for them to read has no readers.
+    let (parts, last_part) = if readers.is_empty() {
+        (vec![reviewer(&[])], None)
+    } else {
+        let last: LastPart = Box::new(move |answers, _| Ok(reviewer(answers)));
+        (readers, Some(last))
+    };
+    let listed = blind.clone();
+    let read_by = blind.clone();
+    let finish_output: FinishOutput = Box::new(move |mut answer, activity| {
+        if let Some(note) = read_by.unread_note(activity)
+            && let Some(notes) = answer["ledgerNotes"].as_array_mut()
+        {
+            notes.push(note.into());
+        }
+        Ok(answer)
+    });
+    let options = FanOutRunOptions {
         kind: PR_REVIEW_RUN_KIND.into(),
         target_key: format!("factory-run:{}", run.build_key()),
         cwd: context
@@ -620,7 +696,6 @@ async fn launch(
             .join(EXPORT_DIR)
             .to_string_lossy()
             .into_owned(),
-        prompt,
         policy: RunPolicy {
             add_dirs: vec![context_dir],
             restricted: true,
@@ -630,13 +705,34 @@ async fn launch(
             max_turns: Some(REVIEW_MAX_TURNS),
             ..RunPolicy::default()
         },
-        output: Some(output),
-        finish_output: None,
-        plugins: Vec::new(),
+        parts,
+        part_schema,
+        recheck: Some(ask_for_the_rest()),
+        follow_up: Some(blind.follow_up()),
+        last_part,
+        combine: Box::new(move |mut answers, fell_back| {
+            let answer = answers.pop().ok_or("the reviewer didn't answer")?;
+            let answer = ReviewerAnswer::checked(answer, criteria)?;
+            let mut settled = settle(answer, listed.seen(&answers), &asked);
+            // Only the readers have a fallback.
+            if fell_back.contains(&true) {
+                settled
+                    .ledger_notes
+                    .push("A blind reader failed twice, so its files weren't checked.".into());
+            }
+            settled.ledger_notes.extend(listed.not_given_notes());
+            settled.comments_note = listed.comments_note();
+            serde_json::to_value(settled).map_err(|e| e.to_string())
+        }),
+        output: OutputSpec::parsed_as::<ReviewerAnswer>(answer_schema()),
+        finish_output: Some(finish_output),
+        backend: FanOutBackend::ClaudeCode,
+        after_answer: None,
+        plugins: vec![PluginName::YarvisReview],
         timeout: PR_REVIEW_TIMEOUT,
         meta: json!({ "factoryRunId": run.id, "prReviewId": review_id }),
     };
-    let handle = start_claude_run(state, options, RunDeps::default()).await?;
+    let handle = start_claude_fan_out_run(state, options, RunDeps::default()).await?;
     // The attempt may have been closed while the run started (the run was
     // cancelled); then nothing would settle the run, so it is stopped.
     let recorded = record_agent_run(db, Review::Pr, review_id, handle.id)
@@ -649,7 +745,8 @@ async fn launch(
     let state = state.clone();
     tokio::spawn(async move {
         let _ = handle.done.await;
-        drop(context);
+        blind.remove().await;
+        drop((blind_root, context));
         advance_boxed(state, ticket_id).await;
     });
     Ok(())
@@ -709,7 +806,7 @@ struct Settling<'a> {
     step_id: Uuid,
     workspace: Uuid,
     attempt: &'a Attempt,
-    /// The app's reason a person must look, from launching the attempt.
+    /// The app's reason a person must look.
     app_flag: Option<&'a str>,
 }
 
@@ -728,7 +825,8 @@ async fn settle_answer(
     let settled = sqlx::query(
         "UPDATE factory_pr_reviews
          SET verdict = $2, findings = $3, criteria_results = $4, needs_human = $5,
-             needs_human_reason = $6, finished_at = now()
+             needs_human_reason = $6, app_flag = $7, uncovered = $8, ledger_notes = $9,
+             covered = $10, comments_note = $11, finished_at = now()
          WHERE id = $1 AND verdict IS NULL AND error IS NULL",
     )
     .bind(ctx.attempt.id)
@@ -737,6 +835,11 @@ async fn settle_answer(
     .bind(Json(&answer.criteria_results))
     .bind(answer.needs_human)
     .bind(answer.needs_human_reason.as_deref())
+    .bind(ctx.app_flag)
+    .bind(Json(&answer.uncovered))
+    .bind(Json(&answer.ledger_notes))
+    .bind(Json(&answer.covered))
+    .bind(answer.comments_note.as_deref())
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -855,11 +958,16 @@ fn unresolved_request(
         "Ship it as is hands the PR to a ship stream; you still merge it."
     };
     let choices = format!("{ship} Fix again sends what you write to the builder.");
+    let left_out: String = answer
+        .ledger_notes
+        .iter()
+        .map(|note| format!(" {note}"))
+        .collect();
     if let Some(flag) = app_flag {
         return Unresolved {
             title: format!("Factory PR needs a person: {}", ticket(run)),
             body: format!(
-                "{flag} A person looks at changes like these before they ship. {choices}"
+                "{flag}{left_out} A person looks at changes like these before they ship. {choices}"
             ),
             recommended: SHIP_AS_IS_OPTION,
         };
@@ -869,7 +977,7 @@ fn unresolved_request(
             title: format!("Factory PR needs a person: {}", ticket(run)),
             body: format!(
                 "The PR reviewer wants a person to look at this pull request before it ships. \
-                 {choices}"
+                 {choices}{left_out}"
             ),
             recommended: SHIP_AS_IS_OPTION,
         };
@@ -878,7 +986,7 @@ fn unresolved_request(
         title: format!("Factory PR still has review findings: {}", ticket(run)),
         body: format!(
             "The PR reviewer still wants fixes after the line's {} fix round(s). Fix again sends \
-             what you write to the builder, and the reviewer gets its rounds again. {ship}",
+             what you write to the builder, and the reviewer gets its rounds again. {ship}{left_out}",
             fix_rounds(run)
         ),
         recommended: FIX_AGAIN_OPTION,
@@ -1121,6 +1229,11 @@ mod tests {
             needs_human_reason: None,
             findings: Vec::new(),
             criteria_results: Vec::new(),
+            asked_by_ticket: Vec::new(),
+            uncovered: Vec::new(),
+            covered: Vec::new(),
+            ledger_notes: Vec::new(),
+            comments_note: None,
         }
     }
 

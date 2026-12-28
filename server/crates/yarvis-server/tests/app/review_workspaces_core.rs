@@ -52,7 +52,41 @@ use yarvis_server::features::review_workspaces::service::{
 use yarvis_server::features::workspaces::State as WorkspacesState;
 
 use crate::common::features::Api;
-use fixture::{TestRemote, sh};
+use fixture::{TestRemote, sh, write};
+
+/// Apart from the rest, since the suites that include the fixture file on their own don't use them.
+impl TestRemote {
+    /// Moves the PR on by a commit that changes no file.
+    pub fn recommit_pr(&self) -> String {
+        sh(&self.work, &["checkout", "-q", "feature"]);
+        let empty = ["commit", "-q", "--allow-empty", "-m", "nothing new"];
+        sh(&self.work, &empty);
+        self.publish_pr()
+    }
+
+    /// Takes the PR back to an earlier commit.
+    pub fn reset_pr_to(&self, sha: &str) -> String {
+        sh(&self.work, &["checkout", "-q", "feature"]);
+        sh(&self.work, &["reset", "-q", "--hard", sha]);
+        self.publish_pr()
+    }
+
+    /// Changes `path` on main and merges main into the PR, whose own diff stays the same.
+    pub fn merge_main_into_pr(&self, path: &str, content: &str) -> String {
+        let work = &self.work;
+        write(work, path, content);
+        sh(work, &["add", "-A"]);
+        sh(
+            work,
+            &["commit", "-q", "-m", &format!("update {path} on main")],
+        );
+        let bare = self.bare.to_string_lossy().into_owned();
+        sh(work, &["push", "-q", &bare, "main"]);
+        sh(work, &["checkout", "-q", "feature"]);
+        sh(work, &["merge", "-q", "--no-ff", "--no-edit", "main"]);
+        self.publish_pr()
+    }
+}
 
 /// A gate a fake dependency waits on until the test opens it.
 #[derive(Clone)]

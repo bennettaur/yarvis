@@ -21,9 +21,10 @@
 //! Everything that reaches an event is model- or tool-composed text that is
 //! kept and displayed, so it is redacted for credential shapes and capped here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{AgentRunEvent, SubagentPhase};
@@ -52,6 +53,37 @@ pub struct FileRead {
     /// Which delegation made it; `None` for the main agent.
     pub subagent_id: Option<String>,
 }
+
+/// A search the run made, to be asked again of files that change later.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(
+    tag = "tool",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FileSearch {
+    Grep {
+        pattern: String,
+        path: Option<String>,
+        ignore_case: bool,
+        multiline: bool,
+    },
+    Glob {
+        pattern: String,
+        path: Option<String>,
+    },
+    /// The run looked at something this record can't say.
+    Unknown,
+}
+
+/// The other tools a read-only run can be offered. None shows it a file.
+const TOOLS_WITHOUT_FILES: [&str; 5] = [
+    "TodoWrite",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+];
 
 /// The tools Claude Code delegates through; it has used both names.
 pub const DELEGATION_TOOLS: [&str; 2] = ["Agent", "Task"];
@@ -103,6 +135,10 @@ pub trait ProcessParser: Send {
     fn parse_line(&mut self, line: &str) -> ParsedLine;
     /// The run's Read calls so far, in the order it made them.
     fn file_reads(&self) -> Vec<FileRead>;
+    /// What else the run looked at.
+    fn searches(&self) -> BTreeSet<FileSearch> {
+        BTreeSet::from([FileSearch::Unknown])
+    }
     /// Each delegation's subagent type, by delegation id.
     fn subagents(&self) -> HashMap<String, String>;
     /// What the run has spent so far.
@@ -164,6 +200,7 @@ pub struct StreamJsonParser {
     /// whole to say which files it never opened.
     reads: Vec<(String, FileRead)>,
     read_ids: HashSet<String>,
+    searches: BTreeSet<FileSearch>,
     /// Every delegation's subagent type, by its `tool_use` id, kept after it ends.
     delegation_names: HashMap<String, String>,
 }
@@ -177,6 +214,7 @@ impl StreamJsonParser {
             message_costs: HashMap::new(),
             reads: Vec::new(),
             read_ids: HashSet::new(),
+            searches: BTreeSet::new(),
             delegation_names: HashMap::new(),
         }
     }
@@ -336,7 +374,11 @@ impl StreamJsonParser {
                         });
                     } else {
                         if name == "Read" {
-                            self.record_read(id, &input, subagent_id.clone());
+                            if !self.record_read(id, &input, subagent_id.clone()) {
+                                self.searches.insert(FileSearch::Unknown);
+                            }
+                        } else if !TOOLS_WITHOUT_FILES.contains(&name) {
+                            self.record_search(name, &input);
                         }
                         events.push(AgentRunEvent::Tool {
                             id: id.to_string(),
@@ -354,19 +396,19 @@ impl StreamJsonParser {
 
     /// Keeps one Read call. An `offset` or `limit` that is there but isn't a
     /// number marks the read malformed rather than falling back to the
-    /// defaults, since what the tool then showed can't be known.
-    fn record_read(&mut self, id: &str, input: &Value, subagent_id: Option<String>) {
+    /// defaults, since what the tool then showed can't be known. False when it kept nothing.
+    fn record_read(&mut self, id: &str, input: &Value, subagent_id: Option<String>) -> bool {
         let Some(input) = input.as_object() else {
-            return;
+            return false;
         };
         if self.reads.len() >= MAX_FILE_READS {
-            return;
+            return false;
         }
         let Some(path) = as_str(input.get("file_path")) else {
-            return;
+            return false;
         };
         if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
-            return;
+            return false;
         }
         let field = |key: &str| match input.get(key) {
             None => (None, false),
@@ -391,6 +433,33 @@ impl StreamJsonParser {
             self.read_ids.insert(id.to_string());
             self.reads.push((id.to_string(), read));
         }
+        true
+    }
+
+    fn record_search(&mut self, name: &str, input: &Value) {
+        let text = |key: &str| {
+            let value = input.get(key).and_then(Value::as_str);
+            value.filter(|v| v.chars().count() <= MAX_PATH_CHARS)
+        };
+        // Anything but a plain "no" counts, since that only finds more.
+        let on = |key: &str| input.get(key).is_some_and(|v| *v != Value::Bool(false));
+        let path = text("path").map(str::to_string);
+        let search = match (name, text("pattern")) {
+            _ if self.searches.len() >= MAX_FILE_READS => FileSearch::Unknown,
+            _ if path.is_none() && on("path") => FileSearch::Unknown,
+            ("Grep", Some(pattern)) => FileSearch::Grep {
+                pattern: pattern.into(),
+                path,
+                ignore_case: on("-i"),
+                multiline: on("multiline"),
+            },
+            ("Glob", Some(pattern)) => FileSearch::Glob {
+                pattern: pattern.into(),
+                path,
+            },
+            _ => FileSearch::Unknown,
+        };
+        self.searches.insert(search);
     }
 
     fn parse_user(&mut self, message: &Json) -> Vec<AgentRunEvent> {
@@ -478,6 +547,10 @@ impl ProcessParser for StreamJsonParser {
 
     fn file_reads(&self) -> Vec<FileRead> {
         self.reads.iter().map(|(_, r)| r.clone()).collect()
+    }
+
+    fn searches(&self) -> BTreeSet<FileSearch> {
+        self.searches.clone()
     }
 
     fn subagents(&self) -> HashMap<String, String> {
@@ -620,6 +693,48 @@ mod tests {
                 subagent_id: None,
             }]
         );
+    }
+
+    #[test]
+    fn keeps_each_search_and_says_when_it_cant_tell_what_was_looked_at() {
+        let searches = |name: &str, input: Value| {
+            let mut parser = StreamJsonParser::new("/work/repo");
+            parser.parse_line(&assistant(
+                None,
+                json!([{ "type": "tool_use", "id": "toolu_s", "name": name, "input": input }]),
+            ));
+            parser.searches().into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            searches("Grep", json!({ "pattern": "x", "path": "src", "-i": true })),
+            [FileSearch::Grep {
+                pattern: "x".into(),
+                path: Some("src".into()),
+                ignore_case: true,
+                multiline: false,
+            }]
+        );
+        assert_eq!(
+            searches("Glob", json!({ "pattern": "*.ts" })),
+            [FileSearch::Glob {
+                pattern: "*.ts".into(),
+                path: None,
+            }]
+        );
+        for (name, input) in [
+            ("Read", json!({ "file_path": "a.ts" })),
+            ("TodoWrite", json!({ "todos": [] })),
+        ] {
+            assert_eq!(searches(name, input), [], "{name}");
+        }
+        for (name, input) in [
+            ("Read", json!({})),
+            ("Grep", json!({ "pattern": 1 })),
+            ("Grep", json!({ "pattern": "x", "path": ["src"] })),
+            ("Bash", json!({ "command": "cat a.ts" })),
+        ] {
+            assert_eq!(searches(name, input), [FileSearch::Unknown], "{name}");
+        }
     }
 
     #[test]

@@ -393,6 +393,12 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("| Risk | not run; last run failed: timed out |");
   });
 
+  it("says which commit a reused result is from", () => {
+    const kept = run({ headSha: "0123456789", reusedFrom: "0123456789" });
+    const md = verificationReportMarkdown(input({ items: [item("risk", "Risk", kept)] }));
+    expect(md).toContain("| Risk | current head, reused from 0123456 |");
+  });
+
   it("says a check is running, re-running or was cancelled", () => {
     const md = verificationReportMarkdown(
       input({

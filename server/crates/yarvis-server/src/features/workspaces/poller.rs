@@ -64,7 +64,7 @@ const ORPHAN_AGE: Duration = Duration::minutes(2);
 pub const MAX_PR_NUMBER: i64 = 2_147_483_647;
 
 /// How many PRs a workspace repo may have before the agent's links are refused.
-pub const MAX_AGENT_LINKED_PRS: usize = 20;
+pub const MAX_AGENT_LINKED_PRS: usize = 100;
 
 /// How recent a poll a caller asking for fresh PR state accepts instead of
 /// reading the provider again, so an agent asking twice in a row spends one

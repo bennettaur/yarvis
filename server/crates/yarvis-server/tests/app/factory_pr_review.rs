@@ -2,7 +2,8 @@
 //! Claude Code run that reviews a built PR against the criteria, then the
 //! ship stream the run follows. A fake `claude`, set as the agent command,
 //! records its argv, prompt and diff and prints the answers each test queues,
-//! one per run. A fake git answers the diff the reviewer reads.
+//! one per run. Started as a blind reader it says what the test set, or that
+//! the code does nothing. A fake git answers the diff the reviewer reads.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,8 +20,10 @@ use yarvis_server::auth::Scope;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::pr_review::{BUILD_WORKSPACE_GONE, advance};
 use yarvis_server::features::factory::protocol::ticket_heading;
-use yarvis_server::features::factory::report::{CompleteInput, ReportError, complete_step};
-use yarvis_server::features::factory::requests::FAILED_BY_USER;
+use yarvis_server::features::factory::report::{
+    AskInput, CompleteInput, ReportError, ask_human, complete_step,
+};
+use yarvis_server::features::factory::requests::{FAILED_BY_USER, RequestOption};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::FactoryRun;
 use yarvis_server::features::github::State as ForgeState;
@@ -42,6 +45,31 @@ use crate::factory::{
 };
 use crate::github::{Fake, json_reply, setup};
 use crate::mcp_server::Mcp;
+
+/// The start of a fake `claude`: what it does as a blind reader, keeping what
+/// it was given in `dir`. It opens every patch and answers with
+/// `behaviours.jsonl`, or no behaviours, and when asked for the rest with
+/// `rest.jsonl`, if there is one.
+pub(crate) fn fake_blind_reader(dir: &std::path::Path) -> String {
+    format!(
+        r#"case "$*" in *yarvis-review:behaviour-reader*)
+  input=$(cat); ctx=$(printf '%s\n' "$input" | sed -n 's/^REVIEW_CONTEXT=//p')
+  printf '%s\n' "$input" > "{d}/reader.$$"; mv "{d}/reader.$$" "{d}/reader-prompt.txt"
+  find . "$ctx" -type f > "{d}/reader.$$"; mv "{d}/reader.$$" "{d}/reader-files.txt"
+  group=$(printf '%s\n' "$input" | sed -n 's/^GROUP=//p')
+  [ -e "{d}/reader-crash" ] && exit 1
+  [ -e "{d}/reader-crash-$group" ] && exit 1
+  case "$input" in *"You already gave"*) [ -e "{d}/rest.jsonl" ] && cat "{d}/rest.jsonl" && exit 0 ;; esac
+  [ -e "{d}/reader-skips" ] || find "$ctx/patches" -name '*.diff' | while read -r p; do
+    printf '{{"type":"assistant","parent_tool_use_id":null,"message":{{"id":"msg_%s","content":[{{"type":"tool_use","id":"toolu_%s","name":"Read","input":{{"file_path":"%s","limit":1000000}}}}]}}}}\n' "$p" "$p" "$p"
+  done
+  if [ -e "{d}/behaviours.jsonl" ]; then cat "{d}/behaviours.jsonl"; else printf '%s\n' '{none}'; fi
+  exit 0 ;;
+esac"#,
+        d = dir.display(),
+        none = result_line(json!({ "structured_output": { "behaviours": [] } })),
+    )
+}
 
 /// What a reviewer run answers.
 enum Reply {
@@ -124,6 +152,8 @@ pub(crate) struct Forge {
     down: Arc<Mutex<bool>>,
     /// The PR's diff body, as `git diff` gives it.
     diff: Arc<Mutex<String>>,
+    /// One file's diff, when it isn't `diff`.
+    file_diff: Arc<Mutex<Option<String>>>,
     /// The PR's description on GitHub.
     body: Arc<Mutex<String>>,
     /// The reviewer's git calls and the folder each ran in.
@@ -143,6 +173,7 @@ impl Forge {
             diff: Arc::new(Mutex::new(
                 "diff --git a/src/a.rs b/src/a.rs\n+devices\n".into(),
             )),
+            file_diff: Arc::default(),
             body: Arc::new(Mutex::new(String::new())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
@@ -210,7 +241,14 @@ impl Forge {
                     stdout(&raw_from_names(&forge.names.lock().unwrap()))
                 }
                 Some("diff") if rest.iter().any(|a| a == "--numstat") => stdout(""),
-                Some("diff") => stdout(&forge.diff.lock().unwrap()),
+                Some("diff") => {
+                    let one_file = rest.last().unwrap().starts_with(":(literal)");
+                    let file_diff = forge.file_diff.lock().unwrap().clone();
+                    match file_diff.filter(|_| one_file) {
+                        Some(diff) => stdout(&diff),
+                        None => stdout(&forge.diff.lock().unwrap()),
+                    }
+                }
                 Some("archive") => {
                     let out = rest
                         .iter()
@@ -412,14 +450,16 @@ impl Review {
             self.dir.path(),
             "claude",
             &format!(
-                r#"n=$(cat "{dd}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{dd}/count"
+                r#"{reader}
+n=$(cat "{dd}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{dd}/count"
 cat > "{dd}/prompt.tmp"; mv "{dd}/prompt.tmp" "{dd}/prompt-$n.txt"
 printf '%s\n' "$@" > "{dd}/argv.tmp"; mv "{dd}/argv.tmp" "{dd}/argv-$n.txt"
 pwd > "{dd}/cwd-$n.txt"; find . -print | sort > "{dd}/files-$n.txt"
 prev=; for a in "$@"; do [ "$prev" = "--add-dir" ] && cp "$a/pr.diff" "{dd}/diff-$n.txt" && cp "$a/changed-files.txt" "{dd}/changes-$n.txt"; prev=$a; done
 [ -e "{dd}/crash-$n" ] && exit 1
 i=0; while [ -e "{dd}/gate-$n" ] && [ ! -e "{dd}/go-$n" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
-cat "{dd}/answer-$n.jsonl""#
+cat "{dd}/answer-$n.jsonl""#,
+                reader = fake_blind_reader(&d),
             ),
         );
         self.api
@@ -808,6 +848,12 @@ cat "{dd}/answer-$n.jsonl""#
     }
 }
 
+/// The answers of a reviewer that fails both its attempts, each of which asks
+/// it twice.
+fn failed_twice(failure: impl Fn() -> Reply) -> Vec<Reply> {
+    (0..4).map(|_| failure()).collect()
+}
+
 fn reply_value(reply: Reply) -> Value {
     match reply {
         Reply::Answer(value) | Reply::Gated(value) => value,
@@ -835,6 +881,7 @@ async fn a_pass_hands_the_pr_to_a_ship_stream_and_rings() {
     let argv = review.read("argv-1.txt");
     assert!(argv.contains("--restricted"), "{argv}");
     assert!(argv.contains("--add-dir"), "{argv}");
+    assert!(!argv.lines().any(|a| a == "--agent"), "{argv}");
     assert!(
         review.read("diff-1.txt").contains("+devices"),
         "the reviewer gets the PR's diff"
@@ -987,7 +1034,9 @@ async fn a_reviewer_wanting_a_person_asks_even_on_a_pass() {
 
 #[tokio::test]
 async fn two_failures_ask_the_user_who_can_review_again() {
-    let review = Review::start(2, vec![Reply::Crash, Reply::Crash, pass()]).await;
+    let mut replies = failed_twice(|| Reply::Crash);
+    replies.push(pass());
+    let review = Review::start(2, replies).await;
     let request = review.request_until("pr_review_failed").await;
     assert!(
         request["body"].as_str().unwrap().contains("the run failed"),
@@ -1453,8 +1502,8 @@ async fn a_fix_wanting_a_person_goes_to_the_user_not_the_builder() {
 
 #[tokio::test]
 async fn a_malformed_answer_counts_as_a_failed_attempt_and_is_retried() {
-    let malformed = Reply::Answer(answer("fix", json!([]), false));
-    let review = Review::start(2, vec![malformed, pass()]).await;
+    let malformed = || Reply::Answer(answer("fix", json!([]), false));
+    let review = Review::start(2, vec![malformed(), malformed(), pass()]).await;
     review.review_until_shipping().await;
     let reviews = review.reviews().await;
     assert_eq!(reviews.len(), 2, "{reviews:?}");
@@ -1472,7 +1521,7 @@ async fn a_malformed_answer_counts_as_a_failed_attempt_and_is_retried() {
 #[tokio::test]
 async fn two_malformed_answers_ask_the_user() {
     let malformed = || Reply::Answer(answer("fix", json!([]), false));
-    let review = Review::start(2, vec![malformed(), malformed()]).await;
+    let review = Review::start(2, failed_twice(malformed)).await;
     let request = review.request_until("pr_review_failed").await;
     assert!(
         request["body"]
@@ -1493,7 +1542,7 @@ async fn a_pass_carrying_a_blocking_finding_is_a_bad_answer() {
             false,
         ))
     };
-    let review = Review::start(2, vec![blocking(), blocking()]).await;
+    let review = Review::start(2, failed_twice(blocking)).await;
     let request = review.request_until("pr_review_failed").await;
     assert!(
         request["body"]
@@ -1533,7 +1582,7 @@ async fn fail_the_run_from_an_unresolved_review_fails_it() {
 
 #[tokio::test]
 async fn fail_the_run_from_a_failed_review_fails_it() {
-    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let review = Review::start(2, failed_twice(|| Reply::Crash)).await;
     let request = review.request_until("pr_review_failed").await;
     let (status, reply) = review
         .answer(&request, json!({ "choice": "Fail the run" }))
@@ -1546,7 +1595,7 @@ async fn fail_the_run_from_a_failed_review_fails_it() {
 
 #[tokio::test]
 async fn review_again_is_refused_once_the_build_workspace_is_gone() {
-    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let review = Review::start(2, failed_twice(|| Reply::Crash)).await;
     let request = review.request_until("pr_review_failed").await;
     review.forget_workspace().await;
     let (status, body) = review
@@ -1619,7 +1668,7 @@ async fn cancelling_a_run_in_pr_review_stops_its_reviewer_and_a_late_answer_move
 
 #[tokio::test]
 async fn cancelling_while_the_reviewer_failed_closes_its_request_and_bell() {
-    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let review = Review::start(2, failed_twice(|| Reply::Crash)).await;
     let request = review.request_until("pr_review_failed").await;
     let title = request["title"].as_str().unwrap();
     review.bell_until(title).await;
@@ -1632,7 +1681,7 @@ async fn cancelling_while_the_reviewer_failed_closes_its_request_and_bell() {
 #[tokio::test]
 async fn a_pr_review_attempt_whose_run_never_registered_fails_after_the_grace() {
     let review = Review::start(2, vec![pass()]).await;
-    review.insert_attempt(None, 7, None).await;
+    review.insert_attempt(None, 16, None).await;
     review.review_until_shipping().await;
     let reviews = review.reviews().await;
     assert_eq!(reviews[0]["error"], "the run never started");
@@ -1643,7 +1692,14 @@ async fn a_pr_review_attempt_whose_run_never_registered_fails_after_the_grace() 
 async fn a_pr_review_run_that_outlived_its_time_limit_counts_as_failed() {
     let review = Review::start(2, vec![pass()]).await;
     let agent_run = review.insert_agent_run("running").await;
-    review.insert_attempt(Some(agent_run), 30, None).await;
+    // Its limit counts from its start, which can come a while after the attempt's.
+    review.insert_attempt(Some(agent_run), 55, None).await;
+    review.tick().await;
+    assert_eq!(review.reviews().await[0]["error"], Value::Null);
+    sqlx::query("UPDATE factory_pr_reviews SET created_at = now() - interval '61 minutes'")
+        .execute(review.db())
+        .await
+        .unwrap();
     review.review_until_shipping().await;
     let reviews = review.reviews().await;
     assert!(
@@ -1683,10 +1739,10 @@ async fn the_context_folder_is_removed_after_a_pass() {
 
 #[tokio::test]
 async fn the_context_folder_is_removed_after_a_crash() {
-    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let review = Review::start(2, failed_twice(|| Reply::Crash)).await;
     review.request_until("pr_review_failed").await;
     review.context_dir_gone(1).await;
-    review.context_dir_gone(2).await;
+    review.context_dir_gone(3).await;
 }
 
 // ---- more of shipping ----
@@ -2901,4 +2957,378 @@ async fn an_azure_pr_merged_before_its_review_ends_its_run_as_merged() {
         .await;
     assert!(review.forge.calls.lock().unwrap().is_empty());
     assert!(review.open_request().await.is_none());
+}
+
+// ---- what the code does that nobody asked for ----
+
+/// A pass whose first criterion covers `covers`, and whose `asked` are the
+/// behaviours the ticket is said to ask for.
+fn pass_covering(covers: Value, asked: Value) -> Reply {
+    let mut answer = reply_value(pass());
+    answer["criteria"][0]["covers"] = covers;
+    answer["askedByTicket"] = asked;
+    Reply::Answer(answer)
+}
+
+const A_PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+    @@ -1,1 +1,1 @@\n-fn old() {}\n+fn devices() {}\n";
+
+impl Review {
+    /// What the blind reader says the code does: each behaviour and whether it
+    /// is minor.
+    fn code_does(&self, behaviours: &[(&str, bool)]) {
+        self.reader_answers("behaviours.jsonl", behaviours);
+    }
+
+    fn reader_answers(&self, file: &str, behaviours: &[(&str, bool)]) {
+        let behaviours: Vec<Value> = behaviours
+            .iter()
+            .map(|(behaviour, minor)| {
+                json!({ "behaviour": behaviour, "path": "src/a.rs", "line": 1,
+                        "quote": "fn devices() {}", "minor": minor })
+            })
+            .collect();
+        let line = result_line(json!({ "structured_output": { "behaviours": behaviours } }));
+        std::fs::write(self.dir.path().join(file), lines(&[line])).unwrap();
+    }
+
+    /// Makes the blind reader's fake do what the file `name` stands for.
+    fn reader(&self, name: &str) {
+        std::fs::write(self.dir.path().join(name), "").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_behaviour_nobody_asked_for_goes_back_to_the_builder_though_the_reviewer_passed() {
+    let review = Review::start(2, vec![pass_covering(json!(["B1"]), json!([]))]).await;
+    review.code_does(&[("Lists devices", false), ("Refuses big uploads", false)]);
+    review.review_until_stage("build").await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["verdict"], "fix");
+    let nobody_asked = json!([{
+        "criterion": null, "kind": "out_of_scope", "location": "src/a.rs:1",
+        "detail": "Nobody asked for this: Refuses big uploads",
+    }]);
+    assert_eq!(reviews[0]["findings"], nobody_asked);
+    assert_eq!(
+        reviews[0]["uncovered"],
+        json!([{ "behaviour": "Refuses big uploads", "path": "src/a.rs", "line": 1 }])
+    );
+    assert!(reviews[0]["costUsd"].as_f64().unwrap() > 0.0, "{reviews:?}");
+    let prompt = review.read("prompt-1.txt");
+    assert!(prompt.contains("Refuses big uploads"), "{prompt}");
+}
+
+#[tokio::test]
+async fn the_blind_reader_sees_neither_the_ticket_nor_the_prs_words() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.body.lock().unwrap() = "Adds the devices page.".into();
+    review.review_until_shipping().await;
+    let run = review.run().await;
+    let prompt = review.read("reader-prompt.txt");
+    for hidden in [
+        run.source_title.as_str(),
+        "Adds the devices page.",
+        run.criteria()[0].as_str(),
+    ] {
+        assert!(!prompt.contains(hidden), "{hidden}: {prompt}");
+    }
+    let files = review.read("reader-files.txt");
+    assert!(files.contains("patches/src/a.rs.diff"), "{files}");
+    assert!(!files.contains("pr.diff"), "{files}");
+    assert!(!files.contains("pr.md"), "{files}");
+}
+
+#[tokio::test]
+async fn only_the_users_words_can_ask_for_a_behaviour() {
+    // The builder wrote the PR's description, so it can't ask for anything.
+    let review = Review::start(0, vec![pass_quoting("Refuse big uploads.")]).await;
+    *review.forge.body.lock().unwrap() = "Refuse big uploads.".into();
+    review.code_does(&[("Refuses big uploads", false)]);
+    let request = review.request_until("pr_review_unresolved").await;
+    assert!(
+        request["checkerNotes"]
+            .as_str()
+            .unwrap()
+            .contains("Nobody asked for this: Refuses big uploads"),
+        "{request}"
+    );
+
+    // The same words from the user do.
+    review.queue_replies(vec![pass_quoting("Refuse big uploads.")]);
+    let (status, body) = review
+        .answer(
+            &request,
+            json!({ "choice": "Fix again", "answer": "Keep it. Refuse big uploads." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.report_done(None).await.unwrap();
+    review.review_until_shipping().await;
+    let prompt = review.read("prompt-2.txt");
+    assert!(prompt.contains("Keep it. Refuse big uploads."), "{prompt}");
+}
+
+/// A pass that says the user asked for the first behaviour with `quote`.
+fn pass_quoting(quote: &str) -> Reply {
+    pass_covering(json!([]), json!([{ "id": "B1", "quote": quote }]))
+}
+
+#[tokio::test]
+async fn a_note_on_the_run_asks_for_a_behaviour_and_its_sentence_is_shown() {
+    let review = Review::start(2, vec![pass_quoting("refuse big uploads")]).await;
+    review.code_does(&[("Refuses big uploads", false)]);
+    let (status, body) = review
+        .api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/notes", review.run_id),
+            Some(json!({ "text": "Looks good. Also refuse big uploads, over 10 MB." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[0]["covered"],
+        json!([{
+            "behaviour": "Refuses big uploads", "path": "src/a.rs", "line": 1,
+            "criteria": [], "quote": "Also refuse big uploads, over 10 MB.",
+        }])
+    );
+    assert_eq!(reviews[0]["uncovered"], json!([]));
+}
+
+/// Has the builder ask "Should it refuse big uploads?", answers it with
+/// `answer`, and reports the build done.
+async fn answer_the_builder(review: &Review, answer: Value) {
+    review.review_until_stage("build").await;
+    let key = format!("ws-claude:{}", review.workspace);
+    let step = bound_step(review.db(), &key).await.unwrap().unwrap();
+    let options = ["Refuse them", "Take them"].map(|label| RequestOption {
+        label: label.into(),
+        recommended: false,
+    });
+    let input = AskInput {
+        question: "Should it refuse big uploads?".into(),
+        options: options.into(),
+    };
+    ask_human(review.db(), step, input).await.unwrap();
+    let request = review.open_request().await.unwrap();
+    let (status, body) = review.answer(&request, answer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.report_done(None).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_to_the_builders_question_asks_for_a_behaviour() {
+    for (quote, answer) in [
+        ("Refuse them", json!({ "choice": "Refuse them" })),
+        (
+            "refuse any over 10 MB",
+            json!({ "answer": "Yes, refuse any over 10 MB." }),
+        ),
+    ] {
+        let review = Review::start(2, vec![fix(), pass_quoting(quote)]).await;
+        review.code_does(&[("Refuses big uploads", false)]);
+        answer_the_builder(&review, answer).await;
+        review.review_until_shipping().await;
+        // The question is there for context.
+        let prompt = review.read("prompt-2.txt");
+        assert!(prompt.contains("Should it refuse big uploads?"), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_a_blocked_builder_asks_for_a_behaviour() {
+    let review = Review::start(2, vec![fix(), pass_quoting("refuse any over 10 MB")]).await;
+    review.code_does(&[("Refuses big uploads", false)]);
+    review.review_until_stage("build").await;
+    let key = format!("ws-claude:{}", review.workspace);
+    let step = bound_step(review.db(), &key).await.unwrap().unwrap();
+    let blocked = CompleteInput {
+        outcome: StepOutcome::Blocked,
+        summary: "I can't tell what to do with big uploads.".into(),
+        data: None,
+    };
+    complete_step(&review.api.state, step, &key, blocked)
+        .await
+        .unwrap();
+    let request = review.open_request().await.unwrap();
+    let answer = json!({
+        "choice": "Continue the build",
+        "answer": "Yes, refuse any over 10 MB.",
+    });
+    let (status, body) = review.answer(&request, answer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.report_done(None).await.unwrap();
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[1]["covered"][0]["quote"],
+        "Yes, refuse any over 10 MB."
+    );
+}
+
+#[tokio::test]
+async fn the_builders_question_doesnt_ask_for_a_behaviour_itself() {
+    let quoting = pass_quoting("refuse big uploads");
+    let review = Review::start(2, vec![fix(), quoting]).await;
+    review.code_does(&[("Refuses big uploads", false)]);
+    answer_the_builder(&review, json!({ "choice": "Take them" })).await;
+    review.review_until_stage("build").await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[1]["verdict"], "fix", "{reviews:?}");
+}
+
+#[tokio::test]
+async fn a_reader_whose_list_is_full_is_asked_for_the_rest() {
+    let review = Review::start(0, vec![pass(), pass()]).await;
+    let texts: Vec<String> = (1..=12).map(|i| format!("Rewords log line {i}")).collect();
+    let full: Vec<(&str, bool)> = texts.iter().map(|t| (t.as_str(), true)).collect();
+    review.code_does(&full);
+    review.reader_answers("rest.jsonl", &[("Refuses big uploads", false)]);
+    let request = review.request_until("pr_review_unresolved").await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["ledgerNotes"], json!([]));
+    assert_eq!(reviews[0]["uncovered"].as_array().unwrap().len(), 13);
+    assert_eq!(reviews[0]["findings"].as_array().unwrap().len(), 1);
+
+    // A second full list may still leave something out, so a pass isn't clean.
+    std::fs::remove_file(review.dir.path().join("rest.jsonl")).unwrap();
+    let (status, body) = review
+        .answer(
+            &request,
+            json!({ "choice": "Fix again", "answer": "Drop it." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.report_done(None).await.unwrap();
+    let request = review.request_until("pr_review_unresolved").await;
+    assert!(
+        request["body"].as_str().unwrap().contains("list was full"),
+        "{request}"
+    );
+}
+
+#[tokio::test]
+async fn a_minor_behaviour_nobody_asked_for_is_shown_but_doesnt_hold_the_pr() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.code_does(&[("Rewords a log line", true)]);
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["findings"], json!([]));
+    assert_eq!(reviews[0]["uncovered"][0]["minor"], true, "{reviews:?}");
+}
+
+#[tokio::test]
+async fn a_blind_reader_that_keeps_failing_leaves_the_pr_to_the_user() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.reader("reader-crash");
+    let request = review.request_until("pr_review_unresolved").await;
+    assert_eq!(
+        labels(&request),
+        ["Fix again", "Ship it as is", "Fail the run"]
+    );
+    assert_eq!(review.reviews().await.len(), 1);
+}
+
+#[tokio::test]
+async fn one_blind_reader_of_two_failing_leaves_the_pr_to_the_user() {
+    let review = Review::start(2, vec![pass_covering(json!(["B1"]), json!([]))]).await;
+    let github = review.merges_itself().await;
+    review.forge.set_names("M\tsrc/a.rs\nM\tsrc/b.rs\n");
+    // Two of these are more than one reader is given.
+    let lines = 25_000;
+    let big = format!(
+        "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -0,0 +1,{lines} @@\n{}",
+        "+let x = 1;\n".repeat(lines)
+    );
+    *review.forge.file_diff.lock().unwrap() = Some(big);
+    review.code_does(&[("Lists devices", false)]);
+    review.reader("reader-crash-2");
+    let request = review.request_until("pr_review_unresolved").await;
+    assert_eq!(
+        labels(&request),
+        ["Fix again", "Ship it as is", "Fail the run"]
+    );
+    let reviews = review.reviews().await;
+    let notes = reviews[0]["ledgerNotes"].as_array().unwrap();
+    assert!(
+        notes.contains(&json!(
+            "A blind reader failed twice, so its files weren't checked."
+        )),
+        "{notes:?}"
+    );
+    // What the other one listed still counts.
+    assert_eq!(reviews[0]["covered"][0]["criteria"], json!([1]));
+    review.tick_later().await;
+    assert!(github.log().is_empty(), "{:?}", github.log());
+}
+
+#[tokio::test]
+async fn comments_that_couldnt_be_removed_are_shown_but_dont_hold_the_pr() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.forge.set_names("M\tbuild.zig\n");
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[0]["commentsNote"],
+        "Comments couldn't be removed for the blind reader from build.zig."
+    );
+    assert_eq!(reviews[0]["ledgerNotes"], json!([]));
+}
+
+#[tokio::test]
+async fn a_pass_with_part_of_the_change_unread_goes_to_the_user_and_never_merges_itself() {
+    let review = Review::start(2, vec![pass()]).await;
+    let github = review.merges_itself().await;
+    *review.forge.diff.lock().unwrap() = A_PATCH.into();
+    review.reader("reader-skips");
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(
+        body.contains(
+            "Part of the change wasn't checked against the ticket. The blind reader didn't \
+             finish reading src/a.rs."
+        ),
+        "{request}"
+    );
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[0]["ledgerNotes"],
+        json!(["The blind reader didn't finish reading src/a.rs."])
+    );
+
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Ship it as is" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    review.review_until_shipping().await;
+    review.tick().await;
+    review.tick_later().await;
+    assert!(github.log().is_empty(), "{:?}", github.log());
+}
+
+#[tokio::test]
+async fn a_pass_that_changes_vendored_code_goes_to_the_user() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.forge.set_names("M\tvendor/lib.js\n");
+    review.request_until("pr_review_unresolved").await;
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[0]["ledgerNotes"],
+        json!(["The blind reader wasn't given vendor/lib.js: vendored, built or minified."])
+    );
+}
+
+#[tokio::test]
+async fn a_pr_with_only_docs_is_reviewed_without_a_blind_reader() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.forge.set_names("M\tdocs/devices.md\n");
+    review.review_until_shipping().await;
+    assert!(!review.dir.path().join("reader-prompt.txt").exists());
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["uncovered"], json!([]));
+    assert_eq!(reviews[0]["ledgerNotes"], json!([]));
 }

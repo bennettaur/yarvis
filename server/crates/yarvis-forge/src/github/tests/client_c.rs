@@ -872,6 +872,27 @@ fn keeps_a_range_that_crosses_from_the_old_file_to_the_new_one() {
     assert_eq!(thread.side, DiffSide::Right);
 }
 
+#[test]
+fn keeps_where_an_outdated_thread_was_written() {
+    let original = |start_side: &str| {
+        let thread = to_review_thread(&thread_node_with(
+            "T1",
+            json!({
+                "line": null, "originalLine": 12, "originalStartLine": 9,
+                "startDiffSide": start_side, "diffSide": "RIGHT",
+            }),
+        ));
+        (
+            thread.line,
+            thread.original_start_line,
+            thread.original_line,
+        )
+    };
+    assert_eq!(original("RIGHT"), (None, Some(9), Some(12)));
+    // The old file's line 9 isn't the start of this range.
+    assert_eq!(original("LEFT"), (None, None, Some(12)));
+}
+
 enum Page {
     Threads {
         ids: Vec<&'static str>,

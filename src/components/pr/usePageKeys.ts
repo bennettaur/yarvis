@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
 /** Inputs a letter key does nothing in, such as a file's viewed checkbox. */
 const NON_TEXT_INPUTS = new Set(["checkbox", "button", "submit", "reset"]);
@@ -58,7 +58,8 @@ export function usePageKeys(
   const handler = useRef(onKey);
   handler.current = onKey;
 
-  useEffect(() => {
+  // A layout effect, so a key pressed as soon as the page shows isn't lost.
+  useLayoutEffect(() => {
     const listener = (e: KeyboardEvent) => {
       if (!root.current) return;
       if (!wholePage && !root.current.contains(e.target as Node | null)) return;

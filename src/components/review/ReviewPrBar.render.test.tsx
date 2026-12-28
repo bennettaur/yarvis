@@ -81,12 +81,46 @@ describe("ReviewPrBar", () => {
     expect(button(draft, "Approve")).toBeUndefined();
   });
 
-  it("opens the guided review and Claude tabs, and leaves verification to the nav", async () => {
+  it("opens the Story and Claude tabs, and leaves verification to the nav", async () => {
     const host = await mount();
-    button(host, "Guided review")?.click();
+    button(host, "Story")?.click();
     button(host, "Ask Claude")?.click();
-    expect(opened).toEqual(["guide", "claude"]);
+    expect(opened).toEqual(["story", "claude"]);
     expect(button(host, "Verification")).toBeUndefined();
+  });
+
+  it("keeps the guided review in the menu, so Story is the one reading order on the bar", async () => {
+    const host = await mount();
+    expect(button(host, "Guided review")).toBeUndefined();
+    button(host, "More for this PR")?.click();
+    await waitFor(() => button(host, "Guided review") !== undefined, "the menu");
+    button(host, "Guided review")?.click();
+    expect(opened).toEqual(["guide"]);
+  });
+
+  it("returns focus to the menu's button when it closes, but not when it opens the dialog", async () => {
+    const host = await mount();
+    const more = button(host, "More for this PR") as HTMLButtonElement;
+    let returned = 0;
+    more.addEventListener("focus", () => returned++);
+    const openAt = async (label: string) => {
+      more.click();
+      await waitFor(() => button(host, label) !== undefined, "the menu");
+      button(host, label)?.focus();
+    };
+    await openAt("Guided review");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(() => button(host, "Guided review") === undefined, "the menu to close");
+    expect(document.activeElement === more).toBe(true);
+    await openAt("Guided review");
+    button(host, "Guided review")?.click();
+    await waitFor(() => button(host, "Guided review") === undefined, "the menu to close");
+    expect(document.activeElement === more).toBe(true);
+    expect(returned).toBe(2);
+    await openAt("Remove from workspace");
+    button(host, "Remove from workspace")?.click();
+    await waitFor(() => document.activeElement === button(host, "Cancel"), "the dialog's focus");
+    expect(returned).toBe(2);
   });
 
   it("offers the session of the workspace the PR is connected to", async () => {
@@ -108,7 +142,16 @@ describe("ReviewPrBar", () => {
 
   it("leaves the checkout's controls off an archived workspace", async () => {
     const host = await mount(true);
-    expect(button(host, "More for this PR")).toBeUndefined();
+    button(host, "More for this PR")?.click();
+    await waitFor(() => button(host, "Guided review") !== undefined, "the menu");
+    for (const label of [
+      "Update checkout",
+      "Mark reviewed here",
+      "Remove from workspace",
+      "Mutation testing",
+    ]) {
+      expect(button(host, label)).toBeUndefined();
+    }
   });
 
   it("asks before removing the PR, then removes it once", async () => {

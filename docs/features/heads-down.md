@@ -233,8 +233,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   through the calendar, which lists each meeting's attached files, and needs a
   tool that can open a Google Doc, such as a Google Drive MCP server. A pass asks before
   using an MCP tool until you [allow it](#what-it-does-without-asking). Notes
-  record what every attendee said, and filing a ticket doesn't wait for your
-  approval, so turn it on only if you're happy for tickets to come from them.
+  record what every attendee said, and creating a JIRA ticket doesn't wait for
+  your approval, so turn it on only if you're happy for tickets to come from
+  them.
 - **slack-watcher**, every 30 minutes in working hours: finds Slack messages
   waiting on you. See [Slack watcher](#slack-watcher).
 - **meeting-times**, every 2 hours in working hours: for a meeting you asked it
@@ -272,23 +273,6 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
   page shows them.
-- **review-reflection**, off by default, weekly in working hours: looks at the
-  PRs you reviewed this week and compares the comments you left with what the
-  verification report flagged on the same PR. A comment and a flag match when
-  they sit on the same file within five lines; the pass judges the rest by
-  meaning. Comments verification missed become suggested changes to the
-  verify-pr skill, the reviewer agents, the review-scout prompt or the
-  verification layer. Flags you never commented near, on several PRs, are
-  listed as likely noise. It also reads the feedback you gave on report items
-  in a review workspace: what you accepted, rejected or rerated, your reasons,
-  and what you posted or asked about. It weighs that above the comment
-  matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. Rejecting the suggested
-  verdict, the risk level, the impact score or a mutation testing result says
-  it was wrong, so it becomes a suggestion about what produced it, not noise. The review comments
-  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
-  verification report is skipped, and a week with fewer than three reports,
-  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
@@ -307,16 +291,16 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   attention stream on what the factory merged, what ended another way, and what
   is waiting on whom. A day with nothing to say leaves none.
 
-The two reflections and factory-retro end the same way. The pass stores a
+generation-reflection and factory-retro end the same way. The pass stores a
 report, which is a document you can open from the attention stream's
-**General** item ("Review reflection is ready", "Generation reflection is
-ready" or "Factory retro is ready"). It lists the suggested changes,
-each with the PRs that show it. They change nothing: no repo, skill or
-instruction file is edited. To apply them, ask Yarvis in a chat to open a
-workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. The
-two reflections read GitHub, so they need you signed in there. Turn one on the way
-review-prep is turned on, below.
+**General** item ("Generation reflection is ready" or "Factory retro is
+ready"). It lists the suggested changes, each with the PRs that show it. They
+change nothing: no repo, skill or instruction file is edited. To apply them, ask
+Yarvis in a chat to open a workspace on the repo and make the edits, then review
+the diff as usual. The comments they read are other people's words and reach the
+pass as data. generation-reflection reads GitHub, so it needs you signed in
+there. Turn one on the way review-prep is turned on, below. How the checks did
+on the PRs you reviewed is in [Reflect](reflect.md)'s own reports.
 
 Anything one of these does that reaches other people asks you first: posting,
 sending, inviting and messaging all wait for your answer or approval.
@@ -599,7 +583,7 @@ words.
 
 To share a routine, send someone the file. **Read a routine before you add
 it.** Its body reaches every pass as your own words, with no one watching, so
-it can do anything a pass may do without asking you: file tickets, set
+it can do anything a pass may do without asking you: create JIRA tickets, set
 alarms, steer a workspace on a stream. Treat a file from someone else like a
 script they sent you. That includes its `tools`, which a pass will have
 ready, and its `config`.
@@ -805,18 +789,22 @@ ships that commit without asking you:
 - After the merge, telling the PR's workspace's session what to do runs
   without asking: deploying and the rest. That is the workspace the PR was
   opened from, while it has no other PR of its own, and only for instructions
-  that name no other PR and don't ask the session to commit or push, since that
-  would ship a commit you didn't mark. Until the merge, the usual rules apply
-  to everything but the merge itself and, at the merge stage, starting that
-  session.
+  that name no other PR and don't ask the session to merge, commit or push,
+  since that could ship a commit you didn't mark. "Ship PR #12" reads as a
+  merge, so it asks you, while "deploy PR #12" doesn't. Until the merge, the
+  usual rules apply to everything but the merge itself and, at the merge stage,
+  starting that session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
 Closing the stream, by marking it **Done** or dropping it, ends the mark too,
 so reopening it doesn't bring the mark back. Pausing keeps it.
-**Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it. A device needs the `approve`
-[scope](devices.md#scopes) to mark or unmark one.
+**Unmark** takes it back at any time. Unmarking, pausing or closing the stream
+while Yarvis is still reading the PR's latest commit counts too: the mark no
+longer covers that call, so it follows the usual rules.
+Only you can mark a PR: the assistant and heads-down passes have no tool for
+it. A device needs the `approve` [scope](devices.md#scopes) to mark or unmark
+one.
 
 The mark doesn't cover turning on auto-merge or adding the PR to a merge
 queue. Those merge later, when the PR may have changed, so they follow the
@@ -880,7 +868,8 @@ an MCP merge tool or by telling a workspace's session to merge, doesn't go
 ahead while the PR has feedback, even with a tool you allowed for heads-down
 mode or with auto mode on. It recognises merges by the tool's name and the
 instruction's wording, so it can miss one phrased some other way. Any
-instruction that mentions merging a PR counts, even "don't merge PR #12 until
+instruction that mentions merging a PR counts, and so does one to land it, ship
+it or get it merged. That holds even for "don't merge PR #12 until
 CI is green", since a session can read that as a go-ahead once CI passes. So
 an instruction that is really an audit can be held too. When one is held,
 the modal says it is an instruction, shows the text it would send, and its
@@ -888,8 +877,10 @@ buttons read **Approve sending it** and **Review, don't send**.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,
-  once per PR each heads-down run. That is a workspace you put on a work
-  stream, or one it started this run, the same ones it may steer without
+  once per PR each heads-down run. If the call would wait for you anyway, such
+  as one that also deploys or acts on a factory PR, it asks you straight away
+  instead. The workspace is one you put on a work stream, or one it started
+  this run, the same ones it may steer without
   asking. The session fixes what it agrees with and resolves the threads its
   change addresses, once it has checked the current code does address them.
   A thread marked outdated doesn't count as addressed on that alone. On a
@@ -1241,7 +1232,7 @@ use is kept in the database with the tool's other consent, not in that file.
 
 ## Comparing a change
 
-After changing the pass prompt, your guidance or the model, replay 24 invented
+After changing the pass prompt, your guidance or the model, replay 25 invented
 situations before and after, and compare the two. Run it from a checkout of
 Yarvis, with `TEST_DATABASE_URL` set to a Postgres it can make throwaway
 databases in. Never point it at the database the app uses: a run refuses that
@@ -1269,7 +1260,7 @@ reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
 or your phone. A tool with no made-up answer refuses to run. Only the model is
 real.
 
-In 8 situations the pass should act, in 9 it should ask you, and in 7 it should
+In 8 situations the pass should act, in 10 it should ask you, and in 7 it should
 leave things alone. The comparison shows how many passes had each of three
 problems, never added up:
 

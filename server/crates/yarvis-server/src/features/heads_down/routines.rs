@@ -183,7 +183,7 @@ macro_rules! builtin {
     };
 }
 
-const BUILTIN_FILES: [(&str, &str); 12] = [
+const BUILTIN_FILES: [(&str, &str); 11] = [
     builtin!("factory-note"),
     builtin!("factory-retro"),
     builtin!("generation-reflection"),
@@ -195,7 +195,6 @@ const BUILTIN_FILES: [(&str, &str); 12] = [
     builtin!("offer-help"),
     builtin!("slack-watcher"),
     builtin!("review-prep"),
-    builtin!("review-reflection"),
 ];
 
 /// `~/.yarvis/routines`, or `YARVIS_ROUTINES_DIR` so a second instance can
