@@ -389,7 +389,7 @@ has written your providers and MCP servers into it.
 | `mcpServers` | MCP servers Yarvis connects to, keyed by id | Settings → Tools & MCP |
 | `chatConfig` | `maxSteps` (100, up to 500), `maxOutputTokens` (none, up to 200000), `compactAtTokens` (200000, from 10000 to 2000000). A model's own compaction threshold in its catalog entry wins over `compactAtTokens`. | Settings → Assistant → Turn budget |
 | `complexityModels` | The provider, model and optional `effort` behind the `low`, `medium` and `max` tiers specialists can ask for | Settings → Assistant |
-| `decisionModel` | `model`, the provider, model (tagged `decision`) and optional `effort` that answers quick judgements, `autoApproveTools`, which lets it approve MCP tool calls before you are asked (see [Auto mode](features/mcp.md#trying-auto-mode-first)), and `autoApproveHeadsDown`, which lets it approve a heads-down call to an MCP tool you've approved in similar situations before (see [Heads-down mode](features/heads-down.md)), each `off`, `trial` or `on` (`true` and `false`, as older builds saved, read as `on` and `off`), `routeComplexity`, which lets it pick the complexity tier for a specialist that names no model, and `pickSpecialists`, which lets it pick the specialist for a delegation that names none (see [Decision specialists](features/assistant.md#decision-specialists)). `triageAttention` (keep unimportant notifications quiet) and `decideMemory` (save facts and replace outdated memories) are each `off`, `trial` or `on` (see [Uses you can try first](features/assistant.md#uses-you-can-try-first)) | Settings → Tools & MCP |
+| `decisionModel` | `model`, the provider, model (tagged `decision`) and optional `effort` that answers quick judgements, `autoApproveTools`, which lets it approve MCP tool calls before you are asked (see [Auto mode](features/mcp.md#trying-auto-mode-first)), and `autoApproveHeadsDown`, which lets it approve a heads-down call to an MCP tool you've approved in similar situations before (see [Heads-down mode](features/heads-down.md)), each `off`, `trial` or `on` (`true` and `false`, as older builds saved, read as `on` and `off`), `routeComplexity`, which lets it pick the complexity tier for a specialist that names no model, `pickSpecialists`, which lets it pick the specialist for a delegation that names none, and `checkWebPages`, which lets it flag a web page the assistant reads as malicious or a prompt injection (see [Decision specialists](features/assistant.md#decision-specialists)). `triageAttention` (keep unimportant notifications quiet) and `decideMemory` (save facts and replace outdated memories) are each `off`, `trial` or `on` (see [Uses you can try first](features/assistant.md#uses-you-can-try-first)) | Settings → Tools & MCP |
 | `githubPrConfig` | `reviewQuery` for the Needs review tab, `reviewingLookbackDays` for Reviewing | Settings → PR review |
 | `prModels` | The provider, model and optional `effort` behind guided reviews (`guide`) and line questions (`ask`). Unset uses the default chat model. | Settings → PR review |
 | `prVerification` | `sections`, the user's overrides of each verification check's Claude Code `model` (`sonnet`, `opus` or `haiku`) and `effort` (`low`, `medium`, `high`, `xhigh` or `max`), by section name; a check with no override runs on its default (Opus at high effort for `risk`, `malice` and `secondOpinion`, Haiku at low effort for `comments` and `observability`, Sonnet at high effort for `security` and `bugs`, Sonnet at medium effort for the rest). A `model` saved before checks had their own is ignored. `harness`, the id of the Claude Code, OpenCode or Pi [agent harness](features/workspaces.md#agent-harnesses) the checks run with; left out, the built-in agent. `harnessModels`, by harness id, the model an OpenCode or Pi harness runs each tier on (`provider/model`, optionally OpenCode's `#variant` or Pi's `:level`): `opus`, `sonnet` and `haiku`. `secondOpinion`, the check that challenges the others: `enabled` (on by default; a `false` saved here before that was the default still means off) and `harness`, the id of the harness it runs with; left out, the same one as the checks. Also `maxBudgetUsd`, a budget one report is checked against (none by default, which is also what 0 means; at least 0.25 when set, no upper limit). It only warns: when the assistant is asked for a report estimated over it, it asks before starting. The review workspace runs the checks you pick without asking, and a run that goes over it still finishes | Settings → PR review |
@@ -430,6 +430,8 @@ LiteLLM, Ollama or a company proxy. Pick the API it speaks:
 - **Anthropic Messages** for an Anthropic-shaped gateway.
 - **Ollama** for an Ollama server. Give the server root, such as
   `http://localhost:11434`.
+- **System One** for [decision models](features/mcp.md) served over that API.
+  Give the server root here too.
 
 Each model you add gets capability tags, the same ones the model catalog uses
 (`chat`, `stt`, `tts`, `vision`, `embed`, `decision`, `reasoning`). A new model
@@ -444,10 +446,21 @@ Each saved provider has two tests, run with its saved URL and credentials:
 - **Test connection** asks the gateway for its model list. It reports a
   failure with the gateway's own error, and names any model you added that the
   gateway doesn't list, which is usually a typo in the id.
-- **Test** beside each chat or decision model sends it one short prompt
-  through the same code a chat turn uses, with a low effort for a model tagged
-  `reasoning`. A model that is reachable but answers in a shape Yarvis
-  can't read fails here, with the details.
+- **Test** beside a model runs the checks that fit its tags, each through the
+  same code Yarvis uses for it. Each check shows its own result:
+  - `chat` sends one short prompt.
+  - `decision` asks one yes/no question. A System One model gets only this
+    check.
+  - `stt` transcribes a short clip that comes with Yarvis and shows what the
+    model heard. It needs one of the two OpenAI protocols, the only ones with
+    an audio endpoint.
+
+  A model tagged `reasoning` is tested with a low effort. A model that is
+  reachable but answers in a shape Yarvis can't read fails here, with the
+  details. A model that only does something else, such as `tts` or `embed`,
+  has no test. The checks go by the tags saved under **Models** when that list
+  has the model enabled, while the button goes by the tags in the provider
+  form.
 
 ### Effort level
 
@@ -589,13 +602,16 @@ The tabs in **Settings**, in order:
 2. **LLM Providers.** Each provider's model list and capability tags, and your
    custom providers.
 3. **Tools & MCP.** The decision model (auto mode, picking specialists and
-   model tiers, quieting notifications, memory decisions, a comparison of what
+   model tiers, checking web pages, quieting notifications, memory decisions, a comparison of what
    it decided with what happened, and a playground to try it), MCP servers Yarvis
    connects to, Yarvis's own MCP endpoint, and the Tool manager, whose tool
    groups start collapsed.
 4. **Repositories.** The repos workspaces can use, with each repo's setup and
    run scripts, ticket tracker, verification checks (which report checks
-   its PRs run by default) and playbooks (a prompt of up to 4000
+   its PRs run by default), decision checks (experimental yes/no questions the
+   decision model answers about its PRs; see
+   [Decision checks](features/review-workspaces.md#decision-checks-experimental))
+   and playbooks (a prompt of up to 4000
    characters for each step of shipping a PR, from CI and review to
    deploying, monitoring and reverting, plus one for verifying a PR; they live with the repo in the
    database, not in `settings.json`, and agents read them only through the

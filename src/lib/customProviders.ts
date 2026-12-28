@@ -96,9 +96,15 @@ export type ConnectionTestResult =
   | { ok: true; latencyMs: number; models: string[] }
   | { ok: false; latencyMs: number; error: string; detail?: string };
 
-export type ModelTestResult =
+/** One way the app uses a model, tested on its own. `reply` is the transcript for `transcription`. */
+export type ModelCheckResult = { check: "chat" | "decision" | "transcription" } & (
   | { ok: true; latencyMs: number; reply: string }
-  | { ok: false; latencyMs: number; error: string; detail?: string };
+  | { ok: false; latencyMs: number; error: string; detail?: string }
+);
+
+export interface ModelTestResult {
+  checks: ModelCheckResult[];
+}
 
 /** Asks the proxy for its model list with the saved URL and credentials. */
 export async function testCustomProvider(id: string): Promise<ConnectionTestResult> {
@@ -107,7 +113,7 @@ export async function testCustomProvider(id: string): Promise<ConnectionTestResu
   return res.json();
 }
 
-/** Sends one model a short prompt through the same path a chat turn uses. */
+/** Runs the chat, decision and transcription checks that fit the model's tags. */
 export async function testCustomProviderModel(id: string, model: string): Promise<ModelTestResult> {
   const res = await sidecarFetch(`/api/custom-providers/${id}/test-model`, {
     method: "POST",

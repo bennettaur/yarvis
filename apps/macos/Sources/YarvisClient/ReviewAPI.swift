@@ -285,6 +285,17 @@ extension YarvisClient {
         return try Self.decode(PostedDrafts.self, data)
     }
 
+    // MARK: Decision checks
+
+    public func decisionChecks(workspaceId: String, prId: String) async throws -> DecisionChecksState {
+        try await get(DecisionChecksState.self, Self.reviewPrPath(workspaceId, prId, "/decision-checks"))
+    }
+
+    /// Joins the run already going, if there is one. Cancelled with `cancelAgentRun`.
+    public func startDecisionChecks(workspaceId: String, prId: String) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/decision-checks"))
+    }
+
     // MARK: Mutation testing
 
     public func mutationTesting(workspaceId: String, prId: String) async throws -> MutationTestingState {

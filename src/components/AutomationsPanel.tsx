@@ -80,9 +80,7 @@ type NewKind = (typeof NEW_KINDS)[number]["id"];
 
 /** What the pane beside the list can switch to: a saved job, another row, or a blank form. */
 type EditorTarget =
-  | { kind: "job"; id: string }
-  | { kind: "row"; key: string }
-  | { kind: "new"; what: NewKind };
+  { kind: "job"; id: string } | { kind: "row"; key: string } | { kind: "new"; what: NewKind };
 
 /** What the ✕ on a row does, or null for a shipped routine, which can only be turned off. */
 function cancelActionOf({

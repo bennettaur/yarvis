@@ -492,6 +492,37 @@ describe("ReposSection env template", () => {
     await waitFor(() => updates.length === 1, "the update call");
   });
 
+  it("edits, adds and removes the repo's decision checks", async () => {
+    const saved = (name: string) => ({ name, question: "Any?", paths: ["src/**", "docs/**"] });
+    listed = { ...REPO, decisionChecks: [saved("Logs"), saved("Old")] };
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Add check") !== undefined, "the edit form");
+    const fields = (label: string) =>
+      [...host.querySelectorAll(`[aria-label="${label}"]`)] as HTMLTextAreaElement[];
+
+    [...host.querySelectorAll("button")].filter((b) => b.textContent === "Remove")[1]?.click();
+    await waitFor(() => fields("Check name").length === 1, "the check removed");
+    button(host, "Add check")?.click();
+    await waitFor(() => fields("Check name").length === 2, "the new check");
+    const type = async (label: string, text: string) => {
+      const field = fields(label)[1];
+      if (!field) throw new Error(`no second ${label}`);
+      typeInto(field, text);
+      await waitFor(() => fields(label)[1]?.value === text, `the ${label} typed`);
+    };
+    await type("Check name", "Flags");
+    await type("Question", "Does it add a flag?");
+    button(host, "Save")?.click();
+
+    await waitFor(() => updates.length === 1, "the update call");
+    // The server drops the blank path.
+    expect(updates[0]?.input.decisionChecks).toEqual([
+      saved("Logs"),
+      { name: "Flags", question: "Does it add a flag?", paths: [""] },
+    ]);
+  });
+
   it("refuses a time limit that isn't a whole number of minutes", async () => {
     listed = { ...REPO, envTtlMinutes: 1.5 } as unknown as Repo;
     const { host } = await mountWithRepo();

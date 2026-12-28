@@ -148,6 +148,7 @@ async fn register_agent(api: &Api, workspace_id: Uuid) {
             session_key: format!("ws-claude:{workspace_id}"),
             claude_session_id: "s-1".into(),
             pid: std::process::id() as i32,
+            in_foreground: None,
             harness: None,
             source: Some("startup".into()),
         },

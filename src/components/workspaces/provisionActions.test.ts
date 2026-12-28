@@ -35,6 +35,7 @@ function repo(status: WorkspaceRepoStatus, name = "widget"): WorkspaceRepoDetail
       tracker: null,
       playbooks: {},
       verificationChecks: null,
+      decisionChecks: [],
       githubIdentity: "user",
       minBuilderIsolation: null,
       containerBuilds: false,
