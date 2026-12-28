@@ -252,9 +252,10 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func listsTheBuiltInDecisionChecks() async throws {
-        let (c, id) = client(200, #"[{"id":"a","name":"A","description":"d","definition":null,"paths":["**"]}]"#)
+        let (c, id) = client(200, #"[{"id":"a","name":"A","description":"d","definition":{"label":"L","text":"T"},"paths":["**"]}]"#)
         let found = try await c.builtInDecisionChecks()
-        #expect(found == [BuiltInDecisionCheck(id: "a", name: "A", description: "d", definition: nil, paths: ["**"])])
+        #expect(found == [BuiltInDecisionCheck(id: "a", name: "A", description: "d",
+                                               definition: .init(label: "L", text: "T"), paths: ["**"])])
         let r = try sent(id)
         #expect(r.method == "GET" && r.path == "/api/sidecar/api/repos/builtin-decision-checks")
     }

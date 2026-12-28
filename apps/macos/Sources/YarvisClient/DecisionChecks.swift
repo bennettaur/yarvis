@@ -9,7 +9,7 @@ public struct DecisionCheck: Codable, Sendable, Equatable, Hashable {
     public var name: String
     /// "Yes" means the change breaks the rule.
     public var question: String
-    /// Globs from the repo's root; empty covers every changed file.
+    /// Globs from the repo's root; empty covers every changed file except lockfiles.
     public var paths: [String]
     /// The built-in check this is. The server fills in its name and question.
     public var builtin: String?
@@ -43,8 +43,13 @@ public struct BuiltInDecisionCheck: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var description: String
+    public struct Definition: Codable, Sendable, Equatable {
+        public var label: String
+        public var text: String
+    }
+
     /// The part of its question a repo can replace; nil when there is none.
-    public var definition: String?
+    public var definition: Definition?
     public var paths: [String]
 }
 
@@ -58,7 +63,7 @@ public struct DecisionCheckDraft: Sendable, Equatable {
     public var definition: String?
     public private(set) var ownPaths: Bool?
     /// A built-in switched off in this form, kept so switching it back on loses nothing.
-    public private(set) var off = false
+    public fileprivate(set) var off = false
 
     public init() {}
 
@@ -87,7 +92,14 @@ public struct DecisionCheckDraft: Sendable, Equatable {
         ownPaths = own == nil ? nil : true
     }
 
-    mutating func switchOnOrOff() { off.toggle() }
+    /// Whether the user changed a built-in, which a save with it off loses.
+    public var hasEdits: Bool { definition != nil || ownPaths == true }
+
+    /// What the paths box shows. A built-in the user hasn't edited shows what
+    /// this version ships, since its saved copy can be older.
+    public func shownPaths(_ shipped: BuiltInDecisionCheck) -> String {
+        ownPaths == true ? paths : shipped.paths.joined(separator: "\n")
+    }
 }
 
 extension [DecisionCheckDraft] {
@@ -105,7 +117,7 @@ extension [DecisionCheckDraft] {
     }
 
     public mutating func toggle(id: String) {
-        edit(id) { $0.switchOnOrOff() }
+        edit(id) { $0.off.toggle() }
     }
 
     public mutating func edit(_ id: String, _ change: (inout DecisionCheckDraft) -> Void) {

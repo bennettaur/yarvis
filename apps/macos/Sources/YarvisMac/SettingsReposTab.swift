@@ -217,12 +217,19 @@ private struct RepoEditor: View {
                 .font(.caption).foregroundStyle(.secondary)
             if let error = model.builtInChecksError { ErrorLine(text: "Couldn't load the built-in checks: \(error)") }
             if let shipped = model.builtInChecks {
-                ForEach(shipped) { builtInCheck($0, saved: checks.switchedOn($0.id)) }
+                ForEach(shipped) { check in
+                    builtInCheck(check, saved: checks.first { $0.builtin == check.id })
+                }
                 ForEach(checks.unknown(to: shipped), id: \.builtin) { check in
-                    builtInSwitch(check.name, "From a newer version of Yarvis. This one asks the question saved with it.",
-                                  isOn: !check.off) { model.draft?.decisionChecks.toggle(id: check.builtin ?? "") }
-                        .padding(8)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                    VStack(alignment: .leading, spacing: 4) {
+                        builtInSwitch(check.name, "Added by a newer version of Yarvis. This version uses the wording saved with it.",
+                                      isOn: !check.off) { model.draft?.decisionChecks.toggle(id: check.builtin ?? "") }
+                        if check.off {
+                            offNote("Once you save with this off, this version of Yarvis can't turn it back on.")
+                        }
+                    }
+                    .padding(8)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
                 }
             }
             ForEach(checks.indices.filter { checks[$0].builtin == nil }, id: \.self) { i in
@@ -236,7 +243,7 @@ private struct RepoEditor: View {
                                    placeholder: "Does this change write an access token or password to a log?")
                         .accessibilityLabel("Question")
                     BorderedEditor(text: decisionCheck(i, \.paths),
-                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
+                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.",
                                    monospaced: true)
                         .accessibilityLabel("Paths")
                 }
@@ -250,15 +257,20 @@ private struct RepoEditor: View {
     /// A check Yarvis ships, with its switch and, once on, what can be changed.
     private func builtInCheck(_ shipped: BuiltInDecisionCheck, saved: DecisionCheckDraft?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            builtInSwitch(shipped.name, shipped.description, isOn: saved != nil) {
+            builtInSwitch(shipped.name, shipped.description, isOn: saved?.off == false) {
                 model.draft?.decisionChecks.toggle(shipped)
             }
-            if let saved {
+            if let saved, saved.off, saved.hasEdits {
+                offNote("Saving with this off removes your edits to it.")
+            }
+            if let saved, !saved.off {
                 if let definition = shipped.definition {
-                    BorderedEditor(text: Binding(
-                        get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.definition ?? definition },
-                        set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }))
-                        .accessibilityLabel("\(shipped.name) definition")
+                    LabeledField(label: definition.label) {
+                        BorderedEditor(text: Binding(
+                            get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.definition ?? definition.text },
+                            set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }))
+                            .accessibilityLabel("\(shipped.name): \(definition.label)")
+                    }
                     if saved.definition != nil {
                         Button("Use Yarvis's definition") {
                             model.draft?.decisionChecks.edit(shipped.id) { $0.definition = nil }
@@ -266,15 +278,14 @@ private struct RepoEditor: View {
                         .buttonStyle(.link).font(.caption)
                     }
                 }
-                BorderedEditor(text: Binding(
-                    get: {
-                        let check = model.draft?.decisionChecks.switchedOn(shipped.id)
-                        return check?.ownPaths == true ? check?.paths ?? "" : shipped.paths.joined(separator: "\n")
-                    },
-                    set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(own) } }),
-                    placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
-                    monospaced: true)
-                    .accessibilityLabel("\(shipped.name) paths")
+                LabeledField(label: "Paths, one pattern per line") {
+                    BorderedEditor(text: Binding(
+                        get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.shownPaths(shipped) ?? "" },
+                        set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(own) } }),
+                        placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.",
+                        monospaced: true)
+                        .accessibilityLabel("\(shipped.name): Paths, one pattern per line")
+                }
                 if saved.ownPaths == true {
                     Button("Use Yarvis's paths") {
                         model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(nil) }
@@ -285,6 +296,10 @@ private struct RepoEditor: View {
         }
         .padding(8)
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+    }
+
+    private func offNote(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.orange).padding(.leading, 20)
     }
 
     private func builtInSwitch(_ name: String, _ description: String, isOn: Bool,

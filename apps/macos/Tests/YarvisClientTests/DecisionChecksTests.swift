@@ -66,7 +66,8 @@ import Testing
     }
 
     private let lowValue = BuiltInDecisionCheck(id: "low-value-tests", name: "Low-value tests", description: "d",
-                                                definition: "Yarvis's.", paths: ["**/*.test.*"])
+                                                definition: .init(label: "What counts", text: "Yarvis's."),
+                                                paths: ["**/*.test.*"])
 
     private func repo(_ checks: [DecisionCheck]) -> Repo {
         var repo = Repo(id: "r", name: "n", owner: "o", repo: "r", cloneUrl: "u")
@@ -135,5 +136,23 @@ import Testing
         let on = DecisionCheck(name: lowValue.name, question: "Q?", paths: [], builtin: lowValue.id)
         let drafts = [later, own, on].map(DecisionCheckDraft.init)
         #expect(drafts.unknown(to: [lowValue]).map(\.name) == ["Claims"])
+    }
+
+    @Test func aNewerVersionsBuiltInSwitchedOffStaysListedUntilSaved() throws {
+        let repo = repo([DecisionCheck(name: "Claims", question: "Any?", paths: [], builtin: "later")])
+        var d = ReposRules.Draft(repo)
+        d.decisionChecks.toggle(id: "later")
+        #expect(d.decisionChecks.unknown(to: [lowValue]).map(\.off) == [true])
+        #expect(try saved(d, repo) == .array([]))
+    }
+
+    @Test func anUneditedBuiltInShowsTheShippedPathsNotItsOldCopy() {
+        var draft = DecisionCheckDraft(DecisionCheck(name: lowValue.name, question: "Q?", paths: ["old/**"],
+                                                     builtin: lowValue.id))
+        #expect(draft.shownPaths(lowValue) == "**/*.test.*")
+        #expect(!draft.hasEdits)
+        draft.setOwnPaths("e2e/**")
+        #expect(draft.shownPaths(lowValue) == "e2e/**")
+        #expect(draft.hasEdits)
     }
 }
