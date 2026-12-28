@@ -193,6 +193,10 @@ public struct VerificationTripwire: Codable, Sendable, Equatable, Hashable {
 public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var detail: String
+    /// Older reports lack it.
+    public var severity: String?
+    /// The second opinion's disproof or the reviewer's rejection takes it out of view.
+    public var folded: Bool?
     public var path: String?
     public var line: Int?
     /// The other lists that reported the same problem; see `findingListLabel`.

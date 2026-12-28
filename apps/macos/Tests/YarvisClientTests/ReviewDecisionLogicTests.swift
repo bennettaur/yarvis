@@ -104,6 +104,18 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
                                       attention: ["High risk: Logins break."], notRun: []))
     }
 
+    @Test func aHighRiskConcernNeedsACloserLookUnlessFolded() {
+        var report = clean
+        report.risk?.concerns = [
+            VerificationConcern(title: "Locks the table", detail: "d", severity: "high"),
+            VerificationConcern(title: "Disproved", detail: "d", severity: "high", folded: true),
+            VerificationConcern(title: "Slower", detail: "d", severity: "medium"),
+        ]
+        #expect(assessReview(report: report, evidence: green, items: items()).concerns == ["1 high risk concern"])
+        report.risk?.concerns.removeFirst()
+        #expect(assessReview(report: report, evidence: green, items: items()).suggestion == .approve)
+    }
+
     @Test func wontSuggestApprovingWhileChecksHaventRun() {
         let a = assessReview(report: clean, evidence: green, items: items(notRun: ["tests"]))
         #expect(a.suggestion == .reviewDeeper)

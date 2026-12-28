@@ -418,6 +418,22 @@ describe("the suggested decision", () => {
         },
       }),
     ).toEqual(["1 claim only partly met"]);
+    const concern = { title: "Locks the table", detail: "d", severity: "high" as const };
+    expect(
+      concerned({
+        ...clean,
+        risk: {
+          level: "low",
+          clientImpact: "None.",
+          mitigations: [],
+          concerns: [
+            concern,
+            { ...concern, folded: true },
+            { ...concern, severity: "medium" as const },
+          ],
+        },
+      }),
+    ).toEqual(["1 high risk concern"]);
     expect(
       concerned({
         ...clean,

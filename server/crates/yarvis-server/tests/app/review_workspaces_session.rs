@@ -898,6 +898,27 @@ async fn a_linked_pr_with_no_report_gets_one_unless_the_user_turned_that_off() {
 }
 
 #[tokio::test]
+async fn a_linked_pr_gets_no_report_when_the_workspace_isnt_on_its_branch() {
+    let s = Session::new().await;
+    s.open_pr(BODY);
+    s.v.deps.detail.lock().unwrap().head_ref = "someone-elses".into();
+    s.link().await;
+    assert!(s.v.runs().await.is_empty());
+
+    // A worktree added beside the repo's own counts too.
+    let beside = s.tree.parent().unwrap().join("r-beside");
+    let args = ["worktree", "add", "-q", "-b", "someone-elses"];
+    sh(&s.tree, &[&args[..], &[beside.to_str().unwrap()]].concat());
+    s.link().await;
+    s.v.env
+        .until("the report's runs", || async {
+            s.v.runs().await.len() == 2
+        })
+        .await;
+    s.v.runs_done().await;
+}
+
+#[tokio::test]
 async fn a_link_waits_for_its_turn_under_the_limit_on_reports_at_once() {
     let s = Session::held().await;
     s.open_pr(BODY);

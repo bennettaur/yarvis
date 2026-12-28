@@ -73,9 +73,9 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 /// The same blockers and concerns the Decision panel counts, minus CI and the
 /// bots: a high finding or a missing claim means changes; an outlier, a partial
-/// claim, a medium finding, a simpler approach or a check not run on this
-/// commit, or that covered only part of it, means a closer look. High risk is
-/// noted either way. `asked` is the sections the prep asked for; one it didn't
+/// claim, a medium finding, a high risk concern, a simpler approach or a check
+/// not run on this commit, or that covered only part of it, means a closer look.
+/// High risk is noted either way. `asked` is the sections the prep asked for; one it didn't
 /// ask for isn't missing.
 pub fn summarize_prep(
     report: Option<&Report>,
@@ -129,6 +129,13 @@ pub fn summarize_prep(
     }
     if medium > 0 {
         concerns.push(plural(medium, "medium finding", "medium findings"));
+    }
+    let risky = list(field("risk").and_then(|v| v.get("concerns")))
+        .iter()
+        .filter(|c| str_at(c, "severity") == Some("high") && !is_folded(c))
+        .count();
+    if risky > 0 {
+        concerns.push(plural(risky, "high risk concern", "high risk concerns"));
     }
     if matches!(
         field("approach").and_then(|a| str_at(a, "rating")),
@@ -405,6 +412,22 @@ mod tests {
         let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
         assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
         assert_eq!(summary.reasons, ["high risk, worth reading yourself"]);
+    }
+
+    #[test]
+    fn a_high_risk_concern_needs_a_closer_look_unless_folded() {
+        for (folded, verdict) in [
+            (false, ReviewPrepVerdict::ReviewDeeper),
+            (true, ReviewPrepVerdict::NoProblems),
+        ] {
+            let mut concern = finding("high");
+            if folded {
+                concern["folded"] = true.into();
+            }
+            let r = report(json!({ "risk": { "level": "low", "concerns": [concern] } }));
+            let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+            assert_eq!(summary.verdict, verdict);
+        }
     }
 
     #[test]

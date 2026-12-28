@@ -2088,13 +2088,18 @@ async fn a_sync_runs_none_of_the_repos_hooks() {
     git(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
     let ran = plant_hooks(root.path(), &clone);
     // A newer mtime makes `status` refresh the index.
-    std::fs::File::options()
-        .write(true)
-        .open(clone.join("a.txt"))
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
-        .unwrap();
+    let touch = |secs| {
+        std::fs::File::options()
+            .write(true)
+            .open(clone.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(secs))
+            .unwrap();
+    };
+    touch(60);
     worktree_status(&LocalGit, &clone).await.unwrap();
+    touch(120);
+    assert!(!has_tracked_changes(&LocalGit, &clone).await.unwrap());
     fetch_remote(&LocalGit, &clone).await.unwrap();
 
     assert_eq!(

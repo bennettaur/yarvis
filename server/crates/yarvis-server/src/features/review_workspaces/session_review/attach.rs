@@ -24,7 +24,10 @@ use crate::features::review_workspaces::service::{ReviewResult, ReviewWorkspaceE
 use crate::features::review_workspaces::verification::{
     REPORT_SECTIONS, ReportSection, VERIFICATION_RUN_KIND, reads_story, run_sections,
 };
-use crate::features::workspaces::service::{find_ready_repo, get_workspace, workspace_pr_ref};
+use crate::features::workspaces::service::{
+    WorkspaceDetail, find_ready_repo, get_workspace, workspace_pr_ref,
+};
+use crate::features::workspaces::worktrees::list_workspace_worktrees;
 
 /// Follows up on a PR a session linked, in the background: the link is made
 /// whether or not this works.
@@ -74,10 +77,34 @@ async fn attach_or_start(
     let starts = get_verification_run_config(&state.settings)
         .await
         .is_ok_and(|c| c.start_on_link);
-    if !has_report && starts {
+    if !has_report && starts && is_workspace_branch(state, &workspace, repo, &detail).await? {
         start_report(state, &pr_ref).await?;
     }
     Ok(())
+}
+
+/// Whether the workspace has the PR's branch checked out. A session can link any
+/// open PR of its repos, but only one it works on gets a report without asking.
+async fn is_workspace_branch(
+    state: &AppState,
+    workspace: &WorkspaceDetail,
+    repo: &str,
+    detail: &PrDetail,
+) -> ReviewResult<bool> {
+    let Some(repo) = find_ready_repo(workspace, repo) else {
+        return Ok(false);
+    };
+    if repo.row.branch == detail.head_ref {
+        return Ok(true);
+    }
+    let db = state.db.pool()?;
+    let git = state.workspaces.git();
+    let listed = list_workspace_worktrees(db, workspace.workspace.id, git).await?;
+    Ok(listed
+        .iter()
+        .filter(|r| r.workspace_repo_id == repo.row.id)
+        .flat_map(|r| &r.worktrees)
+        .any(|w| w.branch.as_ref() == Some(&detail.head_ref)))
 }
 
 fn may_answer(row: &RunRow) -> bool {

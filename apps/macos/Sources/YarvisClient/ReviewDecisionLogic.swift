@@ -48,8 +48,8 @@ private func countFindings(_ report: VerificationReport, severity: String) -> In
 
 /// The suggested decision. Changes are needed when CI fails, a scanner raised
 /// a high alert, a claim isn't met, or a check found something high. A closer
-/// look is due for an outlier, a partial claim, a medium finding, a simpler
-/// approach, a security bot's comment, CI that hasn't passed, or a check not run
+/// look is due for an outlier, a partial claim, a medium finding, a high
+/// risk concern, a simpler approach, a security bot's comment, CI that hasn't passed, or a check not run
 /// on the PR's head or that covered only part of it. A high-risk change with none
 /// of that has no issues, and is one to read before approving.
 ///
@@ -108,6 +108,9 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         }
         let medium = countFindings(report, severity: "medium")
         if medium > 0 { concerns.append(reportPlural(medium, "medium finding", "medium findings")) }
+
+        let risky = report.risk?.concerns.filter { $0.severity == "high" && $0.folded != true }.count ?? 0
+        if risky > 0 { concerns.append(reportPlural(risky, "high risk concern", "high risk concerns")) }
 
         let unrun = report.repoVerify?.commands?.filter(\.hasNoResult).count ?? 0
         if unrun > 0 {
