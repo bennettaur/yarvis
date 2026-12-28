@@ -1,4 +1,5 @@
 import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
+import { requestOpenWorkspace } from "../../../lib/nav";
 import { parsePatch } from "../../../lib/pr/diff";
 import { refNumber } from "../../../lib/pr/ref";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
@@ -74,6 +75,7 @@ import {
 } from "../../../lib/reviewWorkspaces/verification";
 import { openExternal } from "../../../lib/url";
 import { rowClass } from "../../diff/DiffRow";
+import { Button } from "../../ui/button";
 import { RatingFeedback, type ReportActions, ReportItemActions } from "./ReportItemActions";
 import { useReviewFileDiff } from "./reviewData";
 
@@ -1253,14 +1255,24 @@ const PREVENTION_LABEL: Record<PreventionSuggestion["kind"], string> = {
 
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** The suggestions ticked to send to a session. */
+interface PreventionTicks {
+  ids: readonly string[];
+  toggle: (id: string) => void;
+  /** A session is being started with them. */
+  starting: boolean;
+}
+
 /** What would stop a problem from recurring: one line, with what backs it a click away. */
 function Prevention({
   suggestion: s,
   onOpen,
+  ticks,
   onDismiss,
 }: {
   suggestion: PreventionSuggestion;
   onOpen: OpenLocation;
+  ticks?: PreventionTicks;
   onDismiss?: (id: string) => Promise<void>;
 }) {
   const [dismissing, setDismissing] = useState(false);
@@ -1279,64 +1291,90 @@ function Prevention({
   const alarms = s.falseAlarms.length;
   const pastPrs = new Set(s.pastCases.map((c) => refNumber(c.pr))).size;
   return (
-    <details className="text-xs">
-      <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">
-        Stop this recurring with {PREVENTION_LABEL[s.kind]}: {s.change} · seen on{" "}
-        {counted(pastPrs, "other PR")} ·{" "}
-        {alarms > 0 && <>{counted(alarms, "likely false alarm")} · </>}runs in{" "}
-        <code>{s.check.name}</code>
-      </summary>
-      <div className="mt-1 ml-3 space-y-1 text-zinc-400">
-        <div>
-          <span className="text-zinc-500">You agreed with:</span>
-          <ul className="space-y-0.5">
-            {s.pastCases.map((c, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: past cases have no id and never reorder while shown
-              <li key={i}>
-                <button type="button" onClick={() => openExternal(prWebUrl(c.pr))} className={LINK}>
-                  #{refNumber(c.pr)}
-                </button>{" "}
-                {c.title}
-              </li>
-            ))}
-          </ul>
-        </div>
-        {alarms > 0 && (
+    <div className="flex items-start gap-2 text-xs">
+      {ticks && !s.started && (
+        <input
+          type="checkbox"
+          aria-label={`Send to a session: ${s.change}`}
+          checked={ticks.ids.includes(s.id)}
+          disabled={ticks.starting || dismissing}
+          onChange={() => ticks.toggle(s.id)}
+        />
+      )}
+      <details className="min-w-0">
+        <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">
+          Stop this recurring with {PREVENTION_LABEL[s.kind]}: {s.change} · seen on{" "}
+          {counted(pastPrs, "other PR")} ·{" "}
+          {alarms > 0 && <>{counted(alarms, "likely false alarm")} · </>}runs in{" "}
+          <code>{s.check.name}</code>
+        </summary>
+        <div className="mt-1 ml-3 space-y-1 text-zinc-400">
           <div>
-            <span className="text-zinc-500">Would also flag:</span>
+            <span className="text-zinc-500">You agreed with:</span>
             <ul className="space-y-0.5">
-              {s.falseAlarms.map((a) => (
-                <li key={`${a.path}:${a.line}`}>
-                  <Location path={a.path} line={a.line} onOpen={onOpen} />
+              {s.pastCases.map((c, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: past cases have no id and never reorder while shown
+                <li key={i}>
+                  <button
+                    type="button"
+                    onClick={() => openExternal(prWebUrl(c.pr))}
+                    className={LINK}
+                  >
+                    #{refNumber(c.pr)}
+                  </button>{" "}
+                  {c.title}
                 </li>
               ))}
             </ul>
           </div>
-        )}
-        <div>
-          <span className="text-zinc-500">Joins:</span>{" "}
-          <Location path={s.check.path} line={s.check.line} onOpen={onOpen} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {onDismiss && (
-            <button
-              type="button"
-              onClick={() => void dismiss()}
-              disabled={dismissing}
-              title="Yarvis won't suggest this again in this repo."
-              className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-            >
-              Dismiss
-            </button>
+          {alarms > 0 && (
+            <div>
+              <span className="text-zinc-500">Would also flag:</span>
+              <ul className="space-y-0.5">
+                {s.falseAlarms.map((a) => (
+                  <li key={`${a.path}:${a.line}`}>
+                    <Location path={a.path} line={a.line} onOpen={onOpen} />
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-          {error && (
-            <span role="alert" className="text-red-400">
-              {error}
-            </span>
-          )}
+          <div>
+            <span className="text-zinc-500">Joins:</span>{" "}
+            <Location path={s.check.path} line={s.check.line} onOpen={onOpen} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onDismiss && !s.workspaceId && (
+              <button
+                type="button"
+                onClick={() => void dismiss()}
+                disabled={dismissing || ticks?.starting}
+                title="Yarvis won't suggest this again in this repo."
+                className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Dismiss
+              </button>
+            )}
+            {error && (
+              <span role="alert" className="text-red-400">
+                {error}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
-    </details>
+      </details>
+      {s.workspaceId ? (
+        <button
+          type="button"
+          onClick={() => requestOpenWorkspace({ id: s.workspaceId as string })}
+          className={`shrink-0 ${LINK}`}
+        >
+          Open workspace
+        </button>
+      ) : (
+        s.started && <span className="shrink-0 text-zinc-500">Session started</span>
+      )}
+    </div>
   );
 }
 
@@ -1347,6 +1385,7 @@ interface ItemContext {
   actions?: ReportActions;
   upstack: VerificationUpstack | null;
   onOpenMutation?: () => void;
+  preventionTicks?: PreventionTicks;
   onDismissPrevention?: (id: string) => Promise<void>;
 }
 
@@ -1411,6 +1450,7 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
           key={item.prevention.id}
           suggestion={item.prevention}
           onOpen={onOpen}
+          ticks={ctx.preventionTicks}
           onDismiss={ctx.onDismissPrevention}
         />
       )}
@@ -1697,6 +1737,8 @@ export default function VerificationReportView({
   diffSource,
   onOpenMutation,
   onDismissPrevention,
+  onStartPrevention,
+  preventionUnlimitedTools,
   tools,
   checks,
   claimProof,
@@ -1713,6 +1755,10 @@ export default function VerificationReportView({
   diffSource?: DiffSource;
   onOpenMutation?: () => void;
   onDismissPrevention?: (id: string) => Promise<void>;
+  /** Starts one session on the ticked suggestions. */
+  onStartPrevention?: (ids: string[]) => Promise<void>;
+  /** That session would run on an agent whose tools Yarvis can't limit. */
+  preventionUnlimitedTools?: boolean;
   /** Buttons at the end of the verdict line. */
   tools?: React.ReactNode;
   /** The checklist and its run controls, folded with the scores. */
@@ -1734,6 +1780,24 @@ export default function VerificationReportView({
       ))}
     </ul>
   );
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [startingSession, setStartingSession] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  // Only what is still shown and waiting: a rejected finding takes its suggestion with it.
+  const picked = [...page.needsAnswer, ...page.low, ...page.followUps].flatMap(({ prevention }) =>
+    prevention && !prevention.started && ticked.includes(prevention.id) ? [prevention.id] : [],
+  );
+  const startSession = async () => {
+    setStartingSession(true);
+    setStartError(null);
+    try {
+      await onStartPrevention?.(picked);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStartingSession(false);
+    }
+  };
   const proofInFold = !!claimProof?.ran && page.claims.length > 0;
   const ctx: ItemContext = {
     report,
@@ -1742,6 +1806,14 @@ export default function VerificationReportView({
     actions,
     upstack,
     onOpenMutation,
+    preventionTicks: onStartPrevention && {
+      ids: picked,
+      toggle: (id) => {
+        setStartError(null);
+        setTicked((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]));
+      },
+      starting: startingSession,
+    },
     onDismissPrevention,
   };
   const checksFold = useRef<HTMLDetailsElement>(null);
@@ -1975,6 +2047,25 @@ export default function VerificationReportView({
           </div>
         </details>
       </div>
+
+      {picked.length > 0 && (
+        <div className="flex items-center gap-3">
+          <Button size="sm" disabled={startingSession} onClick={() => void startSession()}>
+            Start a session with {picked.length}
+          </Button>
+          {preventionUnlimitedTools && (
+            <p className="text-xs text-amber-300">
+              Your default agent isn't Claude Code, so Yarvis can't limit its tools, and the brief
+              quotes findings from other people's PRs.
+            </p>
+          )}
+        </div>
+      )}
+      {startError && (
+        <p role="alert" className="text-xs text-red-400">
+          {startError}
+        </p>
+      )}
     </div>
   );
 }

@@ -602,6 +602,7 @@ mod tests {
     use super::*;
     use crate::claude_cli::on_path;
     use crate::sandboxed_cli::{SANDBOX_EXEC, SandboxOptions, sandbox_profile};
+    use crate::stream_json::FileSearch;
     use serde_json::json;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -724,6 +725,8 @@ mod tests {
                 read("/Users/someone/.gitconfig", None, None, true),
             ]
         );
+        // It doesn't say what it searched, so its results are kept only for the same files.
+        assert_eq!(parser.searches(), [FileSearch::Unknown].into());
     }
 
     #[test]

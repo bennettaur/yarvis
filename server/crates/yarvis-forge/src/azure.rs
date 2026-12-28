@@ -1592,6 +1592,8 @@ fn to_thread(thread: AzureThread, pr_url: &str) -> Option<ReviewThread> {
         line: anchor.line,
         start_line: anchor.start_line,
         start_side: anchor.start_side,
+        original_line: None,
+        original_start_line: None,
         side: anchor.side,
         is_resolved: is_resolved_status(thread.status.as_deref()),
         is_outdated: false,

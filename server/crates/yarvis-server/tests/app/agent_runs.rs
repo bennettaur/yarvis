@@ -693,7 +693,7 @@ fn fan_out_options(cwd: &Path, parts: Vec<RunPart>) -> FanOutRunOptions {
 fn part(word: &str) -> RunPart {
     RunPart {
         description: format!("the {word} part"),
-        agent: format!("test:{word}-agent"),
+        agent: Some(format!("test:{word}-agent")),
         prompt: format!("count the {word} files"),
         fallback: Some(json!({ "count": -1 })),
         own: None,
@@ -1015,6 +1015,28 @@ mod a_fan_out_run {
         let outcome = handle.done.await.unwrap();
         assert_eq!(outcome.status, AgentRunFinalStatus::Failed);
         assert!(!dir.join("last-final.args").exists());
+    }
+
+    #[tokio::test]
+    async fn runs_a_last_part_though_every_other_fell_back() {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let program = recording_parts(&dir);
+        // "one" answers with a name where the run wants a count.
+        let mut options = fan_out_options(&dir, vec![part("one")]);
+        options.last_part = Some(Box::new(|_, fell_back| {
+            assert_eq!(fell_back, [true]);
+            Ok(part("final"))
+        }));
+        let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+            .await
+            .unwrap();
+        let outcome = handle.done.await.unwrap();
+        assert_eq!(
+            outcome.output,
+            Some(json!({ "counts": [-1, 3] })),
+            "{outcome:?}"
+        );
     }
 
     /// What [`followed_up`] saw.
@@ -1784,7 +1806,7 @@ impl Sandboxed {
 fn review_part(agent: &str, word: &str) -> RunPart {
     RunPart {
         description: format!("the {word} part"),
-        agent: format!("yarvis-review:{agent}"),
+        agent: Some(format!("yarvis-review:{agent}")),
         prompt: format!("count the {word} files"),
         fallback: Some(json!({ "count": -1 })),
         own: None,

@@ -18,8 +18,8 @@ final class ReposTabModel {
     var draft: ReposRules.Draft?
     private(set) var reposError: String?
     var deleting: Repo?
-    /// One save at a time: a second would compare against a signed-approval
-    /// setting the first is still changing. The card is disabled meanwhile.
+    /// One save at a time. The card is disabled meanwhile, so an edit made
+    /// during a save isn't lost when the form closes.
     private(set) var savingRepo = false
     private(set) var envWarnings: [EnvTemplateWarning] = []
 
@@ -123,15 +123,14 @@ final class ReposTabModel {
                 try await client.saveRepo(
                     id: id, d,
                     code: { [app = settings.app] in await app.askForCode(refusal: $0) },
-                    sent: { self.draft?.recordSent($0) },
-                    stored: { self.draft?.signingStored($0) })
+                    maybeStored: { self.draft?.recordMaybeStored($0) })
             } else {
                 try await client.createRepo(try ReposRules.input(d).get())
             }
             await refreshRepos()
             draft = nil
         } catch {
-            // Part of the save may have gone through.
+            // The save may have gone through with its answer lost.
             await refreshRepos()
             reposError = error.localizedDescription
         }

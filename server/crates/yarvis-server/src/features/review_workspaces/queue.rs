@@ -14,9 +14,10 @@ use std::time::Instant;
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::agent_context::plural;
 use super::kickoff::{
-    ConfirmReason, KickoffDeps, KickoffOptions, KickoffResult, kick_off_verification_with, run_end,
-    second_opinion_after, short_pr_name,
+    ConfirmReason, KickoffDeps, KickoffOptions, KickoffResult, Ran, SectionOutcomes,
+    kick_off_verification_with, run_end, second_opinion_after, short_pr_name,
 };
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
 use super::verification::{REPORT_SECTIONS, ReportSection, default_sections};
@@ -360,16 +361,20 @@ pub async fn verify_and_wait(
         KickoffResult::Error { error } => {
             return Ok(VerifyOutcome::new(QueueItemState::Failed, Some(&error)));
         }
-        KickoffResult::Exists(_) => {
+        KickoffResult::Exists(ran) if ran.judged_run_ids.is_empty() => {
             return Ok(VerifyOutcome::new(
                 QueueItemState::Done,
-                Some("Already checked at this commit."),
+                Some(&kept_note(&ran).unwrap_or_else(|| "Already checked at this commit.".into())),
             ));
         }
-        KickoffResult::Started(ran) | KickoffResult::AlreadyRunning(ran) => ran,
+        // Reused checks may still need a second opinion.
+        KickoffResult::Started(ran)
+        | KickoffResult::AlreadyRunning(ran)
+        | KickoffResult::Exists(ran) => ran,
         KickoffResult::WaitingForCheckout { .. } => unreachable!("the loop above waits it out"),
     };
     on_runs(&ran.run_ids);
+    let note = kept_note(&ran);
     // A PR removed meanwhile gets no second opinion, but its checks still count.
     if let Ok(pr) = get_review_pr(state.db.pool()?, ran.workspace_id, ran.pr_id).await {
         let kickoffs = &state.review_workspaces.kickoffs;
@@ -389,13 +394,26 @@ pub async fn verify_and_wait(
     let total = statuses.len() + not_started;
     let failed = statuses.iter().filter(|s| *s != "succeeded").count() + not_started;
     Ok(if failed == 0 {
-        VerifyOutcome::new(QueueItemState::Done, None)
+        VerifyOutcome::new(QueueItemState::Done, note.as_deref())
     } else {
         VerifyOutcome::new(
             QueueItemState::Failed,
             Some(&format!("{failed} of {total} checks didn't finish.")),
         )
     })
+}
+
+/// Says which of the PR's results are from an earlier commit.
+fn kept_note(ran: &Ran) -> Option<String> {
+    let SectionOutcomes {
+        started,
+        running,
+        current,
+        failed,
+    } = &ran.sections;
+    let total = started.len() + running.len() + current.len() + failed.len();
+    let checks = plural(total, "check");
+    (ran.reused > 0).then(|| format!("{} of {checks} reused from an earlier commit.", ran.reused))
 }
 
 fn state_text(state: QueueItemState) -> &'static str {

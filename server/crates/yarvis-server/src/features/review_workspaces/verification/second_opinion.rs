@@ -191,6 +191,11 @@ impl FirstPass {
         Self { runs, findings }
     }
 
+    /// The runs whose findings it judges.
+    pub fn run_ids(&self) -> Vec<&str> {
+        self.runs.values().map(|run| run.run_id.as_str()).collect()
+    }
+
     /// `findings.md`: each finding as one JSON object a line, so a finding's
     /// text can't pass for another finding. Fenced, since a check's words come
     /// from code the PR's author wrote.

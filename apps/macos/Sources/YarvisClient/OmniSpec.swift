@@ -4,8 +4,10 @@ import Foundation
 // each element is `{ type, props, children }` and children name other
 // elements by key. The model edits it with RFC 6902 patch lines. These follow
 // `@json-render/core` 0.21 (`applySpecPatch`, `createMixedStreamParser`,
-// `buildUserPrompt`), which the web's OmniView uses, so a layout built on one
-// client renders the same on the other.
+// `buildUserPrompt`). The web's OmniView uses 0.24, which differs from the
+// code here: prose keeps its line breaks and blank lines, a null on a patch's
+// path is replaced rather than failing the patch, and an `add` past the end of
+// an array is dropped rather than appended.
 
 /// One element of a spec, read from its JSON.
 public struct OmniElement: Equatable, Sendable {
@@ -237,8 +239,8 @@ public enum OmniPatchError: Error, Equatable {
     /// The path runs through a string, number, boolean or null.
     case notAContainer(String)
     /// An array segment that isn't `-` or an index at most one past the end.
-    /// json-render pads the array up to any index; the stricter bound keeps
-    /// one patch line from filling memory with nulls.
+    /// The bound keeps one patch line from filling memory with nulls.
+    /// json-render 0.24 drops such a patch too.
     case badIndex(String)
     case testFailed(String)
 }
@@ -262,7 +264,8 @@ private func writeIndex(_ segment: String, count: Int, path: String) throws -> I
     return i
 }
 
-/// Where an `add` splices in. An index past the end appends, as JavaScript's `splice` does.
+/// Where an `add` splices in. An index past the end appends, as JavaScript's
+/// `splice` does; json-render 0.24 drops that patch.
 private func insertIndex(_ segment: String, count: Int, path: String) throws -> Int {
     if segment == "-" { return count }
     guard isIndex(segment) else { throw OmniPatchError.badIndex(path) }
@@ -334,8 +337,8 @@ private extension JSONValue {
     }
 
     /// A parent on a patch's path: a string, number or boolean in the way is
-    /// replaced, as json-render does. A null throws, since json-render fails
-    /// on one (`typeof null` is "object", so it tries to write into it).
+    /// replaced, as json-render does. A null throws, as it did in json-render
+    /// 0.21; 0.24 replaces it.
     func containerOr(_ fresh: JSONValue, path: String) throws -> JSONValue {
         switch self {
         case .array, .object: return self
@@ -381,7 +384,7 @@ extension JSONValue {
     }
 
     /// Applies one patch line (`op`, `path`, and `value` or `from`) the way
-    /// json-render does: `add` and `replace` create missing parents, and
+    /// json-render 0.21 does: `add` and `replace` create missing parents, and
     /// `remove`, `move` and `copy` of a missing path change nothing. A
     /// missing `value` writes null.
     public mutating func applyOmniPatch(_ patch: JSONValue) throws {
@@ -419,10 +422,10 @@ public func parseOmniPatchLine(_ line: String) -> JSONValue? {
 
 // MARK: The model's stream
 
-/// Splits the model's output into prose and patch lines, as json-render's
+/// Splits the model's output into prose and patch lines, as json-render 0.21's
 /// `createMixedStreamParser`: patches inside a ```` ```spec ```` fence, or a
 /// bare patch line outside one. Prose comes back a line at a time without
-/// its line break.
+/// its line break, and blank lines are dropped; 0.24 keeps both.
 public struct OmniStreamParser: Sendable {
     public enum Piece: Equatable, Sendable {
         case text(String)

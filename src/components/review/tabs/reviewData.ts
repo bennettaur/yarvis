@@ -137,9 +137,10 @@ export function useVerificationChecklist(
 }
 
 /**
- * The PR's draft comments. The key carries the head and the report's newest
- * results, so a push or a finished check reads them again: the server brings
- * them in line with the report on every read.
+ * The PR's draft comments. The key carries the head, the report's newest
+ * results and whether each holds there, so a push, a finished check or a kept
+ * result reads them again: the server brings them in line with the report on
+ * every read.
  */
 export const draftsPrefix = (prId: string) => `${reviewWorkspacePrefix(prId)}drafts:`;
 
@@ -148,7 +149,10 @@ export function draftsKey(
   headSha: string | null,
   checklist: VerificationChecklist | null,
 ): string {
-  const results = checklist?.items.map((i) => i.result?.id ?? "").join(",") ?? "";
+  const results =
+    checklist?.items
+      .map(({ result }) => (result ? `${result.id}${result.current ? "" : " old"}` : ""))
+      .join(",") ?? "";
   return `${draftsPrefix(prId)}${headSha ?? ""}:${results}`;
 }
 

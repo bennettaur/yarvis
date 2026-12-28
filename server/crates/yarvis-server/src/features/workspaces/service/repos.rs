@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
 
@@ -60,6 +60,16 @@ pub struct UpdateRepoInput {
     /// Already normalized (`normalize_protected_paths`); replaces the list.
     pub protected_paths: Option<Vec<String>>,
     pub env: EnvSettings,
+    /// Whether factory approvals on the repo need a security key's signature.
+    pub require_signed_approval: Option<bool>,
+}
+
+/// What [`update_repo`] saved.
+#[derive(Debug)]
+pub struct UpdatedRepo {
+    pub repo: Repo,
+    /// The `owner/repo` whose signed-approval requirement the save changed.
+    pub signing_changed_repo: Option<String>,
 }
 
 /// The paths as the review compares them: from the repo's root, with no
@@ -153,7 +163,7 @@ pub async fn create_repo(
     Ok(row)
 }
 
-pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
+pub async fn list_repos(db: impl PgExecutor<'_>) -> sqlx::Result<Vec<Repo>> {
     sqlx::query_as("SELECT * FROM repos ORDER BY name")
         .fetch_all(db)
         .await
@@ -164,7 +174,10 @@ pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
 /// case-insensitively. An Azure DevOps repo is known by its organization,
 /// project and name, since what it is stored under depends on the URL.
 /// Elsewhere only the exact (trimmed) URL counts.
-pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<Option<Repo>> {
+pub async fn find_registered_repo(
+    db: impl PgExecutor<'_>,
+    clone_url: &str,
+) -> sqlx::Result<Option<Repo>> {
     let url = clone_url.trim();
     let rows = list_repos(db).await?;
     if let Some(RepoRemote::Azure { org, project, repo }) = parse_repo_remote(url) {
@@ -190,40 +203,66 @@ pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<
     }))
 }
 
-pub async fn get_repo(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Repo>> {
+pub async fn get_repo(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Repo>> {
     sqlx::query_as("SELECT * FROM repos WHERE id = $1")
         .bind(id)
         .fetch_optional(db)
         .await
 }
 
+/// Saves an edit, its signed-approval requirement included, in one
+/// transaction. `may_change_signing` says the device has a fresh `admin`
+/// sign-in; without it, a save that changes the requirement is refused with
+/// [`WorkspaceError::NeedsFreshSignIn`]. `None` when there is no such repo.
 pub async fn update_repo(
     db: &PgPool,
     id: Uuid,
     patch: UpdateRepoInput,
-) -> WorkspaceResult<Option<Repo>> {
-    if let Some(url) = &patch.clone_url
-        && repo_requires_signed_approval(db, id).await?
-        && !find_registered_repo(db, url)
-            .await?
-            .is_some_and(|same| same.id == id)
-    {
-        return Err(WorkspaceError::invalid(format!(
-            "this clone URL is for another repo; {REQUIRES_SIGNED_APPROVAL}"
-        )));
+    may_change_signing: bool,
+) -> WorkspaceResult<Option<UpdatedRepo>> {
+    let mut tx = db.begin().await?;
+    // Holds off every other write to the registry, so what is checked here
+    // still stands when it is written. Reads go on.
+    sqlx::query("LOCK TABLE repos IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let Some(saved) = get_repo(&mut *tx, id).await? else {
+        return Ok(None);
+    };
+    let signing_change = match patch.require_signed_approval {
+        Some(required) if signing_differs(&mut *tx, &saved, required).await? => Some(required),
+        _ => None,
+    };
+    if signing_change.is_some() && !may_change_signing {
+        return Err(WorkspaceError::NeedsFreshSignIn);
     }
-    if patch.github_identity == Some(GithubIdentity::User)
-        && repo_requires_signed_approval(db, id).await?
-    {
-        return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
+    // A fresh save that turns the requirement off may also move the repo.
+    if signing_change != Some(false) && repo_requires_signed_approval(&mut *tx, id).await? {
+        if let Some(url) = &patch.clone_url
+            && !find_registered_repo(&mut *tx, url)
+                .await?
+                .is_some_and(|same| same.id == id)
+        {
+            return Err(WorkspaceError::invalid(format!(
+                "this clone URL is for another repo; {REQUIRES_SIGNED_APPROVAL}"
+            )));
+        }
+        if patch.github_identity == Some(GithubIdentity::User) {
+            return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
+        }
+    }
+    let builds_as_app = match patch.github_identity {
+        Some(identity) => identity == GithubIdentity::App,
+        None => saved.github_identity == GithubIdentity::App.as_str(),
+    };
+    if patch.require_signed_approval == Some(true) && !builds_as_app {
+        return Err(WorkspaceError::invalid(
+            "signed approvals cover factory PRs opened by the yarvis GitHub App, so set this repo to build as the app first",
+        ));
     }
     if patch.github_identity == Some(GithubIdentity::App) {
-        let url = match &patch.clone_url {
-            Some(url) => Some(url.clone()),
-            None => get_repo(db, id).await?.map(|r| r.clone_url),
-        };
-        if url.is_some_and(|url| matches!(parse_repo_remote(&url), Some(RepoRemote::Azure { .. })))
-        {
+        let url = patch.clone_url.as_ref().unwrap_or(&saved.clone_url);
+        if matches!(parse_repo_remote(url), Some(RepoRemote::Azure { .. })) {
             return Err(WorkspaceError::invalid(
                 "only a repo on GitHub can build as the GitHub App",
             ));
@@ -298,11 +337,29 @@ pub async fn update_repo(
         query.push(", owner = ").push_bind(parsed.owner);
         query.push(", repo = ").push_bind(parsed.repo);
     }
+    // Turned off before the edit, so it covers the repo a new clone URL leaves.
+    if signing_change == Some(false) {
+        set_signing(&mut *tx, &saved, false).await?;
+    }
     query
         .push(" WHERE id = ")
         .push_bind(id)
         .push(" RETURNING *");
-    Ok(query.build_query_as().fetch_optional(db).await?)
+    let mut repo: Repo = query.build_query_as().fetch_one(&mut *tx).await?;
+    // Turned on after the edit, so it covers the repo a new clone URL names.
+    if signing_change == Some(true) {
+        set_signing(&mut *tx, &repo, true).await?;
+        repo.require_signed_approval = true;
+    }
+    tx.commit().await?;
+    let signing_changed_repo = signing_change.map(|required| {
+        let named = if required { &repo } else { &saved };
+        format!("{}/{}", named.owner, named.repo)
+    });
+    Ok(Some(UpdatedRepo {
+        repo,
+        signing_changed_repo,
+    }))
 }
 
 /// Said when an edit would drop a repo's signed-approval requirement.
@@ -313,7 +370,10 @@ pub const REQUIRES_SIGNED_APPROVAL: &str =
 /// the same repo in different letter case. Registering it again would start
 /// with the setting off, so while it is on the repo can't be deleted, pointed
 /// at another one, or taken off the app identity whose approvals it covers.
-pub async fn repo_requires_signed_approval(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+pub async fn repo_requires_signed_approval(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM repos r JOIN repos named
@@ -325,21 +385,26 @@ pub async fn repo_requires_signed_approval(db: &PgPool, id: Uuid) -> sqlx::Resul
     .await
 }
 
-/// Sets whether factory approvals on the repo need a security key's
-/// signature, on every row naming it. `None` when there is no such repo.
-pub async fn set_require_signed_approval(
-    db: &PgPool,
-    id: Uuid,
+/// Whether any row naming the repo has another requirement than `required`.
+async fn signing_differs(
+    db: impl PgExecutor<'_>,
+    repo: &Repo,
     required: bool,
-) -> WorkspaceResult<Option<Repo>> {
-    let Some(repo) = get_repo(db, id).await? else {
-        return Ok(None);
-    };
-    if required && repo.github_identity != GithubIdentity::App.as_str() {
-        return Err(WorkspaceError::invalid(
-            "signed approvals cover factory PRs opened by the yarvis GitHub App, so set this repo to build as the app first",
-        ));
-    }
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM repos WHERE lower(owner) = lower($1) AND lower(repo) = lower($2)
+               AND require_signed_approval <> $3)",
+    )
+    .bind(&repo.owner)
+    .bind(&repo.repo)
+    .bind(required)
+    .fetch_one(db)
+    .await
+}
+
+/// Sets the signed-approval requirement on every row naming the repo.
+async fn set_signing(db: impl PgExecutor<'_>, repo: &Repo, required: bool) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE repos SET require_signed_approval = $3, updated_at = now()
          WHERE lower(owner) = lower($1) AND lower(repo) = lower($2)",
@@ -349,7 +414,7 @@ pub async fn set_require_signed_approval(
     .bind(required)
     .execute(db)
     .await?;
-    Ok(get_repo(db, id).await?)
+    Ok(())
 }
 
 /// Deletes a repo. A repo still used by a workspace is refused by its

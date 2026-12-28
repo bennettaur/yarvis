@@ -1,6 +1,7 @@
 use std::fs;
 
 use super::*;
+use crate::features::agent_runs::service::RunActivity;
 use crate::features::review_workspaces::agent_context::VERIFICATION_CONTEXT_DIR_PREFIX;
 use crate::features::review_workspaces::git::fixture::sh;
 use crate::features::review_workspaces::patch_files::{PatchText, WriteOptions, write_patch_files};
@@ -101,7 +102,10 @@ fn files_in(dir: &Path) -> Vec<(String, String)> {
 async fn a_blind_reader_is_given_nothing_the_pr_says_about_itself() {
     let (_dir, ledger) = ledger().await;
     let parts = ledger.parts();
-    let readers: Vec<&RunPart> = parts.iter().filter(|p| p.agent == READER).collect();
+    let readers: Vec<&RunPart> = parts
+        .iter()
+        .filter(|p| p.agent.as_deref() == Some(READER))
+        .collect();
     assert_eq!(readers.len(), 1);
     for reader in readers {
         let own = reader.own.as_ref().unwrap();
@@ -421,7 +425,7 @@ async fn what_is_past_a_limit_is_left_out_and_counted() {
 #[tokio::test]
 async fn the_report_says_what_wasnt_read_blind() {
     let (_dir, ledger) = ledger().await;
-    let notes = ledger.blind.blind_notes(&[]);
+    let notes = ledger.blind.blind_notes(&RunActivity::default());
     assert_eq!(
         notes,
         [

@@ -261,7 +261,7 @@ private struct OmniWorkspaceList: View {
                     }
                 }
                 Spacer(minLength: 0)
-                ForEach(Array((ws.prs ?? []).enumerated()), id: \.offset) { PrGlanceBadge(pr: $0.element) }
+                PrGlanceBadges(prs: ws.prs ?? [])
                 Text(ws.status).font(.caption).foregroundStyle(workspaceStatusColor(ws.status))
             }
             .padding(.horizontal, 8)

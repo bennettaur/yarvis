@@ -561,8 +561,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
   no session or factory tools (`factory/criteria_review/`). Its safety flag
   sends the criteria to the user at gate A whatever the line says. The PR
-  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
-  builder's live checkout: it reads an export (`git archive`, links removed)
+  reviewer (`factory/pr_review/`) is a fan-out run held to the same tools, but
+  never in the builder's live checkout. Blind readers (`blind_side.rs`, shared
+  with the verification report) first list what the code does, from a copy with
+  no comments or docs and no ticket or PR text. `pr_review/ledger.rs` makes a
+  finding of what the reviewer can't tie to a criterion or to a quote from the
+  ticket or the user. It checks that quote in code and keeps the whole sentence
+  it came from, so never add anything the builder can write to `UserWords`.
+  The one exception is an option the builder offered, once the user picks it:
+  they saw it and chose it. The question itself is only shown as context. A
+  pass whose readers left something out goes to the user. The reviewer reads an export (`git archive`, links removed)
   of the PR head GitHub reports, plus the diff and changed-file list beside
   it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
   server keeps per repo beside `settings.json` (`factory/snapshots/`),

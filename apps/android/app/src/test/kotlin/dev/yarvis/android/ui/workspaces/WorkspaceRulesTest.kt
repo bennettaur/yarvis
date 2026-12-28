@@ -102,6 +102,13 @@ class WorkspaceRulesTest {
     }
 
     @Test
+    fun `list row PRs are counted by state`() {
+        val prs = listOf(pr(state = "merged"), pr(rollup = "failure"), pr(state = "merged"))
+
+        assertEquals(listOf(PrGlance.ChecksFailing to 1, PrGlance.Merged to 2), prGlanceCounts(prs))
+    }
+
+    @Test
     fun `more than three PRs fold behind the main one`() {
         val prs = listOf(
             WorkspaceRepoPr(prNumber = 9),

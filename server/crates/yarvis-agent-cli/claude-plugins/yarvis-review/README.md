@@ -24,7 +24,9 @@ opinion run once over the whole PR). The claims section is a ledger:
 `claims-lister` sees only the PR's text, `behaviour-reader` runs once per group
 on a copy of the checkout and patches with the comments blanked and no `pr.md`,
 and `claims-verifier` then matches the two lists in the real checkout
-(`review_workspaces/verification/ledger.rs`). The server checks each answer, asks a failed
+(`review_workspaces/verification/ledger.rs`). The factory's PR review runs
+`behaviour-reader` the same way before its own reviewer
+(`factory/pr_review/ledger.rs`). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
 (`combine_section_answers`). It also looks up the line each finding quotes
 (`review_workspaces/verification/citations.rs`): an answer quoting a line that

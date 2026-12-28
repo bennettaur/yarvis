@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use yarvis_llm::error::{KEY_LEAD_BYTES, tail_for_redaction};
 
 /// The programs the runtime support may start.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,24 +131,29 @@ pub(crate) const PASSED_ENV: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
 pub struct SystemRunner;
 
 /// Reads a stream to its end, keeping only its last [`CAPTURE_TAIL_BYTES`],
-/// so a build that prints for an hour holds no more than that.
+/// so a build that prints for an hour doesn't fill memory. What comes just
+/// before them is read too, to tell whether they start inside a private key.
 async fn read_tail(stream: Option<impl AsyncRead + Unpin>) -> String {
+    const HELD_BYTES: usize = CAPTURE_TAIL_BYTES + KEY_LEAD_BYTES;
     let Some(mut stream) = stream else {
         return String::new();
     };
-    let mut tail: VecDeque<u8> = VecDeque::with_capacity(CAPTURE_TAIL_BYTES);
+    let mut held: VecDeque<u8> = VecDeque::with_capacity(HELD_BYTES);
     let mut chunk = [0u8; 8192];
     loop {
         match stream.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                tail.extend(&chunk[..n]);
-                let over = tail.len().saturating_sub(CAPTURE_TAIL_BYTES);
-                tail.drain(..over);
+                held.extend(&chunk[..n]);
+                let over = held.len().saturating_sub(HELD_BYTES);
+                held.drain(..over);
             }
         }
     }
-    String::from_utf8_lossy(tail.make_contiguous()).into_owned()
+    tail_for_redaction(
+        &String::from_utf8_lossy(held.make_contiguous()),
+        CAPTURE_TAIL_BYTES,
+    )
 }
 
 /// Kills the program and everything it started. On container 1.7.1, killing
@@ -306,6 +312,27 @@ mod tests {
         let tail = read_tail(Some(text.as_bytes())).await;
         assert_eq!(tail.len(), CAPTURE_TAIL_BYTES);
         assert!(tail.ends_with("tail"));
+    }
+
+    #[tokio::test]
+    async fn a_key_the_kept_end_starts_inside_is_still_redacted() {
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        // Sized so the kept end starts inside the last of a long key's 200 lines.
+        let after = format!(
+            "\n{line}\n-----END PRIVATE KEY-----\n{}",
+            "x\n".repeat(CAPTURE_TAIL_BYTES / 2 - 60)
+        );
+        let lines = [line; 199].join("\n");
+        let text = format!("-----BEGIN PRIVATE KEY-----\n{lines}{after}");
+        let tail = read_tail(Some(text.as_bytes())).await;
+        assert!(tail.contains(line));
+        let redacted = yarvis_llm::error::redact_secrets(&tail);
+        assert!(
+            redacted.starts_with("[redacted-token]\nx\n"),
+            "{}",
+            &redacted[..200]
+        );
+        assert!(!redacted.contains(line));
     }
 
     #[tokio::test]

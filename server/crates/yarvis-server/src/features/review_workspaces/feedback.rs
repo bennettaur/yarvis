@@ -1,7 +1,7 @@
 //! The reviewer's feedback on a verification report, item by item: whether an
 //! item was right, why it wasn't, and what they did with it (posted it, added
-//! it to the workspace, asked about it). The weekly review reflection reads it
-//! back to see which checks help and which are noise, so the reason is the
+//! it to the workspace, asked about it). The verification reports count it
+//! to show which checks help and which are noise, so the reason is the
 //! reviewer's own words and the item is stored as the report showed it.
 
 use std::collections::HashSet;
@@ -61,10 +61,6 @@ const MAX_REASON_CHARS: usize = 2000;
 const MAX_INPUT_CHARS: usize = 20_000;
 /// Short enough for the unique index, which refuses entries past ~2.7 kB.
 const MAX_ITEM_KEY_CHARS: usize = 1000;
-
-/// Most rows a reflection reads in one window, so its prompt stays a size a
-/// model can weigh.
-pub const MAX_FEEDBACK_READ: i64 = 200;
 
 /// One change to an item's feedback. `verdict` present (`Some(None)` clears it)
 /// sets the verdict, rating and reason together; `action` adds what the
@@ -578,38 +574,6 @@ pub async fn mark_viewed(
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// What a reflection reads: feedback since a date, and whether the list was cut.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct FeedbackSince {
-    pub feedback: Vec<ReportFeedback>,
-    pub truncated: bool,
-}
-
-/// The feedback given since `since`, newest first, on every PR. A row whose
-/// verdict was cleared and that records no action says nothing, so it is
-/// left out.
-pub async fn feedback_since(
-    db: &PgPool,
-    since: Timestamp,
-    limit: i64,
-) -> sqlx::Result<FeedbackSince> {
-    let mut rows: Vec<FeedbackRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {FEEDBACK_COLUMNS} FROM verification_feedback WHERE updated_at >= $1 \
-         AND (verdict IS NOT NULL OR jsonb_array_length(actions) > 0) \
-         ORDER BY updated_at DESC LIMIT $2"
-    )))
-    .bind(since)
-    .bind(limit + 1)
-    .fetch_all(db)
-    .await?;
-    let truncated = rows.len() as i64 > limit;
-    rows.truncate(limit.max(0) as usize);
-    Ok(FeedbackSince {
-        feedback: rows.into_iter().map(ReportFeedback::from).collect(),
-        truncated,
-    })
 }
 
 // ---------------------------------------------------------------------------

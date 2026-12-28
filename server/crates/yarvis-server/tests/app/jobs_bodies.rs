@@ -1023,7 +1023,7 @@ mod cc_sessions {
 }
 
 // githubReviewSync.test.ts
-mod github_review_sync {
+pub(crate) mod github_review_sync {
     use std::sync::{Arc, Mutex};
 
     use axum::http::StatusCode;
@@ -1040,7 +1040,8 @@ mod github_review_sync {
         EventType, ListEvents, NewEvent, list_events, record_event,
     };
     use yarvis_server::features::jobs::github_review_sync::{
-        SyncWindow, next_cursor, record_review_contributions, sync_reviews, sync_window,
+        SyncWindow, next_cursor, record_review_contributions, sync_reviews, sync_reviews_since,
+        sync_window,
     };
 
     use crate::common::features::Api;
@@ -1328,11 +1329,11 @@ mod github_review_sync {
 
     // the sync job
 
-    type Sent = Arc<Mutex<Vec<Value>>>;
+    pub(crate) type Sent = Arc<Mutex<Vec<Value>>>;
 
     /// A GitHub client whose GraphQL endpoint answers `status` and `body`,
     /// recording the variables each query sent.
-    async fn fake_github(status: u16, body: Value) -> (GithubClient, Sent) {
+    pub(crate) async fn fake_github(status: u16, body: Value) -> (GithubClient, Sent) {
         let sent: Sent = Arc::default();
         let recorded = sent.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1369,7 +1370,7 @@ mod github_review_sync {
         })
     }
 
-    fn answer(nodes: Vec<Value>) -> Value {
+    pub(crate) fn answer(nodes: Vec<Value>) -> Value {
         json!({
             "data": {
                 "viewer": {
@@ -1423,6 +1424,26 @@ mod github_review_sync {
         );
         assert!(second.skipped);
         assert_eq!(second.cursor, first.cursor);
+    }
+
+    #[tokio::test]
+    async fn a_read_since_a_date_carries_on_past_the_page_cap_or_says_it_cant() {
+        let api = Api::new().await;
+        let mut capped = answer(vec![node("R_1", "APPROVED")]);
+        capped["data"]["viewer"]["contributionsCollection"]["pullRequestReviewContributions"]["pageInfo"] =
+            json!({ "hasNextPage": true, "endCursor": "c" });
+        let (client, sent) = fake_github(200, capped).await;
+        let from = at("2026-10-01T00:00:00Z");
+        let error = sync_reviews_since(api.db(), &client, from, now())
+            .await
+            .unwrap_err();
+        assert!(error.contains("didn't move on"), "{error}");
+        let last = sent.lock().unwrap().last().unwrap().clone();
+        assert_eq!(
+            at(last["from"].as_str().unwrap()),
+            at("2026-10-05T11:00:00Z")
+        );
+        assert_eq!(all_events(&api).await.len(), 1);
     }
 
     #[tokio::test]
