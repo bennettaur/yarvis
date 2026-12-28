@@ -44,6 +44,7 @@
     "@json-render/react": "^0.24.0",
     "@lezer/highlight": "^1.2.5",
     "@radix-ui/react-collapsible": "^1.2.6",
+    "@shadcn/react": "^0.3.1",
     "@tauri-apps/api": "~2.12.4",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.7.3",
@@ -62,7 +63,6 @@
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.7.3",
-    "use-stick-to-bottom": "^1.1.6",
     "zod": "^4.6.6"
   },
   "devDependencies": {
