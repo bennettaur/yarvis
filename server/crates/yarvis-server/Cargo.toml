@@ -44,7 +44,7 @@ rand = "0.9"
 # linear time.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "form", "stream"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 # Reads the pinned CA files (PEM) and gives webpki its certificate types.
 rustls-pki-types = "1"
 # Checks a security key's attestation certificate chain against pinned CAs.
@@ -60,7 +60,7 @@ sha2 = "0.11"
 signature = "2"
 similar = "3"
 # Runtime queries only, so builds need no database.
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive", "json", "chrono", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "migrate", "derive", "json", "chrono", "uuid"] }
 ssh-agent-lib = "0.6"
 ssh-key = { version = "0.6", features = ["ed25519"] }
 tempfile = "3"
