@@ -125,6 +125,13 @@ async function mount(s: MutationTestingState, reread: MutationTestingState = s) 
 const button = (host: HTMLElement, label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === label);
 
+/** The tab on a PR that the setter it hands out replaces. */
+function PrHost({ onSetter }: { onSetter: (set: (pr: ReviewWorkspacePr) => void) => void }) {
+  const [p, set] = useState(pr);
+  onSetter(set);
+  return createElement(MutationTab, { ctx: { ...ctx, pr: p } });
+}
+
 describe("MutationTab", () => {
   it("sends a PR still waiting on setup consent to the setup prompt", async () => {
     const host = await mount(
@@ -372,15 +379,16 @@ describe("MutationTab", () => {
 
   it("asks again once consent is given, and the block clears", async () => {
     let setPr: (pr: ReviewWorkspacePr) => void = () => {};
-    function Harness() {
-      const [p, set] = useState(pr);
-      setPr = set;
-      return createElement(MutationTab, { ctx: { ...ctx, pr: p } });
-    }
     current = state({ blocked: { reason: "setup hasn't run" } });
     primeCache(mutationKey(pr.id), current);
     primeCache(changedFilesKey(pr) ?? "", { headSha: "", mergeBaseSha: "", files: [] });
-    const mounted = await mountForInteraction(createElement(Harness));
+    const mounted = await mountForInteraction(
+      createElement(PrHost, {
+        onSetter: (set) => {
+          setPr = set;
+        },
+      }),
+    );
     unmount = mounted.unmount;
     expect(textOf(mounted.host.innerHTML)).toContain("setup hasn't run");
 

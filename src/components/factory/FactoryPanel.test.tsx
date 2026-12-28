@@ -353,6 +353,15 @@ function runPage(
   });
 }
 
+const panelProps = { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} };
+
+/** The panel, asked for a run through the function it hands to `onAsk`. */
+function RequestHost({ onAsk }: { onAsk: (request: (id: string) => void) => void }) {
+  const [requestedRunId, setRequested] = useState<string | null>(null);
+  onAsk(setRequested);
+  return createElement(FactoryPanel, { ...panelProps, requestedRunId });
+}
+
 describe("FactoryPanel", () => {
   it("puts each run on its line's lane, in its stage's column, saying what it waits on", async () => {
     lines = [line({}), line({ id: "other", name: "Other", repos: ["r2"] })];
@@ -474,14 +483,14 @@ describe("FactoryPanel", () => {
         finishedAt: "2026-12-21T11:00:00Z",
       },
     ];
-    const props = { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} };
     let ask: (id: string) => void = () => {};
-    const Host = () => {
-      const [requestedRunId, setRequested] = useState<string | null>(null);
-      ask = setRequested;
-      return createElement(FactoryPanel, { ...props, requestedRunId });
-    };
-    const { host, unmount } = await mountForInteraction(createElement(Host));
+    const { host, unmount } = await mountForInteraction(
+      createElement(RequestHost, {
+        onAsk: (request) => {
+          ask = request;
+        },
+      }),
+    );
     const listed = () =>
       [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Faster refunds"));
     await waitFor(() => listed() !== undefined, "the shaping run in the list");

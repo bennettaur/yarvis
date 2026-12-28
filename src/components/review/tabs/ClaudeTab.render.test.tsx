@@ -124,15 +124,29 @@ afterAll(() => {
   resetPtyApi();
 });
 
+function PrHost({
+  initial,
+  onSetter,
+}: {
+  initial: ReviewWorkspacePr;
+  onSetter: (set: (p: ReviewWorkspacePr) => void) => void;
+}) {
+  const [current, setCurrent] = useState(initial);
+  onSetter(setCurrent);
+  return createElement(ClaudeTab, { ctx: ctxFor(current) });
+}
+
 /** Mounts the tab on `initial`, returning a way to swap the PR it was opened from. */
 async function mountSwappable(initial: ReviewWorkspacePr) {
   let swap: (p: ReviewWorkspacePr) => void = () => {};
-  function Harness() {
-    const [current, setCurrent] = useState(initial);
-    swap = setCurrent;
-    return createElement(ClaudeTab, { ctx: ctxFor(current) });
-  }
-  const m = await mountForInteraction(createElement(Harness));
+  const m = await mountForInteraction(
+    createElement(PrHost, {
+      initial,
+      onSetter: (set) => {
+        swap = set;
+      },
+    }),
+  );
   return { ...m, swap: (p: ReviewWorkspacePr) => swap(p) };
 }
 

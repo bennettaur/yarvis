@@ -659,40 +659,40 @@ describe("PrDetailView refresh button", () => {
   });
 });
 
+const POLL_MS = 15;
+
+function Live() {
+  const root = useRef<HTMLDivElement>(null);
+  const detailRes = usePrDetail(ref);
+  const files = usePrFiles(ref);
+  const viewedFiles = usePrViewedFiles(ref);
+  const { error, newCommits, refresh } = useLivePr(
+    ref,
+    root,
+    { detail: detailRes, files, reloadViewed: viewedFiles.reload },
+    POLL_MS,
+  );
+  return (
+    <div ref={root}>
+      <p>by {detailRes.data?.author}</p>
+      <p>{error}</p>
+      <button type="button" onClick={refresh}>
+        Refresh
+      </button>
+      {newCommits && (
+        <PrNewCommits
+          newCommits={newCommits}
+          diffHead={files.data?.headSha ?? null}
+          provider="github"
+        />
+      )}
+      <p>{viewedFiles.viewed.size} viewed</p>
+      <PrFileDiffs prRef={ref} viewed={viewedFiles.viewed} onToggleViewed={() => {}} />
+    </div>
+  );
+}
+
 describe("useLivePr", () => {
-  const POLL_MS = 15;
-
-  function Live() {
-    const root = useRef<HTMLDivElement>(null);
-    const detailRes = usePrDetail(ref);
-    const files = usePrFiles(ref);
-    const viewedFiles = usePrViewedFiles(ref);
-    const { error, newCommits, refresh } = useLivePr(
-      ref,
-      root,
-      { detail: detailRes, files, reloadViewed: viewedFiles.reload },
-      POLL_MS,
-    );
-    return (
-      <div ref={root}>
-        <p>by {detailRes.data?.author}</p>
-        <p>{error}</p>
-        <button type="button" onClick={refresh}>
-          Refresh
-        </button>
-        {newCommits && (
-          <PrNewCommits
-            newCommits={newCommits}
-            diffHead={files.data?.headSha ?? null}
-            provider="github"
-          />
-        )}
-        <p>{viewedFiles.viewed.size} viewed</p>
-        <PrFileDiffs prRef={ref} viewed={viewedFiles.viewed} onToggleViewed={() => {}} />
-      </div>
-    );
-  }
-
   const morePolls = async (n = 3) => {
     const from = detailReads;
     await waitFor(() => detailReads >= from + n, "more polls");

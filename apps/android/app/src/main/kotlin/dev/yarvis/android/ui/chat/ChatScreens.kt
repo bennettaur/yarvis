@@ -434,7 +434,7 @@ internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String
                 else -> "…"
             }
             Text(
-                "$mark ${call.name}" + (call.durationMs?.let { " · ${it}ms" } ?: ""),
+                "$mark ${call.name}" + (call.durationMs?.let { " · ${it}ms" } ?: "") + (pageFlag(call)?.let { " · ⚠ $it" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.clickable { expanded = !expanded },

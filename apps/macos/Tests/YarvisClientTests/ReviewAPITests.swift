@@ -244,6 +244,17 @@ private let workspaceJSON = #"""
         ]))
     }
 
+    @Test func decisionChecksAreReadAndStartedOnThePr() async throws {
+        let (c, id) = client(200, #"{"modelReady":false,"checks":[],"run":null}"#)
+        #expect(try await c.decisionChecks(workspaceId: "w1", prId: "p1").checks.isEmpty)
+        let read = try only(id).0
+        #expect(read.httpMethod == "GET")
+        try await c.startDecisionChecks(workspaceId: "w1", prId: "p1")
+        let start = try only(id).0
+        #expect(start.httpMethod == "POST")
+        #expect(path(read).hasSuffix("/w1/prs/p1/decision-checks") && path(start) == path(read))
+    }
+
     @Test func anAzureSummaryAsksWithItsOrgAndReadsItsStatus() async throws {
         let (c, id) = client(200, #"""
         {"prId":7,"title":"t","url":"u","org":"acme","project":"Proj X","repo":"web","author":"a","draft":true,

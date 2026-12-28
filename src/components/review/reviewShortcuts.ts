@@ -12,13 +12,7 @@ export type ReviewShortcut =
 
 /** The shortcuts for working through findings and draft comments. */
 export type ReviewItemShortcut =
-  | "next-item"
-  | "prev-item"
-  | "accept"
-  | "drop"
-  | "edit"
-  | "viewed-next"
-  | "decision";
+  "next-item" | "prev-item" | "accept" | "drop" | "edit" | "viewed-next" | "decision";
 
 /**
  * Option with these physical keys. D, E and F are left out: off a Mac, Chrome
