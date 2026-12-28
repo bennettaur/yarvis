@@ -35,7 +35,7 @@ FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff6
 ARG CLAUDE_CODE_VERSION
 ARG RUSTUP_VERSION
 ARG RUSTUP_INIT_SHA256
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 ARG UV_VERSION=0.13.15
 LABEL yarvis.factory="1" yarvis.image="base"
 
