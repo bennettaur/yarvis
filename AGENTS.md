@@ -252,10 +252,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 ## Conventions
 
 - Package manager is **Bun** everywhere outside `server/` and the native apps.
-  Bun is pinned to an exact version in `mise.toml` and in the `bun-version`
-  of each workflow in `.github/workflows/` (`signed-approval.yml` keeps its own
-  pin). Bump them together, in their own PR, after running the suite on the
-  new version.
+  Bun is pinned to an exact version in `mise.toml`, in the `bun-version` of each
+  workflow in `.github/workflows/` (`signed-approval.yml` keeps its own pin) and
+  in the factory's `base.Containerfile`. Bump them together, in their own PR,
+  after running the suite on the new version.
 - `video/` is a standalone Remotion package for the showcase video, with its
   own `bun.lock`, so the root `bun install` skips it. Its
   scenes import prop-driven components from `src/`, so changing the props of a

@@ -1,5 +1,5 @@
 [tools]
-bun = "1.4.5"
+bun = "1.5.0"
 rust = "latest"
 
 # Safe to re-run: every step is a no-op when its work is already done.
