@@ -941,6 +941,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the *active* tool set for a step is computed from registry policy, so a
   built-in the registry doesn't know about is assembled into the turn and then
   never offered to the model. A new family of tools is added there, not beside it.
+- `run_code` (`features/code_mode.rs`, off unless the user ticks `codeMode`) runs
+  a program the model wrote, in a Monty worker under a Seatbelt profile
+  (`server/crates/yarvis-code-mode`). It is built last in `build_toolset`, over
+  tools that already have their approval wrapper, so each call it makes follows
+  the rules a normal call does and nothing approves a whole program. A refused
+  call stops the program, which can't catch it. `CALLABLE` lists what a program
+  may call: only tools that read the user's own data. A tool that asks, writes,
+  or reads the web or the browser never goes there. Whatever a program returns
+  or prints is fenced again. Only a typed turn is offered it.
 - Who has to approve a tool call is decided in two different places on purpose.
   `agent_tools.approval` is the user's standing consent for one MCP tool, set in
   the Tool Manager, and lets `assemble_agent_toolset` skip the approval wrapper for

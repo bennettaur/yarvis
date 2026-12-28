@@ -35,6 +35,16 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(s.defaultMaxPtySessions == 32 && s.maxPtySessions == nil && s.secretBackend == "onepassword")
         let r = try sent(id)
         #expect(r.method == "POST" && r.path == "/api/core/get_settings")
+        #expect(s.codeMode == nil)
+    }
+
+    @Test func turnsCodeModeOnAndPassesOnARefusal() async throws {
+        let (c, id) = client(200, #"{"codeMode":true}"#)
+        #expect(try await c.setCodeMode(true).codeMode == true)
+        let r = try sent(id)
+        #expect(r.path == "/api/core/set_code_mode" && r.body == .object(["enabled": .bool(true)]))
+        let (refused, _) = client(400, #"{"error":"Monty isn't installed"}"#)
+        await #expect(throws: YarvisError.self) { try await refused.setCodeMode(true) }
     }
 
     @Test func switchesTheSecretBackend() async throws {

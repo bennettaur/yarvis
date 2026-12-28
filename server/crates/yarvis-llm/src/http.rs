@@ -44,9 +44,10 @@ pub struct HttpClient(reqwest::Client);
 
 /// Installs ring as the process's rustls crypto provider, once.
 ///
-/// reqwest is built without a provider of its own, which keeps aws-lc-rs out
-/// of the build, and building a client before one is installed fails. Test
-/// binaries never run `main`, so every client constructor calls this too.
+/// reqwest is built without a provider of its own, so building a client before
+/// one is installed panics. rustls can't pick a default either, because
+/// `monty-pool` compiles in aws-lc-rs beside ring. Test binaries never run
+/// `main`, so every client constructor calls this too.
 pub fn ensure_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {

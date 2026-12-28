@@ -76,6 +76,7 @@ url = "2"
 uuid = { version = "1", features = ["serde"] }
 yarvis-agent-cli = { path = "../yarvis-agent-cli" }
 yarvis-bridge = { path = "../yarvis-bridge", features = ["host"] }
+yarvis-code-mode = { path = "../yarvis-code-mode" }
 yarvis-db = { path = "../yarvis-db" }
 yarvis-forge = { path = "../yarvis-forge" }
 yarvis-git = { path = "../yarvis-git" }

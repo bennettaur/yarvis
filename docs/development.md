@@ -201,6 +201,22 @@ to run code. A Pi run (`pi.rs`) is the same: a fake `pi` in the
 tests, the real `sandbox-exec` running Node under its profile, and a real Pi
 by hand after upgrading it.
 
+Code mode's sandbox (`server/crates/yarvis-code-mode`) is tested with real
+programs in a real Monty worker. Those tests are ignored by default, since they
+need a Mac and Monty. The ones that use the sandbox fail inside another
+Seatbelt sandbox, such as a Claude Code session's, so run them from a normal
+terminal:
+
+```bash
+uv tool install pydantic-monty-runtime==1.7.0
+MONTY_BIN=~/.local/bin/monty cargo test --manifest-path server/Cargo.toml -p yarvis-code-mode -- --include-ignored
+```
+
+The worker's version and the `monty-pool` and `monty-types` versions have to
+match. To change it, change `MONTY_VERSION`, both crates, the version CI
+installs (`ci.yml`), the one in the Code mode section of the web and Mac
+settings, and the docs.
+
 Frontend tests use `bun test` with happy-dom. The preload in
 `src/test/setup.ts` registers the DOM, pins the timezone and stubs the Tauri
 APIs. Component tests stub the feature API client (`src/lib/api`) through
@@ -814,6 +830,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
   crates/yarvis-git/   hardened git and gh runners, and the symlink scan
   crates/yarvis-agent-cli/ headless Claude Code, OpenCode and Pi launches, their
                        lockdown, and the Claude Code plugins shipped to them
+  crates/yarvis-code-mode/ runs the assistant's programs in a sandboxed Monty
+                       worker, with its tools as their functions
   crates/yarvis-bridge/ the factory container bridge: the container side (built
                        into the base image) and the host end (`host/`)
 src-tauri/      thin desktop client (Tauri v2)

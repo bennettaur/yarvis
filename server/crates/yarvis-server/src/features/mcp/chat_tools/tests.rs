@@ -406,6 +406,41 @@ mod assembly {
         assert!(active.contains(&"search_tools".to_string()));
     }
 
+    #[test]
+    fn offers_run_code_only_when_asked_with_only_the_tools_the_turn_offers() {
+        let approvals = ToolApprovals::default();
+        let registry = vec![
+            row("builtin:list_tasks", ToolPolicy::Always, ToolApproval::Ask),
+            row(
+                "builtin:list_todos",
+                ToolPolicy::Disabled,
+                ToolApproval::Ask,
+            ),
+            row("builtin:list_alarms", ToolPolicy::Search, ToolApproval::Ask),
+        ];
+        let built = |code_mode| {
+            let tools = ["list_tasks", "list_todos", "list_alarms"];
+            let families = family(tools.map(|n| FamilyTool::plain(fake(n))).to_vec());
+            let mut options = ToolsetOptions::new("sess-code", families);
+            options.code_mode = code_mode;
+            build(&registry, options, &approvals).toolset
+        };
+        let on = built(true);
+        let active = (on.active_tools)(0).unwrap();
+        assert!(active.contains(&RUN_CODE.to_string()));
+        assert!(active.contains(&"list_tasks".to_string()));
+        let run_code = on.tools.get(RUN_CODE).unwrap().spec();
+        let description = run_code.description.clone().unwrap();
+        assert!(description.contains("def list_tasks("));
+        assert!(!description.contains("def list_todos("));
+        assert!(!description.contains("def list_alarms("));
+
+        let off = built(false);
+        assert!(off.tools.get(RUN_CODE).is_none());
+        let active = (off.active_tools)(0).unwrap();
+        assert!(!active.contains(&RUN_CODE.to_string()));
+    }
+
     #[tokio::test]
     async fn excludes_disabled_tools_and_gates_search_policy_tools_until_mounted() {
         let approvals = ToolApprovals::default();

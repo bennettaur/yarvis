@@ -528,7 +528,7 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, complexity tiers, Yarvis's suggestions
+  - Assistant: the turn budget, code mode, complexity tiers, Yarvis's suggestions
     (accept or dismiss), delegation specialists and background jobs (with
     the session digest's consent).
   - Approvals, Account (passphrase, a new authenticator, backup codes,
