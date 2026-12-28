@@ -135,7 +135,7 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
         S::ExternalServices => (
             T::Correctness,
             "External services",
-            "Calls to other services and to models: what happens when one is slow, fails, limits you or answers with something unexpected, and what a model call costs.",
+            "Calls to other services and to models: what happens when one is slow, fails, limits you or answers with something unexpected. For a model, also answers used unchecked, input that can outgrow it, loops with no limit and a cache that never hits.",
         ),
         S::Complexity => (
             T::Maintainability,

@@ -54,7 +54,8 @@ use crate::features::review_workspaces::repo_instructions::{
 };
 use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
-    assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
+    assert_worktree_in_workspace, get_review_pr, ready_from, review_changed_submodules,
+    review_patch_sources, safe_message,
 };
 use crate::features::review_workspaces::test_commands::AllowedCommands;
 use crate::features::review_workspaces::triage::TriageRun;
@@ -1026,6 +1027,17 @@ async fn start_section_run(
     } else {
         let outside_author = inputs.detail.as_ref().is_none_or(|d| d.from_fork);
         (signs.as_ref()).and_then(|s| s.lock().expect("signs lock").not_needed(outside_author))
+    };
+    // The patches leave submodules out, so the rules can't see one that moved.
+    let not_needed = match not_needed {
+        Some(_)
+            if !review_changed_submodules(state, pr.clone(), inputs.review_deps)
+                .await?
+                .is_empty() =>
+        {
+            None
+        }
+        other => other,
     };
     if let Some(reason) = not_needed {
         let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;

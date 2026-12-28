@@ -540,7 +540,8 @@ diff there. What some of the checks say:
   isn't there yet. Fixed rules look for signs of these in the diff first. When
   there are none, no agent runs and the check shows **not needed**. **Run
   again** starts the agent anyway, and from then on the agent answers for that
-  PR. It also runs when part of the diff was too big or too slow to read.
+  PR. It also runs when Yarvis can't read part of the change: a diff too big or
+  too slow to read, a source file git calls binary, or a submodule that moved.
 - **External services** looks at calls to anything the code doesn't control: an
   API, another team's service, an email provider or a model. It asks what the
   code does when the other side is slow, fails, limits you or answers with
@@ -550,9 +551,14 @@ diff there. What some of the checks say:
   context window, agent loops with no limit, and prompts whose cache never
   hits. Untrusted text in a prompt, and what a model is allowed to do, stay with
   **Security**. Fixed rules look for such calls, and for timeouts, retries and
-  prompts, in the diff and the lines around it. When there are none, it shows
+  prompts, in the diff and the lines around it. A changed client, prompt or API
+  contract file (such as `orders_client.py`, `AGENTS.md` or `orders.proto`)
+  starts the check whatever the change is. When the rules find nothing, it shows
   **not needed**, as **Rollout** does. It always runs an agent for a PR from a
-  fork, and when part of the diff was too big or too slow to read.
+  fork, and when Yarvis can't read part of the change. If you picked a repo's
+  checks in **Settings → Repositories → Verification checks**, tick this one
+  there to get it: **Bugs** and **Code quality** leave these problems to it, so
+  without it no check looks for them.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a

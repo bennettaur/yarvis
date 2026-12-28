@@ -379,7 +379,7 @@ the background, and the attention bell tells you when they're done.
   after another, starting the next only when the last one's checks have
   ended, so a dozen agent runs per PR don't all start at once. You can name a
   preset: **quick** (summary, change map and risk), **security** (claim ledger,
-  risk, malicious intent, security, rollout and tests), **standard** (the default: every check
+  risk, malicious intent, security, rollout, external services and tests), **standard** (the default: every check
   but the flow diagram, the simpler-approach rating, the second opinion and the repo's own checks) or
   **full** (every check; the repo's own checks are included where the repo's settings
   allow them), and a model or effort that

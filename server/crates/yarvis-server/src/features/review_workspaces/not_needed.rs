@@ -11,6 +11,7 @@ use regex::Regex;
 
 use super::patch_files::{PatchIndexEntry, bulk_kind};
 use super::verification::ReportSection;
+use crate::features::factory::pr_review::is_binary_type;
 
 /// Files whose change can break a deploy or a rollback, whatever they contain.
 static ROLLOUT_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -55,7 +56,7 @@ pub struct RolloutSigns {
 }
 
 impl RolloutSigns {
-    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+    fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
             found: paths.into_iter().any(|p| ROLLOUT_PATH.is_match(p)),
         }
@@ -63,7 +64,7 @@ impl RolloutSigns {
 
     /// A removed line counts as much as an added one: dropping a field or a
     /// setting is what old code trips over.
-    pub fn on_patch(&mut self, patch: &str) {
+    fn on_patch(&mut self, patch: &str) {
         self.found = self.found
             || patch
                 .split('\n')
@@ -73,12 +74,12 @@ impl RolloutSigns {
                 .any(|l| ROLLOUT_LINE.is_match(l));
     }
 
-    pub fn found(&self) -> bool {
+    fn found(&self) -> bool {
         self.found
     }
 }
 
-pub fn rollout_not_needed(signs: &RolloutSigns) -> Option<&'static str> {
+fn rollout_not_needed(signs: &RolloutSigns) -> Option<&'static str> {
     (!signs.found()).then_some(
         "Not needed: this change touches no migration, stored data, queue, flag, setting or \
          deploy file that Yarvis's fixed rules know. Run it again to have an agent look anyway.",
@@ -99,42 +100,68 @@ static SERVICE_PATH: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Text a model is given, which is often a Markdown file.
 static PROMPT_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(^|/)(prompts?|agents?|skills?)/|prompts?\.\w+$|\.prompt$|(^|/)SKILL\.md$")
-        .expect("prompt path pattern")
+    Regex::new(
+        r"(?ix)
+        (^|/)(prompts?|agents?|skills?)/
+        | prompts?\.\w+$
+        | prompt[^/]*\.(md|markdown|txt|ya?ml|j2|jinja2?)$
+        | (^|/)(\.claude|claude-plugins|commands|routines|llms?|ai)/(.*/)?[^/]+\.(md|markdown)$
+        | (^|/)(AGENTS|CLAUDE|GEMINI|SKILL|copilot-instructions)(\.local)?\.md$
+        | \.mdc$ | (^|/)\.cursorrules$",
+    )
+    .expect("prompt path pattern")
 });
 
-static DOC_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.(md|markdown|rst|adoc)$").expect("doc path pattern"));
+/// Pages written for people wherever they are.
+static NAMED_DOC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)
+        (^|/)(README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|LICEN[CS]E|NOTICE|AUTHORS|CODE_OF_CONDUCT|SECURITY|SUPPORT|ROADMAP)([._-][^/]*)?\.(md|markdown)$
+        | \.(rst|adoc)$",
+    )
+    .expect("named doc pattern")
+});
+
+/// Any other Markdown can be text a model reads, so it is scanned like code.
+static DOCS_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|/)(docs?|documentation)/.*\.(md|markdown)$").expect("docs folder pattern")
+});
 
 /// Lines that call another service or a model, or decide what happens when it fails.
 static SERVICE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
         # HTTP clients.
-        \b\$?fetch\w*\( | axios | \bgot(\.\w+)?\( | \bky(\.\w+)?\( | undici | superagent | XMLHttpRequest
+        \bfetch\w*\( | axios | \bgot(\.\w+)?\( | \bky(\.\w+)?\( | undici | superagent
+        | XMLHttpRequest | \bxhr\b | \$\.(ajax|get|post|getJSON)\b | session\.(get|post|put|patch|delete|head|request|send)\(
         | EventSource | web_?socket | sendBeacon
         | \brequests\. | \bhttpx\b | aiohttp | urllib | urlopen | \bimport\s+requests\b
         | Net::HTTP | Faraday | HTTParty | RestClient | Typhoeus | \bExcon\b | \bURI\.open
-        | \bhttps?\.(get|post|postform|put|patch|delete|head|request|newrequest\w*|client|defaultclient)\b
+        | (\b|_)https?\.(get|post|put|patch|delete|head|request|newrequest|send|do|client|defaultclient)\w*
+        | \bhttp::\w+\( | http_?request | (?-i:\.Do\(\w*[rR]eq) | (?-i:\bReq\.\w+!?\()
+        | \.(get|post|put|patch|delete|send)\w*async\( | file_get_contents
         | ok_?http | http_?client | http_?url_?connection | rest_?template | web_?client | retrofit | feign
         | reqwest | \bureq\b | \bhyper(_util)?:: | octocrab
         | URLSession | URLRequest | Alamofire | \bAF\.request
         | guzzle | \bcurl(_|\b) | \bwget\b | \bgh\s+api\b | RestSharp | HTTPoison | \bdio\.
         | \buse(Query|Mutation|SWR\w*)\b
         # A client this list can't name.
+        | \brest\.\w+\.\w+\(
         | client(::new|\(|\.|\)|\s*[:=]) | _client\b | \bsdk\b | [-_/]sdk\b
         | \bapi\w*\.\w+\( | \bapi_?(key|token|client|url|base|host|version)\b
         | base_?url | endpoint | webhook | graphql | \bgql\b | \bt?rpc | grpc | tonic:: | \w+Stub\b
         | json-?rpc | \bsoap | wsdl
         # Named services.
         | stripe | twilio | sendgrid | mailgun | postmark | slack | octokit | shopify | plaid | algolia
+        | \bnotion\b | \bjira | hubspot | salesforce | zendesk | airtable | discord | telegram | \bbot\.\w+\(
+        | (\b|_)s3\w*\.\w+\( | (put|get|update|delete|query|scan|batch_\w+)_item\( | \bnew\s+\w+Command\(
         | boto3? | botocore | aws[-_.]?sdk | \baws_\w+:: | googleapis | google[-_.]cloud | firebase | supabase | \bazure
         | kafka | \b(sqs|sns)\b | pub_?sub | rabbit_?mq | \bamqp | publish
-        | smtp | nodemailer | send_?e?mail | deliver_(now|later)
+        | smtp | nodemailer | send_?message\w*\( | send_?e?mail | deliver_(now|later)
         # What happens when a call fails, waits or is refused.
         | \btime_?out | _time_?out | (connect|read|write|request|response|fetch|http|call|socket|idle|max|total|default)timeout
         | abort_?(controller|signal) | \bdeadline
-        | retr(y|ies) | back_?off | jitter | tenacity | circuit_?breaker | idempoten
+        | retr(y|ies) | max_?(attempts?|tries) | back_?off | jitter | tenacity | circuit_?breaker | idempoten
         | rate_?-?limit | too_?many_?requests | \bthrottl
         | status_?code | raise_for_status | \bres(p|ponse)?\.(ok|status|json|text|body|data|headers)\b
         | \b(401|429|502|503|504)\b
@@ -143,7 +170,8 @@ static SERVICE_LINE: LazyLock<Regex> = LazyLock::new(|| {
         | openai | anthropic | \bclaude | gemini | \bgpt | bedrock | vertex_?ai | mistral | cohere | ollama
         | groq | deepseek | open_?router | hugging_?face | lang_?(chain|graph) | llama | litellm | crewai
         | autogen | \bdspy | pydantic_?ai | \bllms?\b | llm_ | _llm | (?-i:[a-z]LLM)
-        | (generate|stream)_?(text|object) | prompt | completions?\b | embeddings?\b
+        | (model|agent|chain|graph|crew)\.a?(invoke|run|stream|batch|generate|predict|kickoff)\w*\(
+        | \bmessages\.(create|stream)\( | (generate|stream)_?(text|object|content) | prompt | completions?\b | embeddings?\b
         | max_?(output_?|completion_?)?tokens | \btemperature\b | tool_?(choice|use|calls?)\b
         | (stop|finish)_?reason | response_?format | cache_?control | context_?window
         | tokeni[sz]er | tiktoken | count_?tokens | max_?(turns|steps|iterations)"#,
@@ -164,10 +192,15 @@ fn is_service_line(line: &str) -> bool {
             .any(|c| &c[1] != XML_NAMESPACE_HOST)
 }
 
+fn is_prompt(path: &str) -> bool {
+    PROMPT_PATH.is_match(path) && !NAMED_DOC.is_match(path)
+}
+
 /// Whether a file runs nothing and no model reads it: a doc page, or a lockfile
 /// full of download links.
 fn calls_nothing(path: &str) -> bool {
-    (DOC_PATH.is_match(path) && !PROMPT_PATH.is_match(path))
+    NAMED_DOC.is_match(path)
+        || (DOCS_FOLDER.is_match(path) && !is_prompt(path))
         || bulk_kind(path, &BTreeSet::new(), false) == Some("lockfile")
 }
 
@@ -178,9 +211,8 @@ pub struct ServiceSigns {
 }
 
 impl ServiceSigns {
-    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
-        let by_path =
-            |p: &str| PROMPT_PATH.is_match(p) || (SERVICE_PATH.is_match(p) && !calls_nothing(p));
+    fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let by_path = |p: &str| is_prompt(p) || (SERVICE_PATH.is_match(p) && !calls_nothing(p));
         Self {
             found: paths.into_iter().any(by_path),
         }
@@ -188,7 +220,7 @@ impl ServiceSigns {
 
     /// Unchanged lines count too: a change beside a call often changes what is
     /// done with its answer, and names no service itself.
-    pub fn on_patch(&mut self, path: &str, patch: &str) {
+    fn on_patch(&mut self, path: &str, patch: &str) {
         self.found = self.found
             || (!calls_nothing(path)
                 && patch
@@ -197,13 +229,16 @@ impl ServiceSigns {
                     .any(is_service_line));
     }
 
-    pub fn found(&self) -> bool {
+    fn found(&self) -> bool {
         self.found
     }
 }
 
 /// `outside_author` is true for a PR from a fork, or one whose origin isn't known.
-pub fn services_not_needed(signs: &ServiceSigns, outside_author: bool) -> Option<&'static str> {
+/// Someone outside the project is likelier to call a service in a way these rules
+/// don't know. The rollout check ignores it on purpose: a migration or a setting
+/// looks the same whoever writes it.
+fn services_not_needed(signs: &ServiceSigns, outside_author: bool) -> Option<&'static str> {
     (!signs.found() && !outside_author).then_some(
         "Not needed: this change has no call to another service or a model that Yarvis's fixed \
          rules know. Run it again to have an agent look anyway.",
@@ -211,12 +246,16 @@ pub fn services_not_needed(signs: &ServiceSigns, outside_author: bool) -> Option
 }
 
 /// Whether the rules saw the whole diff. They can't rule anything out from a
-/// patch that was cut off, too large or too slow to read. A binary file holds
-/// nothing they look for.
+/// patch that was cut off, too large or too slow to read, or from a source file git
+/// calls binary because it holds a NUL byte. An image or a font holds nothing they
+/// look for.
 pub fn all_read(index: &[PatchIndexEntry]) -> bool {
-    !index
-        .iter()
-        .any(|e| e.hides_changes() && e.no_patch.as_deref() != Some("binary"))
+    let harmless = |path: &str| is_binary_type(&path.to_lowercase());
+    !index.iter().any(|e| {
+        let harmless_binary =
+            e.binary && harmless(&e.path) && e.old_path.as_deref().is_none_or(harmless);
+        e.hides_changes() && !harmless_binary
+    })
 }
 
 /// What the rules found for a check that may not need an agent.
@@ -408,6 +447,54 @@ mod tests {
                 "src/Orders.java",
                 "+    builder.connectTimeout(Duration.ofSeconds(2));",
             ),
+            ("app/orders.py", "+MAX_ATTEMPTS = 10"),
+            // Calls whose import, with the library's name, is outside the hunk.
+            ("app/orders.py", "+    self.session.post(url, json=body)"),
+            ("app/orders.py", "+    r = session.get(url)"),
+            ("src/orders.js", "+  $.ajax({ url, success: show });"),
+            ("src/orders.js", "+  xhr.open('GET', url);"),
+            (
+                "src/Orders.java",
+                "+    var r = HttpRequest.newBuilder(uri).build();",
+            ),
+            ("src/Orders.php", "+    $body = file_get_contents($url);"),
+            ("src/Orders.php", "+    $r = Http::post($url, $body);"),
+            ("orders/load.go", "+\tresp, err := http.Do(req)"),
+            ("src/Orders.cs", "+    var r = await _http.GetAsync(url);"),
+            ("lib/orders.ex", "+    body = Req.get!(url).body"),
+            (
+                "app/store.py",
+                "+    s3.put_object(Bucket=b, Key=k, Body=data)",
+            ),
+            ("app/store.py", "+    s3.upload_fileobj(f, b, k)"),
+            ("src/store.js", "+  await s3.putObject(params).promise();"),
+            (
+                "src/store.ts",
+                "+  await c.send(new PutObjectCommand(params));",
+            ),
+            ("app/store.py", "+    table.put_item(Item=order)"),
+            (
+                "src/prs.ts",
+                "+  const pr = await github.rest.pulls.get(args);",
+            ),
+            ("src/notes.ts", "+  await notion.pages.create(page);"),
+            (
+                "src/issues.ts",
+                "+  const issue = await jira.getIssue(key);",
+            ),
+            ("src/notify.js", "+  bot.sendMessage(chatId, text);"),
+            ("app/triage.py", "+    r = model.generate_content(parts)"),
+            (
+                "src/triage.ts",
+                "+  const m = await ai.messages.create(params);",
+            ),
+            ("app/triage.py", "+    out = model.invoke(question)"),
+            ("app/triage.py", "+    out = agent.run(question)"),
+            // Markdown that isn't clearly a doc can be text a model reads.
+            (
+                "src/features/triage.md",
+                "+Use the search tool_calls first.",
+            ),
             // The call is on an unchanged line beside the change.
             (
                 "src/orders.ts",
@@ -426,6 +513,15 @@ mod tests {
             "src/prompts/summary.md",
             "agents/reviewer.md",
             "app/summary_prompt.txt",
+            "app/system_prompt_v2.md",
+            "src/heads_down/routines/review-prep.md",
+            "claude-plugins/review/shared/findings.md",
+            ".claude/commands/ship.md",
+            "AGENTS.md",
+            "apps/web/CLAUDE.md",
+            "src/llm/triage.md",
+            "src/ai/rules.md",
+            "docs/prompts/triage.md",
         ] {
             assert!(service_signs(path, "+x"), "{path}");
         }
@@ -472,7 +568,16 @@ mod tests {
                 "orders/sort.go",
                 "+\tsort.Slice(orders, func(i, j int) bool { return less(i, j) })",
             ),
+            ("src/totals.ts", "+  const n = counts.get(key) ?? 0;"),
+            ("app/models/cart.py", "+    self.items.append(item)"),
             // Docs and lockfiles link to services without calling them.
+            (
+                "README.md",
+                "+Set the API key, then call https://api.example.com.",
+            ),
+            ("src/agents/README.md", "+Each agent calls Claude."),
+            ("packages/ai/CHANGELOG.md", "+- Retry a timeout."),
+            ("src/features/notes.md", "+Totals are rounded up."),
             (
                 "docs/setup.md",
                 "+See https://stripe.com/docs for the webhook.",
@@ -505,8 +610,8 @@ mod tests {
 
     #[test]
     fn a_diff_with_an_unread_patch_rules_nothing_out() {
-        let entry = |truncated: bool, no_patch: Option<&str>| PatchIndexEntry {
-            path: "src/a.ts".into(),
+        let entry = |path: &str, truncated: bool, no_patch: Option<&str>| PatchIndexEntry {
+            path: path.into(),
             old_path: None,
             status: "modified".into(),
             additions: 1,
@@ -522,13 +627,19 @@ mod tests {
             marked_by_pr: false,
             long_lines: 0,
         };
-        let read = entry(false, None);
-        assert!(all_read(&[read.clone(), entry(false, Some("binary"))]));
-        assert!(!all_read(&[read.clone(), entry(true, None)]));
-        assert!(!all_read(&[
-            read,
-            entry(false, Some("the diff took too long to read"))
-        ]));
+        let read = entry("src/a.ts", false, None);
+        let slow = Some("the diff took too long to read");
+        let image = entry("docs/Shot.PNG", false, Some("binary"));
+        assert!(all_read(&[read.clone(), image.clone()]));
+        assert!(!all_read(&[read.clone(), entry("src/b.ts", true, None)]));
+        assert!(!all_read(&[read.clone(), entry("src/b.ts", false, slow)]));
+        // Git calls a source file binary when it holds a NUL byte.
+        assert!(!all_read(&[read, entry("src/b.ts", false, Some("binary"))]));
+        let was_code = PatchIndexEntry {
+            old_path: Some("src/b.ts".into()),
+            ..image
+        };
+        assert!(!all_read(&[was_code]));
     }
 
     #[test]

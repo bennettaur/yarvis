@@ -68,6 +68,7 @@ use super::review_workspaces_core::fixture::{sh, write};
 use super::review_workspaces_core::kickoff::fake_claude as fake_program;
 use super::review_workspaces_core::{Env, Gate, github, github_json};
 use crate::github::{Fake as FakeGithub, setup as setup_github};
+use crate::review_workspaces_decision_checks::add_submodule;
 
 fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
@@ -4495,6 +4496,21 @@ async fn skips_an_external_services_check_with_no_call_until_it_is_run_again() {
             v.checklist(&ws, &pr).await["report"]["externalServices"] == pass()
         })
         .await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_moved_submodule_starts_the_agents_the_rules_would_skip() {
+    let v = Verify::new().await;
+    add_submodule(&v.env.remote, "vendor/lib");
+    let (ws, pr, _) = v.ready().await;
+    let gated = ["rollout", "externalServices"];
+    v.verify_sections(&ws, &pr, &gated).await;
+    v.release();
+    for section in gated {
+        v.wait_for_result(&ws, &pr, section).await;
+        assert_eq!(v.not_needed(&ws, &pr, section).await, None, "{section}");
+    }
     v.finish().await;
 }
 
