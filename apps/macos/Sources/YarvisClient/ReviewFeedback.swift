@@ -48,14 +48,10 @@ public struct ReportFeedback: Codable, Sendable, Equatable, Identifiable {
     public var section: String
     public var kind: String
     public var itemKey: String
-    /// Raw values of `FeedbackVerdict`, `FeedbackRating` and `FeedbackAction`.
+    /// Raw values of `FeedbackVerdict` and `FeedbackRating`.
     public var verdict: String?
     public var rating: String?
     public var reason: String?
-    public var actions: [String]
-    public var updatedAt: String
-
-    public func did(_ action: FeedbackAction) -> Bool { actions.contains(action.rawValue) }
 }
 
 /// What to save on one item: a verdict, taking one back, or something done with it.
@@ -127,14 +123,14 @@ private let maxKeyTitleUnits = 600
 /// place. It has to be byte for byte what the web's `JSON.stringify` gives, or
 /// what was said in one app wouldn't show in the other.
 public func feedbackItemKey(_ kind: FeedbackKind, _ item: FeedbackItem) -> String {
-    let title = javaScriptJSONString(item.title.utf16.prefix(maxKeyTitleUnits))
-    let path = javaScriptJSONString((item.path ?? "").utf16.prefix(Int.max))
+    let title = javaScriptJSONString(Array(item.title.utf16.prefix(maxKeyTitleUnits)))
+    let path = javaScriptJSONString(Array((item.path ?? "").utf16))
     return "[\"\(kind.rawValue)\",\(title),\(path),\(item.line.map(String.init) ?? "\"\"")]"
 }
 
 /// Works on UTF-16 because the cut can fall inside a character, which
 /// `JSON.stringify` writes as an escaped half.
-private func javaScriptJSONString(_ units: Substring.UTF16View) -> String {
+private func javaScriptJSONString(_ all: [UInt16]) -> String {
     var out = "\""
     var pending: [UInt16] = []
     func flush() {
@@ -145,7 +141,6 @@ private func javaScriptJSONString(_ units: Substring.UTF16View) -> String {
         flush()
         out += "\\u" + String(repeating: "0", count: 4 - String(unit, radix: 16).count) + String(unit, radix: 16)
     }
-    let all = Array(units)
     var i = 0
     while i < all.count {
         let unit = all[i]

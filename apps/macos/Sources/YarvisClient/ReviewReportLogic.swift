@@ -80,7 +80,7 @@ public let impactLabels: [Int: String] = [1: "minimal", 2: "low", 3: "moderate",
 /// The risk level an impact band implies, mirroring the server's; the level
 /// shows beside the band only when the agent judged it differently.
 public func riskLevel(forBand band: Int) -> String {
-    band >= 4 ? "high" : band == 3 ? "medium" : "low"
+    band >= highImpactBand ? "high" : band == 3 ? "medium" : "low"
 }
 
 public let tripwireLabels: [String: String] = [
@@ -439,22 +439,19 @@ public func guideMove(_ guide: PrGuide, from step: Int, _ move: GuideMove) -> Gu
 
 // MARK: Verification inputs
 
-/// What the decision panel and export judge by. CI results or a stack read
+/// What the page, decision panel and export judge by. CI results or a stack read
 /// at another commit than the checklist's would point at different lines, so
 /// they are left out.
 public struct DecisionInputs: Sendable, Equatable {
     public var evidence: [EvidenceItem]?
     public var upstack: VerificationUpstack?
-    /// Sections whose result is for the PR's head.
-    public var currentSections: Set<String>
 }
 
 public func decisionInputs(checklist: VerificationChecklist, evidence: VerificationEvidence?,
                            upstack: VerificationUpstack?) -> DecisionInputs {
     DecisionInputs(
         evidence: evidence.flatMap { $0.headSha == checklist.headSha ? $0.items : nil },
-        upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil },
-        currentSections: Set(checklist.items.filter { $0.result?.current == true }.map(\.section)))
+        upstack: upstack.flatMap { $0.headSha == checklist.headSha ? $0 : nil })
 }
 
 /// What a "Run" sends beyond its sections. Empty picks mean the Settings choice.

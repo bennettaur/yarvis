@@ -156,8 +156,9 @@ Native:
   many went up. An accept that lands on a draft that changed since it was
   shown is reopened, and posting reads the drafts first and stops if the
   accepted ones changed. What the Verification tab shows where is decided in
-  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests, so
-  a rule changed there is changed here. "Was this right?" and what was done
+  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests
+  (all but suggestions for stopping a recurring problem and which results
+  were reused), so a rule changed there is changed here. "Was this right?" and what was done
   with an item are `GET` and `PUT …/prs/{prId}/verification/feedback`
   (`ReviewFeedback.swift`); an item's key must match the web's
   `JSON.stringify` byte for byte, or one app wouldn't show the other's

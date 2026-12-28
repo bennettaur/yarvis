@@ -121,33 +121,39 @@ final class ReviewVerificationModel: ReviewTabModel {
         }
     }
 
-    /// Saves each in turn. The server decides what folds, so what was read from it is read again.
+    /// Saves each in turn, stopping at the first that fails.
     func saveFeedback(_ inputs: [FeedbackInput], _ pr: ReviewPrModel) async throws {
-        defer {
-            // Read after the save, since a read already running may miss it.
-            loadFeedback()
-            if inputs.contains(where: \.changesWhatFolds) {
-                pr.loadChecklist(force: true)
-                pr.loadDrafts(force: true)
-            }
-        }
-        for input in inputs {
-            let saved = try await client.saveVerificationFeedback(workspaceId: workspaceId, prId: prId, input)
-            feedback = feedback.filter { $0.id != saved.id } + [saved]
-        }
+        defer { reloadAfterFeedback(inputs, pr) }
+        for input in inputs { try await save(input) }
     }
 
     /// What the reviewer did is worth keeping, but failing to keep it mustn't undo the action.
-    private func record(_ input: FeedbackInput?, _ pr: ReviewPrModel) async {
-        guard let input else { return }
-        try? await saveFeedback([input], pr)
+    private func record(_ inputs: [FeedbackInput], _ pr: ReviewPrModel) async {
+        guard !inputs.isEmpty else { return }
+        for input in inputs { try? await save(input) }
+        reloadAfterFeedback(inputs, pr)
+    }
+
+    private func save(_ input: FeedbackInput) async throws {
+        let saved = try await client.saveVerificationFeedback(workspaceId: workspaceId, prId: prId, input)
+        feedback = feedback.filter { $0.id != saved.id } + [saved]
+    }
+
+    /// The server decides what folds, so what was read from it is read again.
+    private func reloadAfterFeedback(_ inputs: [FeedbackInput], _ pr: ReviewPrModel) {
+        // Read after the save, since a read already running may miss it.
+        loadFeedback()
+        if inputs.contains(where: \.changesWhatFolds) {
+            pr.loadChecklist(force: true)
+            pr.loadDrafts(force: true)
+        }
     }
 
     func ask(_ request: AskAboutLines, _ pr: ReviewPrModel, record input: FeedbackInput?) async throws -> String {
         let insight = try await client.askAboutLines(ref, request)
         // So the diff tabs show it beside the code.
         pr.loadInsights(force: true)
-        await record(input, pr)
+        Task { await record([input].compactMap { $0 }, pr) }
         return insight.answer
     }
 
@@ -267,7 +273,7 @@ final class ReviewVerificationModel: ReviewTabModel {
                 posts[key] = .postedToPr(onFile: result.placement == .file)
                 pr.loadDetail(force: true)
                 pr.invalidateLastReview()
-                await record(input, pr)
+                await record([input].compactMap { $0 }, pr)
             } catch {
                 posts[key] = .failed(error.localizedDescription)
             }
@@ -282,7 +288,7 @@ final class ReviewVerificationModel: ReviewTabModel {
                 _ = try await client.addFindingToWorkspace(workspaceId: linked.id, workspaceRepoId: linked.workspaceRepoId,
                                                            path: path, line: line, body: body)
                 posts[key] = .added
-                await record(input, pr)
+                await record([input].compactMap { $0 }, pr)
             } catch {
                 posts[key] = .failed(error.localizedDescription)
             }
@@ -336,6 +342,8 @@ final class ReviewVerificationModel: ReviewTabModel {
         let head = pr.pr.headSha ?? ""
         let already = postedIds(head: head)
         let seen = pr.pr.seen
+        // The runs the drafts came from; a check that finishes meanwhile would be a newer one.
+        let items = pr.checklist.value?.items ?? []
         run("decide") { [self] in
             let outcome = await sendChangesRequest(client: client, ref: ref, chosen: chosen, summary: summary,
                                                             seen: seen, posted: already)
@@ -349,6 +357,8 @@ final class ReviewVerificationModel: ReviewTabModel {
             // Whatever went up shows on the PR, even when the rest didn't.
             refreshAfterDecision(pr)
             deciding = false
+            // Its own task, so another decision doesn't cancel it.
+            Task { await record(postedFeedback(outcome.landed, items: items), pr) }
         }
     }
 

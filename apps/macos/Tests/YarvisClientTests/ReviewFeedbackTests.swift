@@ -28,7 +28,7 @@ import Testing
         let item = FeedbackItem(title: "Leak", detail: "d", path: "a.ts", line: 3)
         let saved = try await client.saveVerificationFeedback(workspaceId: "w", prId: "p", FeedbackInput(
             runId: "r", section: "bugs", kind: .finding, item: item, change: .verdict(.rejected, reason: "No")))
-        #expect(saved.did(.postedPr))
+        #expect(saved.verdict == "rejected" && saved.reason == "No")
         _ = try await client.saveVerificationFeedback(workspaceId: "w", prId: "p", FeedbackInput(
             runId: "r", section: "bugs", kind: .finding, item: item, change: .clearVerdict))
         let sent = StubProtocol.recorded(id)
@@ -37,8 +37,27 @@ import Testing
         #expect(first?["verdict"]?.stringValue == "rejected")
         #expect(first?["reason"]?.stringValue == "No")
         #expect(first?["itemKey"]?.stringValue == #"["finding","Leak","a.ts",3]"#)
+        #expect(sent.allSatisfy { $0.0.url?.path().hasSuffix("/review-workspaces/w/prs/p/verification/feedback") == true })
         // Null clears it; leaving the key out would change nothing.
         #expect(bodyJSON(sent[1].1)?["verdict"] == .null)
+    }
+
+    @Test func anActionLeavesTheVerdictAloneAndARerateCarriesItsRating() {
+        func body(_ change: FeedbackChange) -> JSONValue {
+            FeedbackInput(runId: "r", section: "bugs", kind: .finding, item: FeedbackItem(title: "t", detail: ""), change: change).body
+        }
+        #expect(body(.action(.asked))["action"] == .string("asked"))
+        #expect(body(.action(.asked))["verdict"] == nil)
+        #expect(body(.verdict(.rerated, rating: .low, reason: ""))["rating"] == .string("low"))
+        #expect(body(.verdict(.rerated, rating: .low))["verdict"] == .string("rerated"))
+    }
+
+    @Test func readsWhatWasSaid() async throws {
+        let list = #"{"feedback":[{"id":"f1","runId":"r","section":"bugs","kind":"finding","itemKey":"k","verdict":null,"rating":null,"reason":null,"actions":["asked"],"updatedAt":"t"}]}"#
+        let (session, _) = StubProtocol.session { _, _ in (200, json(list)) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        let rows = try await client.verificationFeedback(workspaceId: "w", prId: "p")
+        #expect(rows.map(\.id) == ["f1"])
     }
 
     @Test func clearingAnEarlierAnswerUsesTheKeyItWasSavedUnder() {
@@ -46,6 +65,7 @@ import Testing
                                            item: FeedbackItem(title: "Leak", detail: "d"))
         let input = FeedbackInput(clearing: answer)
         #expect(input?.itemKey == "saved-key")
+        #expect(input?.body["itemKey"] == .string("saved-key"))
         #expect(input?.runId == "old")
         #expect(input?.change == .clearVerdict)
         var unknown = answer
@@ -65,7 +85,7 @@ import Testing
     @Test func findsWhatWasSaidAboutAnItemOnlyInItsOwnRun() {
         let item = FeedbackItem(title: "Leak", detail: "d")
         let row = ReportFeedback(id: "f", runId: "r", section: "bugs", kind: "finding", itemKey: feedbackItemKey(.finding, item),
-                                 verdict: "accepted", actions: [], updatedAt: "")
+                                 verdict: "accepted")
         #expect(feedback([row], runId: "r", section: "bugs", kind: .finding, item: item) == row)
         #expect(feedback([row], runId: "other", section: "bugs", kind: .finding, item: item) == nil)
         #expect(feedback([row], runId: nil, section: "bugs", kind: .finding, item: item) == nil)

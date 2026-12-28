@@ -304,8 +304,8 @@ Native:
     commits.
   - Verification is one page laid out as on the web: the verdict and why it
     isn't ready, what needs an answer (worst first), what to read, what isn't
-    covered, then folds for the rest, with the checks and scores last. Each
-    item can be posted to the PR or added to the connected workspace, asked
+    covered, then folds for the rest, with the checks and scores last. Items
+    can be posted to the PR or added to the connected workspace, asked
     about, and answered with "Was this right?". Approve and Request changes
     stay at the bottom of the tab. Not there yet: running a claim's test,
     suggestions for stopping a problem from recurring, and saying that a

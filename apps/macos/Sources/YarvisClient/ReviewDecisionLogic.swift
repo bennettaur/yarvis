@@ -290,6 +290,8 @@ public struct RequestChangesOutcome: Sendable, Equatable {
     public var posted: Set<String>
     /// Nil when the verdict went through.
     public var error: String?
+    /// The drafts this attempt put on the PR, on a line or in the summary.
+    public var landed: [DraftComment] = []
 }
 
 /// Posts each chosen draft that has a line, one at a time, then the verdict.
@@ -300,15 +302,30 @@ public struct RequestChangesOutcome: Sendable, Equatable {
 public func sendChangesRequest(client: YarvisClient, ref: PrRef, chosen: [DraftComment], summary: String,
                            seen: SeenCommits, posted: Set<String>) async -> RequestChangesOutcome {
     var posted = posted
+    var landed: [DraftComment] = []
     do {
         for d in chosen {
             guard let path = d.path, let line = d.line, !posted.contains(d.id) else { continue }
             _ = try await client.postPrComment(ref, NewPrComment(path: path, line: line, body: d.body), seen: seen)
             posted.insert(d.id)
+            landed.append(d)
         }
         try await client.applyReviewAction(ref, .requestChanges, body: summary, seen: seen)
-        return RequestChangesOutcome(posted: [], error: nil)
+        // The reviewer may have written a ticked comment out of the summary.
+        landed += chosen.filter { d in
+            let text = d.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !d.isOnLine && !text.isEmpty && summary.contains(text)
+        }
+        return RequestChangesOutcome(posted: [], error: nil, landed: landed)
     } catch {
-        return RequestChangesOutcome(posted: posted, error: error.localizedDescription)
+        return RequestChangesOutcome(posted: posted, error: error.localizedDescription, landed: landed)
+    }
+}
+
+/// Feedback saying each draft was posted, under the run that wrote its item. CI entries have none.
+public func postedFeedback(_ drafts: [DraftComment], items: [ChecklistItem]) -> [FeedbackInput] {
+    drafts.compactMap { d in
+        guard let about = d.about, let run = items.first(where: { $0.section == about.section })?.result else { return nil }
+        return FeedbackInput(runId: run.id, section: about.section, kind: about.kind, item: about.item, change: .action(.postedPr))
     }
 }

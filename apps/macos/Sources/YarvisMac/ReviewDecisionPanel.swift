@@ -149,7 +149,7 @@ private struct ReviewRequestChangesForm: View {
                         Text(d.title).font(.callout)
                         Text(d.source).font(.caption).foregroundStyle(.secondary)
                         if let path = d.path, let line = d.line {
-                            Text("\(path):\(line)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            Text(verbatim: "\(path):\(line)").font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                         } else {
                             Text("in the summary").font(.caption).foregroundStyle(.secondary)
                         }

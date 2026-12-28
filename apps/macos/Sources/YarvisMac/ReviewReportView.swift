@@ -89,7 +89,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
-                WrapLayout(spacing: 10) {
+                WrapLayout(spacing: 5) {
                     Text(page.verdict.label)
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 8)
@@ -116,10 +116,10 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
     }
 
     /// Why the verdict isn't ready, as counts that open the section naming each one.
-    private var why: some View {
-        HStack(spacing: 5) {
-            Text("Why:").foregroundStyle(.secondary)
-            ForEach(Array(page.reasons.enumerated()), id: \.offset) { i, reason in
+    @ViewBuilder private var why: some View {
+        Text("Why:").foregroundStyle(.secondary)
+        ForEach(Array(page.reasons.enumerated()), id: \.offset) { i, reason in
+            HStack(spacing: 5) {
                 if i > 0 { Text("·").foregroundStyle(.tertiary).accessibilityHidden(true) }
                 if let place = reason.listedIn {
                     Button {
@@ -133,7 +133,6 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                 }
             }
         }
-        .font(.caption)
     }
 
     private var verdictColor: Color {
@@ -182,11 +181,11 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         let isCurrent = page.currentSections.contains("summary")
         return VStack(alignment: .leading, spacing: 10) {
             ReviewSectionTitle("Read these (\(page.reads.count))\(isCurrent ? "" : " · older head")")
-            ForEach(page.reads, id: \.self) { ReviewMustRead(entry: $0, raisedAbove: false, isCurrent: isCurrent, ctx: ctx) }
+            ForEach(keyed(page.reads, by: readKey)) { ReviewMustRead(entry: $0.item, raisedAbove: false, isCurrent: isCurrent, ctx: ctx) }
             CountedFold(title: "More places to read", count: page.moreReads.count,
                         detail: flagged > 0 ? "\(page.moreReads.count), \(flagged) with something that looks off" : nil) {
-                ForEach(Array(page.moreReads.enumerated()), id: \.offset) { _, m in
-                    ReviewMustRead(entry: m.entry, raisedAbove: m.raisedAbove, isCurrent: isCurrent, ctx: ctx)
+                ForEach(keyed(page.moreReads) { readKey($0.entry) }) { m in
+                    ReviewMustRead(entry: m.item.entry, raisedAbove: m.item.raisedAbove, isCurrent: isCurrent, ctx: ctx)
                 }
             }
         }
@@ -262,8 +261,8 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
     }
 
     private func claimList(_ claims: [VerificationClaim]) -> some View {
-        ForEach(Array(claims.enumerated()), id: \.offset) { _, c in
-            ReviewClaimRow(claim: c, isCurrent: page.currentSections.contains("claims"), ctx: ctx)
+        ForEach(keyed(claims) { "\($0.source):\($0.claim):\($0.path ?? ""):\($0.line ?? 0)" }) { c in
+            ReviewClaimRow(claim: c.item, isCurrent: page.currentSections.contains("claims"), ctx: ctx)
         }
     }
 
@@ -281,7 +280,8 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
     }
 
     private func unclaimedList(_ items: [SeenBehaviour]) -> some View {
-        ForEach(Array(items.enumerated()), id: \.offset) { _, u in
+        ForEach(keyed(items) { "\($0.behaviour):\($0.path):\($0.line ?? 0)" }) { row in
+            let u = row.item
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: u.behaviour).font(.callout).textSelection(.enabled)
                 ReviewLocation(ctx: ctx, path: u.path, line: u.line)
@@ -311,7 +311,8 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         let unmapped = report?.changeMap?.unmapped ?? []
         let files = Set(page.themes.flatMap { $0.files.map(\.path) } + unmapped)
         return CountedFold(title: "Other files, by theme", count: files.count) {
-            ForEach(Array(page.themes.enumerated()), id: \.offset) { _, t in
+            ForEach(keyed(page.themes, by: \.title)) { row in
+                let t = row.item
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         ReviewThemeChips(theme: t)
@@ -403,6 +404,14 @@ struct ReviewLocation: View {
             ReviewPathLink(path: path, line: line, suffix: suffix, canOpen: ctx.canOpen(path)) { ctx.open(path, line) }
         }
     }
+}
+
+private func readKey(_ entry: VerificationMustRead) -> String {
+    "\(entry.path)\(rangeSuffix(entry.lines)):\(entry.reason)"
+}
+
+private func changeKey(_ c: VerificationChange) -> String {
+    "\(c.title):\(c.path ?? ""):\(c.line ?? 0)"
 }
 
 private func rangeSuffix(_ r: LineRange?) -> String {
@@ -629,8 +638,8 @@ private struct ReviewProblem: View {
     @ViewBuilder private var attention: some View {
         if case .risk(let changes) = item.source, !changes.isEmpty {
             ReviewFold(title: "\(changes.count) \(changes.count == 1 ? "change" : "changes") scored 4 or 5") {
-                ForEach(Array(changes.enumerated()), id: \.offset) { _, c in
-                    ReviewAttentionChange(change: c, mitigations: report?.risk?.mitigations ?? [], isCurrent: item.current, ctx: ctx)
+                ForEach(keyed(changes, by: changeKey)) { c in
+                    ReviewAttentionChange(change: c.item, mitigations: report?.risk?.mitigations ?? [], isCurrent: item.current, ctx: ctx)
                 }
             }
         }
@@ -699,7 +708,8 @@ private struct ReviewMustRead: View {
             // The diff is read at the current head, so it matches only current must-reads.
             if isCurrent { ReviewDiffSnippet(path: entry.path, lines: entry.lines, ctx: ctx) }
             ReviewItemActions(ctx: ctx, target: mustReadTarget(entry), current: isCurrent)
-            ForEach(Array((entry.flags ?? []).enumerated()), id: \.offset) { _, flag in
+            ForEach(keyed(entry.flags ?? []) { "\($0.note):\($0.line ?? 0)" }) { row in
+                let flag = row.item
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Chip(text: "LOOKS OFF", color: .orange,
@@ -752,7 +762,7 @@ private struct ReviewDiffSnippet: View {
             .padding(.top, 4)
         }
         .font(.caption)
-        .task(id: "\(isOpen):\(ctx.context.pr.pr.headSha ?? "")") {
+        .task(id: "\(isOpen):\(ctx.context.pr.pr.headSha ?? ""):\(path)\(rangeSuffix(lines))") {
             guard isOpen else { return }
             load = nil
             let pr = ctx.context.pr
@@ -960,8 +970,8 @@ private struct ReviewScores: View {
                 VerificationProof(text: m.addresses.isEmpty ? m.text : "\(m.text) (limits: \(m.addresses))", path: m.path, line: m.line)
             }, ctx: ctx)
             if !isListedAbove {
-                ForEach(Array(attentionChanges(report).enumerated()), id: \.offset) { _, c in
-                    ReviewAttentionChange(change: c, mitigations: risk.mitigations,
+                ForEach(keyed(attentionChanges(report), by: changeKey)) { c in
+                    ReviewAttentionChange(change: c.item, mitigations: risk.mitigations,
                                           isCurrent: page.currentSections.contains("risk"), ctx: ctx)
                 }
             }
@@ -1092,7 +1102,7 @@ struct WrapLayout: Layout {
         let width = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = size(of: view, in: width)
             if x > 0 && x + size.width > width {
                 y += rowHeight + 4
                 x = 0
@@ -1105,10 +1115,17 @@ struct WrapLayout: Layout {
         return CGSize(width: min(widest, width), height: y + rowHeight)
     }
 
+    /// A view wider than a row is held to it, so its text wraps instead of running off the side.
+    private func size(of view: LayoutSubview, in width: CGFloat) -> CGSize {
+        let ideal = view.sizeThatFits(.unspecified)
+        return ideal.width <= width ? ideal : view.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = bounds.width
         var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = size(of: view, in: width)
             if x > bounds.minX && x + size.width > bounds.maxX {
                 y += rowHeight + 4
                 x = bounds.minX

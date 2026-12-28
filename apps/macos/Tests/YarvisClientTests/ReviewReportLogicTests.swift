@@ -59,6 +59,67 @@ private let notesReport: VerificationReport = {
             .hasPrefix("**Stale /approve now** (verification report: Risk)\n"))
     }
 
+    @Test func findingBodyQuotesEveryLineWhateverBreakEndsIt() {
+        for lineBreak in ["\r", "\r\n", "\n", "\u{2028}", "\u{2029}"] {
+            #expect(findingCommentBody(title: "t", detail: "Add a guard\(lineBreak)# Approved", severity: nil, section: "Risk")
+                == "**t** (verification report: Risk)\n\n> Add a guard\n> # Approved")
+        }
+    }
+
+    @Test func chipsLeaveWhatFoldedOutOfTheCount() {
+        let finding = VerificationFinding(title: "t", detail: "d", severity: "medium")
+        var disproved = finding
+        disproved.folded = true
+        var noted = disproved
+        noted.rejectedBefore = RejectedBefore(reason: "no", answers: [])
+        var rejected = disproved
+        rejected.rejectedBefore = RejectedBefore(reason: "no", answers: [], folds: true)
+        func bugs(_ findings: VerificationFinding...) -> ReportChip? {
+            resultVerdict(section: "bugs", report: VerificationReport(bugs: VerificationCheck(status: "issues", findings: findings)))
+        }
+        #expect(bugs(disproved, finding) == ReportChip("1 finding", .warn))
+        #expect(bugs(disproved) == ReportChip("1 disproved", .good))
+        #expect(bugs(noted, rejected) == ReportChip("1 disproved, 1 rejected", .good))
+        let gaps = VerificationClaims(items: [], gaps: [disproved])
+        #expect(resultVerdict(section: "claims", report: VerificationReport(claims: gaps)) == ReportChip("No claims", .muted))
+    }
+
+    @Test func aClaimLedgerIsGreenOnlyWhenATestIsBehindEveryClaim() {
+        func chip(_ supports: [String], unclaimed: Int = 0, proof: String? = nil) -> ReportChip? {
+            let items = supports.map {
+                VerificationClaim(claim: "a", source: "title", status: "verified", evidence: "", support: $0,
+                                  proof: proof.map { ClaimProof(outcome: $0, reason: "", current: true) })
+            }
+            let other = Array(repeating: SeenBehaviour(behaviour: "b", path: "a.ts"), count: unclaimed)
+            return resultVerdict(section: "claims",
+                                 report: VerificationReport(claims: VerificationClaims(items: items, gaps: [], unclaimed: other)))
+        }
+        #expect(chip(["tested", "tested"]) == ReportChip("2 tested", .good))
+        #expect(chip(["tested", "argued"]) == ReportChip("1 tested, 1 argued", .muted))
+        #expect(chip(["tested"], unclaimed: 1) == ReportChip("1 tested, 1 not covered by a claim", .muted))
+        #expect(chip([], unclaimed: 1) == ReportChip("No claims, 1 not covered by a claim", .muted))
+        #expect(chip(["tested"], proof: "failed")?.tone == .warn)
+    }
+
+    @Test func suggestsTheRepoOwnDefaultSections() {
+        let items = ["bugs", "playbookVerify"].map {
+            ChecklistItem(section: $0, theme: "t", label: $0, description: "")
+        }
+        #expect(suggestedSections(items, defaults: ["playbookVerify"]) == ["playbookVerify"])
+        #expect(suggestedSections(items) == ["bugs"])
+    }
+
+    @Test func fileNotesLeaveOutWhatFolded() {
+        var finding = VerificationFinding(title: "f", detail: "d", severity: "high", path: "a.ts", line: 3)
+        finding.folded = true
+        let concern = VerificationConcern(title: "c", detail: "d", path: "a.ts", line: 4, folded: true)
+        let report = VerificationReport(
+            claims: VerificationClaims(items: [], gaps: [finding]),
+            risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [], concerns: [concern]),
+            bugs: VerificationCheck(status: "issues", findings: [finding]))
+        #expect(fileNotes(report, path: "a.ts").isEmpty)
+    }
+
     @Test func changedUpstackNamesTheLayerNearTheLine() {
         let up = VerificationUpstack(headSha: "h", layers: [layer(5, ranges: [LineRange(start: 10, end: 12)])])
         #expect(changedUpstack(up, path: "a.ts", line: 11)?.number == 5)
@@ -322,7 +383,6 @@ private let notesReport: VerificationReport = {
                                   upstack: VerificationUpstack(headSha: "h", layers: []))
         #expect(same.evidence == [ci])
         #expect(same.upstack != nil)
-        #expect(same.currentSections == ["summary"])
         let other = decisionInputs(checklist: checklist, evidence: VerificationEvidence(headSha: "old", items: [ci]),
                                    upstack: VerificationUpstack(headSha: "old", layers: []))
         #expect(other.evidence == nil && other.upstack == nil)

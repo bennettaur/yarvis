@@ -167,7 +167,14 @@ struct ReviewItemActions: View {
     }
 
     private func toggle(_ next: Form) {
-        form = form == next ? nil : next
+        show(form == next ? nil : next)
+    }
+
+    /// The reject and rating forms share what was typed, so neither starts with the other's.
+    private func show(_ next: Form?) {
+        form = next
+        reason = ""
+        rating = nil
     }
 
     /// Runs `work`, closing the form when it goes through and keeping what was typed when it doesn't.
@@ -177,9 +184,7 @@ struct ReviewItemActions: View {
         Task {
             do {
                 try await work()
-                form = nil
-                reason = ""
-                rating = nil
+                show(nil)
             } catch {
                 self.error = error.localizedDescription
             }
@@ -212,7 +217,7 @@ struct ReviewItemActions: View {
                     .accessibilityLabel("Why this is wrong")
                 Button(saving ? "Saving…" : "Save rejection") { submit(.verdict(.rejected, reason: typed)) }
                     .disabled(saving || typed.isEmpty)
-                Button("Cancel") { form = nil }
+                Button("Cancel") { show(nil) }
             }
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)
@@ -231,7 +236,7 @@ struct ReviewItemActions: View {
                     if let rating { submit(.verdict(.rerated, rating: rating, reason: typed)) }
                 }
                 .disabled(saving || rating == nil)
-                Button("Cancel") { form = nil }
+                Button("Cancel") { show(nil) }
             }
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)

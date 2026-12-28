@@ -195,6 +195,67 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(unread.allSatisfy { $0.isOnLine })
     }
 
+    @Test func ticksOnlyWhatAReviewerWouldAlmostAlwaysRaise() {
+        func claims(_ support: String) -> [Bool] {
+            let items = ["contradicted", "partial", "missing"].map {
+                VerificationClaim(claim: $0, source: "title", status: $0, evidence: "e", support: support)
+            }
+            return draftComments(report: VerificationReport(claims: VerificationClaims(items: items, gaps: [])), evidence: nil,
+                                 currentSections: []).map(\.pickedByDefault)
+        }
+        #expect(claims("argued") == [true, false, true])
+        // Its line wasn't found, so the reviewer picks it. A missing claim never has one.
+        #expect(claims("unverified") == [false, false, true])
+
+        let concerns = [("Mic stays live", "high"), ("Nit", "low")].map {
+            VerificationConcern(title: $0.0, detail: "d", fix: "Stop it.", severity: $0.1)
+        }
+        let report = VerificationReport(
+            risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [], concerns: concerns),
+            improvements: VerificationCheck(status: "issues", findings: [finding("Idea", "high")]))
+        let drafts = draftComments(report: report, evidence: nil, currentSections: [])
+        #expect(drafts.map(\.title) == ["Idea", "Mic stays live", "Nit"])
+        #expect(drafts.map(\.severity) == ["high", "high", "low"])
+        #expect(drafts.map(\.pickedByDefault) == [false, true, false])
+        #expect(drafts[1].body == "**Mic stays live** (verification report: Risk, high)\n\n> d\n> \n> Suggested fix: Stop it.")
+    }
+
+    @Test func doesntCountOrOfferWhatTheSecondOpinionDisproved() {
+        func report(folded: Bool?) -> VerificationReport {
+            var r = clean
+            var f = finding("Bug", "medium")
+            f.folded = folded
+            r.bugs = VerificationCheck(status: "issues", findings: [f])
+            r.claims = VerificationClaims(items: [], gaps: [f])
+            r.risk?.concerns = [VerificationConcern(title: "Concern", detail: "d", severity: "medium", folded: folded)]
+            return r
+        }
+        func offered(_ r: VerificationReport) -> Int {
+            draftComments(report: r, evidence: nil, currentSections: []).filter { !$0.folded }.count
+        }
+        #expect(offered(report(folded: nil)) == 3)
+        #expect(offered(report(folded: true)) == 0)
+        #expect(assessReview(report: report(folded: nil), evidence: green, items: items()).concerns == ["2 medium findings"])
+        #expect(assessReview(report: report(folded: true), evidence: green, items: items()).suggestion == .approve)
+    }
+
+    @Test func improvementsNeverHoldThePR() {
+        var report = clean
+        report.improvements = VerificationCheck(status: "issues", findings: [finding("Idea", "high", path: "a.ts", line: 4)])
+        let up = VerificationUpstack(headSha: "h", layers: [
+            .init(number: 8, url: "u", stale: false, files: [.init(path: "a.ts", ranges: [LineRange(start: 1, end: 10)])]),
+        ])
+        #expect(assessReview(report: report, evidence: green, items: items(), upstack: up).suggestion == .approve)
+        #expect(assessReview(report: clean, evidence: green, items: items(notRun: ["improvements"])).suggestion == .approve)
+        let partial = items().map { i in
+            var i = i
+            if ["bugs", "improvements"].contains(i.section) { i.result?.incomplete = "3 changed files not read" }
+            return i
+        }
+        #expect(assessReview(report: clean, evidence: green, items: partial).concerns
+            == ["bugs is incomplete: 3 changed files not read"])
+    }
+
     private func draft(_ id: String, path: String? = "a.ts", line: Int? = 3) -> DraftComment {
         DraftComment(id: id, source: "Risk", title: id, body: "body \(id)", severity: "high", path: path, line: line,
                      pickedByDefault: true)
@@ -223,7 +284,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let (client, id) = stubbed()
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), draft("summary-only", path: nil, line: nil)],
                                            summary: "s", seen: SeenCommits(), posted: [])
-        #expect(outcome == RequestChangesOutcome(posted: [], error: nil))
+        #expect(outcome == RequestChangesOutcome(posted: [], error: nil, landed: [draft("a")]))
         #expect(paths(id) == ["comments", "reviews"])
     }
 
@@ -232,6 +293,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), draft("b"), draft("c")],
                                            summary: "s", seen: SeenCommits(), posted: [])
         #expect(outcome.posted == ["a"])
+        #expect(outcome.landed == [draft("a")])
         #expect(outcome.error != nil)
         #expect(paths(id) == ["comments", "comments"])
     }
@@ -244,5 +306,23 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(paths(id) == ["comments", "reviews"])
         let bodies = StubProtocol.recorded(id).compactMap { bodyJSON($0.1)?["body"]?.stringValue }
         #expect(bodies.first == "body b")
+        #expect(outcome.landed == [draft("b")])
+    }
+
+    @Test func postedCommentsAreKeptAsFeedbackOnTheItemsTheyCameFrom() async {
+        let report = VerificationReport(bugs: VerificationCheck(status: "issues", findings: [
+            finding("On a line", "high"), finding("In the summary", "high", path: nil, line: nil),
+            finding("Written out", "high", path: nil, line: nil),
+        ]))
+        let ci = [evidence("ci-checks", tone: "bad", entries: [entry("lint")])]
+        let drafts = draftComments(report: report, evidence: ci, currentSections: ["bugs"])
+        let (client, _) = stubbed()
+        let outcome = await sendChangesRequest(client: client, ref: ref, chosen: drafts,
+                                               summary: "Please fix.\n\n\(drafts[1].body)\n\n\(drafts[3].body)",
+                                               seen: SeenCommits(), posted: [])
+        let kept = postedFeedback(outcome.landed, items: items())
+        #expect(kept.map(\.item.title) == ["On a line", "In the summary"])
+        #expect(kept.allSatisfy { $0.runId == "r" && $0.section == "bugs" && $0.change == .action(.postedPr) })
+        #expect(postedFeedback(outcome.landed, items: []).isEmpty)
     }
 }

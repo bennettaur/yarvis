@@ -271,11 +271,6 @@ public struct ReviewPageInput: Sendable {
 
 private let severityRatings: [FeedbackRating] = [.low, .medium, .high]
 
-/// The risk level a band alone implies; copies the server's (`review_workspaces/verification/report.rs`).
-private func levelForBand(_ band: Int) -> FeedbackRating {
-    band >= highImpactBand ? .high : band == 3 ? .medium : .low
-}
-
 private func sectionLabel(_ key: String) -> String {
     verificationCheckLabels[key] ?? ReposRules.reportSections.first { $0.key == key }?.label ?? key
 }
@@ -351,7 +346,7 @@ public func riskLevelTarget(_ risk: VerificationRisk) -> ItemTarget {
 public func impactTarget(_ risk: VerificationRisk, _ impact: VerificationImpact) -> ItemTarget {
     ItemTarget(section: "risk", sectionLabel: "Impact", kind: .impact,
                item: FeedbackItem(title: "Impact score", detail: risk.clientImpact, rating: "\(impact.band)/5"),
-               canPost: false, ratings: severityRatings.filter { $0 != levelForBand(impact.band) })
+               canPost: false, ratings: severityRatings.filter { $0.rawValue != riskLevel(forBand: impact.band) })
 }
 
 /// Nil until a pass has a result for the PR's head.
@@ -797,6 +792,24 @@ public func claimsDetail(_ claims: [VerificationClaim]) -> String {
     let raised = claims.filter { isUnmetClaim($0.status) }.count
     let counts = claimCounts(claims.filter { !isUnmetClaim($0.status) })
     return [counts, raised > 0 ? "\(raised) raised above" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+}
+
+/// An item with an id made from its content, for a list whose rows hold what
+/// the reviewer is typing: by position, that would move to another item when
+/// the list changes. Repeats get a suffix.
+public struct Keyed<Item>: Identifiable {
+    public var id: String
+    public var item: Item
+}
+
+public func keyed<Item>(_ items: [Item], by key: (Item) -> String) -> [Keyed<Item>] {
+    var seen: [String: Int] = [:]
+    return items.map { item in
+        let base = key(item)
+        let n = seen[base, default: 0]
+        seen[base] = n + 1
+        return Keyed(id: n == 0 ? base : "\(base)#\(n)", item: item)
+    }
 }
 
 // MARK: The page

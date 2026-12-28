@@ -208,7 +208,7 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         ]))
         #expect(shown.reasons.count == 2)
         #expect(shown.reasons.first?.text == "2 findings to answer")
-        #expect(shown.reasons.last?.listedIn == .notCovered)
+        #expect(shown.reasons.last?.kind == .checks && shown.reasons.last?.listedIn == .notCovered)
         let parts = shown.reasons.last?.text.replacingOccurrences(of: "checks", with: "check").components(separatedBy: ", ").sorted()
         #expect(parts == ["1 cancelled", "1 check not run", "1 failed", "1 incomplete", "1 still running", "2 out of date"])
     }
@@ -710,6 +710,12 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
             #expect(shown.reasons.contains(
                 VerdictReason(kind: .checks, text: "2 repo commands without a result", listedIn: .notCovered)))
         }
+        let label = "Repo verification"
+        let both = page(report { $0.repoVerify = RepoVerifyCheck(status: "incomplete", findings: [], commands: commands) }, items: [
+            ChecklistItem(section: "repoVerify", theme: "repo", label: label, description: "", latest: run(),
+                          result: run(incomplete: "1 file not read")),
+        ])
+        #expect(both.notCovered.map(\.text) == ["Repo verification is incomplete: 1 file not read. Couldn't run: bun run lint. Not run: make e2e. See why under Checks and scores."])
         // The failed command's finding is listed under the check that reported it first.
         let failed = page(report {
             $0.repoVerify = RepoVerifyCheck(status: "incomplete", findings: [], commands: [command("failed", "bun", "test")])
@@ -732,6 +738,11 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         }
         #expect(mitigationsLimiting("Stale reads", in: [flag, limit, loose]) == [flag])
         #expect(unplacedMitigations(r) == [loose])
+    }
+
+    @Test func rowsAreKeyedByContentSoOneKeepsItsIdWhenTheListShifts() {
+        #expect(keyed(["a", "b", "a"], by: { $0 }).map(\.id) == ["a", "b", "a#1"])
+        #expect(keyed(["new", "a", "b"], by: { $0 }).map(\.id) == ["new", "a", "b"])
     }
 
     @Test func groupsScoredChangesByTheThemeTheirFileOrFolderIsIn() {
