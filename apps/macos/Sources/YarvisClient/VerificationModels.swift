@@ -610,6 +610,13 @@ public struct ChecklistItem: Codable, Sendable, Equatable {
     public var result: ChecklistRun?
 }
 
+/// The runs whose results the Verification tab shows. The flow diagram has a
+/// tab of its own.
+public func shownVerificationRuns(_ items: [ChecklistItem]) -> [String] {
+    var seen: Set<String> = []
+    return items.compactMap { $0.section == "flow" ? nil : $0.result?.id }.filter { seen.insert($0).inserted }
+}
+
 public struct VerificationChecklist: Codable, Sendable, Equatable {
     public struct Theme: Codable, Sendable, Equatable, Hashable {
         public var id: String

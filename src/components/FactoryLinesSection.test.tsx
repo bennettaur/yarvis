@@ -213,6 +213,7 @@ describe("FactoryLinesSection", () => {
     await waitFor(() => requireField(host, "In-flight warning").value === "4", "the typed warning");
     button(host, "Save warning").click();
     await waitFor(() => host.textContent?.includes("Warning saved.") ?? false, "the save");
+    expect(host.textContent).not.toContain("later edits");
     expect(stored.factoryInFlightWarning).toBe(4);
     expect(requireField(host, "Line name").value).toBe("Renamed");
 
@@ -220,6 +221,7 @@ describe("FactoryLinesSection", () => {
     await waitFor(() => requireField(host, "In-flight warning").value === "5", "the new warning");
     button(host, "Save lines").click();
     await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the lines' save");
+    expect(host.textContent).not.toContain("later edits");
     expect(stored.factoryLines?.[0]?.name).toBe("Renamed");
     expect(requireField(host, "In-flight warning").value).toBe("5");
     unmount();

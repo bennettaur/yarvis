@@ -14,6 +14,8 @@ enum WorkspaceTab: Hashable, Identifiable {
     case setupLog(repo: String)
     /// The repo's run script in its own terminal (`ws-run:<repoId>`).
     case run(repo: String)
+    /// The agent team's terminals.
+    case teammates
 
     var id: Self { self }
 }
@@ -50,6 +52,10 @@ final class WorkspaceDetailModel {
     var actionError: String?
     /// False while the header shows only what the list row knew.
     private(set) var detailLoaded = false
+    /// The agent team, last read while its tab was showing.
+    private(set) var teammates: Teammates?
+    /// Why the last read failed, shown only until a list has been read.
+    private(set) var teammatesError: String?
     var showArchive = false
     var showLinkWork = false
     /// Archive was picked from the list before the detail loaded: the sheet
@@ -426,7 +432,7 @@ final class WorkspaceDetailModel {
                                                     path: path, worktree: worktree)
             case .run(let repo):
                 startRun(repo)
-            case .terminals, .setupLog:
+            case .terminals, .setupLog, .teammates:
                 break
             }
         }
@@ -461,6 +467,7 @@ final class WorkspaceDetailModel {
             let dirty = editors[tab]?.dirty == true ? " ●" : ""
             return (path as NSString).lastPathComponent + branchSuffix(repo, worktree) + dirty
         case .setupLog(let repo): return "setup · \(self.repo(repo)?.repo.name ?? "repo")"
+        case .teammates: return "Teammates"
         case .run(let repo): return "run · \(self.repo(repo)?.repo.name ?? "repo")"
         }
     }
@@ -485,6 +492,24 @@ final class WorkspaceDetailModel {
         guard let worktree else { return "" }
         let branch = worktrees.first { $0.workspaceRepoId == repo }?.worktrees.first { $0.path == worktree }?.branch
         return " · \(branch ?? "detached HEAD")"
+    }
+
+    // MARK: Teammates
+
+    /// Keeps the agent team current until the calling task is cancelled.
+    func watchTeammates() async {
+        while !Task.isCancelled, !stopped {
+            if teammates == nil || page?.pageVisible == true {
+                do {
+                    let team = try await client.workspaceTeammates(id)
+                    if team != teammates { teammates = team }
+                    teammatesError = nil
+                } catch {
+                    if !Task.isCancelled { teammatesError = error.localizedDescription }
+                }
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
     }
 
     // MARK: Actions

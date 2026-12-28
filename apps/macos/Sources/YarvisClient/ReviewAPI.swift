@@ -232,6 +232,13 @@ extension YarvisClient {
                               body: .object(body))
     }
 
+    /// Records that the reviewer had these runs' results on screen, so a
+    /// finding left alone was passed over rather than never seen.
+    public func markVerificationViewed(workspaceId: String, prId: String, runIds: [String]) async throws {
+        _ = try await send("POST", Self.reviewPrPath(workspaceId, prId, "/verification/viewed"),
+                           body: .object(["runIds": .array(runIds.map(JSONValue.string))]))
+    }
+
     public func verificationEvidence(workspaceId: String, prId: String) async throws -> VerificationEvidence {
         try await get(VerificationEvidence.self, Self.reviewPrPath(workspaceId, prId, "/evidence"))
     }

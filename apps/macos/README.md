@@ -102,8 +102,10 @@ the app signed in, and Window › Yarvis or any Go menu item brings it
 back. The sidebar lists the pages in the web UI's order, with Dashboard
 and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
-from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
-digit, as on the web, and only the first nine pages that do get one, so
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open
+Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and
+Calendar. Review, Reflect and Factory take no digit, as on the web,
+and only the first nine pages that do get one, so
 Alarms, Automations, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
@@ -175,11 +177,11 @@ Native:
   Sessions and Alarms share their page's state. The one-PR widgets
   (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
   Show Web UI button instead.
-  Props read the layout's state through `$state`, `$bindState` and
+  Props read the layout's state through `$state`, `$bindState`, `$cond` and
   `$template`, as on the web. Not as on the web: the divider's position
   isn't saved, an element's `visible` and `repeat` fields are ignored,
-  and so are `$cond` props (and `$item` and `$index`, which only mean
-  something inside `repeat`). The canvas draws at most 16 levels and 200
+  and so are `$item` and `$index`, which only mean something inside
+  `repeat`. The canvas draws at most 16 levels and 200
   elements of a layout.
 - **Terminal.** Tabs with split panes, as in the web UI: Cmd-T opens a tab,
   Cmd-W closes one (asking first if something is running), Cmd-D splits
@@ -226,7 +228,11 @@ Native:
   shift-click another line's, to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves) that won't overwrite
   a change made since it loaded. New workspaces are created with repos and
-  branches. Dragging a tab (Terminals, a file, a diff, a setup log or a run)
+  branches. **Teammates** opens a tab with an agent team's terminals, one card
+  each, in a grid or a row. tmux decides their size, so a wider card means
+  bigger text. A card gets typing only while it has the keyboard, and scrolling
+  over one that doesn't scrolls the tab. Files can't be dropped on one.
+  Dragging a tab (Terminals, Teammates, a file, a diff, a setup log or a run)
   onto a half of the content shows two at once, side by side or, with Option
   held, top and bottom; Side by side (Cmd-\) does it from the keyboard. The
   split lasts for the visit, as the open files do, where the web remembers
@@ -241,7 +247,8 @@ Native:
   open the New workspace form for it (Start work also starts the agent
   on the task once the workspace is ready), and Delete, which asks
   first for one of Yarvis's tasks and deletes yours at once. Right-click a
-  task for the same actions. "Today" is the UTC day, as on the web.
+  task for the same actions. "Today" is your own calendar day. In progress
+  is the attention bar's list without the tasks, which have groups above.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -348,6 +355,13 @@ Native:
     past branch rules also names each rule, as on the web), and while the
     provider is still working out mergeability the PR is read again for a
     few minutes, less often each time, rather than once.
+- **Reflect.** The reports on how the verification checks are doing, newest
+  first, with a dot on one not opened yet. The gear sets when they are made
+  and has Make one now. A report has the checks table (click a check for its
+  problems), your answers, comments and reasons, and the suggestions, which
+  can be dismissed or handed to a session. PRs open natively. Its link to the
+  reflection routines goes to Automations.
+  Reading a PR's Verification or Diagram tab counts as opening its report.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
@@ -361,8 +375,7 @@ Native:
   and JIRA issues can be created (+ New issue). Start work on a JIRA
   ticket or work item opens the repo and status picker, which
   remembers the last repos per project on this Mac. Not here: the
-  Omni chat context the web page reports, and opening an issue from
-  the attention bar's In progress list.
+  Omni chat context the web page reports.
 - **Memory.** The web's four tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
@@ -585,14 +598,17 @@ Native:
   and shows each row's age, a PR's risk badge, and Mark read on a lone note.
   A failed read shows Retry. Below it, In progress is the server's
   work-in-progress roll-up, read when the bar opens and every 5 minutes while
-  it stays open; a row opens its PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
+  it stays open. One piece of work is one row, with its ticket, task and
+  workspace under it, and each opens natively. It names what couldn't be
+  read, and Refresh asks again at once. The sidebar shows an orange dot on
+  Heads down and Reflect while something waiting opens that page. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
   which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, a PR, an issue, a factory run, or the web UI. New
+  workspace or terminal pane it names, a PR, an issue, a factory run, a Reflect report, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
   thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs

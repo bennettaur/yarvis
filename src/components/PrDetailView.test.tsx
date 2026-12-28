@@ -42,6 +42,8 @@ let askHeads: (string | undefined)[] = [];
 const MOVED = "New commits were pushed since these lines were loaded.";
 /** Whether Azure's patches can't be read. */
 let patchFails = false;
+/** When set, the viewed list's read waits on it. */
+let holdViewed: Promise<void> | null = null;
 let viewedWrites: { path: string; viewed: boolean }[] = [];
 /** The commit each merge and review was sent with. */
 let sent: { action: string; headSha?: string }[] = [];
@@ -126,7 +128,10 @@ stubSidecarApi({
       return json({ headSha, files, incomplete: filesCutShort });
     }
     if (path === `${BASE}/viewed`) {
-      if (init?.method !== "POST") return json(viewed);
+      if (init?.method !== "POST") {
+        if (holdViewed) await holdViewed;
+        return json(viewed);
+      }
       viewedWrites.push(JSON.parse(String(init.body)));
       return json({ ok: true });
     }
@@ -169,16 +174,19 @@ beforeEach(() => {
   viewedWrites = [];
   holdDetail = null;
   holdFiles = null;
+  holdViewed = null;
 });
 afterEach(() => {
   mounted?.unmount();
   mounted = null;
 });
 
-const press = (key: string, target: EventTarget = document.body) => {
+const press = (key: string, target: EventTarget = document.body, repeat = false) => {
   // Runs the effects of what was just rendered, which attach the listeners.
   flushSync(() => {});
-  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
+  );
 };
 
 const mountView = (prRef: PrRef, onBack = () => {}) =>
@@ -267,6 +275,47 @@ describe("PrDetailView keys", () => {
     await waitFor(() => viewedWrites.length === 1, "the write");
     expect(viewedWrites).toEqual([{ path: "c.ts", viewed: true }]);
     await waitFor(() => fileEl("c.ts")?.open === false, "the diff to fold");
+  });
+
+  it("marks a file once while V is held down", async () => {
+    press("j");
+    await landedOn("a.ts");
+    press("v");
+    press("v", document.body, true);
+    press("v", document.body, true);
+    await waitFor(() => viewedWrites.length > 0, "the write");
+    press("n");
+    await landedOn("c.ts");
+    press("v");
+    // Writes go out in order, so any from the held key would come before this one.
+    await waitFor(() => viewedWrites.some((w) => w.path === "c.ts"), "the next file's write");
+    expect(viewedWrites).toEqual([
+      { path: "a.ts", viewed: true },
+      { path: "c.ts", viewed: true },
+    ]);
+  });
+
+  it("ignores V until it knows which files are viewed", async () => {
+    mounted?.unmount();
+    clearResourceCache();
+    let release = () => {};
+    holdViewed = new Promise((done) => {
+      release = done;
+    });
+    mounted = await mountView(ref);
+    await waitFor(() => fileEl("b.ts") !== null, "the diffs");
+    press("j");
+    await landedOn("a.ts");
+    press("j");
+    await landedOn("b.ts");
+    press("v");
+    release();
+    await waitFor(() => text().includes("1/3"), "the viewed files");
+    expect(viewedWrites).toEqual([]);
+
+    press("v");
+    await waitFor(() => viewedWrites.length === 1, "the write");
+    expect(viewedWrites).toEqual([{ path: "b.ts", viewed: false }]);
   });
 
   it("goes back on Esc, but not from under a comment being written", async () => {

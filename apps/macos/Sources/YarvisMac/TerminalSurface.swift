@@ -421,15 +421,7 @@ final class TerminalSurfaceModel {
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let responder = event.window?.firstResponder as? TerminalView,
               let controller = controllers.values.first(where: { $0.view === responder }) else { return false }
-        let flags = event.modifierFlags
-        var modifiers: TerminalKeyModifiers = []
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        if flags.contains(.control) { modifiers.insert(.control) }
-        if flags.contains(.option) { modifiers.insert(.option) }
-        if flags.contains(.command) { modifiers.insert(.command) }
-        guard let action = terminalKeyAction(keyCode: event.keyCode, modifiers: modifiers,
-                                             characters: event.charactersIgnoringModifiers,
-                                             pinnedActive: activePinned != nil) else { return false }
+        guard let action = terminalKeyAction(for: event, pinnedActive: activePinned != nil) else { return false }
         switch action {
         case .send(let text): controller.sendRaw(text)
         case .newTab: newTab()
@@ -440,6 +432,17 @@ final class TerminalSurfaceModel {
         }
         return true
     }
+}
+
+func terminalKeyAction(for event: NSEvent, pinnedActive: Bool) -> TerminalKeyAction? {
+    let flags = event.modifierFlags
+    var modifiers: TerminalKeyModifiers = []
+    if flags.contains(.shift) { modifiers.insert(.shift) }
+    if flags.contains(.control) { modifiers.insert(.control) }
+    if flags.contains(.option) { modifiers.insert(.option) }
+    if flags.contains(.command) { modifiers.insert(.command) }
+    return terminalKeyAction(keyCode: event.keyCode, modifiers: modifiers,
+                             characters: event.charactersIgnoringModifiers, pinnedActive: pinnedActive)
 }
 
 // MARK: - Views
