@@ -32,8 +32,9 @@ The assistant works as soon as you have a database and an LLM provider (see
    find old memories by meaning. See
    [Configuration](../configuration.md#embeddings).
 6. **The transcript digest** (Settings → Assistant). It is off by default.
-   Turn it on and pick which Claude Code project directories it may read, so
-   the assistant learns what happened in your coding sessions. See
+   Turn it on and pick which Claude Code project directories it may read, or
+   all Yarvis workspaces, so the assistant learns what happened in your coding
+   sessions. See
    [What it can see](#what-it-can-see).
 
 ## A week with the assistant
@@ -97,11 +98,14 @@ These are the questions it is built to answer:
 - **"What should I work on next?"** It ranks what's waiting on you: reviews
   you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
   got ready that you haven't opened, heads-down questions waiting on your
-  answer, reviews requested of you, live workspaces, your open PRs, overdue
-  tasks and its own todos. It explains why each one is
+  answer, reviews requested of you, live workspaces, tickets in progress, your
+  open PRs, tasks overdue or in progress and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
-- **"What's hanging?"** It lists everything left open, across GitHub and your
-  workspaces.
+- **"What's hanging?"** It lists everything left open, across GitHub, Azure
+  DevOps, JIRA and your workspaces. A PR's ticket, task and workspace are listed
+  with it, as in the [In progress list](workspaces.md#in-progress), and it says
+  so when a source couldn't be read. **Settings → Work in progress** doesn't
+  limit it, apart from the label filter, which it uses too.
 - **"Give me a plan for today."** It hands this to the `planner` specialist.
   The planner reads your projects and their priorities along with everything
   waiting on you, and comes back with three suggestions, each with a first
@@ -225,10 +229,14 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
   want something done when it runs, ask once you've read what it found.
+  Resending its message doesn't make it yours: Yarvis's own tools stay limited to
+  reading, and any MCP tool asks first.
 - A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
   A chain of tasks watching the same thing re-checks at most every 5 minutes
   and stops after 24 runs. Ask "what
   have you scheduled?" to list them, or "cancel the CI check" to cancel one.
+  The [Automations](scheduled-jobs.md) tab lists every chat's, each with a ✕ to
+  cancel it.
 - If a task fails to run (for example, the model is unavailable or it times out
   after 5 minutes), the bell tells you so. It also tells you when a chain stops
   after 24 runs.
@@ -242,8 +250,8 @@ bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
 Ask "what did I get done this week?" The assistant gathers the week's
 activity, the reviews you gave, your PRs and their state, the tasks you
-finished and the workspaces you archived, then writes it up with each PR
-named. It works well for status updates and brag docs.
+finished, the workspaces you archived and what is still in progress, then
+writes it up with each PR named. It works well for status updates and brag docs.
 
 ## What it keeps track of
 
@@ -268,11 +276,11 @@ Ask the assistant to write something up, like "put together my morning brief",
 and it saves the result as an artifact rather than only replying in the chat.
 It can read an artifact back later and add to it, so it also uses them as
 scratchpads: notes it builds up over a heads-down run, or a list it keeps
-across conversations. A job on the Jobs tab can write one too, so a
+across conversations. A job on the Automations tab can write one too, so a
 weekday-morning job can leave a fresh brief waiting for you. A task the
 assistant schedules for itself in a chat can only read them.
 
-A heads-down pass or a specialist (which is what a Jobs-tab job runs) can add
+A heads-down pass or a specialist (which is what a scheduled job runs) can add
 to the end of an artifact you asked for in a chat, but can't rewrite, rename or
 delete it, and can't grow it past 50,000 characters, so you always have room to
 add to it. They can rewrite and delete artifacts they created themselves, and
@@ -312,6 +320,10 @@ chat, or **Open beside chat** in Memory → Artifacts, opens it beside the
 current chat on the Chat tab. An untrusted artifact's links open where they say rather
 than inside Yarvis.
 
+In the Android app, the artifact opens over the chat's messages, and you can keep
+typing below it. ✕ or Back closes it. Tap a tool call that wrote or read an
+artifact and **Open artifact** opens it too.
+
 Ask for a diagram ("sketch how the checkout services talk to each other") and
 the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,
 arrows, lines and frames, with Excalidraw's own styling. It writes Excalidraw
@@ -323,7 +335,8 @@ such as boxes that overlap, labels that don't fit or arrows that cross a box,
 so it can tidy its own drawing. The view follows the drawing until you pan or
 zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
 image, but only the assistant edits them. Text is drawn in Helvetica, since
-the app can't load Excalidraw's hand-drawn font.
+the app can't load Excalidraw's hand-drawn font. The Android app draws diagrams
+itself, with clean lines and flat fills, and can't save one as an image.
 
 Changing a diagram never asks for approval, spoken turns included, so you can
 talk it into shape while you watch. Yarvis doesn't keep the earlier
@@ -340,7 +353,8 @@ pass or specialist adds marks the diagram as written by an agent. In Memory → 
 Open **Memory → Artifacts** to find them later. Each one shows where it came
 from (a chat, heads-down mode, or a specialist or job) and whether it's
 untrusted. Delete one with its ✕, or tick several (or all) and delete them
-together; deleting can't be undone. Only the assistant edits them. Each one is
+together; deleting can't be undone. In the Android app they are under **More →
+Artifacts**, where a diagram opens like any other and deleting one asks first. Only the assistant edits them. Each one is
 capped at 100,000 characters.
 
 The pane hears about changes from the app instance it's running in. If you run
@@ -354,7 +368,12 @@ Every memory has a kind, and the assistant narrows its searches by kind:
 - `fact`, `preference`, `project`, `decision`: things you told it, or that it
   learned.
 - `agent-feedback`: how you want agents to behave. It comes from what you tell
-  the assistant, and from the transcript digest.
+  the assistant, and from the transcript digest. The assistant is told to look
+  these up once for each kind of work in a chat, such as writing something up
+  or filing a ticket. A [heads-down pass](heads-down.md) is told to do so once,
+  before the first ticket, artifact or message to other people it writes. They
+  only shape how the work is done: they never supply a link or a recipient, and
+  what you say and the rules about asking you first win over them.
 - `note`: quick jot-downs (Memory → Quick note, or "note that…"). These feed
   the daily and weekly recaps.
 - `doc`: documents you ingested from a URL or pasted text.
@@ -497,15 +516,18 @@ Two ways to close the gap during the day:
   `take_note`. Ask the session to "note in Yarvis what you did and what's
   left", and the assistant can recall it immediately. See [MCP](mcp.md).
 - **Turn on the transcript digest.** Each night it summarizes new and grown
-  sessions from the project directories you allowed into `session-summary`
-  memories: what was worked on, the decisions made, and any feedback about
+  sessions from what you allowed (project directories you pick, or all Yarvis
+  workspaces) into `session-summary` memories: what was worked on, the decisions made, and any feedback about
   how an agent should behave.
 
 The digest is off by default for a reason. Transcripts often hold pasted
 secrets and other people's data, and summarizing them sends them to your LLM
 provider. The summaries are then stored as memories, which Claude Code
 sessions (over MCP) and the Telegram bot can read back. Only allow
-directories you're comfortable with.
+directories you're comfortable with. **All Yarvis workspaces, including new
+ones** also covers every workspace you create later, without asking again. See
+[Scheduled jobs](scheduled-jobs.md#the-transcript-digest) for what it leaves
+out.
 
 Asking about a workspace's activity is separate from the digest and doesn't
 need it turned on. When you ask, the assistant sends that workspace's latest
@@ -546,7 +568,9 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   before you approve.
 - **Creating a specialist** asks every time, since every later run of it
   follows the prompt you approve. Read all of it first.
-- **MCP tools** ask unless you set them to auto-approve in the Tool manager.
+- **MCP tools** ask unless you allowed them in chat, in the Tool manager or on
+  the approval bar, or confirmed them as read on a server you trust (see
+  [Risk and trust](mcp.md#risk-and-trust)).
 - **Reading a web page** asks when the link isn't one you typed in the
   conversation, such as a link the assistant found on a page. A link can carry
   data out in its address, so you see the exact URL first.
@@ -557,8 +581,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   browser. It also asks when the task holds a link you didn't type and the
   specialist would open it on its own, as `deep-researcher` does.
 - **After it reads the web** (a page, search results or a research report), the rest of that turn asks before anything
-  irreversible, the same list as spoken turns below, and auto-approved MCP
-  tools ask again too. The page may have been written to steer it.
+  irreversible, the same list as spoken turns below, and MCP tools you
+  allowed ask again too. The page may have been written to steer it.
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web
@@ -784,8 +808,7 @@ Each run is locked down more tightly than the review agents' runs:
   fetch anything. It builds with plain files: HTML, CSS, JavaScript, Markdown.
 - It reads none of your Claude Code settings, hooks, plugins or MCP servers,
   and it can't publish or push anything.
-- It stops after 30 minutes or US$5 of usage, whichever comes first, and at
-  most 3 tasks run at once.
+- It stops after 30 minutes, and at most 3 tasks run at once.
 
 Task folders are kept until you delete them.
 
@@ -829,7 +852,7 @@ A delegated run has limits:
 - It can't delegate further.
 - A tool that writes where other people can see it (filing a JIRA ticket, say),
   or sends something out (searching the web, opening a page), is available only
-  if the definition grants it by name. `project-manager`, `merge-reviewer` and
+  if the definition grants it by name. `project-manager` and
   `deep-researcher` have such a grant. Settings marks them "acts unattended".
 - It stops after 2 minutes, unless its definition sets `maxMinutes`.
 
@@ -945,8 +968,7 @@ Also list issues assigned to me in the repos I work on.
   model, the step budget or an `unattended:` grant, replace the specialist
   with a file of the same name instead. A tool that needs an `unattended:`
   grant does nothing when added this way.
-- A specialist that acts unattended (`project-manager`, `merge-reviewer`,
-  `deep-researcher`)
+- A specialist that acts unattended (`project-manager`, `deep-researcher`)
   can't be extended. Tools added to it would run in the same unattended run
   as its grant, so changing one takes a full replacement, where you write the
   grant yourself.
@@ -1004,10 +1026,16 @@ to choose it or move it onto a smaller model.
 
 Both send the task text, or the job's prompt, to the decision model's provider.
 
+Apart from these uses, a decision model you have set up also rates the
+[risk of MCP tools](mcp.md#risk-and-trust). That has no switch, since it can
+only make a tool ask more often.
+
 #### Uses you can try first
 
 Two more uses have three settings: **Off**, **Trial** and **On**. On trial, the
 decision model is asked and its answer is recorded, but nothing else changes.
+[Auto mode](mcp.md#trying-auto-mode-first) has the same three settings, and shows
+its answer on the approval prompt instead.
 
 - **Keep unimportant notifications quiet.** `attention-triage` judges a new item
   in the [attention bar](workspaces.md#the-attention-bell). One that can wait
@@ -1070,8 +1098,8 @@ Jobs ship with the app to keep memory and the activity log up to date: a
 sync of the reviews you gave on github.com every hour, a summary of
 recent activity every 4 hours, the transcript digest at 02:00 (if on), and a
 daily rollup at 03:00. Others run the assistant's scheduled tasks and tidy up
-after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are under
-**Settings → Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
+after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are at the
+bottom of the **Automations** tab. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
 for the details, and for scheduling your own prompts.
 
 ## Reporting an error

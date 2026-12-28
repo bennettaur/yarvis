@@ -584,6 +584,7 @@ export default function RereviewSummary({ ctx, since }: { ctx: TabContext; since
             </p>
           )}
           <FileNotices notices={fileNotices(size)} />
+          {!confirming && !tooBig && !good?.current && <CostLine {...size} />}
         </div>
       )}
       {confirming && size && !running && (

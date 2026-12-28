@@ -39,7 +39,7 @@ use crate::features::attention::raise::{
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::agent_context::VERIFICATION_RUN_TIMEOUT;
 use crate::features::review_workspaces::git::ReviewGitOptions;
@@ -355,14 +355,17 @@ async fn already_asked(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
     Ok(seen)
 }
 
-/// Prep, agent or mutation-testing work still going on one of the PRs; the next run tries again.
+/// Prep, agent, mutation-testing or claim-proof work still going on one of the PRs; the next run tries again.
 async fn has_running_work(db: &PgPool, keys: &[String]) -> sqlx::Result<bool> {
     let (busy,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM review_preps WHERE ref_key = ANY($1) AND state = ANY($2)) \
              OR EXISTS (SELECT 1 FROM agent_runs \
                         WHERE status = 'running' AND meta->>'refKey' = ANY($1)) \
              OR EXISTS (SELECT 1 FROM mutation_runs \
-                        WHERE status = 'running' AND ref_key = ANY($1))",
+                        WHERE status = 'running' AND ref_key = ANY($1)) \
+             OR EXISTS (SELECT 1 FROM claim_proofs p \
+                        JOIN review_workspace_prs pr ON pr.id = p.pr_id \
+                        WHERE p.status = 'running' AND pr.ref_key = ANY($1))",
     )
     .bind(keys)
     .bind(&IN_FLIGHT_STATES[..])
@@ -514,6 +517,7 @@ pub fn review_prep_job() -> JobDefinition {
         description: "Every 15 minutes, archive review workspaces once their PRs merge or close (or, for ones review prep opened, once you've approved them), pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(15 * 60)),
         lease: None,
+        lane: JobLane::Independent,
         run: Arc::new(|ctx| {
             async move {
                 let deps = ReviewPrepDeps::for_state(&ctx.state);

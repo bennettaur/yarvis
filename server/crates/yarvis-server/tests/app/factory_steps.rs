@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::collections::HashSet;
@@ -1165,7 +1165,7 @@ impl Build {
 
 /// Whether `text` is fenced under the nonce `warning` names: opened at the
 /// start and closed once, at the end, whatever closing tags the text tried.
-fn fenced(text: &Value, warning: &Value) -> bool {
+pub(crate) fn fenced(text: &Value, warning: &Value) -> bool {
     let warning = warning.as_str().unwrap();
     let tag = warning
         .split('<')

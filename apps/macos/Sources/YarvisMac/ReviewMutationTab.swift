@@ -259,7 +259,7 @@ struct ReviewMutationTab: View {
     private func startPanel(_ model: ReviewMutationModel, confirmRunTests: Bool) -> some View {
         let c = model.config
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Claude Code plans up to \(c.maxMutants) small changes to the code this PR touches, then the PR's own tests run against each one. Planning and explaining what survives are budgeted at \(reportMoney(c.planningBudgetUsd + c.explanationBudgetUsd)) and may cost more; the tests run many times, so this can take a while.")
+            Text("Claude Code plans up to \(c.maxMutants) small changes to the code this PR touches, then the PR's own tests run against each one. \(mutationBudgetText(c).map { "\($0) " } ?? "")The tests run many times, so this can take a while.")
             if let error = model.configError {
                 Text("Couldn't read the mutation testing settings, so these are the defaults: \(error)")
                     .font(.caption).foregroundStyle(.orange)

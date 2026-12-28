@@ -5,17 +5,24 @@
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use yarvis_server::features::heads_down::attention::dismiss_open_questions;
+use yarvis_server::features::heads_down::decision_memory::save_due_decisions;
 use yarvis_server::features::heads_down::service::{
     AnswerError, AnswerInput, HeadsDownQuestion, QuestionInput, QuestionKind, QuestionStatus,
-    StopAtChange, add_message, add_stream_comment, answer_question, answered_since, ask_question,
-    claim_stream_comments, comments_by_stream, earlier_messages, earlier_stream_comments,
-    get_active_run, last_user_activity_at, mark_messages_seen, may_run_passes, pause_run,
-    resume_run, set_stop_at, spend_approval, start_run, stop_run, unseen_messages,
+    StopAtChange, add_message, add_stream_comment, answer_question, ask_question,
+    claim_stream_comments, comments_by_stream, dismiss_question, earlier_messages,
+    earlier_stream_comments, get_active_run, last_user_activity_at, mark_messages_seen,
+    may_run_passes, pause_run, resume_run, set_stop_at, spend_approval, start_run, stop_run,
+    undelivered_replies, unseen_messages,
 };
+use yarvis_server::features::mcp::chat_tools::{ReviewDecision, ToolReviewOutcome};
 use yarvis_server::features::memory::MemoryKind;
 use yarvis_server::features::memory::decisions::read_decision;
-use yarvis_server::features::memory::embedder::Embedder;
-use yarvis_server::features::memory::store::{MemoryListOptions, MemoryStore};
+use yarvis_server::features::memory::store::{MemoryListOptions, MemoryRecord, MemoryStore};
+use yarvis_server::features::work_streams::service::{
+    CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, get_stream, update_stream,
+};
+use yarvis_server::features::work_streams::types::WorkStreamStatus;
 
 use crate::common::features::Api;
 
@@ -26,14 +33,17 @@ async fn answer(
     id: uuid::Uuid,
     input: AnswerInput,
 ) -> Result<HeadsDownQuestion, AnswerError> {
-    answer_question(
-        db,
-        &MemoryStore::new(db.clone()),
-        &Embedder::Hash,
-        id,
-        &input,
-    )
-    .await
+    answer_question(db, id, &input).await
+}
+
+async fn decision_memories(db: &PgPool) -> Vec<MemoryRecord> {
+    MemoryStore::new(db.clone())
+        .list(&MemoryListOptions {
+            kinds: vec![MemoryKind::Decision],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
 }
 
 fn choice(choice: &str) -> AnswerInput {
@@ -204,14 +214,11 @@ mod questions {
         assert_eq!(answered.status, QuestionStatus::Answered);
         assert_eq!(answered.choice.as_deref(), Some("#billing-reviews"));
 
-        let stored = MemoryStore::new(db.clone())
-            .list(&MemoryListOptions {
-                kinds: vec![MemoryKind::Decision],
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        save_due_decisions(&api.state).await;
+        let stored = decision_memories(db).await;
+        assert_eq!(stored.len(), 1);
         let stored = &stored[0];
+        assert_eq!(stored.created_at, answered.answered_at.unwrap());
         let decision = read_decision(stored.kind, stored.metadata.as_ref()).unwrap();
         assert_eq!(
             decision.situation,
@@ -222,13 +229,152 @@ mod questions {
             stored.source_ref,
             Some(json!({ "type": "heads-down-question", "questionId": question.id }))
         );
-        let since: Vec<_> = answered_since(db, chrono::DateTime::UNIX_EPOCH)
+        let since: Vec<_> = undelivered_replies(db, chrono::DateTime::UNIX_EPOCH)
             .await
             .unwrap()
             .into_iter()
             .map(|q| q.id)
             .collect();
         assert_eq!(since, vec![question.id]);
+    }
+
+    #[tokio::test]
+    async fn doesnt_remember_an_answer_twice_when_a_save_died_before_recording_it() {
+        let api = Api::new().await;
+        let db = api.db();
+        let question = ask_question(db, &QuestionInput::question("Which repo?"))
+            .await
+            .unwrap();
+        answer(db, question.id, choice("api")).await.unwrap();
+        save_due_decisions(&api.state).await;
+        sqlx::query("UPDATE heads_down_questions SET decision_due_at = now()")
+            .execute(db)
+            .await
+            .unwrap();
+        save_due_decisions(&api.state).await;
+        assert_eq!(decision_memories(db).await.len(), 1);
+        let owed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM heads_down_questions WHERE decision_due_at IS NOT NULL",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(owed, 0);
+    }
+
+    #[tokio::test]
+    async fn dismissing_the_last_question_on_a_stream_stops_it_waiting_on_the_user() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = create_stream(db, CreateStreamInput::new("Ship billing"))
+            .await
+            .unwrap()
+            .id;
+        let mut asked = Vec::new();
+        for text in ["Which channel?", "Which reviewer?"] {
+            let input = QuestionInput {
+                stream_id: Some(stream),
+                ..QuestionInput::question(text)
+            };
+            asked.push(ask_question(db, &input).await.unwrap().id);
+        }
+        let waiting = UpdateStreamInput {
+            status: Some(WorkStreamStatus::WaitingOnUser),
+            waiting_on: Some(Some("Which reviewer?".into())),
+            ..Default::default()
+        };
+        update_stream(db, stream, waiting, UpdateOptions::default())
+            .await
+            .unwrap();
+        let now = || async { get_stream(db, stream).await.unwrap().unwrap().stream };
+
+        assert!(dismiss_question(db, asked[0]).await.unwrap());
+        assert_eq!(now().await.status, WorkStreamStatus::WaitingOnUser);
+        assert!(dismiss_question(db, asked[1]).await.unwrap());
+        assert_eq!(now().await.status, WorkStreamStatus::Active);
+        assert_eq!(now().await.waiting_on, None);
+        assert!(!dismiss_question(db, asked[1]).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn gives_each_stream_its_own_question_when_they_ask_the_same_thing() {
+        let api = Api::new().await;
+        let db = api.db();
+        let mut asked = Vec::new();
+        for title in ["Ship billing", "Ship search"] {
+            let stream = create_stream(db, CreateStreamInput::new(title))
+                .await
+                .unwrap()
+                .id;
+            let input = QuestionInput {
+                stream_id: Some(stream),
+                ..QuestionInput::question("Which channel?")
+            };
+            let question = ask_question(db, &input).await.unwrap();
+            assert_eq!(question.stream_id, Some(stream));
+            assert_eq!(ask_question(db, &input).await.unwrap().id, question.id);
+            asked.push(question.id);
+        }
+        assert_ne!(asked[0], asked[1]);
+    }
+
+    #[tokio::test]
+    async fn dismissing_a_question_leaves_a_stream_waiting_on_something_else_alone() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = create_stream(db, CreateStreamInput::new("Ship billing"))
+            .await
+            .unwrap()
+            .id;
+        let input = QuestionInput {
+            stream_id: Some(stream),
+            ..QuestionInput::question("Which channel?")
+        };
+        let question = ask_question(db, &input).await.unwrap();
+        let waiting = UpdateStreamInput {
+            status: Some(WorkStreamStatus::WaitingOnUser),
+            waiting_on: Some(Some("You: merge failed on acme/api#7".into())),
+            ..Default::default()
+        };
+        update_stream(db, stream, waiting, UpdateOptions::default())
+            .await
+            .unwrap();
+        dismiss_question(db, question.id).await.unwrap();
+        let stream = get_stream(db, stream).await.unwrap().unwrap().stream;
+        assert_eq!(stream.status, WorkStreamStatus::WaitingOnUser);
+        assert_eq!(
+            stream.waiting_on.as_deref(),
+            Some("You: merge failed on acme/api#7")
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_leaves_streams_waiting_and_tells_no_later_pass() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = create_stream(db, CreateStreamInput::new("Ship billing"))
+            .await
+            .unwrap()
+            .id;
+        let input = QuestionInput {
+            stream_id: Some(stream),
+            ..QuestionInput::question("Which repo?")
+        };
+        ask_question(db, &input).await.unwrap();
+        let waiting = UpdateStreamInput {
+            status: Some(WorkStreamStatus::WaitingOnUser),
+            waiting_on: Some(Some("Which repo?".into())),
+            ..Default::default()
+        };
+        update_stream(db, stream, waiting, UpdateOptions::default())
+            .await
+            .unwrap();
+        dismiss_open_questions(db).await.unwrap();
+        let stream = get_stream(db, stream).await.unwrap().unwrap().stream;
+        assert_eq!(stream.status, WorkStreamStatus::WaitingOnUser);
+        assert_eq!(stream.waiting_on.as_deref(), Some("Which repo?"));
+        let told = undelivered_replies(db, chrono::DateTime::UNIX_EPOCH).await;
+        assert!(told.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -264,19 +410,19 @@ mod questions {
         let since = chrono::DateTime::UNIX_EPOCH;
         let other = json!({ "workspaceId": WORKSPACE_ID, "archiveBranches": false });
         assert!(
-            !spend_approval(db, "archive_workspace", &other, since)
+            !spend_approval(db, "archive_workspace", None, &other, since)
                 .await
                 .unwrap()
         );
         // Key order doesn't make it a different call.
         let reordered = json!({ "archiveBranches": true, "workspaceId": WORKSPACE_ID });
         assert!(
-            spend_approval(db, "archive_workspace", &reordered, since)
+            spend_approval(db, "archive_workspace", None, &reordered, since)
                 .await
                 .unwrap()
         );
         assert!(
-            !spend_approval(db, "archive_workspace", &args, since)
+            !spend_approval(db, "archive_workspace", None, &args, since)
                 .await
                 .unwrap()
         );
@@ -293,7 +439,7 @@ mod questions {
         answer(db, question.id, choice("approve")).await.unwrap();
         let later = Utc::now() + Duration::minutes(1);
         assert!(
-            !spend_approval(db, "archive_workspace", &args, later)
+            !spend_approval(db, "archive_workspace", None, &args, later)
                 .await
                 .unwrap()
         );
@@ -350,6 +496,7 @@ mod the_loop {
             pass_id: uuid::Uuid::nil(),
             sleep_minutes: minutes,
             sleep_reason: "test".into(),
+            failure: None,
         }
     }
 
@@ -408,6 +555,24 @@ mod the_loop {
         l.cycle().await;
         assert_eq!(passes.load(Ordering::SeqCst), 0);
         assert_eq!(delays(&scheduled), vec![IDLE_CHECK]);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn saves_answers_still_owed_a_memory_even_while_heads_down_mode_is_off() {
+        let api = Api::new().await;
+        let db = api.db();
+        let question = ask_question(db, &QuestionInput::question("Which repo?"))
+            .await
+            .unwrap();
+        answer(db, question.id, choice("api")).await.unwrap();
+        let (run, _) = counting(10);
+        let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        crate::common::until("the decision memory", || async {
+            (decision_memories(db).await.len() == 1).then_some(())
+        })
+        .await;
         l.stop();
     }
 
@@ -918,10 +1083,16 @@ mod routes {
     use yarvis_llm::registry::default_provider_model;
     use yarvis_server::features::chat::service::create_session;
     use yarvis_server::features::heads_down::attention::ask_user;
+    use yarvis_server::features::heads_down::config::HeadsDownConfig;
     use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
-    use yarvis_server::features::heads_down::service::start_pass;
+    use yarvis_server::features::heads_down::service::{
+        AutoApprovalInput, record_auto_approval, start_pass,
+    };
     use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
     use yarvis_server::features::llm::provider_context;
+    use yarvis_server::features::memory::embeddings_config::{
+        EmbeddingsConfig, delete_embeddings_config, upsert_embeddings_config,
+    };
 
     use super::*;
 
@@ -983,6 +1154,403 @@ mod routes {
         // Nothing is left in the bell asking for an answer no pass will read.
         assert_eq!(get(&api, "/questions").await, json!([]));
         assert_eq!(item_statuses(api.db()).await, ["resolved"]);
+    }
+
+    #[tokio::test]
+    async fn totals_what_todays_passes_used_and_what_it_cost_where_prices_are_known() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        assert_eq!(get(&api, "").await["usageToday"], Value::Null);
+        let pass_using = async |model: &str| {
+            let session = create_session(db, None, true).await.unwrap().id;
+            let pass = start_pass(db, run.id, session, &[]).await.unwrap();
+            sqlx::query(
+                "INSERT INTO chat_turn_usage
+                     (session_id, model, steps, input_tokens, output_tokens, cache_read_tokens,
+                      cache_write_tokens, tools_offered)
+                 VALUES ($1, $2, 1, 1000000, 0, 0, 0, 5)",
+            )
+            .bind(session)
+            .bind(model)
+            .execute(db)
+            .await
+            .unwrap();
+            pass.id
+        };
+        let yesterday = pass_using("claude-opus-5-5").await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET started_at = now() - interval '2 days' WHERE id = $1",
+        )
+        .bind(yesterday)
+        .execute(db)
+        .await
+        .unwrap();
+        pass_using("claude-opus-5-5").await;
+        let today = get(&api, "").await["usageToday"].clone();
+        assert_eq!(today["inputTokens"], 1_000_000);
+        assert_eq!(today["costUsd"], 4.0);
+
+        // With no price for one model, the cost of the rest would mislead.
+        pass_using("qwen3:32b").await;
+        let today = get(&api, "").await["usageToday"].clone();
+        assert_eq!(today["inputTokens"], 2_000_000);
+        assert_eq!(today["costUsd"], Value::Null);
+    }
+
+    /// A finished pass that made these calls, given as (tool, status, result).
+    async fn seed_pass_with_calls(
+        db: &PgPool,
+        run: uuid::Uuid,
+        calls: &[(&str, &str, &str)],
+        error: Option<&str>,
+    ) -> uuid::Uuid {
+        let session = create_session(db, None, true).await.unwrap().id;
+        let pass = start_pass(db, run, session, &[]).await.unwrap();
+        sqlx::query("UPDATE heads_down_passes SET finished_at = now(), error = $2 WHERE id = $1")
+            .bind(pass.id)
+            .bind(error)
+            .execute(db)
+            .await
+            .unwrap();
+        // Cut off, as long arguments are.
+        let calls: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, (name, status, result))| {
+                json!({ "id": i.to_string(), "name": name, "status": status, "result": result,
+                        "args": "{\"id\":\"1\",\"note\":\"Shipped…" })
+            })
+            .collect();
+        // A pass whose model never answered leaves no transcript.
+        if calls.is_empty() {
+            return session;
+        }
+        sqlx::query(
+            "INSERT INTO chat_messages (session_id, role, content, tool_calls)
+             VALUES ($1, 'assistant', 'Done.', $2)",
+        )
+        .bind(session)
+        .bind(json!(calls))
+        .execute(db)
+        .await
+        .unwrap();
+        session
+    }
+
+    async fn record_use(db: &PgPool, session: uuid::Uuid, tokens: i64) {
+        sqlx::query(
+            "INSERT INTO chat_turn_usage
+                 (session_id, model, steps, input_tokens, output_tokens, cache_read_tokens,
+                  cache_write_tokens, tools_offered)
+             VALUES ($1, 'qwen3:32b', 1, $2, 0, 0, 0, 5)",
+        )
+        .bind(session)
+        .bind(tokens)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_tells_what_passes_did_from_their_transcripts() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        let held = json!({
+            "ok": false,
+            "message": "Not announced: the PR has open review feedback, so the merge won't run yet. If the merging rules let the merge go ahead, make the merge call: it is checked then, and goes to the PR's workspace or the user.",
+        });
+        // Cut off, as long results are.
+        let held = format!("{}…", &held.to_string()[..100]);
+        let refused = json!({ "ok": false, "error": "That name is taken." }).to_string();
+        let looked = seed_pass_with_calls(
+            db,
+            run,
+            &[
+                ("list_tasks", "ok", "[]"),
+                ("recall", "ok", "[]"),
+                (
+                    "create_task",
+                    "error",
+                    "Invalid input for tool: missing title",
+                ),
+                // Refused, or a question the user already has.
+                ("mcp:slack:post_message", "denied", "Not run"),
+                ("ask_user", "ok", "{}"),
+                ("announce_merge", "ok", &held),
+                ("create_routine", "ok", &refused),
+                ("finish_pass", "ok", "{}"),
+            ],
+            None,
+        )
+        .await;
+        let asked = seed_pass_with_calls(
+            db,
+            run,
+            &[("mcp:slack:post_message", "denied", "Not run")],
+            None,
+        )
+        .await;
+        ask_question(
+            db,
+            &approval("mcp:slack:post_message", json!({ "text": "hi" })),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE heads_down_passes SET finished_at = now() WHERE chat_session_id = $1")
+            .bind(asked)
+            .execute(db)
+            .await
+            .unwrap();
+        let closed = r#"{"id":"1","priority":"normal","status":"done"}"#;
+        let closing =
+            seed_pass_with_calls(db, run, &[("update_work_stream", "ok", closed)], None).await;
+        let overloaded =
+            seed_pass_with_calls(db, run, &[("list_tasks", "ok", "[]")], Some("Overloaded")).await;
+        seed_pass_with_calls(db, run, &[], Some("No such model")).await;
+        let stopped = seed_pass_with_calls(db, run, &[], None).await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET sleep_reason = 'stopped by you' WHERE chat_session_id = $1",
+        )
+        .bind(stopped)
+        .execute(db)
+        .await
+        .unwrap();
+        let old = seed_pass_with_calls(db, run, &[], None).await;
+        sqlx::query(
+            "UPDATE heads_down_passes SET started_at = now() - interval '60 days'
+             WHERE chat_session_id = $1",
+        )
+        .bind(old)
+        .execute(db)
+        .await
+        .unwrap();
+        for status in [WorkStreamStatus::Done, WorkStreamStatus::Dropped] {
+            let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+                .await
+                .unwrap();
+            let patch = UpdateStreamInput {
+                status: Some(status),
+                ..Default::default()
+            };
+            update_stream(db, stream.id, patch, UpdateOptions::default())
+                .await
+                .unwrap();
+        }
+
+        record_use(db, looked, 1000).await;
+        let card = get(&api, "/scorecard").await;
+        let weeks = card["weeks"].as_array().unwrap();
+        assert_eq!(weeks.len(), 4);
+        assert_eq!(weeks[0]["passes"], 0);
+        let week = &weeks[3];
+        assert_eq!(week["passes"], 6);
+        assert_eq!(week["failedPasses"], 2);
+        assert_eq!(week["idlePasses"], 1);
+        assert_eq!(week["calls"], 11);
+        assert_eq!(week["invalidCalls"], 1);
+        assert_eq!(week["streamsClosed"], 1);
+        // Nothing says what the pass that asked used, so the week has no total.
+        assert_eq!(week["tokens"], Value::Null);
+        record_use(db, asked, 500).await;
+        record_use(db, closing, 0).await;
+        // The failed pass called a tool, so its model used something. The one
+        // that failed before its model answered used nothing.
+        let tokens = async || get(&api, "/scorecard").await["weeks"][3]["tokens"].clone();
+        assert_eq!(tokens().await, Value::Null);
+        record_use(db, overloaded, 200).await;
+        assert_eq!(tokens().await, 1700);
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_puts_old_rows_in_their_week_and_leaves_out_older_ones() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        for (days, action) in [
+            (7, "mcp:slack:post_message"),
+            (60, "mcp:slack:add_reaction"),
+        ] {
+            let session = seed_pass_with_calls(db, run, &[("list_tasks", "ok", "[]")], None).await;
+            let input = QuestionInput {
+                decision_review: Some(ToolReviewOutcome {
+                    decision: ReviewDecision::Approve,
+                    reason: "fits".into(),
+                }),
+                ..approval(action, json!({ "text": "hi" }))
+            };
+            let question = ask_question(db, &input).await.unwrap().id;
+            answer(db, question, choice("deny")).await.unwrap();
+            let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+                .await
+                .unwrap()
+                .id;
+            let patch = UpdateStreamInput {
+                status: Some(WorkStreamStatus::Done),
+                ..Default::default()
+            };
+            update_stream(db, stream, patch, UpdateOptions::default())
+                .await
+                .unwrap();
+            for (sql, id) in [
+                (
+                    "UPDATE heads_down_passes SET started_at = started_at - make_interval(days => $2),
+                         finished_at = finished_at - make_interval(days => $2)
+                     WHERE chat_session_id = $1",
+                    session,
+                ),
+                (
+                    "UPDATE heads_down_questions SET created_at = created_at - make_interval(days => $2),
+                         answered_at = answered_at - make_interval(days => $2)
+                     WHERE id = $1",
+                    question,
+                ),
+                (
+                    "UPDATE work_streams SET closed_at = closed_at - make_interval(days => $2)
+                     WHERE id = $1",
+                    stream,
+                ),
+            ] {
+                let moved = sqlx::query(sql).bind(id).bind(days).execute(db).await;
+                assert_eq!(moved.unwrap().rows_affected(), 1);
+            }
+        }
+
+        let card = get(&api, "/scorecard").await;
+        for (i, week) in card["weeks"].as_array().unwrap().iter().enumerate() {
+            let expected = i32::from(i == 2);
+            for count in [
+                "passes",
+                "calls",
+                "questions",
+                "answers",
+                "modelApproved",
+                "modelApprovedAnswered",
+                "modelApprovedDenied",
+                "streamsClosed",
+            ] {
+                assert_eq!(week[count], expected, "{count} in week {i}");
+            }
+        }
+        let none = json!({ "answered": 0, "denied": 0 });
+        assert_eq!(
+            card["tools"],
+            json!([{
+                "tool": "mcp:slack:post_message",
+                "weeks": [none, none, { "answered": 1, "denied": 1 }, none],
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_counts_a_pass_cut_off_by_a_crash_as_failed() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap().id;
+        let unfinished = async || {
+            let session = create_session(db, None, true).await.unwrap().id;
+            start_pass(db, run, session, &[]).await.unwrap();
+        };
+        let counts = async || {
+            let week = get(&api, "/scorecard").await["weeks"][3].clone();
+            (week["passes"].clone(), week["failedPasses"].clone())
+        };
+        claim_job(db, PASS_LEASE_NAME, DEFAULT_LEASE).await.unwrap();
+        unfinished().await;
+        assert_eq!(counts().await, (json!(0), json!(0)), "still running");
+        unfinished().await;
+        assert_eq!(counts().await, (json!(1), json!(1)), "another has started");
+        sqlx::query("UPDATE job_runs SET lease_until = now() - interval '1 minute'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(counts().await, (json!(2), json!(2)), "its lease ran out");
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_sets_the_decision_models_approvals_beside_the_users_answers() {
+        let api = Api::new().await;
+        let db = api.db();
+        let calls = [
+            (Some(ReviewDecision::Approve), Some("deny")),
+            (Some(ReviewDecision::Approve), Some("approve")),
+            (Some(ReviewDecision::Approve), None),
+            (Some(ReviewDecision::Ask), Some("deny")),
+            (Some(ReviewDecision::NoAnswer), Some("deny")),
+            (None, Some("deny")),
+        ];
+        for (i, (verdict, reply)) in calls.into_iter().enumerate() {
+            let input = QuestionInput {
+                decision_review: verdict.map(|decision| ToolReviewOutcome {
+                    decision,
+                    reason: "fits".into(),
+                }),
+                ..approval("mcp:slack:post_message", json!({ "text": i }))
+            };
+            let question = ask_question(db, &input).await.unwrap();
+            if let Some(reply) = reply {
+                answer(db, question.id, choice(reply)).await.unwrap();
+            }
+        }
+        let week = get(&api, "/scorecard").await["weeks"][3].clone();
+        assert_eq!(week["modelApproved"], 3);
+        assert_eq!(week["modelAsked"], 1);
+        assert_eq!(week["modelApprovedAnswered"], 2);
+        assert_eq!(week["modelApprovedDenied"], 1);
+    }
+
+    #[tokio::test]
+    async fn the_scorecard_counts_only_the_users_own_answers() {
+        let api = Api::new().await;
+        let db = api.db();
+        let post = || approval("mcp:slack:post_message", json!({ "text": "hi" }));
+        for reply in ["deny", "approve"] {
+            let question = ask_question(db, &post()).await.unwrap();
+            sqlx::query(
+                "UPDATE heads_down_questions SET created_at = created_at - interval '10 seconds'
+                 WHERE id = $1",
+            )
+            .bind(question.id)
+            .execute(db)
+            .await
+            .unwrap();
+            answer(db, question.id, choice(reply)).await.unwrap();
+        }
+        ask_question(
+            db,
+            &approval("mcp:slack:post_message", json!({ "text": "bye" })),
+        )
+        .await
+        .unwrap();
+        record_auto_approval(
+            db,
+            &AutoApprovalInput {
+                action: "mcp:slack:post_message".into(),
+                args: json!({ "text": "hi" }),
+                question: "Heads-down mode wants to run it.".into(),
+                situation: String::new(),
+                reason: "fits".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let card = get(&api, "/scorecard").await;
+        let week = &card["weeks"][3];
+        assert_eq!(week["questions"], 3);
+        assert_eq!(week["repeatQuestions"], 1);
+        assert_eq!(week["answers"], 2);
+        let median = week["medianAnswerSeconds"].as_f64().unwrap();
+        assert!((10.0..60.0).contains(&median), "{median}");
+        let none = json!({ "answered": 0, "denied": 0 });
+        assert_eq!(
+            card["tools"],
+            json!([{
+                "tool": "mcp:slack:post_message",
+                "weeks": [none, none, none, { "answered": 2, "denied": 1 }],
+            }])
+        );
     }
 
     #[tokio::test]
@@ -1055,6 +1623,42 @@ mod routes {
         post(&api, "/start", Some(json!({ "stopAt": stop_at }))).await;
         seed_finished_pass(api.db(), 30).await;
         assert_eq!(get(&api, "").await["nextPassAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn looks_again_sooner_for_a_wake_up_but_never_under_the_shortest_sleep() {
+        let api = Api::new().await;
+        post(&api, "/start", Some(json!({}))).await;
+        seed_finished_pass(api.db(), 120).await;
+        let minutes_away = || async {
+            let next = get(&api, "").await["nextPassAt"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+            (next.to_utc() - Utc::now()).num_seconds() as f64 / 60.0
+        };
+        assert!(minutes_away().await > 115.0);
+        let session = create_session(api.db(), None, false).await.unwrap();
+        let wake = |delay: i32| {
+            sqlx::query(
+                "INSERT INTO chat_scheduled_tasks (session_id, title, prompt, wakes_pass, due_at)
+                 VALUES ($1, 'Check the deploy', 'look', true, now() + $2 * interval '1 minute')",
+            )
+            .bind(session.id)
+            .bind(delay)
+            .execute(api.db())
+        };
+        // Due after the sleep ends, so it moves nothing.
+        wake(300).await.unwrap();
+        assert!((115.0..121.0).contains(&minutes_away().await));
+        wake(60).await.unwrap();
+        let next = minutes_away().await;
+        assert!((55.0..61.0).contains(&next), "{next}");
+        let shortest = HeadsDownConfig::default().min_sleep_minutes as f64;
+        wake(-5).await.unwrap();
+        let next = minutes_away().await;
+        assert!((shortest - 1.0..=shortest).contains(&next), "{next}");
     }
 
     #[tokio::test]
@@ -1325,6 +1929,62 @@ mod routes {
             items,
             [("resolved".to_string(), json!({ "type": "heads-down" }))]
         );
+    }
+
+    #[tokio::test]
+    async fn takes_an_answer_while_embeddings_are_down() {
+        let api = Api::new().await;
+        let db = api.db();
+        break_embeddings(&api).await;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = wakes.clone();
+        api.state
+            .heads_down
+            .set_wake_handler(Some(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })));
+        let question = which_repo(db).await;
+
+        let path = format!("/questions/{}/answer", question.id);
+        let (status, answered) = post(&api, &path, Some(json!({ "choice": "api" }))).await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(item_statuses(db).await, ["resolved"]);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn remembers_an_answer_once_embeddings_are_back() {
+        let api = Api::new().await;
+        let db = api.db();
+        break_embeddings(&api).await;
+        let question = which_repo(db).await;
+        answer(db, question.id, choice("api")).await.unwrap();
+        save_due_decisions(&api.state).await;
+        assert!(decision_memories(db).await.is_empty());
+
+        delete_embeddings_config(&api.state.settings).await.unwrap();
+        sqlx::query("UPDATE heads_down_questions SET decision_due_at = now()")
+            .execute(db)
+            .await
+            .unwrap();
+        save_due_decisions(&api.state).await;
+        assert_eq!(decision_memories(db).await.len(), 1);
+    }
+
+    async fn break_embeddings(api: &Api) {
+        upsert_embeddings_config(
+            &api.state.settings,
+            EmbeddingsConfig {
+                base_url: "http://127.0.0.1:9".into(),
+                model: "wrong-size".into(),
+                api_kind: "openai".into(),
+                dimensions: 1,
+                header_names: vec![],
+                extra: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
     }
 
     mod routines {
@@ -1988,6 +2648,64 @@ mod routes {
         );
     }
 
+    /// The user may not have read a call that was already waiting, so allowing
+    /// its tool doesn't answer it.
+    #[tokio::test]
+    async fn a_call_already_waiting_still_asks_after_its_tool_is_allowed() {
+        use yarvis_server::features::heads_down::policy::{
+            CallDecision, DecideOptions, decide_call,
+        };
+        use yarvis_server::features::heads_down::service::hash_args;
+
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        let tool = "mcp:notion:create_page";
+        let waiting = json!({ "text": "hello" });
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, name, content_hash, unattended, risk_confirmed)
+             VALUES ($1, 'mcp', 'create_page', 'h', true, 'write')",
+        )
+        .bind(tool)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO heads_down_questions (kind, question, options, action, tool_args, args_hash)
+             VALUES ('approval', 'Post it?', '[]', $1, $2, $3)",
+        )
+        .bind(tool)
+        .bind(&waiting)
+        .bind(hash_args(&waiting))
+        .execute(db)
+        .await
+        .unwrap();
+        let decide = |args: Value| {
+            let (api, run) = (&api, &run);
+            async move {
+                decide_call(
+                    &api.state,
+                    db,
+                    run,
+                    tool,
+                    Some("h"),
+                    &args,
+                    DecideOptions::default(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(decide(waiting.clone()).await, CallDecision::Ask);
+        assert_eq!(decide(json!({ "text": "bye" })).await, CallDecision::Run);
+
+        sqlx::query("UPDATE heads_down_questions SET status = 'dismissed'")
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(decide(waiting).await, CallDecision::Run);
+    }
+
     #[tokio::test]
     async fn answers_404_for_a_pass_that_doesnt_exist() {
         let api = Api::new().await;
@@ -2044,15 +2762,19 @@ mod routes {
 }
 
 mod pass_tools {
-    use std::collections::HashSet;
+    use std::collections::{BTreeSet, HashSet};
     use std::sync::{Arc, Mutex};
 
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
     use yarvis_llm::generate::{Tool, ToolContext};
+    use yarvis_server::features::chat::builtin_tools::builtin_tool_families;
+    use yarvis_server::features::chat::tool_family::ToolDeps;
     use yarvis_server::features::heads_down::pass_tools::{
         PassOutcome, PassToolDeps, build_pass_tools,
     };
+    use yarvis_server::features::heads_down::scorecard::{IDLE_TOOLS, changes_nothing};
+    use yarvis_server::features::mcp::chat_tools::meta_tools;
     use yarvis_server::features::work_streams::service::{
         CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, update_stream,
     };
@@ -2087,6 +2809,125 @@ mod pass_tools {
             cancel: CancellationToken::new(),
         };
         tool.execute(input, context).await.unwrap()
+    }
+
+    /// A tool added later must be put on one side or the other, or the
+    /// scorecard would miscount the passes that use it.
+    #[tokio::test]
+    async fn the_scorecard_knows_which_tools_change_nothing() {
+        const ACTS: &[&str] = &[
+            "add_repo_to_workspace",
+            "announce_merge",
+            "archive_workspace",
+            "azure_boards_assign_work_item",
+            "azure_boards_comment_on_work_item",
+            "azure_boards_create_work_item",
+            "azure_boards_update_work_item",
+            "cancel_alarm",
+            "cancel_pr_verification_queue",
+            "cancel_scheduled_task",
+            "click_browser_element",
+            "comment_on_repo_issue",
+            "complete_task",
+            "complete_tasks",
+            "confirm_memory",
+            "correct_memory",
+            "create_artifact",
+            "create_calendar_event",
+            "create_diagram",
+            "create_repo_issue",
+            "create_routine",
+            "create_scratch_workspace_session",
+            "create_specialist",
+            "create_task",
+            "create_todo",
+            "create_work_stream",
+            "create_workspace_session",
+            "delegate",
+            "delete_artifact",
+            "delete_task",
+            "delete_todo",
+            "dismiss_revert_investigation",
+            "dismiss_suggestion",
+            "factory_abandon_run",
+            "factory_answer",
+            "factory_enqueue",
+            "factory_pause_run",
+            "factory_reorder",
+            "factory_tell_run",
+            "file_yarvis_issue",
+            "forget_memory",
+            "jira_assign_issue",
+            "jira_comment_on_issue",
+            "jira_create_issue",
+            "jira_start_work_on_issue",
+            "jira_transition_issue",
+            "jira_update_issue",
+            "navigate_browser_tab",
+            "pause_heads_down",
+            "prep_pr_review",
+            "raise_attention",
+            "record_decision",
+            "register_repo",
+            "remember",
+            "request_attention",
+            "restore_suggestion",
+            "resume_heads_down",
+            "rollover_tasks",
+            "save_heads_down_routine",
+            "save_reflection_report",
+            "schedule_task",
+            "send_workspace_instruction",
+            "send_workspace_slash_command",
+            "set_alarm",
+            "set_heads_down_routine_enabled",
+            "set_heads_down_stop_time",
+            "set_meeting_alarm",
+            "start_claude_code_task",
+            "start_heads_down",
+            "start_pr_guided_review",
+            "start_pr_verification_queue",
+            "start_pr_verification_report",
+            "start_revert_investigation",
+            "start_work_on_issue",
+            "start_workspace_session",
+            "stop_heads_down",
+            "suggest_improvement",
+            "sync_workspaces_with_base",
+            "take_note",
+            "track_project_item",
+            "untrack_project_item",
+            "update_artifact",
+            "update_diagram",
+            "update_project",
+            "update_project_item",
+            "update_repo_issue",
+            "update_ship_stage",
+            "update_task",
+            "update_todo",
+            "upsert_project",
+        ];
+        let api = Api::without_db().await;
+        let names: BTreeSet<String> = builtin_tool_families(&ToolDeps::for_metadata(&api.state))
+            .iter()
+            .flat_map(|f| &f.tools)
+            .map(|t| t.tool.spec().name.clone())
+            .chain(
+                build_pass_tools(&deps(&api, &[], vec![]))
+                    .iter()
+                    .chain(&meta_tools(&api.state, "test"))
+                    .map(|t| t.spec().name.clone()),
+            )
+            .collect();
+        let acting: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !changes_nothing(name))
+            .collect();
+        assert_eq!(acting, ACTS);
+        for name in IDLE_TOOLS {
+            assert!(names.contains(*name), "{name} is no longer a tool");
+        }
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { assessReview, draftComments, reviewSummary, whereToLook } from "./decision";
+import { assessReview, draftComments, reviewSummary } from "./decision";
 import type { MutationRun } from "./mutation";
 import type { VerificationUpstack } from "./verification";
 import {
@@ -150,6 +150,8 @@ describe("the suggested decision", () => {
         "Repo verification: 1 command didn't run, so nothing is known from it",
       ]);
     }
+    const noCommands = { ...clean, repoVerify: { status: "incomplete" as const, findings: [] } };
+    expect(assessReview(noCommands, green, items()).suggestion).toBe("review_deeper");
   });
 
   it("still suggests approving beside improvements, which are follow-ups", () => {
@@ -189,7 +191,6 @@ describe("the suggested decision", () => {
       ["Improvements", "high", false],
       ["Improvements", "medium", false],
     ]);
-    expect(whereToLook(withIdeas).map((p) => p.path)).not.toContain("src/screen.ts");
   });
 
   it("holds the PR on a security finding", () => {
@@ -251,6 +252,29 @@ describe("the suggested decision", () => {
       ["Reaches an old bug", undefined, undefined],
       ["In the change", "src/new.ts", 7],
     ]);
+  });
+
+  it("doesn't count or draft what the second opinion disproved", () => {
+    const at = { detail: "d", severity: "medium" as const, path: "src/new.ts", line: 7 };
+    const report = (folded?: true): VerificationReport => ({
+      ...clean,
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at, folded }] },
+      claims: { items: [], gaps: [{ title: "Gap", ...at, folded }] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at, folded }],
+      },
+    });
+    const titles = (r: VerificationReport) =>
+      draftComments(r, [], new Set(["bugs", "claims", "risk"]))
+        .filter((d) => !d.folded)
+        .map((d) => d.title);
+    expect(titles(report()).sort()).toEqual(["Bug", "Concern", "Gap"]);
+    expect(titles(report(true))).toEqual([]);
+    expect(assessReview(report(), green, items()).concerns).toEqual(["2 medium findings"]);
+    expect(assessReview(report(true), green, items()).suggestion).toBe("approve");
   });
 
   it("asks for changes for a high bug, like any other high finding", () => {
@@ -595,12 +619,69 @@ describe("drafting a request for changes", () => {
       ["Risk", "Nit", "low", false, "src/chat.tsx", 5],
       ["CI", "tests: failed", "high", true, undefined, undefined],
     ]);
+    const [ledger] = draftComments(
+      {
+        mustRead: [],
+        claims: {
+          items: [
+            {
+              claim: "Logs misses",
+              source: "title",
+              status: "partial",
+              support: "argued",
+              evidence: "e",
+            },
+          ],
+          gaps: [],
+          unclaimed: [],
+        },
+      },
+      [],
+      all,
+    );
+    expect(ledger?.source).toBe("Claim ledger: partial");
+    const contradicted = (support: "argued" | "unverified") =>
+      draftComments(
+        {
+          mustRead: [],
+          claims: {
+            items: [
+              { claim: "Retries", source: "title", status: "contradicted", support, evidence: "e" },
+              { claim: "Logs", source: "title", status: "partial", support, evidence: "e" },
+              { claim: "Caches", source: "title", status: "missing", support, evidence: "e" },
+            ],
+            gaps: [],
+          },
+        },
+        [],
+        all,
+      ).map((d) => d.pickedByDefault);
+    expect(contradicted("argued")).toEqual([true, false, true]);
+    // Its line wasn't found, so the reviewer picks it. A missing claim never has one.
+    expect(contradicted("unverified")).toEqual([false, false, true]);
     // No fix, no "Suggested fix" line.
     expect(drafts[5]?.body).not.toContain("Suggested fix");
     expect(drafts[2]?.body).toContain("> Why the timeout?");
     expect(drafts[6]?.body).toContain(
       "Hidden controls leave it recording.\n> Suggested fix: Stop it on hide.",
     );
+  });
+
+  it("gives a finding's and a gap's fix after what goes wrong", () => {
+    const fixed = { title: "Leak", detail: "d", severity: "high", fix: "Close it." } as const;
+    const drafts = draftComments(
+      {
+        ...clean,
+        claims: { items: [], gaps: [fixed] },
+        tests: { status: "issues", findings: [fixed] },
+      },
+      [],
+      all,
+    );
+    expect(drafts.map((d) => d.body.split("\n").slice(2))).toEqual([
+      ["> d", "> Suggested fix: Close it."],
+      ["> d", "> Suggested fix: Close it."],
+    ]);
   });
 
   it("names each comment by what it's about, so the name holds when the report changes", () => {
@@ -660,50 +741,5 @@ describe("drafting a request for changes", () => {
     expect(summary).not.toMatch(/^\/approve/m);
     expect(summary).not.toContain("@org");
     expect(summary).not.toContain("@admin");
-  });
-});
-
-describe("where to look", () => {
-  it("lists outliers, then high-risk themes, must-reads and high findings, each file once", () => {
-    const report: VerificationReport = {
-      ...clean,
-      mustRead: [
-        { path: "src/cache.ts", reason: "the eviction logic" },
-        { path: "src/users.ts", reason: "write path" },
-      ],
-      changeMap: {
-        intent: "i",
-        unmapped: [],
-        themes: [
-          {
-            title: "Cache",
-            description: "",
-            risk: "high",
-            cohesion: "core",
-            question: "",
-            files: [{ path: "src/cache.ts", lines: { start: 5, end: 9 } }],
-          },
-          {
-            title: "Timeout",
-            description: "",
-            risk: "low",
-            cohesion: "outlier",
-            question: "?",
-            files: [{ path: "src/http.ts" }],
-          },
-        ],
-      },
-      performance: {
-        status: "issues",
-        findings: [{ title: "N+1", detail: "", severity: "high", path: "src/db.ts", line: 4 }],
-      },
-    };
-    expect(whereToLook(report)).toEqual([
-      { path: "src/http.ts", line: undefined, reason: "Outlier: Timeout" },
-      { path: "src/cache.ts", line: 5, reason: "High risk: Cache" },
-      { path: "src/users.ts", line: undefined, reason: "write path" },
-      { path: "src/db.ts", line: 4, reason: "Performance: N+1" },
-    ]);
-    expect(whereToLook(null)).toEqual([]);
   });
 });

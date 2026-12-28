@@ -9,6 +9,7 @@ export type Tab =
   | "tasks"
   | "prs"
   | "review"
+  | "reflect"
   | "issues"
   | "memory"
   | "calendar"
@@ -41,11 +42,12 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "prs", label: "PRs", icon: "prs" },
   // Off the digits, so Issues, Memory and Calendar keep the numbers they had.
   { id: "review", label: "Review", icon: "review", noDigit: true },
+  { id: "reflect", label: "Reflect", icon: "reflect", noDigit: true },
   { id: "issues", label: "Issues", icon: "issues" },
   { id: "memory", label: "Memory", icon: "memory" },
   { id: "calendar", label: "Calendar", icon: "calendar" },
   { id: "alarms", label: "Alarms", icon: "alarms" },
-  { id: "jobs", label: "Jobs", icon: "jobs" },
+  { id: "jobs", label: "Automations", icon: "jobs" },
   { id: "sessions", label: "Sessions", icon: "sessions" },
   { id: "heads-down", label: "Heads down", icon: "headsdown" },
   { id: "factory", label: "Factory", icon: "factory", noDigit: true },

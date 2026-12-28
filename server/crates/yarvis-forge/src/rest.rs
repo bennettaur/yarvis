@@ -30,6 +30,10 @@ pub enum ClientError {
     Transport(String),
     #[error("unexpected response: {0}")]
     Response(String),
+    /// Not sent, because it would land on other code than the user saw. The
+    /// message is for the user.
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Debug, Clone)]

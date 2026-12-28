@@ -382,7 +382,11 @@ pub struct CompleteStepArgs {
     /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
     /// acceptance criteria, needed unless the verdict is vague) and notes. A
     /// run that changes several repos takes repos instead of criteria: an
-    /// entry of repo (owner/name) and criteria for each
+    /// entry of repo (owner/name) and criteria for each. For a breakdown step
+    /// reporting done: tickets, each with title, scope, covers (numbers of the
+    /// approved criteria it finishes), dependsOn (numbers of earlier tickets),
+    /// expectedPaths, criteria of its own if any, and repo when the run
+    /// changes several; and optionally checks and notes
     pub data: Option<serde_json::Map<String, Value>>,
 }
 
@@ -713,7 +717,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "Record the pull request for one of this workspace's repos, so the user sees its state and checks in Yarvis.",
                 "Call it after opening a PR from one of this workspace's branches.",
                 "A repo can have any number of linked PRs: this adds one and leaves the others.",
-                "The PR must exist in that repo, must not come from a fork, and must not be one the user unlinked. A repo takes at most 20 linked PRs. Returns its `url` and `state`.",
+                "The PR must exist in that repo, must not come from a fork, and must not be one the user unlinked. A repo takes at most 100 linked PRs. Returns its `url` and `state`.",
             ]
             .join(" "),
             with_purpose(input_schema::<LinkPullRequestArgs>()),

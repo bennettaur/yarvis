@@ -8,6 +8,7 @@ import {
   saveDecisionModelConfig,
 } from "../lib/decisionModel";
 import { modelTakesEffort, withModel } from "../lib/effort";
+import DecisionEvals from "./DecisionEvals";
 import DecisionPlayground from "./DecisionPlayground";
 import DecisionRecords from "./DecisionRecords";
 import EffortSelect from "./EffortSelect";
@@ -62,6 +63,7 @@ export default function DecisionModelSection() {
   const [error, setError] = useState<string | null>(null);
   const [playgroundOpen, setPlaygroundOpen] = useState(false);
   const [recordsOpen, setRecordsOpen] = useState(false);
+  const [evalsOpen, setEvalsOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -179,46 +181,35 @@ export default function DecisionModelSection() {
           </p>
         )}
 
-        <label className="flex items-start gap-2 text-sm text-zinc-300">
-          <input
-            type="checkbox"
-            className="mt-1"
-            checked={config.autoApproveTools}
-            disabled={!selection}
-            onChange={(e) => void save({ autoApproveTools: e.target.checked })}
-          />
-          <span>
-            Auto mode for tool approvals
-            <span className="block text-xs text-zinc-600">
-              Before asking you to approve an MCP tool call, the decision model checks whether it
-              matches what you asked for and is neither risky nor destructive. If it is sure, the
-              call runs. Otherwise you are asked as usual. Spoken turns always ask. Each review
-              sends your message, recent conversation and tool results to the decision model, so
-              pick one you trust with them; a local model keeps them on this machine.
-            </span>
-          </span>
-        </label>
+        <ModeSetting
+          title="Auto mode for tool approvals"
+          mode={config.autoApproveTools}
+          disabled={!selection}
+          onChange={(autoApproveTools) => void save({ autoApproveTools })}
+        >
+          Before a chat asks you to approve a tool call, the decision model checks whether it
+          matches what you asked for and is neither risky nor destructive. When it is on and sure,
+          an MCP tool call runs without asking. Otherwise you are asked, and the prompt shows its
+          verdict. Built-in tools and spoken turns always ask. On trial, everything asks. Each
+          review sends your message, recent conversation and tool results to the decision model,
+          including spoken turns, meetings and pages from the Chrome side panel. Pick one you trust
+          with them; a local model keeps them on this machine.
+        </ModeSetting>
 
-        <label className="flex items-start gap-2 text-sm text-zinc-300">
-          <input
-            type="checkbox"
-            className="mt-1"
-            checked={config.autoApproveHeadsDown}
-            disabled={!selection}
-            onChange={(e) => void save({ autoApproveHeadsDown: e.target.checked })}
-          />
-          <span>
-            Auto mode for heads-down mode
-            <span className="block text-xs text-zinc-600">
-              When heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead
-              without asking if you approved this exact call before, or your last three answers for
-              that tool on the Heads down page were approvals, and the decision model says the call
-              fits what you asked for and isn't risky or destructive. Built-in actions always ask.
-              Calls approved this way are listed on the Heads down page and never count as your
-              approval next time.
-            </span>
-          </span>
-        </label>
+        <ModeSetting
+          title="Auto mode for heads-down mode"
+          mode={config.autoApproveHeadsDown}
+          disabled={!selection}
+          onChange={(autoApproveHeadsDown) => void save({ autoApproveHeadsDown })}
+        >
+          When it is on and heads-down mode wants to call an MCP tool you haven't allowed, it can go
+          ahead without asking if you approved this exact call before, or your last three answers
+          for that tool on the Heads down page were approvals, and the decision model says the call
+          fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls
+          approved this way are listed on the Heads down page and never count as your approval next
+          time. On trial, everything asks. Either way, each approval shows the model's verdict, so
+          every call that asks is sent to it.
+        </ModeSetting>
 
         <label className="flex items-start gap-2 text-sm text-zinc-300">
           <input
@@ -287,7 +278,8 @@ export default function DecisionModelSection() {
         </ModeSetting>
 
         <p className="text-xs text-zinc-600">
-          Trial records what the decision model would have done, without doing it.
+          Trial shows what the decision model would have done, without doing it: on the prompt for
+          an approval, and under past decisions for notifications and memories.
         </p>
 
         <button
@@ -309,6 +301,17 @@ export default function DecisionModelSection() {
               {playgroundOpen ? "Hide the playground" : "Try a decision"}
             </button>
             {playgroundOpen && <DecisionPlayground />}
+            <button
+              type="button"
+              onClick={() => setEvalsOpen((open) => !open)}
+              className="block text-xs text-zinc-500 underline hover:text-zinc-300"
+            >
+              {evalsOpen ? "Hide the approval test" : "Test its approvals"}
+            </button>
+            {evalsOpen && (
+              // Results are the model's, so another model starts over.
+              <DecisionEvals key={`${selection.provider}/${selection.model}/${selection.effort}`} />
+            )}
           </>
         )}
       </div>

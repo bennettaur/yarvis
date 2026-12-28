@@ -15,7 +15,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use yarvis_db::Timestamp;
 
-/// How long a claim is held before it counts as abandoned.
+/// How long a claim is held without a renewal before it counts as abandoned.
 pub const DEFAULT_LEASE: Duration = Duration::from_secs(15 * 60);
 
 /// The stored state of one job.
@@ -80,6 +80,20 @@ pub async fn claim_job(
     .bind(lease.as_secs_f64())
     .fetch_optional(db)
     .await
+}
+
+/// Extends a running job's lease. Only a held one, so a renewal that lands
+/// after `finish_job` doesn't take it back.
+pub async fn renew_lease(db: &PgPool, name: &str, lease: Duration) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE job_runs SET lease_until = now() + make_interval(secs => $2), updated_at = now()
+         WHERE name = $1 AND lease_until IS NOT NULL",
+    )
+    .bind(name)
+    .bind(lease.as_secs_f64())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

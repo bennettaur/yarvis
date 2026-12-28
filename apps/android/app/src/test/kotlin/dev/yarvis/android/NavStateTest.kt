@@ -49,6 +49,42 @@ class NavStateTest {
     }
 
     @Test
+    fun `heads-down mode opens on its own tab`() {
+        val nav = NavState().select(Tab.Attention).open(AttentionDestination.HeadsDown)
+
+        assertEquals(Tab.HeadsDown, nav.tab)
+        assertEquals(listOf(Route.HeadsDown), nav.stack)
+    }
+
+    @Test
+    fun `an artifact opens over the Artifacts page on More`() {
+        val nav = NavState().open(AttentionDestination.Artifact("a1"))
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More, Route.Artifacts, Route.Artifact("a1")), nav.stack)
+        assertEquals(nav, decodeNavState(nav.encode()))
+    }
+
+    @Test
+    fun `a factory run opens over the board, over the More list`() {
+        val nav = NavState().open(AttentionDestination.FactoryRun("f1"))
+
+        assertEquals(Tab.More, nav.tab)
+        assertEquals(listOf(Route.More, Route.Factory, Route.FactoryRun("f1")), nav.stack)
+        assertEquals(nav, decodeNavState(nav.encode()))
+    }
+
+    @Test
+    fun `a shaping run and its plan review survive being saved`() {
+        val nav = NavState().select(Tab.More).push(Route.Factory).push(Route.ShapingRun("s1")).push(Route.PlanReview("s1"))
+
+        val restored = decodeNavState(nav.encode())
+
+        assertEquals(listOf(Route.More, Route.Factory, Route.ShapingRun("s1"), Route.PlanReview("s1")), restored.stack)
+        assertEquals(Route.ShapingRun("s1"), restored.pop().top)
+    }
+
+    @Test
     fun `opening leaves the other tabs' stacks alone`() {
         val start = NavState().select(Tab.Chat).push(Route.ChatThread("c9"))
 
@@ -60,7 +96,7 @@ class NavStateTest {
 
     @Test
     fun `the tabs start on their first screens`() {
-        assertEquals(listOf(Tab.Chat, Tab.Workspaces, Tab.Attention, Tab.More), Tab.entries)
+        assertEquals(listOf(Tab.Chat, Tab.Workspaces, Tab.HeadsDown, Tab.Attention, Tab.More), Tab.entries)
         assertEquals(Tab.Chat, NavState().tab)
         assertEquals(listOf(Route.More), NavState().select(Tab.More).stack)
     }

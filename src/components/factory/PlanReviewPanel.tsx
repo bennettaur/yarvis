@@ -5,8 +5,9 @@ import {
   type PlanReview,
   type RepoPlan,
 } from "../../lib/factoryShaping";
-import { hiddenParts, showInvisible } from "../../lib/hiddenText";
+import { showInvisible } from "../../lib/hiddenText";
 import { errorText } from "./board";
+import HiddenWarning from "./HiddenWarning";
 
 const BUTTON =
   "rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600 disabled:opacity-50";
@@ -18,17 +19,6 @@ interface RepoDraft extends Omit<RepoPlan, "criteria"> {
   key: number;
   criteria: string;
   registered: string | null;
-}
-
-/** Says what a rendered page would hide in `text`. */
-function HiddenWarning({ text }: { text: string }) {
-  const hidden = hiddenParts(text);
-  if (hidden.length === 0) return null;
-  return (
-    <p role="alert" className="text-xs text-amber-400">
-      This has {hidden.join(", ")}.
-    </p>
-  );
 }
 
 function TextField({
@@ -212,8 +202,8 @@ export default function PlanReviewPanel({
       </div>
       <p className="text-xs text-zinc-500">
         Accepting starts one run with a build for each repo below, and approves the criteria. Each
-        build opens its own draft PR, and you merge it. On a public repo the title and criteria are
-        public once the PR opens.
+        build opens its own draft PR, which you merge unless the line does. On a public repo the
+        title and criteria are public once the PR opens.
       </p>
       {error ? (
         <p role="alert" className="text-xs text-red-400">

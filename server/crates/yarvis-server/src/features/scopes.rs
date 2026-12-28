@@ -51,7 +51,8 @@ enum Methods {
 ///
 /// `approve`: answers to tool approvals, permission prompts and agent
 /// questions, signed approvals of pull requests, a merge past a branch's
-/// rules, and the grant that lets a PR's setup script run.
+/// rules, marking a PR safe to ship, and the grant that lets a PR's setup
+/// script run.
 const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/mcp-endpoint/connection", Methods::All, Scope::Admin),
     ("/api/mcp/tools/search", Methods::Writes, Scope::Chat),
@@ -79,6 +80,12 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/signed-approvals", Methods::Writes, Scope::Approve),
     (
         "/api/github/pr/*/*/*/merge-bypass",
+        Methods::Writes,
+        Scope::Approve,
+    ),
+    // The mark lets heads-down mode merge and deploy the PR without asking.
+    (
+        "/api/work-streams/*/safe-to-ship",
         Methods::Writes,
         Scope::Approve,
     ),
@@ -132,6 +139,11 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/jobs/agent-jobs", Methods::Writes, Scope::Admin),
     (
         "/api/revert-investigations/settings",
+        Methods::Writes,
+        Scope::Admin,
+    ),
+    (
+        "/api/verification-reports/settings",
         Methods::Writes,
         Scope::Admin,
     ),
@@ -448,6 +460,7 @@ mod tests {
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
             (Method::PUT, "/api/revert-investigations/settings"),
+            (Method::PUT, "/api/verification-reports/settings"),
             (Method::PATCH, "/api/review-prep/config"),
             (Method::PUT, "/api/factory/config"),
         ] {
@@ -480,6 +493,7 @@ mod tests {
             "/api/factory/requests/r1/answer",
             "/api/review-workspaces/w1/prs/p1/setup",
             "/api/github/pr/o/r/7/merge-bypass",
+            "/api/work-streams/s1/safe-to-ship",
         ] {
             assert_eq!(
                 required_scope(&Method::POST, path),
@@ -534,6 +548,10 @@ mod tests {
             (Method::POST, "/api/workspaces/w1/review-comments"),
             (Method::POST, "/api/workspaces/w1/archive"),
             (Method::POST, "/api/review-workspaces/w1/claude-session"),
+            (
+                Method::POST,
+                "/api/review-workspaces/w1/prs/p1/prevention/start",
+            ),
             (Method::POST, "/api/pr/resolve-conflicts"),
             (Method::POST, "/api/issues/github/start-work"),
             (Method::POST, "/api/heads-down/messages"),
@@ -680,6 +698,18 @@ mod tests {
         // A token the server doesn't know is still this device's 401.
         let response = send("not-a-token".into()).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn allowing_tools_needs_admin() {
+        for (method, path) in [
+            (Method::PUT, "/api/mcp/tools/consent"),
+            (Method::PUT, "/api/mcp/tools/risk"),
+            (Method::PUT, "/api/mcp/servers/s/trust"),
+            (Method::PATCH, "/api/mcp/tools/mcp:s:t"),
+        ] {
+            assert_eq!(required_scope(&method, path), Scope::Admin);
+        }
     }
 
     #[test]

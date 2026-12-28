@@ -3,7 +3,7 @@
 //! command, records its argv and prompt and prints the answers each test
 //! queues, one per run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -21,7 +21,7 @@ use crate::factory::until_run;
 use crate::factory_refine::{Refine, accept_criteria, complete};
 
 /// What a checker run answers.
-enum Reply {
+pub(crate) enum Reply {
     Answer(Value),
     /// Exits 1 with nothing printed, as a crash does.
     Crash,
@@ -42,15 +42,46 @@ const CLEAN: Checkout = Checkout {
     local_commits: "0\n",
 };
 
+/// A claude that gives `replies` in turn, and keeps each run's prompt and
+/// arguments in `dir` as `prompt-<n>.txt` and `argv-<n>.txt`.
+pub(crate) fn fake_checker(dir: &Path, replies: &[Reply]) -> String {
+    let d = std::fs::canonicalize(dir).unwrap();
+    for (i, reply) in replies.iter().enumerate() {
+        let n = i + 1;
+        match reply {
+            Reply::Answer(answer) => std::fs::write(
+                d.join(format!("answer-{n}.jsonl")),
+                lines(&[result_line(json!({ "structured_output": answer }))]),
+            )
+            .unwrap(),
+            Reply::Crash => std::fs::write(d.join(format!("crash-{n}")), "").unwrap(),
+            Reply::Hang => std::fs::write(d.join(format!("hang-{n}")), "").unwrap(),
+        }
+    }
+    let d = d.display();
+    fake_claude(
+        dir,
+        "claude",
+        &format!(
+            r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
+cat > "{d}/prompt.tmp"; mv "{d}/prompt.tmp" "{d}/prompt-$n.txt"
+printf '%s\n' "$@" > "{d}/argv.tmp"; mv "{d}/argv.tmp" "{d}/argv-$n.txt"
+[ -e "{d}/crash-$n" ] && exit 1
+[ -e "{d}/hang-$n" ] && sleep 60
+cat "{d}/answer-$n.jsonl""#
+        ),
+    )
+}
+
 /// A run refining on a line with the checker on, the fake claude it uses,
 /// and the folder the fake writes to.
-struct Checker {
-    refine: Refine,
+pub(crate) struct Checker {
+    pub(crate) refine: Refine,
     dir: tempfile::TempDir,
 }
 
 impl Checker {
-    async fn start(settings: Value, replies: Vec<Reply>) -> Self {
+    pub(crate) async fn start(settings: Value, replies: Vec<Reply>) -> Self {
         Self::start_with(settings, replies, CLEAN).await
     }
 
@@ -86,32 +117,7 @@ impl Checker {
         std::fs::create_dir_all(&worktree).unwrap();
 
         let dir = tempfile::tempdir().unwrap();
-        let d = std::fs::canonicalize(dir.path()).unwrap();
-        for (i, reply) in replies.iter().enumerate() {
-            let n = i + 1;
-            match reply {
-                Reply::Answer(answer) => std::fs::write(
-                    d.join(format!("answer-{n}.jsonl")),
-                    lines(&[result_line(json!({ "structured_output": answer }))]),
-                )
-                .unwrap(),
-                Reply::Crash => std::fs::write(d.join(format!("crash-{n}")), "").unwrap(),
-                Reply::Hang => std::fs::write(d.join(format!("hang-{n}")), "").unwrap(),
-            }
-        }
-        let d = d.display();
-        let program = fake_claude(
-            dir.path(),
-            "claude",
-            &format!(
-                r#"n=$(cat "{d}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{d}/count"
-cat > "{d}/prompt.tmp"; mv "{d}/prompt.tmp" "{d}/prompt-$n.txt"
-printf '%s\n' "$@" > "{d}/argv.tmp"; mv "{d}/argv.tmp" "{d}/argv-$n.txt"
-[ -e "{d}/crash-$n" ] && exit 1
-[ -e "{d}/hang-$n" ] && sleep 60
-cat "{d}/answer-$n.jsonl""#
-            ),
-        );
+        let program = fake_checker(dir.path(), &replies);
         refine
             .api()
             .state
@@ -129,7 +135,7 @@ cat "{d}/answer-$n.jsonl""#
         std::fs::canonicalize(self.dir.path()).unwrap().join(name)
     }
 
-    fn read(&self, name: &str) -> String {
+    pub(crate) fn read(&self, name: &str) -> String {
         std::fs::read_to_string(self.file(name)).unwrap()
     }
 
@@ -146,14 +152,14 @@ cat "{d}/answer-$n.jsonl""#
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
-    async fn stage(&self) -> Option<String> {
+    pub(crate) async fn stage(&self) -> Option<String> {
         self.refine.run().await.stage
     }
 
     /// Starts the checker, then waits for the run to reach `stage`. Not with
     /// a tick: a tick also claims queued builds, so a checker that passed
     /// before it got there would have its run taken on past `build_queued`.
-    async fn review_until_stage(&self, stage: &str) {
+    pub(crate) async fn review_until_stage(&self, stage: &str) {
         advance(&self.api().state, self.refine.run_id)
             .await
             .unwrap();
@@ -183,7 +189,7 @@ cat "{d}/answer-$n.jsonl""#
             .clone()
     }
 
-    async fn reviews(&self) -> Vec<Value> {
+    pub(crate) async fn reviews(&self) -> Vec<Value> {
         self.run_json().await["criteriaReviews"]
             .as_array()
             .unwrap()
@@ -271,11 +277,11 @@ fn answer(verdict: &str, problems: Value, criteria: u32) -> Value {
     })
 }
 
-fn pass(criteria: u32) -> Reply {
+pub(crate) fn pass(criteria: u32) -> Reply {
     Reply::Answer(answer("pass", json!([]), criteria))
 }
 
-fn revise(criteria: u32, detail: &str) -> Reply {
+pub(crate) fn revise(criteria: u32, detail: &str) -> Reply {
     Reply::Answer(answer(
         "revise",
         json!([{ "kind": "missing", "criterion": 1, "detail": detail }]),
@@ -283,7 +289,7 @@ fn revise(criteria: u32, detail: &str) -> Reply {
     ))
 }
 
-fn flagged(verdict: &str, reason: &str) -> Reply {
+pub(crate) fn flagged(verdict: &str, reason: &str) -> Reply {
     let mut flagged = answer(verdict, json!([]), 1);
     if verdict == "revise" {
         flagged["problems"] = json!([{ "kind": "other", "detail": "Drop the CI change." }]);

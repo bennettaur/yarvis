@@ -11,6 +11,7 @@ import { prWebUrl } from "../../lib/reviewWorkspaces/open";
 import {
   invalidateLastReview,
   markReviewedHere,
+  reviewRefusal,
   seenAt,
 } from "../../lib/reviewWorkspaces/sinceReview";
 import { userIsLooking } from "../../lib/userIsLooking";
@@ -43,8 +44,9 @@ export function summaryFor(pr: ReviewWorkspacePr, detail: ReturnType<typeof useP
   } satisfies PrSummary;
 }
 
-/** Mutation testing and the checkout's controls, kept off the bar so it fits on one row. */
+/** The guided review, mutation testing and the checkout's controls, kept off the bar so it fits on one row. */
 function MoreMenu({
+  readOnly,
   busy,
   cloning,
   canMark,
@@ -52,7 +54,10 @@ function MoreMenu({
   onMark,
   onRemove,
   onMutation,
+  onGuide,
 }: {
+  /** An archived workspace has no checkout to act on, so only the guided review is left. */
+  readOnly: boolean;
   busy: boolean;
   cloning: boolean;
   /** The checkout has a head to mark. */
@@ -61,16 +66,25 @@ function MoreMenu({
   onMark: () => void;
   onRemove: () => void;
   onMutation: () => void;
+  onGuide: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    // The focused item is about to go, which would drop keyboard focus to the page.
+    if (menu.current?.contains(document.activeElement)) {
+      trigger.current?.focus({ preventScroll: true });
+    }
+    setOpen(false);
+  }, []);
   useDismiss(menu, open, close);
   const item =
     "whitespace-nowrap rounded px-2 py-1 text-left text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50";
   return (
     <div ref={menu} className="relative shrink-0">
       <button
+        ref={trigger}
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label="More for this PR"
@@ -84,51 +98,67 @@ function MoreMenu({
         <div className="absolute right-0 top-full z-20 mt-1 flex flex-col gap-0.5 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
           <button
             type="button"
-            disabled={busy || cloning}
             onClick={() => {
-              setOpen(false);
-              onUpdate();
+              close();
+              onGuide();
             }}
-            title="Fetch the PR's latest commits into the checkout"
+            title="Walk through the PR step by step"
             className={item}
           >
-            Update checkout
+            Guided review
           </button>
-          <button
-            type="button"
-            disabled={busy || !canMark}
-            onClick={() => {
-              setOpen(false);
-              onMark();
-            }}
-            title="Record the checkout's commit as where you last reviewed, for “Since last review”"
-            className={item}
-          >
-            Mark reviewed here
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setOpen(false);
-              onRemove();
-            }}
-            title="Remove this PR and its checkout from the workspace"
-            className={item}
-          >
-            Remove from workspace
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              onMutation();
-            }}
-            title="See whether the PR's tests notice small bugs in the code it changes"
-            className={item}
-          >
-            Mutation testing
-          </button>
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                disabled={busy || cloning}
+                onClick={() => {
+                  close();
+                  onUpdate();
+                }}
+                title="Fetch the PR's latest commits into the checkout"
+                className={item}
+              >
+                Update checkout
+              </button>
+              <button
+                type="button"
+                disabled={busy || !canMark}
+                onClick={() => {
+                  close();
+                  onMark();
+                }}
+                title="Record the checkout's commit as where you last reviewed, for “Since last review”"
+                className={item}
+              >
+                Mark reviewed here
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  // Not `close`: the dialog this opens takes the focus.
+                  setOpen(false);
+                  onRemove();
+                }}
+                title="Remove this PR and its checkout from the workspace"
+                className={item}
+              >
+                Remove from workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  onMutation();
+                }}
+                title="See whether the PR's tests notice small bugs in the code it changes"
+                className={item}
+              >
+                Mutation testing
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -139,7 +169,6 @@ function MoreMenu({
 const NEW_COMMITS_POLL_MS = 2 * 60 * 1000;
 
 const AGENT_TABS: { kind: StaticTabKind; label: string; title: string }[] = [
-  { kind: "guide", label: "Guided review", title: "Walk through the PR step by step" },
   {
     kind: "story",
     label: "Story",
@@ -178,7 +207,7 @@ export default function ReviewPrBar({
 }) {
   const { data: detail, loading, refreshing } = usePrDetail(pr.ref);
   const { data: prStatus, refresh: refreshStatus } = usePrStatus(pr.ref);
-  const actions = usePrActions(pr.ref, seenAt(pr));
+  const actions = usePrActions(pr.ref, seenAt(pr), { reviewRefusal: reviewRefusal(seenAt(pr)) });
   const linked = useLinkedWorkspace(pr.ref);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -264,17 +293,17 @@ export default function ReviewPrBar({
           actions={actions}
           reloading={loading || refreshing}
         />
-        {!readOnly && (
-          <MoreMenu
-            busy={checkoutBusy}
-            cloning={pr.status === "cloning"}
-            canMark={pr.status === "ready" && !!pr.headSha}
-            onUpdate={() => void runCheckout(() => refreshReviewPr(workspaceId, pr.id))}
-            onMark={() => void markHere()}
-            onRemove={() => setConfirmingRemove(true)}
-            onMutation={() => openTab("mutation")}
-          />
-        )}
+        <MoreMenu
+          readOnly={readOnly}
+          busy={checkoutBusy}
+          cloning={pr.status === "cloning"}
+          canMark={pr.status === "ready" && !!pr.headSha}
+          onUpdate={() => void runCheckout(() => refreshReviewPr(workspaceId, pr.id))}
+          onMark={() => void markHere()}
+          onRemove={() => setConfirmingRemove(true)}
+          onMutation={() => openTab("mutation")}
+          onGuide={() => openTab("guide")}
+        />
       </div>
       <NewCommitsBanner
         key={pr.id}

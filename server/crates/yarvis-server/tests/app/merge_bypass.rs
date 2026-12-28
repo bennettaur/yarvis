@@ -237,6 +237,8 @@ fn nothing_else_sends_github_a_merge() {
         found,
         [
             "features/factory/app_identity/approve.rs",
+            // Merges only a PR GitHub reports as `CLEAN`.
+            "features/factory/auto_merge.rs",
             "features/github/routes.rs",
             "features/signed_approvals/mod.rs",
         ]

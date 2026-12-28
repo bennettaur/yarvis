@@ -168,7 +168,7 @@ public struct OmniBuild: Sendable {
         var changed = false
         for piece in pieces {
             switch piece {
-            // Lines arrive without their breaks and are joined as they come, as on the web.
+            // Lines arrive without their breaks and are joined as they come. The web keeps the breaks.
             case .text(let line): prose += line
             case .patch(let patch):
                 // A patch that can't apply (a failed test, a bad array index, a

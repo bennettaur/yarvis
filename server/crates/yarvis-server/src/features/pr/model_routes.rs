@@ -228,6 +228,16 @@ async fn verification_view(
     Ok(Json(view))
 }
 
+/// `Some(None)` clears the budget: 0, which is how a response says there is none.
+fn budget_patch(budget: Patch<f64>) -> ApiResult<Option<Option<f64>>> {
+    match budget.non_null("maxBudgetUsd")? {
+        None => Ok(None),
+        Some(0.0) => Ok(Some(None)),
+        Some(b) if valid_budget(b) => Ok(Some(Some(b))),
+        Some(_) => Err(ApiError::bad_request("maxBudgetUsd is below the minimum")),
+    }
+}
+
 async fn get_verification_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let settings = get_verification_run_config(&state.settings).await?;
     verification_view(&state, settings).await
@@ -238,10 +248,7 @@ async fn patch_verification_route(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let body: SaveVerificationBody = json_body(&body)?;
-    let max_budget_usd = body.max_budget_usd.non_null("maxBudgetUsd")?;
-    if max_budget_usd.is_some_and(|b| !valid_budget(b)) {
-        return Err(ApiError::bad_request("maxBudgetUsd is below the minimum"));
-    }
+    let max_budget_usd = budget_patch(body.max_budget_usd)?;
     let sections = body.sections.non_null("sections")?;
     if let Some(name) = sections
         .iter()
@@ -344,12 +351,9 @@ async fn patch_rereview_route(
     let body: SaveRereviewBody = json_body(&body)?;
     let patch = RereviewRunConfigPatch {
         model: body.model.non_null("model")?,
-        max_budget_usd: body.max_budget_usd.non_null("maxBudgetUsd")?,
+        max_budget_usd: budget_patch(body.max_budget_usd)?,
         auto_start: body.auto_start.non_null("autoStart")?,
     };
-    if patch.max_budget_usd.is_some_and(|b| !valid_budget(b)) {
-        return Err(ApiError::bad_request("maxBudgetUsd is below the minimum"));
-    }
     Ok(Json(
         save_rereview_run_config(&state.settings, patch).await?,
     ))

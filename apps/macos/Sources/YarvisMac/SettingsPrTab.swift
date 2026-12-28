@@ -150,7 +150,7 @@ private struct PrModelSection: View {
                 if let verification {
                     Divider()
                     row("Verification report",
-                        "Runs on Claude Code, or the OpenCode or Pi harness picked below. The assistant asks before starting a report estimated over the budget.") {
+                        "Runs on Claude Code, or the OpenCode or Pi harness picked below. With a budget set, the assistant asks before starting a report estimated over it.") {
                         VStack(alignment: .leading, spacing: 8) {
                             BudgetField(label: "Verification report", saved: verification.maxBudgetUsd,
                                         onError: { error = $0 }) { budget in
@@ -171,7 +171,7 @@ private struct PrModelSection: View {
                 if let rereview {
                     Divider()
                     row("What's changed",
-                        "Re-review summary, on Claude Code. A summary estimated over the budget asks before it starts.") {
+                        "Re-review summary, on Claude Code. With a budget set, a summary estimated over it asks before it starts.") {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Picker("What's changed model", selection: Binding(
@@ -263,6 +263,7 @@ private struct PrModelSection: View {
 
 /// A dollar budget saved when the field loses focus or Return is pressed, so
 /// a half-typed number isn't sent; one below the minimum is refused and put back.
+/// Emptying it, like 0, is no budget.
 private struct BudgetField: View {
     let label: String
     let saved: Double
@@ -273,19 +274,19 @@ private struct BudgetField: View {
     var body: some View {
         HStack(spacing: 2) {
             Text("$").foregroundStyle(.secondary)
-            TextField("\(label) budget in US dollars", text: $draft)
+            TextField("\(label) budget in US dollars", text: $draft, prompt: Text("No budget"))
                 .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 80)
                 .onSubmitOrBlur(draft, commit)
         }
-        .onAppear { draft = PrSettingsRules.format(saved) }
-        .onChange(of: saved) { _, value in draft = PrSettingsRules.format(value) }
+        .onAppear { draft = PrSettingsRules.budgetText(saved) }
+        .onChange(of: saved) { _, value in draft = PrSettingsRules.budgetText(value) }
     }
 
     private func commit() {
         switch PrSettingsRules.commitBudget(draft, saved: saved) {
         case .success(let budget)?: onSave(budget)
         case .failure(let problem)?:
-            draft = PrSettingsRules.format(saved)
+            draft = PrSettingsRules.budgetText(saved)
             onError(problem.message)
         case nil: break
         }
@@ -548,7 +549,7 @@ private struct MutationTestingSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SettingsSectionHeader(title: "Mutation testing", blurb: "Claude Code plans small logic changes to a pull request's code; Yarvis applies each one, runs the tests in a sandbox and reports the ones they miss, which Claude Code then explains. The budgets are shown before a pass starts; a pass that goes over them still finishes.")
+            SettingsSectionHeader(title: "Mutation testing", blurb: "Claude Code plans small logic changes to a pull request's code; Yarvis applies each one, runs the tests in a sandbox and reports the ones they miss, which Claude Code then explains. Leave a budget empty for none; one you set is shown before a pass starts, and a pass that goes over it still finishes.")
             SettingsCard {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     modelRow("Planning model", current: config.planningModel, key: "planningModel")
@@ -557,7 +558,8 @@ private struct MutationTestingSection: View {
                         GridRow {
                             Text(field.label).font(.callout)
                             // Numbers save on Return or leaving the field, so a half-typed value isn't sent and refused.
-                            TextField(field.label, text: Binding(get: { drafts[field] ?? "" }, set: { drafts[field] = $0 }))
+                            TextField(field.label, text: Binding(get: { drafts[field] ?? "" }, set: { drafts[field] = $0 }),
+                                      prompt: field.isBudget ? Text("No budget") : nil)
                                 .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
                                 .onSubmitOrBlur(drafts[field] ?? "") { commit(field) }
                         }
@@ -594,7 +596,7 @@ private struct MutationTestingSection: View {
     private func show(_ next: MutationTestingConfig) {
         config = next
         drafts = Dictionary(uniqueKeysWithValues: PrSettingsRules.MutationNumber.allCases.map {
-            ($0, PrSettingsRules.format($0.value(in: next)))
+            ($0, PrSettingsRules.text($0, in: next))
         })
     }
 

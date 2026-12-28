@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use super::cache::ShaCache;
 use super::claude_session::ReviewClaudeDeps;
@@ -15,6 +16,23 @@ use crate::features::lib::keyed_lock::KeyedLock;
 /// Review reads, keyed by sha. 64 MB holds the changed-file lists, trees and
 /// open files of a good few large PRs; past that the least recently read go.
 const CACHE_BUDGET: usize = 64 * 1024 * 1024;
+
+/// How often a checkout has begun or ended in each worktree, so a run can tell whether the files
+/// it read stayed as they were.
+#[derive(Clone, Default)]
+pub struct Checkouts(Arc<Mutex<HashMap<String, u64>>>);
+
+impl Checkouts {
+    pub fn count(&self, worktree: &str) -> u64 {
+        let counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        counts.get(worktree).copied().unwrap_or_default()
+    }
+
+    pub fn add(&self, worktree: &str) {
+        let mut counts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *counts.entry(worktree.to_string()).or_default() += 1;
+    }
+}
 
 /// Progress and mutation-run registries, verification queues, the SHA cache and per-workspace locks.
 #[derive(Clone)]
@@ -33,6 +51,7 @@ pub struct State {
     /// after setup. Checkouts and reads don't hold it, so one PR's slow
     /// checkout never queues another PR's fetch behind it.
     pub clone_lock: KeyedLock,
+    pub checkouts: Checkouts,
     /// One PR's drafts change one writer at a time, so a sync can't delete or
     /// rewrite a draft the reviewer is answering, and two clicks can't post
     /// the same drafts twice. Each write also re-checks the row's status,
@@ -113,6 +132,7 @@ impl Default for State {
             cache: ShaCache::new(CACHE_BUDGET),
             workspace_lock: KeyedLock::new(),
             clone_lock: KeyedLock::new(),
+            checkouts: Checkouts::default(),
             draft_lock: KeyedLock::new(),
             review_deps: None,
             claude_deps: None,

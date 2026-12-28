@@ -26,11 +26,12 @@ use super::config::{
 };
 use super::config::{is_night_shift, is_within_working_hours, routine_switch};
 use super::control::{
-    ControlError, NOT_RUNNING, clear_heads_down, parse_stop_time, pause_heads_down,
+    ControlError, NOT_RUNNING, clear_heads_down, next_pass_at, parse_stop_time, pause_heads_down,
     resume_heads_down, set_heads_down_stop_time, start_heads_down, stop_heads_down,
     wake_heads_down,
 };
 use super::conversation::{RunConversation, latest_run_conversation};
+use super::decision_memory::save_due_decisions;
 use super::hub::HeadsDownStreamEvent;
 use super::pass::pass_model_choice;
 use super::routines::{
@@ -38,18 +39,19 @@ use super::routines::{
     RoutineSource, delete_routine_file, is_routine_name, reload_routines, routine_catalog,
     routine_schedules, set_routine_enabled, with_switches, write_routine_file,
 };
+use super::scorecard::{Scorecard, scorecard};
 use super::service::{
     AnswerError, AnswerInput, DeleteComment, HeadsDownPass, ListQuestionsOptions, QuestionStatus,
     StopAtChange, add_message, add_stream_comment, answer_question, count_passes_since,
     delete_unread_comment, dismiss_question, get_active_run, get_pass, last_finished_pass,
     list_auto_approvals, list_messages, list_passes, list_questions, list_unattended_tools,
-    pass_call_summaries, pass_limit_reached, routine_history, set_tool_unattended,
+    pass_call_summaries, pass_limit_reached, pass_usage_since, routine_history,
+    set_tool_unattended,
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::chat::service::get_messages;
-use crate::features::memory::embedder::choose_embedder;
-use crate::features::memory::store::MemoryStore;
+use crate::features::chat::usage::{UsageTotals, usage_by_session};
 use crate::features::work_streams::service::get_stream;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
@@ -84,6 +86,7 @@ pub fn router() -> Router<AppState> {
         .route("/allowed-tools/{id}", put(allow_tool_route))
         .route("/auto-approvals", get(auto_approvals_route))
         .route("/passes", get(passes_route))
+        .route("/scorecard", get(scorecard_route))
         .route("/passes/{id}", get(pass_route))
         .route("/conversation", get(conversation_route))
         .route("/messages", get(messages_route).post(add_message_route))
@@ -120,10 +123,12 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let db = state.db.pool()?;
     let now = Local::now();
     let open = ListQuestionsOptions::default();
-    let (run, questions, passes_today) = tokio::try_join!(
+    let today = start_of_local_day(&now);
+    let (run, questions, passes_today, usage_today) = tokio::try_join!(
         get_active_run(db),
         list_questions(db, &open),
-        count_passes_since(db, start_of_local_day(&now)),
+        count_passes_since(db, today),
+        pass_usage_since(db, today),
     )?;
     // A settings file that won't parse mustn't take the page down with it.
     let hd = heads_down_config_or_default(&state.settings).await;
@@ -133,26 +138,29 @@ async fn status_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         Some(run) => last_finished_pass(db, run.id).await?,
         None => None,
     };
-    let next_pass_at = run.as_ref().and_then(|run| {
-        let last = last.as_ref()?;
-        if run.paused_at.is_some() {
-            return None;
+    let slept = last
+        .as_ref()
+        .and_then(|last| Some((last.finished_at?.0, last.sleep_minutes?)));
+    let next_pass = match (&run, slept) {
+        (Some(run), Some((finished, sleep))) if run.paused_at.is_none() => {
+            let next = next_pass_at(db, &hd, finished, sleep.into()).await?;
+            // A pass due after the stop time never runs: the run stops first.
+            run.stop_at.is_none_or(|stop| next < stop.0).then_some(next)
         }
-        let next = last.finished_at?.0 + chrono::Duration::minutes(last.sleep_minutes?.into());
-        // A pass due after the stop time never runs: the run stops first.
-        match run.stop_at {
-            Some(stop) if stop.0 <= next => None,
-            _ => Some(next),
-        }
-    });
-    let model = pass_model_choice(&state, &hd).await.ok().flatten();
+        _ => None,
+    };
+    let model = pass_model_choice(&state.secrets, &state.settings, &hd)
+        .await
+        .ok()
+        .flatten();
     Ok(Json(json!({
         "run": run,
         "lastPass": last,
-        "nextPassAt": next_pass_at.map(yarvis_db::Timestamp),
+        "nextPassAt": next_pass.map(yarvis_db::Timestamp),
         "openQuestionCount": questions.len(),
         "passesToday": passes_today,
         "maxPassesPerDay": hd.max_passes_per_day,
+        "usageToday": usage_today,
         "model": model,
     })))
 }
@@ -668,18 +676,29 @@ async fn passes_route(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
     let db = state.db.pool()?;
     let passes = list_passes(db, 50).await?;
     let sessions: Vec<_> = passes.iter().filter_map(|p| p.chat_session_id).collect();
-    let summaries = pass_call_summaries(db, &sessions).await?;
+    let (summaries, usage) = tokio::try_join!(
+        pass_call_summaries(db, &sessions),
+        usage_by_session(db, &sessions),
+    )?;
     Ok(Json(
         passes
             .into_iter()
-            .map(|pass| with_summary(pass, &summaries))
+            .map(|pass| {
+                let used = pass.chat_session_id.and_then(|id| usage.get(&id));
+                with_summary(pass, &summaries, used)
+            })
             .collect(),
     ))
+}
+
+async fn scorecard_route(State(state): State<AppState>) -> ApiResult<Json<Scorecard>> {
+    Ok(Json(scorecard(state.db.pool()?, &Local::now()).await?))
 }
 
 fn with_summary(
     pass: HeadsDownPass,
     summaries: &std::collections::HashMap<uuid::Uuid, super::service::PassCallSummary>,
+    usage: Option<&UsageTotals>,
 ) -> Value {
     let summary = pass
         .chat_session_id
@@ -688,6 +707,7 @@ fn with_summary(
     let mut value = json!(pass);
     if let (Value::Object(map), Value::Object(extra)) = (&mut value, json!(summary)) {
         map.extend(extra);
+        map.insert("usage".into(), json!(usage));
     }
     value
 }
@@ -816,18 +836,18 @@ async fn answer_route(
         return Err(ApiError::bad_request("give a choice or an answer"));
     }
     let db = state.db.pool()?;
-    let embedder = choose_embedder(&state).await.map_err(ApiError::internal)?;
-    let memory = MemoryStore::new(db.clone());
-    let question = answer_question(db, &memory, &embedder, id, &input)
-        .await
-        .map_err(|e| match e {
-            AnswerError::Refused(reason) => ApiError::conflict(reason),
-            AnswerError::Db(e) => e.into(),
-            AnswerError::Memory(e) => ApiError::internal(e),
-        })?;
-    settle_question_attention(db, id).await?;
+    let question = answer_question(db, id, &input).await.map_err(|e| match e {
+        AnswerError::Refused(reason) => ApiError::conflict(reason),
+        AnswerError::Db(e) => e.into(),
+    })?;
+    // The answer is in, so a failure clearing the bell mustn't keep it from the loop.
     changed(&state);
     state.heads_down.wake();
+    let saving = state.clone();
+    tokio::spawn(async move { save_due_decisions(&saving).await });
+    if let Err(e) = settle_question_attention(db, id).await {
+        tracing::error!("[heads-down] clearing an answered question's bell item failed: {e}");
+    }
     Ok(Json(json!(question)))
 }
 

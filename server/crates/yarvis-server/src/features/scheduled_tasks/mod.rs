@@ -2,6 +2,7 @@
 
 pub mod job;
 pub mod message;
+pub mod routes;
 pub mod service;
 pub mod tools;
 

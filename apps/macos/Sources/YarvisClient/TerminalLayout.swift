@@ -184,17 +184,22 @@ public func parseTerminalPaneSessionId(_ id: String) -> (surface: String, tab: S
 }
 
 /// What one terminal surface keeps between launches: its tabs, which one is
-/// selected, and the last focused pane of each tab.
+/// selected, the last focused pane of each tab, and the order of the strip.
 public struct TerminalSurfaceState: Codable, Equatable, Sendable {
     public var tabs: [TerminalTab]
     /// A tab id, `pinned:<key>` for a pinned tab, or empty.
     public var activeTabId: String
     public var focused: [String: String]
+    /// Left-to-right order of every tab in the strip, pinned ids included,
+    /// once the user has dragged one. Nil until then, which means pinned tabs
+    /// first and the surface's own in `tabs` order.
+    public var order: [String]?
 
-    public init(tabs: [TerminalTab], activeTabId: String, focused: [String: String]) {
+    public init(tabs: [TerminalTab], activeTabId: String, focused: [String: String], order: [String]? = nil) {
         self.tabs = tabs
         self.activeTabId = activeTabId
         self.focused = focused
+        self.order = order
     }
 
     public static let empty = TerminalSurfaceState(tabs: [], activeTabId: "", focused: [:])
@@ -221,6 +226,11 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
             var tabs: [Lossy]?
             var activeTabId: String?
             var focused: [String: String]?
+            var order: LossyOrder?
+        }
+        struct LossyOrder: Decodable {
+            var ids: [String]?
+            init(from decoder: Decoder) throws { ids = try? [String](from: decoder) }
         }
         struct Lossy: Decodable {
             var tab: TerminalTab?
@@ -231,7 +241,8 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
         }
         let tabs = (loose.tabs ?? []).compactMap(\.tab).filter { $0.kind == "terminal" }
         guard !tabs.isEmpty else { return initial(opensShellTab: opensShellTab, mint) }
-        var state = TerminalSurfaceState(tabs: tabs, activeTabId: loose.activeTabId ?? "", focused: loose.focused ?? [:])
+        var state = TerminalSurfaceState(tabs: tabs, activeTabId: loose.activeTabId ?? "",
+                                         focused: loose.focused ?? [:], order: loose.order?.ids)
         state.focused = state.focused.filter { id, pane in tabs.first { $0.id == id }?.root.contains(pane) == true }
         return state
     }
@@ -242,10 +253,13 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
 
     public static func pinnedTabId(_ key: String) -> String { "pinned:\(key)" }
 
-    /// The pinned key `activeTabId` selects, if it selects one.
-    public var activePinnedKey: String? {
-        activeTabId.hasPrefix("pinned:") ? String(activeTabId.dropFirst("pinned:".count)) : nil
+    /// The key of a pinned tab's id; nil for one of the surface's own.
+    public static func pinnedKey(_ id: String) -> String? {
+        id.hasPrefix("pinned:") ? String(id.dropFirst("pinned:".count)) : nil
     }
+
+    /// The pinned key `activeTabId` selects, if it selects one.
+    public var activePinnedKey: String? { Self.pinnedKey(activeTabId) }
 
     public func tab(_ id: String) -> TerminalTab? {
         tabs.first { $0.id == id }
@@ -345,21 +359,58 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
         focused[tabId] = paneId
     }
 
-    /// Moves tab `dragId` next to tab `targetId`.
-    public mutating func moveTab(_ dragId: String, nextTo targetId: String, after: Bool) {
-        guard dragId != targetId, let from = tabs.firstIndex(where: { $0.id == dragId }),
-              let target = tabs.firstIndex(where: { $0.id == targetId }) else { return }
-        let tab = tabs.remove(at: from)
+    /// The ids of every tab in the strip, left to right, given the pinned tabs
+    /// it has right now. Tabs the saved order doesn't know: a pinned one leads
+    /// the strip, one of the surface's own goes last.
+    public func stripIds(pinnedKeys: [String]) -> [String] {
+        let pinnedIds = pinnedKeys.map(Self.pinnedTabId)
+        let tabIds = tabs.map(\.id)
+        let live = Set(pinnedIds + tabIds)
+        let saved = (order ?? []).filter(live.contains)
+        let known = Set(saved)
+        return pinnedIds.filter { !known.contains($0) } + saved + tabIds.filter { !known.contains($0) }
+    }
+
+    /// Moves tab `dragId` next to tab `targetId`. Either can be a pinned tab's id.
+    public mutating func moveTab(_ dragId: String, nextTo targetId: String, after: Bool, pinnedKeys: [String]) {
+        let ids = stripIds(pinnedKeys: pinnedKeys)
+        guard dragId != targetId, let from = ids.firstIndex(of: dragId),
+              let target = ids.firstIndex(of: targetId) else { return }
+        var next = ids
+        next.remove(at: from)
         let anchor = from < target ? target - 1 : target
-        tabs.insert(tab, at: after ? anchor + 1 : anchor)
+        next.insert(dragId, at: after ? anchor + 1 : anchor)
+        guard next != ids else { return }
+        // `tabs` follows the strip, so falling back to the first tab picks the leftmost one.
+        tabs = next.compactMap(tab)
+        order = savedOrder(next)
+    }
+
+    /// The order to save after a drag left the strip as `next`. A pinned tab
+    /// that isn't shown right now goes after the rightmost of the tabs that
+    /// came before it, so it comes back where the user left it. Closed tabs
+    /// drop out.
+    private func savedOrder(_ next: [String]) -> [String] {
+        let shown = Set(next)
+        var saved = next
+        var insertAt = 0
+        for id in order ?? [] {
+            if shown.contains(id) {
+                insertAt = max(insertAt, (saved.firstIndex(of: id) ?? 0) + 1)
+            } else if Self.pinnedKey(id) != nil {
+                saved.insert(id, at: insertAt)
+                insertAt += 1
+            }
+        }
+        return saved
     }
 
     /// Drops tab `dragId` on tab `targetId`. It takes the target's place:
     /// after it when dragged forward, before it when dragged back.
-    public mutating func dropTab(_ dragId: String, onto targetId: String) {
-        guard let from = tabs.firstIndex(where: { $0.id == dragId }),
-              let to = tabs.firstIndex(where: { $0.id == targetId }) else { return }
-        moveTab(dragId, nextTo: targetId, after: from < to)
+    public mutating func dropTab(_ dragId: String, onto targetId: String, pinnedKeys: [String]) {
+        let ids = stripIds(pinnedKeys: pinnedKeys)
+        guard let from = ids.firstIndex(of: dragId), let to = ids.firstIndex(of: targetId) else { return }
+        moveTab(dragId, nextTo: targetId, after: from < to, pinnedKeys: pinnedKeys)
     }
 
     /// Follows the owner's pinned tabs: selects one that just appeared, and

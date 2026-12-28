@@ -8,4 +8,7 @@ use super::decisions::PendingQuestions;
 #[derive(Clone, Default)]
 pub struct State {
     pub questions: Arc<Mutex<PendingQuestions>>,
+    /// Embeds with [`Embedder::Hash`](super::embedder::Embedder::Hash)
+    /// whatever is configured, so a replay calls no provider for it.
+    pub offline_embeddings: bool,
 }

@@ -120,6 +120,16 @@ keep the checks the desktop app's core made. Anything a feature would trigger
 in the window, such as ringing an alarm, becomes an event on `/api/events`.
 Each client decides how to show it.
 
+The server compresses the web UI's files and the feature routes' answers
+(`src/compression.rs`), which helps phones and other remote clients and makes no
+noticeable difference over loopback. Server-sent events, other streams, audio
+and already compressed images are left alone. So are sign-in, devices,
+approvals, the vault and `/api/core`. A feature route that answers with a
+credential sends `Cache-Control: no-store`, which keeps that answer
+uncompressed too; the module doc says why (BREACH). Browsers keep the hashed
+files under `/assets/` for a year and check `index.html` on every load, and a
+missing `/assets/` file is a 404 (`src/web.rs`).
+
 The server also owns the database schema. It migrates the `public` schema
 with sqlx before the features start.
 
@@ -492,10 +502,10 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces, terminals and tasks: answering tool approvals,
+chat, the attention stream, workspaces, terminals, tasks, artifacts, heads-down mode and the factory: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells over `/api/pty/{id}`, and working through the task list. Terminals render with xterm.js in a local WebView.
+shells over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, running heads-down mode, queueing, answering and shaping factory runs, and talking to a chat with the server's speech providers and turn detector. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
@@ -624,6 +634,14 @@ Devices and the account (token needed):
     only with a signature, and the repo can't be deleted, pointed at another
     one or taken off the app identity, which it needs. A run approved before
     it was turned on still merges.
+  - `PATCH /api/sidecar/api/repos/{id}` (admin) takes the same setting as
+    `requireSignedApproval`, with any other fields to change. Everything is
+    saved or nothing is. A save that changes the setting has to be fresh; one
+    that leaves it out, or sends the value it already has, doesn't. A save
+    that turns it on covers the repo as it is after the other changes. One
+    that turns it off can also point the repo at another one or take it off
+    the app identity. A repo another entry requires signatures for keeps
+    needing them.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.
@@ -963,7 +981,8 @@ Features:
   `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
   MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`, and so
-  does merging a PR past its branch rules (`POST .../merge-bypass`).
+  do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
+  one safe to ship (`POST` or `DELETE .../safe-to-ship`).
   Saving a file into a worktree, or filling or removing its env file, needs
   `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before

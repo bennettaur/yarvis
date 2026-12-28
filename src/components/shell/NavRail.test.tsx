@@ -4,6 +4,7 @@ import { actAsDesktopApp } from "../../test/desktopApp";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import NavRail from "./NavRail";
+import type { Tab } from "./nav";
 
 const noop = () => {};
 
@@ -81,6 +82,47 @@ describe("NavRail", () => {
     const html = await renderToHtml(rail(false), 0);
     expect(html).toContain('title="Chat (⌃⌥1)"');
     expect(html).toContain('title="Keyboard shortcuts (⌘/)"');
+  });
+});
+
+describe("NavRail attention dots", () => {
+  const button = async (waiting: Partial<Record<Tab, number>>, id: Tab) => {
+    const { host, unmount } = await mountForInteraction(
+      <NavRail
+        tab="chat"
+        onTabChange={noop}
+        onOpenOmniChat={noop}
+        onOpenClipboard={noop}
+        onOpenShortcuts={noop}
+        onOpenSetupGuide={noop}
+        onStartTour={noop}
+        attentionPending={false}
+        waiting={waiting}
+      />,
+      0,
+    );
+    const found = host.querySelector(`[data-tour="${id}"]`);
+    const read = {
+      name: found?.getAttribute("aria-label"),
+      dot: found?.querySelector(".bg-amber-400") !== null,
+    };
+    unmount();
+    return read;
+  };
+
+  it("marks a page with something waiting, in words as well as a dot", async () => {
+    expect(await button({ "heads-down": 1 }, "heads-down")).toEqual({
+      name: "Heads down — 1 item needs your attention",
+      dot: true,
+    });
+    expect((await button({ "heads-down": 2 }, "heads-down")).name).toBe(
+      "Heads down — 2 items need your attention",
+    );
+  });
+
+  it("leaves every other page unmarked", async () => {
+    expect(await button({ "heads-down": 1 }, "chat")).toEqual({ name: "Chat", dot: false });
+    expect(await button({}, "heads-down")).toEqual({ name: "Heads down", dot: false });
   });
 });
 

@@ -61,8 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yarvis.android.api.TaskOwner
 import dev.yarvis.android.api.TaskScope
 import dev.yarvis.android.api.UserTask
+import dev.yarvis.android.ui.Amber
 
-private val Amber = Color(0xFFC08A00)
 private val Indigo = Color(0xFF6366F1)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -339,7 +339,7 @@ private fun stageColor(stage: String): Color = when (stage) {
 }
 
 @Composable
-private fun Chip(text: String, tint: Color) {
+internal fun Chip(text: String, tint: Color) {
     Surface(color = tint.copy(alpha = 0.15f), contentColor = tint, shape = MaterialTheme.shapes.small) {
         Text(text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }

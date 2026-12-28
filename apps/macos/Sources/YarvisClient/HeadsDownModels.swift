@@ -133,6 +133,11 @@ public struct HeadsDownQuestion: Codable, Sendable, Identifiable, Equatable {
     /// For an approval, the tool's registry id, such as `mcp:<server>:<tool>`.
     public var action: String?
     public var toolArgs: JSONValue?
+    /// The decision model's verdict on an approval's call. Nil when it wasn't asked.
+    public var decisionReview: DecisionReview?
+    /// The tool's content hash when the approval was raised, sent back to allow
+    /// only that definition. Nil when it isn't known.
+    public var toolHash: String?
     /// `open`, `answered` or `dismissed`.
     public var status: String
     public var choice: String?
@@ -544,8 +549,54 @@ public struct WorkStreamLink: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 
+/// Where a stream that ships one PR has got to.
+public struct WorkStreamShip: Decodable, Sendable, Equatable {
+    public struct StageResult: Decodable, Sendable, Equatable {
+        /// `done`, `skipped` or `failed`.
+        public var status: String
+    }
+
+    public struct LogEntry: Decodable, Sendable, Equatable {
+        public var stage: String
+        public var text: String
+    }
+
+    /// The last review check before the merge, for this head commit; a push needs a new one.
+    public struct ReviewGate: Decodable, Sendable, Equatable {
+        /// `met` or `overridden`.
+        public var result: String
+        public var headSha: String
+        public var note: String
+    }
+
+    /// The user's go-ahead to ship the PR at this head commit; a push ends it.
+    public struct SafeToShip: Decodable, Sendable, Equatable {
+        public var headSha: String
+    }
+
+    /// `owner/name`.
+    public var repo: String
+    public var number: Int
+    public var url: String
+    /// The stage it is at, one of `shipStages`.
+    public var stage: String
+    /// How each finished stage went, by stage.
+    public var stages: [String: StageResult]
+    public var monitorUntil: String?
+    /// Oldest first.
+    public var log: [LogEntry]
+    public var reviewGate: ReviewGate?
+    public var safeToShip: SafeToShip?
+
+    /// The PR it ships, as `owner/name#12`.
+    public var prName: String { "\(repo)#\(number)" }
+}
+
 public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
+    /// `work`, or `watch` for a condition the user asked to hear about. Nil from
+    /// a server from before watches.
+    public var kind: String?
     public var title: String
     public var summary: String?
     /// `active`, `waiting-on-user`, `waiting-on-others`, `done` or `dropped`.
@@ -557,6 +608,8 @@ public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var wakeAt: String?
     /// Set while the user has paused it: heads-down mode leaves it alone.
     public var pausedAt: String?
+    /// Set when the stream ships one PR.
+    public var ship: WorkStreamShip?
     public var updatedAt: String
     public var links: [WorkStreamLink]
     /// What the user said about this stream, newest first. Nil from a server
@@ -778,6 +831,7 @@ public struct MergeReview: Decodable, Sendable, Equatable {
     /// any. An instruction that only mentions merging is held like one that
     /// merges, so the sheet shows it.
     public var instruction: String?
+    public var decisionReview: DecisionReview?
 }
 
 /// Review prep's stream of PRs for the user to review (`/api/review-prep/stream`).

@@ -31,7 +31,7 @@ use crate::features::attention::raise::{
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
 /// Dedupe key of the low-space attention item.
 const LOW_SPACE_KEY: &str = "disk:low-space";
@@ -468,6 +468,7 @@ fn disk_watchdog_job() -> JobDefinition {
             })
         }),
         lease: None,
+        lane: JobLane::Independent,
     }
 }
 

@@ -27,7 +27,7 @@ use super::service::{
 };
 use crate::AppState;
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::secret_store::onepassword;
 
 /// How every file written here begins; the marker follows.
@@ -441,5 +441,6 @@ pub fn jobs() -> Vec<JobDefinition> {
         schedule: JobSchedule::Interval(Duration::from_secs(60)),
         run: std::sync::Arc::new(|ctx| Box::pin(async move { remove_expired(&ctx.state).await })),
         lease: None,
+        lane: JobLane::Independent,
     }]
 }

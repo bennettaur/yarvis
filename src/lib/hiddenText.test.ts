@@ -27,6 +27,12 @@ describe("hiddenParts", () => {
       'a link that reads "https://bank.test/login" but goes to https://evil.test/login',
     ]);
   });
+
+  it("writes out characters hidden in the link it names", () => {
+    expect(hiddenParts("[bank.test/\u202Ea](https://evil.test/\u202Eb)")[1]).toBe(
+      'a link that reads "bank.test/⟦U+202E⟧a" but goes to https://evil.test/⟦U+202E⟧b',
+    );
+  });
 });
 
 it("writes invisible characters out", () => {

@@ -34,6 +34,20 @@ describe("shortcutGroupsFor", () => {
     expect(all("desktop")).toContain("⌘⌥→");
   });
 
+  it("lists the PRs page's plain keys in both", () => {
+    for (const style of ["desktop", "browser"] as const) {
+      const prs = shortcutGroupsFor(style).find((g) => g.title === "PRs");
+      expect(prs?.shortcuts.map((s) => formatChord(s.keys, style))).toEqual([
+        "↓",
+        "Enter",
+        "J",
+        "N",
+        "V",
+        "Esc",
+      ]);
+    }
+  });
+
   it("leaves out what a browser never hands the page, and swaps in the browser chords", () => {
     const browser = all("browser");
     expect(browser).not.toContain("⌃Tab");

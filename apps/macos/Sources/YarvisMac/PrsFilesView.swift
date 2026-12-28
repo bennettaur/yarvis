@@ -208,7 +208,7 @@ private struct PrsFileDiff: View {
     @State private var previewText: String?
     @State private var previewError: String?
 
-    private var headSha: String { detail.files.value?.headSha ?? detail.detail.value?.headSha ?? "" }
+    private var headSha: String { detail.seen.headSha ?? "" }
     /// A removed file has no new version to render, and without a head commit
     /// there is nothing to read the file at.
     private var canPreview: Bool { isMarkdownPath(file.filename) && file.status != "removed" && !headSha.isEmpty }
@@ -390,6 +390,7 @@ private struct PrsFileCode: View {
                     find: finding ? detail.find.codeFind : nil,
                     onFindCount: { count in if detail.findPath == path { detail.find.count = count } },
                     commentsOnNumberClick: true,
+                    composing: store.composers[path],
                     fitsContent: true,
                     onContentHeight: { height = $0 })
                     .frame(height: height ?? estimatedHeight(document))
@@ -416,10 +417,7 @@ private struct PrsFileCode: View {
     private func perform(_ action: CodeLineAction) {
         guard action.kind == .comment else { return }
         store.setNotice(nil, path: path)
-        store.openComposer(path: path, side: action.side, line: action.startLine, extend: action.extend)
-        if action.endLine > action.startLine {
-            store.openComposer(path: path, side: action.side, line: action.endLine, extend: true)
-        }
+        store.openComposer(path: path, for: action)
     }
 
     /// Shows the patch straight away, then the whole-file version once the head's text is in.
