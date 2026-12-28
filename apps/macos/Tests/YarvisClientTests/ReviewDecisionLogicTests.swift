@@ -345,6 +345,16 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(postedFeedback(outcome.landed, items: rerunning).map(\.runId) == ["wrote-it", "wrote-it"])
     }
 
+    @Test func anUntouchedFormSendsOnlyTheDraftsTickedByDefault() {
+        var optional = draft("b")
+        optional.pickedByDefault = false
+        #expect(DraftPicks().shown([draft("a"), optional]).map(\.id) == ["a", "b"])
+        #expect(DraftPicks().chosen([draft("a"), optional]).map(\.id) == ["a"])
+        optional.folded = true
+        let edited = DraftPicks(edits: ["b": "typed"])
+        #expect(edited.shown([optional]) == [optional] && edited.chosen([optional]).isEmpty)
+    }
+
     @Test func aFoldedDraftIsSentOnlyIfTheReviewerPickedIt() {
         var folded = draft("a")
         folded.folded = true

@@ -82,6 +82,9 @@ import Testing
         #expect(undoInputs([answer("old"), answer("now")], own: own).map(\.runId) == ["old", "now"])
         #expect(undoInputs([answer("old")], own: own).map(\.runId) == ["old", "now"])
         #expect(undoInputs([answer("old")], own: nil).map(\.runId) == ["old"])
+        var other = answer("now")
+        other.itemKey = "another item"
+        #expect(undoInputs([other], own: own).map(\.itemKey) == ["another item", own.itemKey])
         #expect(undoInputs([answer("old")], own: own).allSatisfy { $0.change == .clearVerdict })
     }
 
