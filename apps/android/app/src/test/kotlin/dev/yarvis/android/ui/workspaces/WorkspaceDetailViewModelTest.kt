@@ -6,6 +6,7 @@ import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.ArchiveRequest
 import dev.yarvis.android.api.ProvisionEvent
 import dev.yarvis.android.api.PtyIds
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -24,7 +25,7 @@ class WorkspaceDetailViewModelTest {
 
     private val api = FakeWorkspacesApi()
 
-    private fun viewModel() = WorkspaceDetailViewModel(api, api, "w1")
+    private fun viewModel() = WorkspaceDetailViewModel(api, api, "w1", testWrites())
 
     @Test
     fun `with no agent running it offers a start, and the start opens the agent`() = runTest {
@@ -50,7 +51,7 @@ class WorkspaceDetailViewModelTest {
             harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),
             defaultHarness = "claude",
         )
-        val vm = WorkspaceDetailViewModel(api, api, "w1", initialHarness = "pi")
+        val vm = WorkspaceDetailViewModel(api, api, "w1", testWrites(), initialHarness = "pi")
         advanceUntilIdle()
         assertEquals("pi", vm.state.value.pickedHarness)
 

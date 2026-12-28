@@ -94,7 +94,6 @@ import dev.yarvis.android.ui.factory.PlanReviewScreen
 import dev.yarvis.android.ui.factory.PlanReviewViewModel
 import dev.yarvis.android.ui.factory.ShapingRunScreen
 import dev.yarvis.android.ui.factory.ShapingRunViewModel
-import dev.yarvis.android.ui.factory.stopOnSignOut
 import dev.yarvis.android.ui.headsdown.HeadsDownScreen
 import dev.yarvis.android.ui.headsdown.HeadsDownSettingsViewModel
 import dev.yarvis.android.ui.headsdown.HeadsDownViewModel
@@ -456,7 +455,7 @@ private fun SignedInScreens(
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             // The Attention tab lists approvals itself.
             if (nav.tab != Tab.Attention) {
-                val banner = viewModel(key = "approval-banner:${session.id}") { ApprovalBannerViewModel(session.attention) }
+                val banner = viewModel(key = "approval-banner:${session.id}") { ApprovalBannerViewModel(session.attention, session.writes) }
                 ApprovalBanner(attention.approvals, banner)
             }
             key(topKey) {
@@ -479,7 +478,7 @@ private fun RouteContent(
 ) {
     when (top) {
         Route.ChatList -> {
-            val vm = viewModel(key = "chats:${session.id}") { ChatListViewModel(session.client, session.chatTurns) }
+            val vm = viewModel(key = "chats:${session.id}") { ChatListViewModel(session.client, session.chatTurns, session.writes) }
             ChatListScreen(vm, onOpen = { thread -> navigate { it.push(Route.ChatThread(thread ?: newThreadKey())) } })
         }
         is Route.ChatThread -> {
@@ -488,6 +487,7 @@ private fun RouteContent(
                     session.client,
                     container.chatModelPrefs,
                     session.chatTurns,
+                    session.writes,
                     sessionId = top.key.takeUnless { it.startsWith(NEW_THREAD_PREFIX) },
                     threadKey = top.key,
                 )
@@ -513,13 +513,13 @@ private fun RouteContent(
         }
         is Route.Workspace -> {
             val vm = viewModel(key = "workspace:${session.id}:${top.id}") {
-                WorkspaceDetailViewModel(session.client, session.client, top.id, top.harness)
+                WorkspaceDetailViewModel(session.client, session.client, top.id, session.writes, top.harness)
             }
             WorkspaceDetailScreen(vm, onOpenTerminal = openTerminal)
         }
         is Route.NewWorkspace -> {
             val vm = viewModel(key = "new-workspace:${session.id}") {
-                NewWorkspaceViewModel(session.client, top.name, top.task, top.startWork)
+                NewWorkspaceViewModel(session.client, session.writes, top.name, top.task, top.startWork)
             }
             NewWorkspaceScreen(
                 vm,
@@ -533,18 +533,18 @@ private fun RouteContent(
         }
         Route.More -> MoreScreen(MorePage.entries, onOpen = { page -> navigate { it.push(page.route) } })
         Route.Tasks -> {
-            val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client) }
+            val vm = viewModel(key = "tasks:${session.id}") { TasksViewModel(session.client, session.writes) }
             TasksScreen(vm, onNewWorkspace = { task, startWork -> navigate { it.openNewWorkspace(task, startWork) } })
         }
         Route.Artifacts -> {
-            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client) }
+            val vm = viewModel(key = "artifacts:${session.id}") { ArtifactsViewModel(session.client, session.writes) }
             ArtifactsScreen(vm, onOpen = { id -> navigate { it.push(Route.Artifact(id)) } })
         }
         is Route.Artifact ->
             ArtifactPane(session.client, top.id, onOpenArtifact = { id -> navigate { it.push(Route.Artifact(id)) } })
         Route.Factory -> {
             val vm = viewModel(key = "factory:${session.id}") {
-                FactoryViewModel(session.client, session.client, session.client).also { it.stopOnSignOut(session.signingOut) }
+                FactoryViewModel(session.client, session.client, session.client, session.writes)
             }
             FactoryScreen(
                 vm,
@@ -555,7 +555,7 @@ private fun RouteContent(
         }
         is Route.FactoryRun -> {
             val vm = viewModel(key = "factory-run:${session.id}:${top.id}") {
-                FactoryRunViewModel(session.client, session.client, top.id).also { it.stopOnSignOut(session.signingOut) }
+                FactoryRunViewModel(session.client, session.client, top.id, session.writes)
             }
             FactoryRunScreen(
                 vm,
@@ -566,7 +566,7 @@ private fun RouteContent(
         }
         is Route.ShapingRun -> {
             val vm = viewModel(key = "shaping-run:${session.id}:${top.id}") {
-                ShapingRunViewModel(session.client, session.client, top.id).also { it.stopOnSignOut(session.signingOut) }
+                ShapingRunViewModel(session.client, session.client, top.id, session.writes)
             }
             ShapingRunScreen(
                 vm,
@@ -578,7 +578,7 @@ private fun RouteContent(
         }
         is Route.PlanReview -> {
             val vm = viewModel(key = "plan-review:${session.id}:${top.runId}") {
-                PlanReviewViewModel(session.client, top.runId).also { it.stopOnSignOut(session.signingOut) }
+                PlanReviewViewModel(session.client, top.runId, session.writes)
             }
             // Leaves only this screen: the reply may land after the user has gone elsewhere.
             val close = { navigate { if (it.top == top) it.pop() else it } }
@@ -586,6 +586,7 @@ private fun RouteContent(
         }
         Route.TerminalSessions -> TerminalSessionsScreen(
             pty = session.client,
+            writes = session.writes,
             onOpen = { sessionId, title -> openTerminal(TerminalTarget(sessionId, title, null)) },
             viewModelKey = session.id,
         )
@@ -601,10 +602,10 @@ private fun RouteContent(
         }
         Route.HeadsDown -> {
             val vm = viewModel(key = "heads-down:${session.id}") {
-                HeadsDownViewModel(session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
+                HeadsDownViewModel(session.client, session.attention, session.signingOut, session.writes, workspaces = { session.client.workspaces(badges = false) })
             }
             val settings = viewModel(key = "heads-down-settings:${session.id}") {
-                HeadsDownSettingsViewModel(session.client, session.signingOut, session.client::providers, onSaved = vm::refresh)
+                HeadsDownSettingsViewModel(session.client, session.signingOut, session.writes, session.client::providers, onSaved = vm::refresh)
             }
             HeadsDownScreen(
                 vm,
@@ -615,7 +616,7 @@ private fun RouteContent(
         }
         Route.Attention -> {
             val vm = viewModel(key = "attention:${session.id}") {
-                AttentionViewModel(session.client, session.attention)
+                AttentionViewModel(session.client, session.attention, session.writes)
             }
             AttentionScreen(vm, onNavigate = { destination -> navigate { it.open(destination) } })
         }

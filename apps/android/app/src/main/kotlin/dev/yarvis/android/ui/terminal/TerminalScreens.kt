@@ -56,6 +56,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.yarvis.android.api.PtyApi
 import dev.yarvis.android.api.PtyIds
 import dev.yarvis.android.api.PtySession
+import kotlinx.coroutines.CoroutineScope
 
 @Composable
 fun TerminalScreen(
@@ -205,11 +206,12 @@ private fun KeyButton(label: String, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 fun TerminalSessionsScreen(
     pty: PtyApi,
+    writes: CoroutineScope,
     onOpen: (sessionId: String, title: String) -> Unit,
     modifier: Modifier = Modifier,
     viewModelKey: String = "",
 ) {
-    val vm = viewModel(key = "terminal-sessions:$viewModelKey") { TerminalSessionsViewModel(pty) }
+    val vm = viewModel(key = "terminal-sessions:$viewModelKey") { TerminalSessionsViewModel(pty, writes) }
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmKill by remember { mutableStateOf<PtySession?>(null) }
     LifecycleResumeEffect(vm) {

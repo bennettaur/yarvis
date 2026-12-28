@@ -13,6 +13,7 @@ import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatTurns
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -50,7 +51,7 @@ class ChatThreadViewModelTest {
         val shared = turns ?: ChatTurns(api, CoroutineScope(scope.coroutineContext + main.dispatcher)).also { turns = it }
         return ViewModelProvider.create(
             store,
-            viewModelFactory { initializer { ChatThreadViewModel(api, prefs, shared, sessionId, threadKey) } },
+            viewModelFactory { initializer { ChatThreadViewModel(api, prefs, shared, testWrites(), sessionId, threadKey) } },
         )[threadKey, ChatThreadViewModel::class]
     }
 

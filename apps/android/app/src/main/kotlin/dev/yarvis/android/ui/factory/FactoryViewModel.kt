@@ -14,6 +14,7 @@ import dev.yarvis.android.api.ShapingApi
 import dev.yarvis.android.api.ShapingRun
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -74,6 +75,7 @@ class FactoryViewModel(
     private val api: FactoryApi,
     private val shaping: ShapingApi,
     private val workspaces: WorkspacesApi,
+    private val writes: CoroutineScope,
 ) : ViewModel() {
     private val _state = MutableStateFlow(FactoryState())
     val state: StateFlow<FactoryState> = _state.asStateFlow()
@@ -86,7 +88,7 @@ class FactoryViewModel(
     val answerer = RequestAnswerer(
         api,
         repos = workspaces::repos,
-        scope = viewModelScope,
+        scope = writes,
         reload = ::reloadBoard,
         notify = { message -> _state.update { it.copy(actionError = message) } },
     )
@@ -247,7 +249,7 @@ class FactoryViewModel(
     private fun act(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
             } catch (e: CancellationException) {

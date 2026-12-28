@@ -14,12 +14,14 @@ import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.approval
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionViewModel
 import dev.yarvis.android.ui.attention.groupAttentionItems
 import dev.yarvis.android.ui.attention.ItemDetail
 import dev.yarvis.android.ui.attention.permissionAnswers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,10 +38,11 @@ class AttentionViewModelTest {
     val main = MainDispatcherRule()
 
     private val api = FakeAttentionApi()
+    private val writes = testWrites()
 
     private fun TestScope.viewModel(): Pair<AttentionViewModel, AttentionRepository> {
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return AttentionViewModel(api, repo) to repo
+        return AttentionViewModel(api, repo, writes) to repo
     }
 
     private fun permission(id: String, key: String = "ws-1:claude") =
@@ -142,7 +145,7 @@ class AttentionViewModelTest {
     fun `the banner answers approvals and reports one answered elsewhere`() = runTest {
         api.pendingApprovals += listOf(approval("ap1"), approval("ap2"))
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
@@ -163,7 +166,7 @@ class AttentionViewModelTest {
         api.pendingApprovals += approval("ap1")
         api.approvalError = ApiException(500, "boom", null)
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
@@ -178,7 +181,7 @@ class AttentionViewModelTest {
     fun `the banner sends nothing when the code prompt is closed`() = runTest {
         api.pendingApprovals += approval("ap1")
         val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        val banner = ApprovalBannerViewModel(repo)
+        val banner = ApprovalBannerViewModel(repo, writes)
         repo.reloadApprovals()
 
         api.approvalError = ReauthCancelledException()
@@ -337,5 +340,22 @@ class AttentionViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("status:n1:read", "status:i1:dismissed"), api.calls)
+    }
+
+    @Test
+    fun `nothing in the bell or the banner is sent once sign-out starts`() = runTest {
+        api.permissionList += permission("r1")
+        val (vm, repo) = viewModel()
+        val (dismissing, _) = viewModel()
+        val banner = ApprovalBannerViewModel(repo, writes)
+        writes.cancel()
+
+        vm.decidePermission(permission("r1"), PermissionDecision.Allow)
+        dismissing.open(item("a", 1).copy(navTarget = Json.parseToJsonElement("""{"type":"workspace-claude","workspaceId":"w1"}""")))
+        dismissing.dismiss(item("b", 2))
+        banner.answer(approval("ap1"), approve = true, allowForSecs = null)
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), api.calls)
     }
 }

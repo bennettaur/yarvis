@@ -164,6 +164,10 @@ devices list, so you can revoke it there.
   Keystore and stored in DataStore. A 401 from any request signs the app out.
   When an answer gets `403 reauth_required`, the app asks for a code, calls
   `/api/auth/reverify`, and retries once.
+- Pages send the user's changes and answers in the sign-in's own scope
+  (`SignedInSession.writes`), so one that has started finishes after its page is
+  left. If it fails by then, nothing on screen says so. Tapping Sign out ends
+  that scope, so nothing is sent after it, even an answer waiting for a code.
 - Workspaces go through the server's `/api/workspaces` routes. The agent
   starts with the core's `pty_start_claude`, as on the web. The app doesn't
   start an agent just because a workspace was opened, so looking at one on a
@@ -179,8 +183,6 @@ devices list, so you can revoke it there.
   if it changed or is gone. Approving a PR also needs the commit on the card to
   still be the one the factory ships. Accepting a plan sends the hash of the
   plan on screen, and the server refuses it if the session has changed the plan.
-  Tapping Sign out ends whatever a factory page is doing (`stopOnSignOut`), so
-  no answer is sent after it.
 - Heads-down mode goes through `/api/heads-down` and `/api/work-streams`. The
   page's SSE stream at `/api/heads-down/stream` carries the pass in flight and
   says when to reload the lists. It doesn't replay what was missed, so the app

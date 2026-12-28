@@ -11,6 +11,7 @@ import dev.yarvis.android.api.PtySession
 import dev.yarvis.android.api.WorkspaceDetail
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,7 @@ class WorkspaceDetailViewModel(
     private val api: WorkspacesApi,
     private val pty: PtyApi,
     private val id: String,
+    private val writes: CoroutineScope,
     /** The harness the New Workspace form picked, seeding the detail's pick so
      * its first start runs on it; null is the user's default. */
     initialHarness: String? = null,
@@ -133,7 +135,7 @@ class WorkspaceDetailViewModel(
         }
         val harness = if (current.agentConfig.harnesses.size > 1) chosenHarness(current.agentConfig, current.pickedHarness)?.id else null
         _state.update { it.copy(agentBusy = true) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 reportingFailure("Couldn't start the agent") {
                     api.startAgent(detail, harness)
@@ -153,7 +155,7 @@ class WorkspaceDetailViewModel(
     fun stopAgent() {
         if (_state.value.agentBusy) return
         _state.update { it.copy(agentBusy = true) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 reportingFailure("Couldn't stop the agent") {
                     pty.ptyKill(PtyIds.agent(id))
@@ -247,7 +249,7 @@ class WorkspaceDetailViewModel(
     fun archive(request: ArchiveRequest) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, archiveError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 api.archiveWorkspace(id, request)
                 _state.update { it.copy(archiveDialogOpen = false) }
@@ -305,7 +307,7 @@ class WorkspaceDetailViewModel(
     private fun runExclusive(failure: String, block: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 reportingFailure(failure, block)
             } finally {

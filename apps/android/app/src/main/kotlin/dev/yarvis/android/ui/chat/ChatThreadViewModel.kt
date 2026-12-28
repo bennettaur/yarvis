@@ -12,6 +12,7 @@ import dev.yarvis.android.data.ChatModelPrefs
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +72,7 @@ class ChatThreadViewModel(
     private val api: ChatApi,
     private val prefs: ChatModelPrefs,
     private val turns: ChatTurns,
+    private val writes: CoroutineScope,
     sessionId: String?,
     private val threadKey: String = sessionId ?: "new:${UUID.randomUUID()}",
 ) : ViewModel() {
@@ -190,7 +192,7 @@ class ChatThreadViewModel(
     }
 
     fun answerApproval(approval: PendingApproval, approved: Boolean) {
-        viewModelScope.launch {
+        writes.launch {
             try {
                 api.answerToolApproval(approval.id, approved)
                 turns.dropApproval(threadKey, approval.id)

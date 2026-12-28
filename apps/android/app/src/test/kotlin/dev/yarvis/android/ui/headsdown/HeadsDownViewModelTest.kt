@@ -17,6 +17,7 @@ import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.workspaces.summary
 import java.io.IOException
 import java.time.Instant
@@ -24,6 +25,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -51,7 +53,7 @@ class HeadsDownViewModelTest {
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, signingOut, workspaces)
+        return HeadsDownViewModel(api, repository, signingOut, testWrites(), workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -133,6 +135,20 @@ class HeadsDownViewModelTest {
         assertFalse(vm.state.value.refreshing)
         assertEquals(1, vm.state.value.questions!!.size)
         api.ratingGate!!.complete(Unit)
+    }
+
+    @Test
+    fun `stuck side reads don't hold back new questions`() = runTest {
+        api.ratingGate = CompletableDeferred()
+        api.routinesGate = CompletableDeferred()
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded(viewModel(workspaces = { awaitCancellation() }))
+
+        api.questions = listOf(toolApproval("q1"), toolApproval("q2"))
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals(listOf("q1", "q2"), vm.state.value.questions!!.map { it.id })
     }
 
     @Test
@@ -227,7 +243,7 @@ class HeadsDownViewModelTest {
         attentionApi.pending += item("a2", 2, sessionKey = "heads-down:q2")
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
         repository.reloadAttention()
-        val vm = loaded(HeadsDownViewModel(api, repository, signingOut) { emptyList() })
+        val vm = loaded(HeadsDownViewModel(api, repository, signingOut, testWrites()) { emptyList() })
 
         vm.answer(question("q2"), HeadsDownAnswer(answer = "Yes"))
         advanceUntilIdle()
