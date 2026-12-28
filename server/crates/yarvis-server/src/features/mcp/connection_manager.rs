@@ -508,7 +508,8 @@ fn header_map(
         .filter_map(|(name, value)| {
             let parsed = (
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-                reqwest::header::HeaderValue::from_str(value),
+                // `from_str` takes only ASCII. Neither takes a line break.
+                reqwest::header::HeaderValue::from_bytes(value.as_bytes()),
             );
             match parsed {
                 (Ok(name), Ok(value)) => Some((name, value)),
@@ -731,6 +732,16 @@ mod tests {
         assert_eq!(
             map[&reqwest::header::HeaderName::from_static("x-tenant")],
             "acme"
+        );
+    }
+
+    #[test]
+    fn a_header_value_may_hold_non_ascii_text() {
+        let headers = BTreeMap::from([("X-Team".to_string(), "Zoë".to_string())]);
+        let map = header_map(&headers);
+        assert_eq!(
+            map[&reqwest::header::HeaderName::from_static("x-team")].as_bytes(),
+            "Zoë".as_bytes()
         );
     }
 

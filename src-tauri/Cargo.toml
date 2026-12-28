@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Yarvis personal assistant"
 authors = ["Michael Bennett"]
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.92"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
