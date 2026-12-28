@@ -534,7 +534,11 @@ that tab. No shell tab opens with it. Press `+` or Cmd+T when you want one.
   The relaunched session doesn't have Remote Control on. This needs the
   workspace's registration hooks (see [Sending an instruction to a running session](#sending-an-instruction-to-a-running-session)),
   and a Claude Code harness: another agent isn't relaunched. The session is
-  relaunched with the harness it was started with.
+  relaunched with the harness it was started with. In an agent team it's the
+  lead that comes back, never a teammate from a tmux pane. A session
+  running inside tmux in the agent tab isn't relaunched either, whether you or
+  your shell started tmux. Nor is one Yarvis can't tell was running in the tab
+  itself.
 
 Workspace tabs are terminals, so everything in [Terminals](terminals.md)
 applies, including splits. A workspace's tabs can also hold diffs, the file

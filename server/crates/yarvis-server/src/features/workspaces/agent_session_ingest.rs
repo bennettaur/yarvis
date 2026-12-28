@@ -191,6 +191,7 @@ async fn ingest_route(
                     session_key: session_key.to_string(),
                     claude_session_id: input.session_id,
                     pid: query.pid,
+                    in_foreground: state.pty.in_foreground(session_key, query.pid),
                     harness: query.harness,
                     source: input.source,
                 },

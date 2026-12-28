@@ -15,9 +15,14 @@ use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::agent_sessions::*;
 use yarvis_server::features::workspaces::claude_session::*;
 use yarvis_server::features::workspaces::claude_settings::agent_session_hook_command;
+use yarvis_server::pty::PtyOptions;
+use yarvis_server::pty::session::Size;
+use yarvis_server::session_listener;
 
 use super::hook_server::run_shell;
 use crate::common::features::Api;
+use crate::common::pty::{output_of, serve};
+use crate::common::until_or_explain;
 
 const WORKSPACE: &str = "11111111-1111-1111-1111-111111111111";
 const OTHER_WORKSPACE: &str = "22222222-2222-2222-2222-222222222222";
@@ -87,8 +92,27 @@ impl Ctx {
         self.api.db()
     }
 
-    /// Posts what the registration hook would.
+    /// Posts what the registration hook would. No terminal is open here for the
+    /// server to check a process against, so a start is then marked as having
+    /// run in its tab's foreground.
     async fn hook(&self, body: Value, opts: Hook) -> StatusCode {
+        let key = opts.session_key.clone().unwrap_or_else(agent_tab);
+        let status = self.post(&body, opts).await;
+        if status.is_success() && body["hook_event_name"] == "SessionStart" {
+            sqlx::query(
+                "UPDATE workspace_agent_sessions SET in_foreground = true
+                 WHERE session_key = $1 AND claude_session_id = $2",
+            )
+            .bind(key)
+            .bind(body["session_id"].as_str())
+            .execute(self.db())
+            .await
+            .unwrap();
+        }
+        status
+    }
+
+    async fn post(&self, body: &Value, opts: Hook) -> StatusCode {
         let key = opts.session_key.clone().unwrap_or_else(agent_tab);
         let token = opts
             .session_token
@@ -514,6 +538,198 @@ async fn picks_the_agent_tabs_newest_session_when_its_process_went_away_without_
         c.resumable().await,
         vec![grant(WORKSPACE, S1, "claude", 999_999)]
     );
+}
+
+/// Runs the real hook command in a real terminal, first as the lead and then
+/// from a process group outside the foreground, which is where a tmux pane's
+/// process is. Both have the terminal's environment. It opens a PTY, which
+/// Claude Code's sandbox refuses.
+#[tokio::test]
+async fn resumes_the_lead_rather_than_a_teammate_that_registered_later_in_its_tab() {
+    let server = serve(PtyOptions::default()).await;
+    let state = &server.state;
+    let db = state.db.pool().unwrap();
+    sqlx::query(
+        "INSERT INTO workspaces (id, name, slug, status, root_path)
+         VALUES ($1, 'ws', 'ws', 'active', '/tmp/ws')",
+    )
+    .bind(ws())
+    .execute(db)
+    .await
+    .unwrap();
+    let listener = session_listener::bind(state).await.unwrap();
+    let app = session_listener::app(state.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let hook = agent_session_hook_command(WORKSPACE).unwrap();
+    // Each script is the hook's parent, so its pid is the one registered.
+    let register = |input: &str| format!("sh -c \"$(cat hook.sh)\" < {input}\n");
+    for (name, content) in [
+        ("hook.sh", hook),
+        ("lead.json", start(S1).to_string()),
+        ("teammate.json", start(S2).to_string()),
+        (
+            "lead.sh",
+            // `set -m` puts the background job in a process group of its own.
+            format!("{}set -m\nsh teammate.sh &\nwait\n", register("lead.json")),
+        ),
+        ("teammate.sh", register("teammate.json")),
+    ] {
+        std::fs::write(server.dir.path().join(name), content).unwrap();
+    }
+
+    let pty = state.pty.clone();
+    let cwd = server.dir.path().to_string_lossy().into_owned();
+    let session = tokio::task::spawn_blocking(move || {
+        pty.attach_or_spawn(&agent_tab(), Size { cols: 80, rows: 24 }, Some(cwd))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    // A test run from a Yarvis agent session passes on that session's harness,
+    // which this server didn't sign and would refuse.
+    let line = "env -u YARVIS_AGENT_HARNESS -u YARVIS_AGENT_HARNESS_TOKEN sh lead.sh\n";
+    session.write(None, line.into()).await.unwrap();
+
+    let rows = async || -> Vec<(String, String, Option<bool>)> {
+        sqlx::query_as(
+            "SELECT claude_session_id, session_key, in_foreground
+             FROM workspace_agent_sessions ORDER BY started_at",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap()
+    };
+    let registered = until_or_explain(
+        "both sessions to register",
+        || async {
+            let rows = rows().await;
+            (rows.len() == 2).then_some(rows)
+        },
+        async || {
+            format!(
+                "; registered {:?}, terminal {:?}",
+                rows().await,
+                output_of(&session)
+            )
+        },
+    )
+    .await;
+    assert_eq!(
+        registered,
+        vec![
+            (S1.to_string(), agent_tab(), Some(true)),
+            (S2.to_string(), agent_tab(), Some(false)),
+        ]
+    );
+    let resumed: Vec<_> = find_resumable_with(db, only_this_process)
+        .await
+        .unwrap()
+        .iter()
+        .map(|g| g.claude_session_id().to_string())
+        .collect();
+    assert_eq!(resumed, vec![S1]);
+}
+
+/// Registers a session whose process is still running.
+async fn register(c: &Ctx, session_key: String, session: &str, in_foreground: Option<bool>) {
+    record_agent_session_start(
+        c.db(),
+        &AgentSessionStart {
+            workspace_id: ws(),
+            session_key,
+            claude_session_id: session.into(),
+            pid: me(),
+            in_foreground,
+            harness: None,
+            source: Some("startup".into()),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// The sessions that would resume once every process has gone.
+async fn resumable_after_reboot(c: &Ctx) -> Vec<String> {
+    find_resumable_with(c.db(), |_| false)
+        .await
+        .unwrap()
+        .iter()
+        .map(|g| g.claude_session_id().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn never_resumes_a_teammate_in_place_of_a_lead_the_user_exited() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
+    c.hook(end(S1, "prompt_input_exit"), Hook::default()).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn resumes_a_lead_cut_off_after_its_teammate_started() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
+}
+
+#[tokio::test]
+async fn leaves_a_session_that_was_over_before_a_later_one_started_outside_the_foreground() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    // The user carried on in a Claude they started inside tmux.
+    register(&c, agent_tab(), S2, Some(false)).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn leaves_a_session_that_died_unreported_before_a_later_one_started_outside_the_foreground() {
+    let c = Ctx::new().await;
+    c.hook(start(S1), pid("999999")).await;
+    register(&c, agent_tab(), S2, Some(false)).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn resumes_a_cut_off_session_whatever_started_later_in_another_terminal() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    c.hook(end(S1, "other"), Hook::default()).await;
+    register(&c, pane(), S2, Some(false)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
+
+    // Nor does it matter whether the cut-off session reported its end.
+    c.hook(start(S1), pid("999999")).await;
+    register(&c, pane(), S2, Some(false)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S1]);
+}
+
+#[tokio::test]
+async fn resumes_a_session_only_while_it_is_known_to_run_in_the_tab() {
+    let c = Ctx::new().await;
+    register(&c, agent_tab(), S1, Some(true)).await;
+    register(&c, agent_tab(), S2, None).await;
+    // S2 could be S1's teammate or the session that followed it.
+    assert!(resumable_after_reboot(&c).await.is_empty());
+    register(&c, agent_tab(), S2, Some(true)).await;
+    assert_eq!(resumable_after_reboot(&c).await, vec![S2]);
+    register(&c, agent_tab(), S2, None).await;
+    assert!(resumable_after_reboot(&c).await.is_empty());
+}
+
+#[tokio::test]
+async fn leaves_a_session_registered_from_a_terminal_the_server_doesnt_have() {
+    let c = Ctx::new().await;
+    assert_eq!(
+        c.post(&start(S1), Hook::default()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(resumable_after_reboot(&c).await.is_empty());
 }
 
 #[tokio::test]
