@@ -104,7 +104,7 @@ and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
 from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
 digit, as on the web, and only the first nine pages that do get one, so
-Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
+Alarms, Automations, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
 every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over

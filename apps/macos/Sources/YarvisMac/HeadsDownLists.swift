@@ -178,7 +178,9 @@ struct HeadsDownStreamLinks: View {
     }
 
     @ViewBuilder private func link(_ link: WorkStreamLink) -> some View {
-        let label = workStreamLinkLabel(link, workspaceNames: names) { $0.formatted(date: .abbreviated, time: .shortened) }
+        let label = showInvisible(workStreamLinkLabel(link, workspaceNames: names) {
+            $0.formatted(date: .abbreviated, time: .shortened)
+        })
         Group {
             switch workStreamLinkTarget(link) {
             case .workspace(let id)?:

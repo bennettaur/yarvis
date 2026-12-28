@@ -98,11 +98,6 @@ public func routineOffReason(_ r: HeadsDownRoutine) -> String {
     return r.source == "builtin" ? "ships turned off" : "off in your file"
 }
 
-/// Whether today's passes are used up, so none runs before midnight.
-public func dailyLimitReached(_ state: HeadsDownState) -> Bool {
-    state.maxPassesPerDay.map { state.passesToday >= $0 } ?? false
-}
-
 /// A time as short as it can be while still naming the day: "2:00 AM", "tomorrow 2:00 AM".
 public func formatWhen(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
     let style = Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
@@ -186,7 +181,7 @@ private struct AutomationBuilder {
     private func nextPass(_ state: HeadsDownState) -> (next: Next, exact: Bool) {
         guard let run = state.run else { return ((nil, "when heads down is on"), false) }
         if run.pausedAt != nil { return ((nil, "when heads down resumes"), false) }
-        if dailyLimitReached(state) {
+        if state.dailyLimitReached {
             return ((calendar.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0), matchingPolicy: .nextTime), ""),
                     false)
         }
@@ -265,7 +260,7 @@ private struct AutomationBuilder {
         let next = routineNext(r)
         let result: Automation.Result? = r.heldBy == "retry" ? .init(text: "didn't finish", tone: .error)
             : r.lastDoneAt.map { .init(text: "done \(ago($0))", tone: .ok) }
-        return Automation(id: "routine:\(r.name)", label: "Routine", title: r.name, on: r.enabled, nextAt: next.at,
+        return Automation(id: "routine:\(r.name)", label: "Routine", title: showInvisible(r.name), on: r.enabled, nextAt: next.at,
                           next: next.text, result: result, source: .routine(r))
     }
 

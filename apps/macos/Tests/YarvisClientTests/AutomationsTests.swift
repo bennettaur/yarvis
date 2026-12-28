@@ -23,10 +23,10 @@ private func job(_ name: String, enabled: Bool = true, next: String? = at(3), cr
 }
 
 private func watch(_ id: String = "w1", title: String = "Release is out", wake: String? = nil, expires: String? = nil,
-                   paused: String? = nil, finding: String? = nil, created: String? = nil,
+                   paused: String? = nil, finding: String? = nil,
                    kind: String = "watch") -> WorkStream {
     WorkStream(id: id, kind: kind, title: title, status: "active", priority: "medium", waitingOn: finding, wakeAt: wake,
-               pausedAt: paused, expiresAt: expires, createdAt: created, updatedAt: at(-9), links: [])
+               pausedAt: paused, expiresAt: expires, updatedAt: at(-9), links: [])
 }
 
 private func task(_ title: String = "Check CI", due: String = at(1), wakesPass: Bool = false) -> ScheduledTask {
@@ -84,6 +84,17 @@ private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: 
         #expect(next(watch(), headsDown(stop: at(1))) == "not before heads down stops")
         #expect(next(watch(), headsDown(next: nil, stop: at(1), lastFinished: at(-1))) == "not before heads down stops")
         #expect(build(routines: [.init(name: "a", dueAt: at(-1))], perPass: 0).first?.next == "never: routines per pass is 0")
+    }
+
+    @Test func aPassThatIsLateComesAfterNow() {
+        for state in [headsDown(next: at(-1)), headsDown(next: nil)] {
+            let row = build(streams: [watch()], state: state).first
+            #expect(row?.nextAt == now && plain(row?.next) == "after 10:00 PM")
+        }
+    }
+
+    @Test func rowsWithTheSameTimeSortByTitle() {
+        #expect(build(jobs: [job("b"), job("a")]).map(\.title) == ["a", "b"])
     }
 
     @Test func waitsForMidnightOnceTheDaysPassesAreUsedUp() {

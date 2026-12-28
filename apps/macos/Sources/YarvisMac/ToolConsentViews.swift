@@ -8,7 +8,9 @@ import YarvisClient
 struct ServerText: View {
     let text: String
 
-    var body: some View {
+    var body: some View { Self.isolated(text) }
+
+    static func isolated(_ text: String) -> Text {
         // First-strong isolate, closed after the text.
         Text(verbatim: "\u{2068}\(showInvisible(text))\u{2069}")
     }
@@ -140,13 +142,13 @@ final class PromptToolModel {
         }
     }
 
-    func setRisk(_ risk: ToolRisk, client: YarvisClient) {
-        guard let rating = state.rating(risk), let name = state.found?.tool.name else { return }
+    /// `shown` is what the prompt had on screen, which a reload may have replaced since.
+    func setRisk(_ risk: ToolRisk, shown: PromptToolState, client: YarvisClient) {
+        guard let rating = shown.rating(risk), let name = shown.found?.tool.name else { return }
         save { try await client.setToolsRisk([rating]).updated.isEmpty ? toolChangedMessage(name) : nil }
     }
 
-    func setTrusted(_ trusted: Bool, client: YarvisClient) {
-        guard let server = state.found?.server else { return }
+    func setTrusted(_ server: McpServer, _ trusted: Bool, client: YarvisClient) {
         save {
             try await client.setServerTrust(server, trusted)
             return nil
@@ -183,11 +185,11 @@ struct PromptToolTags: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let found = state.found {
                     RiskControl(tool: found.tool, disabled: model.busy || !armed || !state.isCurrent) {
-                        model.setRisk($0, client: client)
+                        model.setRisk($0, shown: state, client: client)
                     }
                     if let server = found.server {
                         ServerTrust(server: server, disabled: model.busy || !armed) {
-                            model.setTrusted($0, client: client)
+                            model.setTrusted(server, $0, client: client)
                         }
                     }
                     if !found.tool.description.isEmpty {

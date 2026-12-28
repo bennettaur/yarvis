@@ -83,6 +83,18 @@ private func tool(_ name: String, server: String = "s", suggested: ToolRisk? = .
         #expect(before != state(tool("a", confirmed: .write)).shownDetail)
         #expect(before != state(tool("a"), trusted: true).shownDetail)
         #expect(before != PromptToolState(promptHash: "v1").shownDetail)
+
+        func detail(error: String? = nil, _ change: (inout RegistryTool, inout McpServer) -> Void = { _, _ in }) -> String {
+            var tool = tool("a"), server = McpServer(id: "s", name: "S", endpointHash: "e1")
+            change(&tool, &server)
+            return PromptToolState(promptHash: "v1", listed: .found(ToolWithServer(tool: tool, server: server)), error: error).shownDetail
+        }
+        let details = [
+            detail(), detail(error: "nope"), detail { t, _ in t.name = "b" }, detail { t, _ in t.description = "d" },
+            detail { t, _ in t.suggestedRisk = .read }, detail { t, _ in t.contentHash = "v2" },
+            detail { _, s in s.name = "T" }, detail { _, s in s.endpointHash = "e2" }, detail { _, s in s.trusted = true },
+        ]
+        #expect(Set(details).count == details.count)
     }
 }
 
@@ -124,8 +136,18 @@ private func tool(_ name: String, server: String = "s", suggested: ToolRisk? = .
         #expect(reset.map(ToolsRules.wasAllowedIn) == ["chat", "chat and heads-down"])
         #expect(ToolsRules.resetDecision(reset, allow: true)
             == [.consent([chat, both], ToolConsent(chat: "auto")), .consent([both], ToolConsent(headsDown: true))])
+        #expect(ToolsRules.resetDecision(reset, allow: false)
+            == [.consent([chat, both], ToolConsent(chat: "ask")), .consent([both], ToolConsent(headsDown: false))])
         #expect(ToolsRules.resetDecision([chat], allow: false) == [.consent([chat], ToolConsent(chat: "ask"))])
         #expect(ToolsRules.resetTitle(1).hasPrefix("1 tool asks again") && ToolsRules.resetTitle(2).hasPrefix("2 tools ask again"))
+    }
+
+    @Test func eachBulkActionSetsWhatItSays() {
+        #expect(ToolsRules.bulkActions.map(\.label) == ["Allow in chat", "Allow in heads-down", "Allow in both", "Ask everywhere"])
+        #expect(ToolsRules.bulkActions.map(\.consent) == [
+            ToolConsent(chat: "auto"), ToolConsent(headsDown: true), ToolConsent(chat: "auto", headsDown: true),
+            ToolConsent(chat: "ask", headsDown: false),
+        ])
     }
 
     @Test func hintsFollowTheRatingBeforeTheSetting() {
@@ -194,10 +216,48 @@ private func tool(_ name: String, server: String = "s", suggested: ToolRisk? = .
     }
 
     @Test func aToolNoLongerListedReadsAsNone() async throws {
-        let (gone, _) = client { _ in (404, #"{"error":"tool not found"}"#) }
-        #expect(try await gone.agentTool(id: "mcp:s:a") == nil)
+        let (gone, id) = client { _ in (404, #"{"error":"tool not found"}"#) }
+        #expect(try await gone.agentTool(id: "mcp:s/1:a") == nil)
+        #expect(StubProtocol.recorded(id).first?.0.url?.path(percentEncoded: true) == "/api/sidecar/api/mcp/tools/mcp:s%2F1:a")
         let (broken, _) = client { _ in (500, #"{"error":"nope"}"#) }
         await #expect(throws: YarvisError.self) { try await broken.agentTool(id: "mcp:s:a") }
+    }
+
+    @Test func readsEveryConsentField() async throws {
+        let full = #"""
+            {"id":"mcp:s:a","source":"mcp","serverId":"s","name":"a","description":"d","inputSchema":{"type":"object"},
+             "policy":"search","approval":"auto","headsDown":true,"resetChat":false,"resetHeadsDown":true,
+             "suggestedRisk":"high","confirmedRisk":"read","contentHash":"v1"
+            """#
+        let expected = RegistryTool(id: "mcp:s:a", serverId: "s", name: "a", description: "d",
+                                    inputSchema: .object(["type": .string("object")]), policy: "search", approval: "auto",
+                                    headsDown: true, resetHeadsDown: true, suggestedRisk: .high, confirmedRisk: .read, contentHash: "v1")
+        let (list, id) = client { _ in (200, "[\(full)}]") }
+        #expect(try await list.agentTools() == [expected])
+        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/mcp/tools")
+
+        let server = #","server":{"id":"s","name":"S","transport":"http","oauth":false,"enabled":true,"trusted":true,"endpointHash":"e1"}}"#
+        let (one, _) = client { _ in (200, full + server) }
+        let found = try await one.agentTool(id: "mcp:s:a")
+        #expect(found?.tool == expected)
+        #expect(found?.server?.trusted == true && found?.server?.endpointHash == "e1")
+    }
+
+    @Test func aBulkChangeNamesEachToolAsItWasShown() async {
+        let (c, id) = client { _ in (200, #"{"updated":[],"changed":[],"missing":[]}"#) }
+        let tools = [tool("a", suggested: .read, hash: "v1"), tool("b", suggested: nil, hash: "v2")]
+        _ = await c.saveToolChanges([
+            .consent(tools, ToolConsent(chat: "auto", headsDown: true)), .consent(tools, ToolConsent(chat: "ask", headsDown: false)),
+            .rate(tools, .high),
+        ])
+        let shown = [("mcp:s:a", "v1"), ("mcp:s:b", "v2")].map { ["id": JSONValue.string($0.0), "contentHash": .string($0.1)] }
+        let sent = StubProtocol.recorded(id).map { bodyJSON($0.1) }
+        #expect(sent[0] == .object(["tools": .array(shown.map(JSONValue.object)), "chat": .string("auto"), "headsDown": .bool(true)]))
+        #expect(sent[1] == .object(["tools": .array(shown.map(JSONValue.object)), "chat": .string("ask"), "headsDown": .bool(false)]))
+        let rated = zip(shown, [JSONValue.string("read"), .null]).map { tool, suggested in
+            JSONValue.object(tool.merging(["suggestedRisk": suggested, "risk": .string("high")]) { a, _ in a })
+        }
+        #expect(sent[2] == .object(["tools": .array(rated)]))
     }
 
     @Test func savingSaysWhichToolsWereLeftAlone() async {

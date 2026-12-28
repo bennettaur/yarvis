@@ -269,11 +269,15 @@ struct ToolApprovalBar: View {
 
     var body: some View {
         let tool = promptTool.state(for: request.mcpTool, request.contentHash)
+        // The tool's details load after the bar and can move or replace what is under the pointer.
+        let shown = "\(request.id)\n\(tool.shownDetail)"
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Approve?").bold()
-                Text(request.name).font(.body.monospaced())
-                if let server = request.server, !server.isEmpty { Text("on \(server)").foregroundStyle(.secondary) }
+                ServerText(text: request.name).font(.body.monospaced())
+                if let server = request.server, !server.isEmpty {
+                    (Text("on ") + ServerText.isolated(server)).foregroundStyle(.secondary)
+                }
                 if waitingCount > 0 { Text("+\(waitingCount) waiting").font(.caption).foregroundStyle(.secondary) }
             }
             // Deny sits across the bar from the approving buttons, so neither is hit by mistake.
@@ -293,10 +297,10 @@ struct ToolApprovalBar: View {
                 }
             }
             .disabled(saving)
-            .armedAfterAppearing(id: request.id, delay: armingDelay)
+            .armedAfterAppearing(id: shown, delay: armingDelay)
             if request.mcpTool != nil {
                 PromptToolTags(model: promptTool, state: tool, client: client, armed: !saving)
-                    .armedAfterAppearing(id: request.id, delay: armingDelay)
+                    .armedAfterAppearing(id: shown, delay: armingDelay)
             }
             if request.toolId == "create_specialist" { specialistPreview }
             // A URL is shown in full, since where a call goes is what matters most.

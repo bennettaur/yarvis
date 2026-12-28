@@ -1,4 +1,4 @@
-// The client-side search the Jobs and Sessions lists share.
+// The client-side search the Automations and Sessions lists share.
 
 /// True when every whitespace-separated word of `query` appears, ignoring case,
 /// in one of `fields`. An empty query matches everything.

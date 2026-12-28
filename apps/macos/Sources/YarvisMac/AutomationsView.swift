@@ -375,7 +375,7 @@ private struct JobRunRow: View {
             .buttonStyle(.plain)
             if open {
                 ScrollView {
-                    Text(run.body.isEmpty ? "No output." : run.body)
+                    Text(run.body.isEmpty ? "No output." : showInvisible(run.body))
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)

@@ -40,6 +40,14 @@ private let specialistJSON = #"{"name":"pm","description":"d","kind":"task","pro
                                    "ccDigestAllWorkspaces": .bool(true)]))
     }
 
+    @Test func theAllWorkspacesChoiceIsSentOnlyWhenTheServerHasIt() async throws {
+        for (choice, sentValue) in [(Bool?.none, JSONValue?.none), (false, .bool(false))] {
+            let (c, id) = client(200, #"{"config":{"ccDigestEnabled":true,"ccDigestProjectDirs":[]}}"#)
+            _ = try await c.saveJobConfig(JobConfig(ccDigestEnabled: true, ccDigestProjectDirs: [], ccDigestAllWorkspaces: choice))
+            #expect(try sent(id).body?["ccDigestAllWorkspaces"] == sentValue)
+        }
+    }
+
     @Test func readsJobsAndTheirConfig() async throws {
         let (c, id) = client(200, #"{"jobs":[{"name":"digest","description":"d","schedule":{"kind":"daily","hour":3},"lastFinishedAt":null,"lastStatus":"ok","lastError":null,"running":false,"due":false}]}"#)
         let jobs = try await c.jobs()

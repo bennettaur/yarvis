@@ -11,13 +11,13 @@ struct RoutineDetail: View {
     var body: some View {
         let r = routine
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: r.description).font(.callout)
+            Text(verbatim: showInvisible(r.description)).font(.callout)
             Text(standing).foregroundStyle(.secondary)
             if r.heldBy == "retry" {
                 Text("Didn't finish last time; tries again \(relative(r.dueAt) ?? "").").foregroundStyle(.orange)
             }
             if !r.tools.isEmpty {
-                (Text("Tools: ").foregroundColor(.secondary) + Text(r.tools.joined(separator: ", ")).monospaced())
+                (Text("Tools: ").foregroundColor(.secondary) + Text(showInvisible(r.tools.joined(separator: ", "))).monospaced())
                     .textSelection(.enabled)
             }
             if !r.config.isEmpty {
@@ -25,8 +25,8 @@ struct RoutineDetail: View {
                     Text("Settings:").foregroundStyle(.secondary)
                     // Sorted, since JSON objects carry no order a decoder keeps.
                     ForEach(r.config.keys.sorted(), id: \.self) { key in
-                        (Text(key).monospaced().foregroundColor(.secondary) + Text(": ")
-                            + Text(r.config[key]?.text ?? ""))
+                        (Text(showInvisible(key)).monospaced().foregroundColor(.secondary) + Text(": ")
+                            + Text(showInvisible(r.config[key]?.text ?? "")))
                             .padding(.leading, 12)
                             .textSelection(.enabled)
                     }
@@ -34,7 +34,7 @@ struct RoutineDetail: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("What a pass is told to do:").foregroundStyle(.secondary)
-                Text(r.body)
+                Text(showInvisible(r.body))
                     .textSelection(.enabled)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
