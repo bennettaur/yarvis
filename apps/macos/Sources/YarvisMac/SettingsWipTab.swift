@@ -1,7 +1,8 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Work in progress: which sources feed the "In progress" list, and the GitHub issue labels behind its labeled-issues source.
+/// Settings → Work in progress: which sources feed the "In progress" list,
+/// and the GitHub issue labels behind its labeled-issues source.
 struct SettingsWipTab: View {
     let client: YarvisClient
     @Environment(AppModel.self) private var app

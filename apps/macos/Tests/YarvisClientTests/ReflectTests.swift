@@ -112,12 +112,15 @@ private func detail(_ extraChecks: String = "", suggestions: String = """
         #expect(try await c.startReportSession(id: "r1", suggestionIds: ["s1"]) == "w1")
         #expect(try await c.reportSchedule() == .weekly)
         #expect(try await c.saveReportSchedule(.weekly) == .weekly)
+        // Only the path matters here, and the stub's answer isn't a whole report.
+        _ = try? await c.verificationReport(id: "r1")
 
         let sent = StubProtocol.recorded(id)
         let base = "/api/sidecar/api/verification-reports"
         #expect(sent.map { "\($0.0.httpMethod ?? "") \($0.0.url?.path ?? "")" } == [
             "GET \(base)", "POST \(base)", "POST \(base)/r1/opened", "POST \(base)/r1/comments",
             "POST \(base)/r1/suggestions", "POST \(base)/r1/session", "GET \(base)/settings", "PUT \(base)/settings",
+            "GET \(base)/r1",
         ])
         #expect(bodyJSON(sent[5].1) == .object(["suggestionIds": .array([.string("s1")])]))
         #expect(bodyJSON(sent[7].1) == .object(["schedule": .string("weekly")]))

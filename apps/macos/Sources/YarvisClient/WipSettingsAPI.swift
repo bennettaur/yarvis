@@ -35,7 +35,7 @@ public struct WipConfig: Codable, Sendable, Equatable {
         (\.myPrs, "My open PRs", "Every open PR you authored on GitHub and Azure DevOps (can be noisy)"),
         (\.starredPrs, "Starred PRs", "PRs you've starred"),
         (\.reviews, "Guided reviews", "Guided reviews you haven't read to the end"),
-        (\.issues, "Issues", 
+        (\.issues, "Issues",
          "Issues you've started work on, JIRA and Azure Boards tickets assigned to you and in progress, and starred issues"),
         (\.tasks, "Today's tasks", "Open tasks due today, overdue or marked in progress"),
         (\.workspaces, "Active workspaces", "Workspaces currently in use"),

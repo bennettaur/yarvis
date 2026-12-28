@@ -98,20 +98,20 @@ public struct TeammateCardLayout: Sendable, Equatable {
         } else {
             let narrowest = min(cardWidth, width)
             let columns = narrowest > 0 ? max(1, Int((width + gap) / (narrowest + gap))) : 1
-            let column = max(0, (width - gap * CGFloat(columns - 1)) / CGFloat(columns))
-            var (x, y, line) = (0, CGFloat(0), CGFloat(0))
+            let columnWidth = max(0, (width - gap * CGFloat(columns - 1)) / CGFloat(columns))
+            var (column, y, lineHeight) = (0, CGFloat(0), CGFloat(0))
             func nextLine() {
-                y += line + gap
-                (x, line) = (0, 0)
+                y += lineHeight + gap
+                (column, lineHeight) = (0, 0)
             }
             for i in 0..<count {
                 let wide = isWide(i)
-                if x > 0, wide || x == columns { nextLine() }
-                let w = wide ? width : column
+                if column > 0, wide || column == columns { nextLine() }
+                let w = wide ? width : columnWidth
                 let h = height(i, w)
-                frames.append(CGRect(x: CGFloat(x) * (column + gap), y: y, width: w, height: h))
-                line = max(line, h)
-                x = wide ? columns : x + 1
+                frames.append(CGRect(x: CGFloat(column) * (columnWidth + gap), y: y, width: w, height: h))
+                lineHeight = max(lineHeight, h)
+                column = wide ? columns : column + 1
             }
         }
         self.frames = frames

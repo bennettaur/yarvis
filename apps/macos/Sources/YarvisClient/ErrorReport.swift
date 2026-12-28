@@ -35,7 +35,7 @@ public enum ErrorReport {
     /// half-match them. `REDACTIONS` says why each pattern starts where it does:
     /// one that can start anywhere in a long run takes minutes on a huge error,
     /// and one the engine gives up on leaves every later secret in.
-    /// It runs a repeated set in constant space but not a repeated `\s`, hence `[\s]*`.
+    /// The engine runs a repeated set in constant space but not a repeated `\s`, hence `[\s]*`.
     private static let rules: [Rule] = [
         // With no END line, everything after BEGIN may be the key.
         Rule(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#, "[redacted private key]"),

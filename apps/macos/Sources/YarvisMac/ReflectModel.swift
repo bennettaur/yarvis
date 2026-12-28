@@ -18,8 +18,6 @@ final class ReflectModel {
     private var pickedId: String?
     var settingsOpen = false
     private(set) var making = false
-    /// A suggestions or comments request in flight.
-    private(set) var busy = false
 
     private var actionError: String?
     private var listError: String?
@@ -78,7 +76,11 @@ final class ReflectModel {
     func open(_ id: String) {
         started = true
         select(id)
-        Task { await loadList() }
+        Task {
+            await loadList()
+            // The report can arrive before the list that says it is unread.
+            await markShownOpened()
+        }
     }
 
     private func loadList() async {
@@ -99,7 +101,7 @@ final class ReflectModel {
         }
     }
 
-    func loadReport() async {
+    private func loadReport() async {
         guard let id = selectedId else { return }
         do {
             let read = try await client.verificationReport(id: id)
@@ -163,8 +165,6 @@ final class ReflectModel {
 
     /// Runs `action` and reads the report again. Returns why it failed.
     private func act(_ action: () async throws -> Void) async -> String? {
-        busy = true
-        defer { busy = false }
         var failure: String?
         do { try await action() } catch { failure = error.localizedDescription }
         await loadReport()
@@ -189,5 +189,8 @@ final class ReflectModel {
 
     func openPr(_ target: JSONValue) { app.attention?.navigate(target) }
     func openWorkspace(_ id: String) { app.openWorkspace(id: id) }
-    func openRoutines() { app.section = .headsDown }
+    func openRoutines() {
+        app.headsDown?.tab = .routines
+        app.section = .headsDown
+    }
 }

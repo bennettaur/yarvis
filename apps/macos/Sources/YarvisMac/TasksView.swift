@@ -5,6 +5,8 @@ import YarvisClient
 /// form, the open tasks in groups, and the ones recently done.
 struct TasksView: View {
     @Bindable var model: TasksModel
+    /// Off in an Omni widget, which shows only tasks.
+    var showsInProgress = true
     @Environment(AppModel.self) private var app
     @FocusState private var addFieldFocused: Bool
 
@@ -92,7 +94,7 @@ struct TasksView: View {
                               caption: "Work a coding session left for you or a later session",
                               tasks: groups.fromAgents, accent: .gray, today: today)
             }
-            if let attention = app.attention {
+            if showsInProgress, let attention = app.attention {
                 InProgressSection(model: attention.wip) { attention.open($0) }
             }
         }

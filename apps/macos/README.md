@@ -102,8 +102,10 @@ the app signed in, and Window › Yarvis or any Go menu item brings it
 back. The sidebar lists the pages in the web UI's order, with Dashboard
 and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
-from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review, Reflect and Factory take no
-digit, as on the web, and only the first nine pages that do get one, so
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open
+Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and
+Calendar. Review, Reflect and Factory take no digit, as on the web,
+and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
@@ -356,8 +358,7 @@ Native:
   and JIRA issues can be created (+ New issue). Start work on a JIRA
   ticket or work item opens the repo and status picker, which
   remembers the last repos per project on this Mac. Not here: the
-  Omni chat context the web page reports, and opening an issue from
-  the attention bar's In progress list.
+  Omni chat context the web page reports.
 - **Memory.** The web's four tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
@@ -576,7 +577,7 @@ Native:
   it stays open. One piece of work is one row, with its ticket, task and
   workspace under it, and each opens natively. It names what couldn't be
   read, and Refresh asks again at once. The sidebar shows an orange dot on
-  a page something waiting opens. A git signature can also be approved for 1, 4 or 8 hours, or
+  Heads down and Reflect while something waiting opens that page. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,

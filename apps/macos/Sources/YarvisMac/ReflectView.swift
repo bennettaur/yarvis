@@ -308,6 +308,7 @@ private struct ReflectSuggestions: View {
     let suggestions: ReportSuggestions
     @State private var ticked: Set<String> = []
     @State private var failure: String?
+    @State private var busy = false
 
     var body: some View {
         let picked = suggestions.picked(ticked)
@@ -323,7 +324,7 @@ private struct ReflectSuggestions: View {
                     .foregroundStyle(.secondary).textSelection(.enabled)
                 Button("Try again") { run { await model.retrySuggestions(reportId) } }
                     .controlSize(.small)
-                    .disabled(model.busy)
+                    .disabled(busy)
             }
         }
         if !suggestions.about.isEmpty {
@@ -336,12 +337,12 @@ private struct ReflectSuggestions: View {
                     run { await model.startSession(reportId, suggestionIds: picked) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.busy || picked.isEmpty)
+                .disabled(busy || picked.isEmpty)
                 Text("Yarvis is a public repo: tick only text you'd share.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+        if let failure { ReviewErrorText(failure) }
     }
 
     private func row(_ item: ReportSuggestions.Item) -> some View {
@@ -357,12 +358,12 @@ private struct ReflectSuggestions: View {
                 }
             }
             .toggleStyle(.checkbox)
-            .disabled(item.started || model.busy)
+            .disabled(item.started || busy)
             Spacer(minLength: 0)
             if !item.started {
                 Button("Dismiss") { run { await model.dismiss(item.id) } }
                     .buttonStyle(.borderless)
-                    .disabled(model.busy)
+                    .disabled(busy)
                     .accessibilityLabel("Dismiss \(item.title)")
             }
             if let workspaceId = item.workspaceId {
@@ -373,6 +374,10 @@ private struct ReflectSuggestions: View {
 
     private func run(_ action: @escaping () async -> String?) {
         failure = nil
-        Task { failure = await action() }
+        busy = true
+        Task {
+            failure = await action()
+            busy = false
+        }
     }
 }

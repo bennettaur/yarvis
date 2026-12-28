@@ -580,7 +580,10 @@ while [ -e "$dir/healthy" ]; do sleep 0.05; done`,
       const { child, ended } = launch();
       while (!log("server.log").includes("up\n") && child.exitCode === null) await Bun.sleep(20);
       const pidFile = join(root, "running.pid");
-      const [launcher, server] = readFileSync(pidFile, "utf8").split("\n");
+      const recorded = () => readFileSync(pidFile, "utf8").trim().split("\n");
+      // The server can be up before the launcher has written its process ID down.
+      while (recorded().length < 2 && child.exitCode === null) await Bun.sleep(20);
+      const [launcher, server] = recorded();
       expect(launcher).toBe(String(child.pid));
       expect(Number(server)).toBeGreaterThan(0);
       expect((await run()).stderr).toContain(`already running (process ${child.pid})`);

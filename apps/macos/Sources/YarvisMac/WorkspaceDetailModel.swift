@@ -54,7 +54,7 @@ final class WorkspaceDetailModel {
     private(set) var detailLoaded = false
     /// The agent team, last read while its tab was showing.
     private(set) var teammates: Teammates?
-    /// Why the first read failed; a later failure keeps the last list.
+    /// Why the last read failed, shown only until a list has been read.
     private(set) var teammatesError: String?
     var showArchive = false
     var showLinkWork = false
