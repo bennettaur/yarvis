@@ -353,6 +353,7 @@ struct ReviewVerificationTab: View {
             pr.loadDetail()
             model.loadOnce()
         }
+        .recordsViewed(context, runIds: shownVerificationRuns(checklist?.items ?? []))
         .reviewPoll(context, while: anyRunning) { pr.loadChecklist(force: true) }
         .reviewPoll(context, while: mutationRunning) { model.loadMutation() }
         .reviewPoll(context, while: model.decisionChecks?.run?.status == "running") { model.loadDecisionChecks() }

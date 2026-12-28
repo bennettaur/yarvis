@@ -102,7 +102,7 @@ the app signed in, and Window › Yarvis or any Go menu item brings it
 back. The sidebar lists the pages in the web UI's order, with Dashboard
 and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
-from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
+from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review, Reflect and Factory take no
 digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
@@ -332,6 +332,13 @@ Native:
     rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
     each time, rather than once.
+- **Reflect.** The reports on how the verification checks are doing, newest
+  first, with a dot on one not opened yet. The gear sets when they are made
+  and has Make one now. A report has the checks table (click a check for its
+  problems), your answers, comments and reasons, and the suggestions, which
+  can be dismissed or handed to a session. PRs open natively. Its link to the
+  reflection routines goes to Heads down, where this app keeps them.
+  Reading a PR's Verification or Diagram tab counts as opening its report.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
@@ -572,7 +579,7 @@ Native:
   which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, a PR, an issue, a factory run, or the web UI. New
+  workspace or terminal pane it names, a PR, an issue, a factory run, a Reflect report, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
   thread per workspace, except items the decision model kept quiet. Clicking one opens its item, waiting for the list
   when the click launched the app; an approval's has Approve (which needs

@@ -141,6 +141,7 @@ struct MainView: View {
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
         case .prs: if let prs = app.prs { PrsView(model: prs) }
         case .review: if let review = app.review { ReviewView(model: review) }
+        case .reflect: if let reflect = app.reflect { ReflectView(model: reflect) }
         case .issues: if let issues = app.issues { IssuesView(model: issues) }
         case .memory: if let memory = app.memory { MemoryView(model: memory) }
         case .calendar: if let calendar = app.calendar { CalendarView(model: calendar) }

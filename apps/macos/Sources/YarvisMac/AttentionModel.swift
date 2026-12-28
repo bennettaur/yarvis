@@ -330,7 +330,7 @@ final class AttentionModel {
 
     /// Goes where a nav target points. `title` seeds a PR's or an issue's
     /// header until its detail loads.
-    private func navigate(_ target: JSONValue?, title: String = "") {
+    func navigate(_ target: JSONValue?, title: String = "") {
         switch target?["type"]?.stringValue {
         case "chat":
             if let id = target?["sessionId"]?.stringValue { app.openChat(sessionId: id) } else { app.section = .chat }
@@ -362,6 +362,8 @@ final class AttentionModel {
             app.section = .headsDown
         case "factory":
             if let id = target?["runId"]?.stringValue { app.openFactory(runId: id) } else { app.section = .factory }
+        case "verification-report":
+            if let id = target?["reportId"]?.stringValue { app.openReflect(reportId: id) } else { app.section = .reflect }
         case "pr", "azure-pr":
             guard let ref = prRef(navTarget: target), let prs = app.prs else {
                 app.showWebUI()

@@ -16,7 +16,7 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
-Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
+Reflect, Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Factory,
 Voice and Agent Field), Dashboard and Settings at the bottom, and the attention
 bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
@@ -95,7 +95,7 @@ Native:
   chips (`describeTaskDate`), adding, completing, reopening, deleting, and
   opening the New workspace form for a task. Deleting one of Yarvis's tasks
   asks first; the web deletes it on the first click. Today is the local day, as
-  the web's `todayIso` takes it.
+  the web's `localDay` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
   providers show; a refusal is read from the server's `{ error, reason }`
@@ -169,6 +169,12 @@ Native:
   banner reads it again on `mergeabilityRecheckDelay`'s schedule
   (3s doubling to a minute, six reads) rather than the web's single
   recheck.
+- Reflect: `/api/verification-reports` and its `/{id}/opened`, `/comments`,
+  `/suggestions`, `/session` and `/settings` routes (`ReflectAPI.swift`),
+  drawn by `ReflectView`. A report whose suggestions are still running is
+  read again every 3 seconds. The Verification and Diagram tabs send the run
+  ids they show to `POST …/verification/viewed` once they are on screen in a
+  visible window (`recordsViewed`), as the web's `useMarkViewed` does.
 - Issues: the GitHub, JIRA and Azure Boards views, their detail views
   and Start work, over the shared `/api/issues/:provider` routes,
   `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
