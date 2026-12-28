@@ -59,6 +59,7 @@ private struct FactoryRunBody: View {
             }
         }
         if run.isLive { FactoryTellRun(model: model) }
+        if !run.mergedTickets.isEmpty { FactoryReportProblem(model: model, run: run) }
         if run.hasCriteriaToShow { FactoryCriteria(run: run) }
         // With several tickets, a ticket's own steps show under it.
         FactorySteps(steps: run.steps.filter { !many || $0.ticketId == nil }, app: model.factory.app)
@@ -204,6 +205,39 @@ private struct FactoryTellRun: View {
     }
 }
 
+/// The user's report of a problem with work that has merged, which queues a run to fix it.
+private struct FactoryReportProblem: View {
+    @Bindable var model: FactoryRunModel
+    let run: FactoryRun
+
+    var body: some View {
+        let merged = run.mergedTickets
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Report a problem").font(.headline)
+            if run.hasManyTickets {
+                Picker("Ticket with the problem", selection: Binding(
+                    get: { model.problem.ticket(merged)?.id ?? "" }, set: { model.problem.ticketId = $0 })) {
+                    ForEach(merged) { Text($0.name).tag($0.id) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            TextField("What's wrong, in a line", text: $model.problem.title)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("What's wrong")
+            BorderedEditor(text: $model.problem.details, placeholder: "How to see it, and what should happen instead")
+                .accessibilityLabel("Details of the problem")
+            HStack(alignment: .firstTextBaseline) {
+                Button("Queue a fix") { Task { await model.reportProblem() } }
+                    .disabled(model.reportingProblem || !model.problem.isReady)
+                if let result = model.problemResult { Text(result).foregroundStyle(.secondary) }
+                if let error = model.problemError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            }
+            .font(.caption)
+        }
+    }
+}
+
 private struct FactoryCriteria: View {
     let run: FactoryRun
 
@@ -325,9 +359,12 @@ private struct FactoryPrReviews: View {
         ForEach(reviews) { review in
             VStack(alignment: .leading, spacing: 4) {
                 Text("PR review of #\(String(review.prNumber)), round \(review.round)").fontWeight(.medium)
-                    + Text(": \(review.outcome)")
+                    + Text(verbatim: ": \(review.outcome)" + (review.costText.map { " · \($0)" } ?? ""))
                     + Text(review.diffTruncated == true ? " (Diff cut short)" : "").foregroundStyle(.orange)
                 if let flag = review.appFlag { Text(flag).foregroundStyle(.orange) }
+                ForEach(review.ledgerNotes ?? [], id: \.self) {
+                    Text(verbatim: $0).foregroundStyle(.orange).textSelection(.enabled)
+                }
                 if review.needsHuman == true { FactoryNeedsHuman(who: "reviewer", reason: review.needsHumanReason) }
                 if let results = review.criteriaResults, !results.isEmpty {
                     Text("The reviewer's evidence, criterion by criterion:").foregroundStyle(.secondary)
@@ -338,8 +375,32 @@ private struct FactoryPrReviews: View {
                 ForEach(Array((review.findings ?? []).enumerated()), id: \.offset) { _, finding in
                     FactoryBullet(lead: finding.lead(offset: offset), text: finding.detail)
                 }
+                FactoryFoldedList(title: review.minorExtrasTitle, items: review.minorExtras)
+                FactoryFoldedList(title: review.askedForTitle, items: review.askedFor(offset: offset))
+                if let note = review.commentsNote {
+                    Text(verbatim: note).foregroundStyle(.secondary).textSelection(.enabled)
+                }
             }
             .font(.callout)
+        }
+    }
+}
+
+/// A list that starts closed, and isn't there when it is empty.
+private struct FactoryFoldedList: View {
+    let title: String
+    let items: [String]
+
+    var body: some View {
+        if !items.isEmpty {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in FactoryBullet(lead: nil, text: item) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text(title).foregroundStyle(.secondary)
+            }
         }
     }
 }
