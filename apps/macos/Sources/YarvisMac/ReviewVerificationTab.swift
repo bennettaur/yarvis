@@ -705,6 +705,9 @@ struct ReviewVerificationTab: View {
                        let chip = resultVerdict(section: item.section, report: report) {
                         Chip(chip)
                     }
+                    if item.result != nil, let why = checklist.report?.check(item.section)?.notNeeded {
+                        Text(verbatim: why).font(.caption).foregroundStyle(.secondary)
+                    }
                     if let result = item.result, !result.current {
                         Chip(text: result.storyOutdated == true ? "older description" : "older head (\(reportSha(result.headSha)))",
                              color: .orange)

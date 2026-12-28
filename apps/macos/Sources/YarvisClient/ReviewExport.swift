@@ -280,7 +280,7 @@ private func claimsSection(_ claims: VerificationClaims?) -> String? {
         let status = c.support.flatMap { $0.isEmpty ? nil : "\(c.status), \($0)" } ?? c.status
         let proof = c.proof.flatMap { $0.current ? "\($0.label): \(line($0.reason))" : nil }
         return entry("[\(status)] \(c.claim)", " (from \(line(c.source)))\(locationSuffix(c.path, c.line))\(covered)",
-                     [c.evidence, c.test.map { "Test:\(locationSuffix($0.path, $0.line))" }, proof, sessionLine(c.sessionAnswer)]
+                     [c.evidence, sessionLine(c.sessionAnswer), c.test.map { "Test:\(locationSuffix($0.path, $0.line))" }, proof]
                         + (c.behaviours ?? []).map { "Covers: \(line($0.behaviour))\(locationSuffix($0.path, $0.line))" })
     }
     var parts = ["## \(claims.label)", items.isEmpty ? "No claims." : items.joined(separator: "\n")]
