@@ -1,10 +1,27 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { SidecarError } from "../lib/api";
-import type { Repo, UpdateRepoInput } from "../lib/repos";
+import type { DecisionCheck, Repo, UpdateRepoInput } from "../lib/repos";
 import { mountForInteraction, typeInto, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
 import ReposSection from "./ReposSection";
+
+const BUILT_IN = [
+  {
+    id: "malicious-intent",
+    name: "Malicious intent",
+    description: "Looks for harm.",
+    definition: null,
+    paths: ["**"],
+  },
+  {
+    id: "low-value-tests",
+    name: "Low-value tests",
+    description: "Looks for weak tests.",
+    definition: "Yarvis's definition.",
+    paths: ["**/*.test.*", "**/test_*"],
+  },
+];
 
 const REPO = {
   id: "r1",
@@ -45,6 +62,7 @@ let unmount = () => {};
 beforeEach(() => {
   // Some tests replace this one, so each test starts with it back in place.
   stubReposApi({
+    listBuiltInDecisionChecks: async () => BUILT_IN,
     updateRepo: async (id: string, input: UpdateRepoInput) => {
       updates.push({ id, input });
       return REPO;
@@ -521,6 +539,132 @@ describe("ReposSection env template", () => {
       saved("Logs"),
       { name: "Flags", question: "Does it add a flag?", paths: [""] },
     ]);
+  });
+
+  describe("built-in decision checks", () => {
+    const field = (host: HTMLElement, label: string) =>
+      host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+    const toggle = (host: HTMLElement, name: string) =>
+      host.querySelector<HTMLInputElement>(`input[role="switch"][aria-label="${name}"]`);
+    const openForm = async (decisionChecks: DecisionCheck[]) => {
+      listed = { ...REPO, decisionChecks };
+      const { host } = await mountWithRepo();
+      button(host, "Edit")?.click();
+      await waitFor(() => toggle(host, "Low-value tests") !== null, "the built-in checks");
+      return host;
+    };
+    const save = async (host: HTMLElement) => {
+      button(host, "Save")?.click();
+      await waitFor(() => updates.length === 1, "the update call");
+      return updates[0]?.input.decisionChecks;
+    };
+    const edited: DecisionCheck = {
+      name: "Low-value tests",
+      question: "Whole question?",
+      paths: ["e2e/**"],
+      builtin: "low-value-tests",
+      definition: "Mine.",
+      ownPaths: true,
+    };
+
+    it("are off until switched on, and switching one on saves no copy of its text", async () => {
+      const own = { name: "Logs", question: "Any?", paths: ["src/**"] };
+      const host = await openForm([own]);
+      expect(toggle(host, "Malicious intent")?.checked).toBe(false);
+      expect(field(host, "Low-value tests definition")).toBeNull();
+
+      toggle(host, "Low-value tests")?.click();
+      await waitFor(() => field(host, "Low-value tests definition") !== null, "its fields");
+      expect(field(host, "Low-value tests definition")?.value).toBe("Yarvis's definition.");
+      expect(field(host, "Low-value tests paths")?.value).toBe("**/*.test.*\n**/test_*");
+      toggle(host, "Malicious intent")?.click();
+      await waitFor(() => field(host, "Malicious intent paths") !== null, "the other's paths");
+      expect(field(host, "Malicious intent definition")).toBeNull();
+      // Neither is listed among the repo's own checks.
+      expect(host.querySelectorAll('[aria-label="Check name"]')).toHaveLength(1);
+
+      const blank = { question: "", paths: [""] };
+      expect(await save(host)).toEqual([
+        own,
+        { ...blank, name: "Low-value tests", builtin: "low-value-tests" },
+        { ...blank, name: "Malicious intent", builtin: "malicious-intent" },
+      ]);
+    });
+
+    it("save an edited definition and paths", async () => {
+      const { definition: _, ownPaths: __, ...unedited } = edited;
+      const host = await openForm([unedited]);
+      expect(field(host, "Low-value tests definition")?.value).toBe("Yarvis's definition.");
+      expect(button(host, "Use Yarvis's definition")).toBeUndefined();
+      for (const [label, text] of [
+        ["Low-value tests definition", "Any test that sleeps."],
+        ["Low-value tests paths", "web/**"],
+      ] as const) {
+        const input = field(host, label);
+        if (!input) throw new Error(`no ${label}`);
+        typeInto(input, text);
+        await waitFor(() => field(host, label)?.value === text, `the ${label} typed`);
+      }
+      expect(await save(host)).toEqual([
+        { ...edited, definition: "Any test that sleeps.", paths: ["web/**"] },
+      ]);
+    });
+
+    it("go back to Yarvis's definition and paths", async () => {
+      const host = await openForm([edited]);
+      expect(field(host, "Low-value tests definition")?.value).toBe("Mine.");
+      button(host, "Use Yarvis's definition")?.click();
+      await waitFor(
+        () => field(host, "Low-value tests definition")?.value === "Yarvis's definition.",
+        "the shipped definition",
+      );
+      expect(field(host, "Low-value tests paths")?.value).toBe("e2e/**");
+      button(host, "Use Yarvis's paths")?.click();
+      await waitFor(
+        () => field(host, "Low-value tests paths")?.value === "**/*.test.*\n**/test_*",
+        "the shipped paths",
+      );
+      const [saved] = (await save(host)) ?? [];
+      expect(saved?.definition).toBeUndefined();
+      expect(saved?.ownPaths).toBeUndefined();
+      expect(saved?.builtin).toBe("low-value-tests");
+    });
+
+    it("keep an edit when switched off and on again, and are dropped when saved off", async () => {
+      const host = await openForm([edited]);
+      const flip = async (on: boolean) => {
+        toggle(host, "Low-value tests")?.click();
+        await waitFor(() => toggle(host, "Low-value tests")?.checked === on, `it switched ${on}`);
+      };
+      await flip(false);
+      await flip(true);
+      expect(field(host, "Low-value tests definition")?.value).toBe("Mine.");
+      await flip(false);
+      expect(await save(host)).toEqual([]);
+    });
+
+    it("show and keep one from a newer version", async () => {
+      const later = { name: "Claims", question: "Any?", paths: [], builtin: "later" };
+      const host = await openForm([later]);
+      expect(toggle(host, "Claims")?.checked).toBe(true);
+      expect(await save(host)).toEqual([{ ...later, paths: [""] }]);
+    });
+
+    it("are kept by a save when the list of them can't be loaded", async () => {
+      stubReposApi({
+        listBuiltInDecisionChecks: async () => {
+          throw new Error("offline");
+        },
+      });
+      listed = { ...REPO, decisionChecks: [edited] };
+      const { host } = await mountWithRepo();
+      button(host, "Edit")?.click();
+      await waitFor(
+        () => host.textContent?.includes("Couldn't load the built-in checks: offline") ?? false,
+        "the error",
+      );
+      expect(await save(host)).toEqual([edited]);
+    });
   });
 
   it("refuses a time limit that isn't a whole number of minutes", async () => {

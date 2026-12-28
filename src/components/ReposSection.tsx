@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
+  type BuiltInDecisionCheck,
   type CreateRepoInput,
   checkEnvTemplate,
   createRepo,
   deleteRepo,
   type EnvTemplateWarning,
   type GithubIdentity,
+  listBuiltInDecisionChecks,
   listRepos,
   PLAYBOOK_FIELDS,
   PLAYBOOK_MAX_CHARS,
@@ -34,6 +36,11 @@ interface DecisionCheckDraft {
   question: string;
   /** One glob per line. */
   paths: string;
+  builtin?: string;
+  definition?: string;
+  ownPaths?: boolean;
+  /** A built-in switched off in this form, kept so switching it back on loses nothing. */
+  off?: boolean;
 }
 
 interface Draft {
@@ -248,7 +255,9 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
-        decisionChecks: draft.decisionChecks.map((c) => ({ ...c, paths: c.paths.split("\n") })),
+        decisionChecks: draft.decisionChecks
+          .filter((c) => !c.off)
+          .map(({ off: _, ...c }) => ({ ...c, paths: c.paths.split("\n") })),
         envTemplate: draft.envTemplate.trim() || null,
         envPath: draft.envPath.trim() || null,
         envTtlMinutes: envTtl ? Number(envTtl) : null,
@@ -803,7 +812,11 @@ function VerificationChecks({
   );
 }
 
-/** The repo's own yes/no checks, which the decision model answers from the Verification tab. */
+const CHECK_INPUT_CLASS =
+  "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
+const PATHS_PLACEHOLDER = "One pattern per line, e.g. src/**/*.ts. Blank covers every file.";
+
+/** The repo's yes/no checks, which the decision model answers from the Verification tab. */
 function DecisionChecksEditor({
   checks,
   onChange,
@@ -813,8 +826,6 @@ function DecisionChecksEditor({
 }) {
   const edit = (index: number, change: Partial<DecisionCheckDraft>) =>
     onChange(checks.map((c, i) => (i === index ? { ...c, ...change } : c)));
-  const inputClass =
-    "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
   return (
     <div className="mt-4">
       <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
@@ -825,47 +836,50 @@ function DecisionChecksEditor({
         run them from its Verification tab. "Yes" means the change breaks the rule. They don't
         affect the verification report. A cloud decision model is sent the changed code.
       </p>
+      <BuiltInChecks checks={checks} onChange={onChange} />
       <div className="space-y-3">
-        {checks.map((check, i) => (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
-            key={i}
-            className="space-y-2 rounded-md border border-zinc-800 p-2"
-          >
-            <div className="flex gap-2">
-              <input
-                aria-label="Check name"
-                value={check.name}
-                placeholder="No tokens in logs"
-                onChange={(e) => edit(i, { name: e.target.value })}
-                className={inputClass}
+        {checks.map((check, i) =>
+          check.builtin ? null : (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
+              key={i}
+              className="space-y-2 rounded-md border border-zinc-800 p-2"
+            >
+              <div className="flex gap-2">
+                <input
+                  aria-label="Check name"
+                  value={check.name}
+                  placeholder="No tokens in logs"
+                  onChange={(e) => edit(i, { name: e.target.value })}
+                  className={CHECK_INPUT_CLASS}
+                />
+                <button
+                  type="button"
+                  onClick={() => onChange(checks.filter((_, other) => other !== i))}
+                  className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                >
+                  Remove
+                </button>
+              </div>
+              <textarea
+                aria-label="Question"
+                value={check.question}
+                rows={2}
+                placeholder="Does this change write an access token or password to a log?"
+                onChange={(e) => edit(i, { question: e.target.value })}
+                className={CHECK_INPUT_CLASS}
               />
-              <button
-                type="button"
-                onClick={() => onChange(checks.filter((_, other) => other !== i))}
-                className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
-              >
-                Remove
-              </button>
+              <textarea
+                aria-label="Paths"
+                value={check.paths}
+                rows={2}
+                placeholder={PATHS_PLACEHOLDER}
+                onChange={(e) => edit(i, { paths: e.target.value })}
+                className={`${CHECK_INPUT_CLASS} font-mono`}
+              />
             </div>
-            <textarea
-              aria-label="Question"
-              value={check.question}
-              rows={2}
-              placeholder="Does this change write an access token or password to a log?"
-              onChange={(e) => edit(i, { question: e.target.value })}
-              className={inputClass}
-            />
-            <textarea
-              aria-label="Paths"
-              value={check.paths}
-              rows={2}
-              placeholder={"One pattern per line, e.g. src/**/*.ts. Blank covers every file."}
-              onChange={(e) => edit(i, { paths: e.target.value })}
-              className={`${inputClass} font-mono`}
-            />
-          </div>
-        ))}
+          ),
+        )}
       </div>
       <button
         type="button"
@@ -875,6 +889,145 @@ function DecisionChecksEditor({
         Add check
       </button>
     </div>
+  );
+}
+
+/** The checks Yarvis ships, each with a switch, and with what can be changed once it is on. */
+function BuiltInChecks({
+  checks,
+  onChange,
+}: {
+  checks: DecisionCheckDraft[];
+  onChange: (checks: DecisionCheckDraft[]) => void;
+}) {
+  const [shipped, setShipped] = useState<BuiltInDecisionCheck[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    listBuiltInDecisionChecks()
+      .then((list) => !gone && setShipped(list))
+      .catch((e) => !gone && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  const edit = (id: string, change: Partial<DecisionCheckDraft>) =>
+    onChange(checks.map((c) => (c.builtin === id ? { ...c, ...change } : c)));
+  const toggle = (id: string, name: string, saved: DecisionCheckDraft | undefined) =>
+    saved
+      ? edit(id, { off: !saved.off })
+      : onChange([...checks, { builtin: id, name, question: "", paths: "" }]);
+  // Turned on by a newer Yarvis. A save has to keep it, so it is shown too.
+  const unknown = shipped
+    ? checks.filter((c) => c.builtin && !shipped.some((s) => s.id === c.builtin))
+    : [];
+
+  return (
+    <div className="mb-3 space-y-2">
+      {error && <p className="text-xs text-red-400">Couldn't load the built-in checks: {error}</p>}
+      {(shipped ?? []).map(({ id, name, description, definition, paths }) => {
+        const saved = checks.find((c) => c.builtin === id);
+        const on = saved !== undefined && !saved.off;
+        return (
+          <div key={id} className="space-y-2 rounded-md border border-zinc-800 p-2">
+            <BuiltInSwitch
+              name={name}
+              description={description}
+              on={on}
+              onToggle={() => toggle(id, name, saved)}
+            />
+            {on && definition !== null && (
+              <div>
+                <textarea
+                  aria-label={`${name} definition`}
+                  value={saved.definition ?? definition}
+                  rows={6}
+                  onChange={(e) => edit(id, { definition: e.target.value })}
+                  className={CHECK_INPUT_CLASS}
+                />
+                {saved.definition !== undefined && (
+                  <ResetButton
+                    label="Use Yarvis's definition"
+                    onClick={() => edit(id, { definition: undefined })}
+                  />
+                )}
+              </div>
+            )}
+            {on && (
+              <div>
+                <textarea
+                  aria-label={`${name} paths`}
+                  value={saved.ownPaths ? saved.paths : paths.join("\n")}
+                  rows={3}
+                  placeholder={PATHS_PLACEHOLDER}
+                  onChange={(e) => edit(id, { paths: e.target.value, ownPaths: true })}
+                  className={`${CHECK_INPUT_CLASS} font-mono`}
+                />
+                {saved.ownPaths && (
+                  <ResetButton
+                    label="Use Yarvis's paths"
+                    onClick={() => edit(id, { paths: "", ownPaths: undefined })}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {unknown.map((check) => (
+        <div key={check.builtin} className="rounded-md border border-zinc-800 p-2">
+          <BuiltInSwitch
+            name={check.name}
+            description="From a newer version of Yarvis. This one asks the question saved with it."
+            on={!check.off}
+            onToggle={() => edit(check.builtin!, { off: !check.off })}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BuiltInSwitch({
+  name,
+  description,
+  on,
+  onToggle,
+}: {
+  name: string;
+  description: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <label className="flex items-start gap-2 text-sm text-zinc-300">
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={name}
+        aria-checked={on}
+        checked={on}
+        onChange={onToggle}
+        className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-800 accent-indigo-600"
+      />
+      <span>
+        {name}
+        <span className="mt-0.5 block text-xs text-zinc-500">{description}</span>
+      </span>
+    </label>
+  );
+}
+
+function ResetButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-xs text-indigo-400 hover:text-indigo-300"
+    >
+      {label}
+    </button>
   );
 }
 
