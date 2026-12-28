@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use yarvis_llm::generate::{Tool, ToolError};
-use yarvis_llm::schema::typed_tool;
+use yarvis_llm::schema::{UuidString, typed_tool};
 
 use super::MemoryKind;
 use super::auto::add_or_replace;
@@ -27,6 +27,11 @@ use super::decisions::{
     read_decision, weigh_precedents,
 };
 use super::embedder::{Embedder, choose_embedder};
+use super::entities::{EntityInput, EntityStore, MAX_ENTITIES};
+use super::entity_views::{
+    DEFAULT_LOOKUP_LIMIT, LOOKUP_ENTITY_DESCRIPTION, LOOKUP_NEEDS_A_NAME, linked_view, lookup,
+    save_entities,
+};
 use super::store::{
     MemoryListOptions, MemoryRecord, MemorySearchOptions, MemoryStore, MemoryWrite,
 };
@@ -96,7 +101,9 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
             saves(remember(ctx.clone())),
             scheduled_ok(recall(ctx.clone())),
             scheduled_ok(list_memories(ctx.clone())),
+            scheduled_ok(lookup_entity(ctx.clone())),
             saves(correct_memory(ctx.clone())),
+            saves(link_entity(ctx.clone())),
             FamilyTool::plain(confirm_memory(ctx.clone())),
             // Deletes outright, where correcting keeps the trail.
             destructive(forget_memory(ctx.clone())),
@@ -132,6 +139,10 @@ impl Ctx {
 
     fn store(&self) -> Result<MemoryStore, ToolError> {
         Ok(MemoryStore::new(pool(&self.state)?))
+    }
+
+    fn entities(&self) -> Result<EntityStore, ToolError> {
+        Ok(EntityStore::new(pool(&self.state)?))
     }
 
     async fn embedder(&self) -> Result<Embedder, ToolError> {
@@ -236,6 +247,9 @@ struct RememberInput {
     content: String,
     #[serde(default)]
     kind: WritableKind,
+    /// The people (not the user), organizations, projects, repos, apps, features, tickets and documents the fact names
+    #[schemars(length(max = MAX_ENTITIES))]
+    entities: Option<Vec<EntityInput>>,
     #[serde(flatten)]
     window: Window,
 }
@@ -243,7 +257,7 @@ struct RememberInput {
 fn remember(ctx: Ctx) -> Arc<dyn Tool> {
     typed_tool::<RememberInput, _>(
         "remember",
-        "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it.",
+        "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. The result says what each name was linked to. Check that a 'linked' one is who you meant from its example, and use link_entity when it isn't, when a 'new' one is really one of its similar ones, or when a name is 'unclear' and you can tell which candidate it is. If you can't tell, ask the user or leave it.",
         move |input, _| {
             let ctx = ctx.clone();
             async move {
@@ -271,6 +285,16 @@ fn remember(ctx: Ctx) -> Arc<dyn Tool> {
                 if let Some(id) = replaced {
                     out["supersededId"] = json!(id);
                 }
+                save_entities(
+                    &ctx.entities()?,
+                    record.id,
+                    // An empty list would clear the names kept from a memory
+                    // this one replaced.
+                    input.entities.filter(|e| !e.is_empty()),
+                    FENCE_TAG,
+                    &mut out,
+                )
+                .await;
                 Ok(with_validity(out, &record))
             }
             .boxed()
@@ -415,6 +439,9 @@ struct CorrectInput {
     id: String,
     /// What is true now, as a self-contained sentence
     content: String,
+    /// What the corrected memory names, as in remember. Leave out to keep what the old one named
+    #[schemars(length(max = MAX_ENTITIES))]
+    entities: Option<Vec<EntityInput>>,
     #[serde(flatten)]
     window: Window,
 }
@@ -454,9 +481,91 @@ fn correct_memory(ctx: Ctx) -> Arc<dyn Tool> {
                     )
                     .await
                     .map_err(failed)?;
-                Ok(match replacement {
-                    Some(r) => with_validity(json!({ "id": r.id, "supersededId": id }), &r),
-                    None => error(NO_CURRENT_MEMORY),
+                let Some(replacement) = replacement else {
+                    return Ok(error(NO_CURRENT_MEMORY));
+                };
+                let mut out = json!({ "id": replacement.id, "supersededId": id });
+                save_entities(
+                    &ctx.entities()?,
+                    replacement.id,
+                    input.entities,
+                    FENCE_TAG,
+                    &mut out,
+                )
+                .await;
+                Ok(with_validity(out, &replacement))
+            }
+            .boxed()
+        },
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct LookupInput {
+    /// A name, ticket key, owner/name repo or link
+    #[schemars(length(min = 1, max = 2000))]
+    name: Option<String>,
+    /// The entity's id, when you have it. Give this or name
+    #[schemars(with = "Option<UuidString>")]
+    entity_id: Option<Uuid>,
+    /// The most memories to return for each entity (default 10)
+    #[schemars(range(min = 1, max = 50))]
+    limit: Option<i64>,
+}
+
+fn lookup_entity(ctx: Ctx) -> Arc<dyn Tool> {
+    typed_tool::<LookupInput, _>(
+        "lookup_entity",
+        LOOKUP_ENTITY_DESCRIPTION,
+        move |input, _| {
+            let ctx = ctx.clone();
+            async move {
+                if input.name.is_none() && input.entity_id.is_none() {
+                    return Ok(error(LOOKUP_NEEDS_A_NAME));
+                }
+                lookup(
+                    &ctx.store()?,
+                    &ctx.entities()?,
+                    input.name.as_deref(),
+                    input.entity_id,
+                    input.limit.unwrap_or(DEFAULT_LOOKUP_LIMIT),
+                    FENCE_TAG,
+                )
+                .await
+                .map_err(failed)
+            }
+            .boxed()
+        },
+    )
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct LinkInput {
+    /// The mentionId of the name to link, from remember, correct_memory or lookup_entity
+    #[schemars(with = "UuidString")]
+    mention_id: Uuid,
+    /// The entity it means. Leave out only when it is none of the ones offered, which makes a new entity
+    #[schemars(with = "Option<UuidString>")]
+    entity_id: Option<Uuid>,
+}
+
+fn link_entity(ctx: Ctx) -> Arc<dyn Tool> {
+    typed_tool::<LinkInput, _>(
+        "link_entity",
+        "Say which person, project or other entity a name in a memory means: to settle an 'unclear' name, or to move one that was linked to the wrong entity. Go by what the user said or the memories themselves. When neither settles it, ask the user. It changes only that memory and its earlier or corrected versions, and never joins two entities.",
+        move |input, _| {
+            let ctx = ctx.clone();
+            async move {
+                let linked = ctx
+                    .entities()?
+                    .link(input.mention_id, input.entity_id)
+                    .await
+                    .map_err(failed)?;
+                Ok(match linked {
+                    Some(entity) => linked_view(&entity, FENCE_TAG),
+                    None => error("no mention or no entity with that id"),
                 })
             }
             .boxed()

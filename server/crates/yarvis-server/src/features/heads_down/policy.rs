@@ -72,7 +72,7 @@ use crate::pty::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 /// pause or schedule itself; and memory is kept out of reach of a turn that
 /// spends its time reading other people's text, since a planted "fact" would
 /// outlive the pass.
-pub const PASS_REFUSED_TOOLS: [&str; 18] = [
+pub const PASS_REFUSED_TOOLS: [&str; 19] = [
     "record_decision",
     "start_heads_down",
     "stop_heads_down",
@@ -87,6 +87,7 @@ pub const PASS_REFUSED_TOOLS: [&str; 18] = [
     "remember",
     "correct_memory",
     "confirm_memory",
+    "link_entity",
     "take_note",
     // Only the user answers a factory gate or ends a run, and a note for a run
     // reaches an agent with its own permissions (`factory::tools`).
