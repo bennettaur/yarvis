@@ -6,6 +6,7 @@ import AppearanceSection from "./AppearanceSection";
 import ApprovalsList from "./ApprovalsList";
 import BrowserHistorySection from "./BrowserHistorySection";
 import ChatBudgetSection from "./ChatBudgetSection";
+import CodeModeSection from "./CodeModeSection";
 import ComplexityModelSection from "./ComplexityModelSection";
 import CustomProviderSection from "./CustomProviderSection";
 import DecisionModelSection from "./DecisionModelSection";
@@ -111,6 +112,7 @@ export default function SettingsPanel({
       {active === "assistant" && (
         <div className="space-y-5">
           <ChatBudgetSection />
+          <CodeModeSection />
           <ComplexityModelSection />
           <OffloadSection />
           <ImprovementsSection onCreated={() => setSpecialistsCreated((n) => n + 1)} />

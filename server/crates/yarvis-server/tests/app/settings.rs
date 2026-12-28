@@ -310,6 +310,7 @@ mod store {
             "agentName",
             "allowedSlashCommands",
             "channelMessaging",
+            "codeMode",
             "agentHarnesses",
             "defaultAgentHarness",
             "secretBackend",
