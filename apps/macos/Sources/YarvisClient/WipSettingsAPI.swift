@@ -1,6 +1,6 @@
 import Foundation
 
-/// Which streams feed the attention panel's "In progress" list, and the
+/// Which streams feed the "In progress" list, and the
 /// GitHub issue labels behind its labeled-issues source.
 public struct WipConfig: Codable, Sendable, Equatable {
     public struct Sources: Codable, Sendable, Equatable {
@@ -32,11 +32,12 @@ public struct WipConfig: Codable, Sendable, Equatable {
 
     /// The toggleable sources, in the web's order, with its labels.
     public static var sourceFields: [(key: WritableKeyPath<Sources, Bool>, label: String, hint: String)] { [
-        (\.myPrs, "My open PRs", "Every open PR you authored (can be noisy)"),
+        (\.myPrs, "My open PRs", "Every open PR you authored on GitHub and Azure DevOps (can be noisy)"),
         (\.starredPrs, "Starred PRs", "PRs you've starred"),
         (\.reviews, "Guided reviews", "Guided reviews you haven't read to the end"),
-        (\.issues, "Issues", "Issues you've started work on, plus starred issues"),
-        (\.tasks, "Today's tasks", "Open tasks due today"),
+        (\.issues, "Issues", 
+         "Issues you've started work on, JIRA and Azure Boards tickets assigned to you and in progress, and starred issues"),
+        (\.tasks, "Today's tasks", "Open tasks due today, overdue or marked in progress"),
         (\.workspaces, "Active workspaces", "Workspaces currently in use"),
     ] }
 }

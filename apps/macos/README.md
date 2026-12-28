@@ -238,7 +238,8 @@ Native:
   open the New workspace form for it (Start work also starts the agent
   on the task once the workspace is ready), and Delete, which asks
   first for one of Yarvis's tasks and deletes yours at once. Right-click a
-  task for the same actions. "Today" is the UTC day, as on the web.
+  task for the same actions. "Today" is your own calendar day. In progress
+  is the attention bar's list without the tasks, which have groups above.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -561,7 +562,10 @@ Native:
   and shows each row's age, a PR's risk badge, and Mark read on a lone note.
   A failed read shows Retry. Below it, In progress is the server's
   work-in-progress roll-up, read when the bar opens and every 5 minutes while
-  it stays open; a row opens its PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
+  it stays open. One piece of work is one row, with its ticket, task and
+  workspace under it, and each opens natively. It names what couldn't be
+  read, and Refresh asks again at once. The sidebar shows an orange dot on
+  a page something waiting opens. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,

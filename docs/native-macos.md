@@ -94,7 +94,7 @@ Native:
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, reopening, deleting, and
   opening the New workspace form for a task. Deleting one of Yarvis's tasks
-  asks first; the web deletes it on the first click. Today is the UTC date, as
+  asks first; the web deletes it on the first click. Today is the local day, as
   the web's `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
@@ -345,8 +345,10 @@ Native:
   item or a group, and opening. Viewing a workspace marks its items read,
   except questions and permission prompts. The category filter, grouping
   and risk order are `arrangeAttention`, and the bell counts
-  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
-  (`WipAPI.swift`); its PR and issue rows open natively through
+  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip/overview`
+  (`WipAPI.swift`), one copy (`WipModel`) shared with the Tasks page, which
+  leaves the tasks out with `wipWithoutTasks`. The sidebar's dots are
+  `attentionWaitingByPage`. The list's PR and issue rows open natively through
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`
   (items the decision model kept quiet don't),

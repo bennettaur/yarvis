@@ -156,13 +156,11 @@ extension YarvisClient {
 
 // MARK: - Grouping and dates (`TasksPanel.tsx`)
 
-/// Today as `YYYY-MM-DD`. It's the UTC day, as the web's `todayIso` takes it,
+/// Today as `YYYY-MM-DD` on the user's own calendar, as the web's `localDay`,
 /// so both clients date a new task and pick its group the same way.
-public func taskToday(now: Date = Date()) -> String {
-    now.formatted(utcDay)
+public func taskToday(now: Date = Date(), timeZone: TimeZone = .current) -> String {
+    now.formatted(Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day())
 }
-
-private let utcDay = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
 
 public struct TaskGroups: Equatable, Sendable {
     public var overdue: [UserTask] = []

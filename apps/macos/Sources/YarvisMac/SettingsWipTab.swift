@@ -1,10 +1,10 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Work in progress: which sources feed the attention bar's
-/// "In progress" list, and the GitHub issue labels behind its labeled-issues source.
+/// Settings → Work in progress: which sources feed the "In progress" list, and the GitHub issue labels behind its labeled-issues source.
 struct SettingsWipTab: View {
     let client: YarvisClient
+    @Environment(AppModel.self) private var app
     @State private var config: WipConfig?
     @State private var labelInput = ""
     @State private var saving = false
@@ -30,7 +30,7 @@ struct SettingsWipTab: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionHeader(title: "Sources",
-                                      blurb: "Which streams feed the \"In progress\" list in the attention bar.")
+                                      blurb: "Which streams feed the \"In progress\" list in the attention bar and on the Tasks page.")
                 ForEach(WipConfig.sourceFields, id: \.label) { field in
                     Toggle(isOn: Binding(get: { config.sources[keyPath: field.key] }, set: { on in
                         var next = config
@@ -93,6 +93,7 @@ struct SettingsWipTab: View {
         do {
             self.config = try await client.saveWipConfig(config)
             saved = true
+            app.attention?.wip.reload()
         } catch {
             self.error = error.localizedDescription
         }

@@ -5,6 +5,7 @@ import YarvisClient
 /// form, the open tasks in groups, and the ones recently done.
 struct TasksView: View {
     @Bindable var model: TasksModel
+    @Environment(AppModel.self) private var app
     @FocusState private var addFieldFocused: Bool
 
     var body: some View {
@@ -91,6 +92,9 @@ struct TasksView: View {
                               caption: "Work a coding session left for you or a later session",
                               tasks: groups.fromAgents, accent: .gray, today: today)
             }
+            if let attention = app.attention {
+                InProgressSection(model: attention.wip) { attention.open($0) }
+            }
         }
         if model.filter != .mine {
             TaskGroupView(model: model, title: "Yarvis's tasks", caption: "What the assistant has taken on itself",
@@ -101,6 +105,65 @@ struct TasksView: View {
                           caption: "Recently finished. Click the check to reopen one.",
                           tasks: model.done, accent: .gray, today: today, showOwner: model.filter == .all)
         }
+    }
+}
+
+/// The attention bar's In progress list without the tasks, which have groups
+/// of their own on this page. Hidden while it has nothing to say.
+private struct InProgressSection: View {
+    let model: WipModel
+    let open: (WipItem) -> Void
+
+    var body: some View {
+        let items = wipWithoutTasks(model.overview.items)
+        let hidden = items.isEmpty && model.overview.unavailable.isEmpty && model.error == nil
+        VStack(alignment: .leading, spacing: 0) {
+            if !hidden {
+                TaskCardHeader(title: "In progress", caption: "Pull requests, tickets and workspaces you have open",
+                               count: items.count, accent: .gray)
+                Divider()
+                VStack(alignment: .leading, spacing: 8) { WipList(model: model, items: items, open: open) }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+        }
+        .modifier(TaskCard(shown: !hidden))
+        .task { await model.follow() }
+    }
+}
+
+private struct TaskCard: ViewModifier {
+    var shown = true
+
+    func body(content: Content) -> some View {
+        content
+            .background(.quaternary.opacity(shown ? 0.5 : 0), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary).opacity(shown ? 1 : 0))
+    }
+}
+
+private struct TaskCardHeader: View {
+    let title: String
+    let caption: String?
+    let count: Int
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 4, height: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.headline)
+                if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Text("\(count)")
+                .font(.caption)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(.quaternary, in: Capsule())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 }
 
@@ -116,21 +179,7 @@ private struct TaskGroupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 4, height: 20)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.headline)
-                    if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                Text("\(tasks.count)")
-                    .font(.caption)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            TaskCardHeader(title: title, caption: caption, count: tasks.count, accent: accent)
             Divider()
             if tasks.isEmpty {
                 Text("Nothing here yet.")
@@ -150,8 +199,7 @@ private struct TaskGroupView: View {
                 .padding(.vertical, 4)
             }
         }
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .modifier(TaskCard())
         .confirmDeletion(of: $pendingDelete, title: "Delete this task?", preview: \.title) { task in
             Task { await model.delete(task) }
         }
