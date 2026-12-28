@@ -215,8 +215,8 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 - a check that `bun.lock` names no private registry (see `AGENTS.md`),
 - `cargo fmt`, re-staging what it fixes.
 
-It doesn't run `cargo clippy`, which can take minutes. CI does, so run it yourself
-if you want to catch lint errors before you push.
+It doesn't run `cargo clippy`, which can take minutes. CI runs it. To catch lint
+errors before you push, run it yourself with the command above.
 
 CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
 (against a `pgvector/pgvector:pg16` container whose role can create

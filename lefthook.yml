@@ -2,8 +2,8 @@
 #
 # Runs the quick CI checks (`bun run check` and `cargo fmt --check`) on staged
 # files. Format steps auto-fix and re-stage; a lint problem with no safe autofix
-# blocks the commit. `cargo clippy` runs only in CI, because a first run
-# compiles every dependency.
+# blocks the commit. `cargo clippy` is left to CI: it can take minutes, and it
+# holds up every worktree that commits at the same time.
 #
 # `bun install` runs the `prepare` script which invokes `lefthook install` to
 # write `.git/hooks/pre-commit`. Skip with `LEFTHOOK=0 git commit ...` only when

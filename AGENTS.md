@@ -179,8 +179,8 @@ PR comments, as the default branch's copy, checks out no PR code, and may only
 set a commit status. Keep it that way, since it holds a credential on a public
 repo; see "Signed approvals" in `docs/development.md`. A pre-commit
 hook (lefthook, installed via the `prepare` script) runs biome and `cargo fmt`
-on staged files. `cargo clippy` runs only in CI, on Linux and, for the server's
-macOS-only code, on macOS.
+on staged files. It doesn't run `cargo clippy`; CI does, on Linux and, for the
+server's macOS-only code, on macOS.
 
 `.github/workflows/nightly.yml` builds and publishes the `nightly` prerelease.
 On macOS it always hands Tauri a signing identity — the `APPLE_SIGNING_IDENTITY`
