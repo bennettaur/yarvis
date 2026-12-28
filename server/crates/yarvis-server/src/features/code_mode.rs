@@ -40,8 +40,9 @@ pub const CALLABLE: [&str; 11] = [
     "list_work_streams",
 ];
 
-/// How many of a program's calls run at once; the rest wait their turn. It keeps
-/// a program the model wrote from taking the database pool every request shares.
+/// How many calls a turn's programs run at once; the rest wait. It keeps a
+/// program the model wrote from taking the database pool every request shares.
+/// Some calls hold two connections, so four can still hold about half of it.
 const MAX_CALLS_AT_ONCE: usize = yarvis_db::MAX_CONNECTIONS as usize / 4;
 
 const TAG: &str = "program-output";
@@ -314,10 +315,13 @@ mod tests {
             let (now, peak) = (now.clone(), peak.clone());
             async move {
                 peak.fetch_max(now.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+                // Ending as soon as it is cancelled frees its place while the
+                // next call is still waiting, which must not run then.
                 if held {
                     context.cancel.cancelled().await;
+                } else {
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
                 now.fetch_sub(1, Ordering::Relaxed);
                 Ok(json!({}))
             }
@@ -356,11 +360,11 @@ mod tests {
             tokio::task::yield_now().await;
             cancel.cancel();
         };
-        let calls = calls_together(MAX_CALLS_AT_ONCE + 3, Some(cancel.clone()));
+        let calls = calls_together(MAX_CALLS_AT_ONCE * 5, Some(cancel.clone()));
         let ((outcomes, most), ()) = tokio::join!(calls, stop);
         let ran = |o: &&CallOutcome| matches!(o, CallOutcome::Returned(_));
         assert_eq!(outcomes.iter().filter(ran).count(), MAX_CALLS_AT_ONCE);
-        assert_eq!(outcomes.len(), MAX_CALLS_AT_ONCE + 3);
+        assert_eq!(outcomes.len(), MAX_CALLS_AT_ONCE * 5);
         assert_eq!(most, MAX_CALLS_AT_ONCE);
     }
 

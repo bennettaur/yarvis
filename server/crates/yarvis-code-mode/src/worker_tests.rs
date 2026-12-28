@@ -200,9 +200,10 @@ async fn wrong_arguments_are_caught_before_anything_runs() {
 #[tokio::test]
 #[ignore = "needs Monty 1.7.0 at MONTY_BIN"]
 async fn a_program_past_its_memory_or_reading_a_file_ends_with_an_error() {
+    let read = concat!("open('", env!("CARGO_MANIFEST_DIR"), "/Cargo.toml').read()");
     for (code, error) in [
         ("x = 'a' * 1_000_000_000\nlen(x)", "MemoryError"),
-        ("open('/etc/hosts').read()", "PermissionError"),
+        (read, "PermissionError"),
     ] {
         let run = ran(code).await;
         assert!(

@@ -27,19 +27,17 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// environment, which can include keys.
 ///
 /// `(deny default)` leaves some things allowed, such as asking about a process
-/// or whether a path exists, so those are denied by name.
+/// or whether a path exists, so those are denied by name. Apple's own profiles
+/// in `/System/Library/Sandbox/Profiles` open with the first of these lines.
 fn profile(program: &str) -> String {
     format!(
         r#"(version 1)
 (deny default)
-(deny process-info*)
+(deny file-map-executable iokit-get-properties process-info* nvram*)
+(deny file-test-existence darwin-notification-post)
 (allow process-info* (target self))
-(deny iokit*)
-(deny nvram*)
-(deny darwin-notification-post)
-(deny file-test-existence)
 (allow process-exec (literal "{program}"))
-(allow file-read* file-test-existence
+(allow file-read* file-test-existence file-map-executable
   (literal "{program}")
   (literal "/")
   (subpath "/usr/lib")
@@ -304,13 +302,32 @@ show("whether a file exists", why("/private/etc/hosts") != why("/private/etc/no-
     async fn a_program_in_the_sandbox_cant_read_the_macs_hardware_id() {
         let ioreg = Path::new("/usr/sbin/ioreg");
         let args = ["-d2", "-c", "IOPlatformExpertDevice"];
-        // Compared without printing the output, which holds the serial number.
-        let has_id = |output: &std::process::Output| {
-            String::from_utf8_lossy(&output.stdout).contains("IOPlatformUUID")
-        };
+        // No assertion here prints the output, which holds the serial number.
         let free = Command::new(ioreg).args(args).output().await.unwrap();
-        assert!(has_id(&free));
-        assert!(!has_id(&sandboxed(ioreg, &args).await));
+        let free = String::from_utf8_lossy(&free.stdout);
+        let id = free
+            .lines()
+            .find_map(|line| line.split_once("\"IOPlatformUUID\" = "))
+            .map(|(_, id)| id.trim().trim_matches('"'))
+            .expect("ioreg shows the ID without the sandbox");
+        assert!(id.len() > 30, "ioreg's output isn't what this test expects");
+
+        let held = sandboxed(ioreg, &args).await;
+        let started = held.status.code().is_some()
+            && !String::from_utf8_lossy(&held.stderr).contains("execvp");
+        assert!(started, "ioreg didn't start in the sandbox");
+        let shown = String::from_utf8_lossy(&held.stdout).contains(id);
+        assert!(!shown, "the sandbox let ioreg read the hardware ID");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs macOS and Monty 1.7.0 at MONTY_BIN"]
+    async fn a_worker_cant_write_to_the_servers_stderr() {
+        // `cat` complains about a file it can't read. The first argument is
+        // what tells a worker from the version check.
+        let cat = Path::new("/bin/cat");
+        assert!(!sandboxed(cat, &["other"]).await.stderr.is_empty());
+        assert!(sandboxed(cat, &["subprocess"]).await.stderr.is_empty());
     }
 
     #[tokio::test]

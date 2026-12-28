@@ -46,6 +46,7 @@ const WORKER_TIMEOUT: Duration = Duration::from_secs(35);
 /// Ends a program that keeps calling tools, whose waiting [`MAX_RUN_TIME`]
 /// doesn't count. Monty pauses for each call and again for its answer, so this
 /// is at most 500 calls. Other things pause it too, so the model is told 400.
+/// Monty's own default is the same, but a later version could change it.
 const MAX_PAUSES: usize = 1000;
 /// Printed text, the result and an error's text each go into the conversation,
 /// so none can fill it. The same size as a sandboxed test run's output.
@@ -458,6 +459,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_failed_workers_words_are_kept_for_the_log_only() {
+        let Err(error) = ended_by(PoolError::Spawn("made-up words".into())) else {
+            panic!("a worker that failed isn't a program's ending");
+        };
+        assert!(!error.to_string().contains("made-up"));
+        assert!(matches!(error, RunError::Crashed(detail) if detail.contains("made-up words")));
+    }
 
     #[test]
     fn printed_text_is_cut_once_at_the_limit() {
