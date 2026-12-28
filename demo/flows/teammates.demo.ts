@@ -27,7 +27,7 @@ test("teammates", async ({ demo, page }) => {
   await demo.openTab("Workspaces");
   await demo.click(page.getByText("Payment step", { exact: true }));
   await demo.click(page.getByRole("button", { name: "Teammates", exact: true }));
-  await expect(page.getByText("No agent team is running")).toBeVisible();
+  await expect(page.getByText("No agent team found")).toBeVisible();
   await demo.shot("no team");
 
   running = true;

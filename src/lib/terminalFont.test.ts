@@ -75,6 +75,8 @@ describe("terminal font size", () => {
     expect(fontSizeToFit(605, 100)).toBe(10);
     expect(fontSizeToFit(5000, 100)).toBe(DEFAULT_TERMINAL_FONT_SIZE);
     expect(fontSizeToFit(100, 100)).toBe(6);
+    setTerminalFontSize(12);
+    expect(fontSizeToFit(5000, 100)).toBe(12);
   });
 
   it("steps by one and resets to the default", () => {

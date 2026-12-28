@@ -34,7 +34,7 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
       <p className="p-4 text-sm text-zinc-500">
         {data.tmuxMissing
           ? "An agent team is running, but the Yarvis server can't find tmux to show it with. Install tmux on the server's machine."
-          : "No agent team is running in this workspace. Teammates that Claude Code starts in split panes show up here."}
+          : 'No agent team found in this workspace. Teammates that Claude Code starts in split panes show up here. That takes "teammateMode": "tmux" in its settings.'}
       </p>
     );
   }
@@ -68,9 +68,9 @@ export default function WorkspaceTeammates({ workspaceId }: { workspaceId: strin
         </label>
       </div>
       <div
-        // The gutter is always there: a scrollbar that came and went would change
-        // the cards' width, and with it their height, over and over.
-        className={`min-h-0 flex-1 overflow-auto p-3 [scrollbar-gutter:stable] ${rowLayout ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
+        // Always scrollable: a scrollbar that came and went would change the
+        // cards' width, and with it their height, over and over.
+        className={`min-h-0 flex-1 overflow-x-auto overflow-y-scroll p-3${rowLayout ? "flex items-start gap-3" : "grid auto-rows-max content-start items-start gap-3"}`}
         style={
           rowLayout
             ? undefined

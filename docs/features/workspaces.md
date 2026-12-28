@@ -560,9 +560,9 @@ on the server's machine.
 
 Press **Teammates** in the workspace's header to see them in a tab, one card
 each, with the teammate's name, what it is doing and its model. The terminals
-are the real ones: click into one and type, and the teammate gets it. Until you
-click into it, a terminal gets nothing from you, and scrolling over it scrolls
-the tab. The `tmux attach` command Claude Code prints still works beside the
+are the real ones: click into one and type, and the teammate gets it. Until it
+has the keyboard focus, a terminal gets nothing from you, and scrolling over it
+scrolls the tab. If the connection to a terminal is lost, its card says so. The `tmux attach` command Claude Code prints still works beside the
 tab, and the tab never resizes a window you have open that way. With no such
 window open, tmux may resize the panes to make room for every teammate.
 
@@ -579,7 +579,7 @@ window open, tmux may resize the panes to make room for every teammate.
   teammate's pane, typing in its card does nothing, and the card says so. Press
   `q` in that window to leave scrollback.
 
-The tab says so when no team is running, and when the server can't find tmux.
+The tab says so when it finds no team, and when the server can't find tmux.
 Teammates that run inside the lead's own terminal have no terminal to show. The
 tab can't find a team whose lead you started inside your own tmux, since its
 panes are in your session, or one whose lead started before the workspace had

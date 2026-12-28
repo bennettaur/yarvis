@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { PtyGrid, PtyOutput } from "../lib/pty";
+import { DEFAULT_TERMINAL_FONT_SIZE, setTerminalFontSize } from "../lib/terminalFont";
 import { resetPtyApi, stubPtyApi } from "../test/ptyApi";
 import { renderToHtml, waitFor } from "../test/render";
 
@@ -28,13 +29,13 @@ let ptyGrid: ((grid: PtyGrid) => void) | null = null;
 /** Runs inside the attachPty stub, standing in for output the reader thread
  * captured after the snapshot was cloned but before the frontend flushed. */
 let emitDuringAttach: (() => void) | null = null;
-/** Holds the attach back, with the callback that reports a failed try. */
-let holdAttach: ((onRetry?: () => void) => Promise<void>) | null = null;
+/** Holds the attach back, with the callback that reports a lost connection. */
+let holdAttach: ((onProblem?: (problem: string | null) => void) => Promise<void>) | null = null;
 
 stubPtyApi({
-  attachPty: async (_id, _cols, _rows, _cwd, onRetry) => {
+  attachPty: async (_id, _cols, _rows, _cwd, onProblem) => {
     sessionCalls.push("attach");
-    await holdAttach?.(onRetry);
+    await holdAttach?.(onProblem);
     emitDuringAttach?.();
     return {
       scrollback: scrollbackToReturn,
@@ -315,6 +316,9 @@ describe("TerminalPanel at the server's size", () => {
     try {
       await waitFor(() => screen().includes("BEFORE"), "the snapshot");
       await waitFor(() => rowCount(host) === 12, "the server's rows");
+      ptyGrid?.({ cols: 60, rows: 14, repaint: false });
+      await waitFor(() => rowCount(host) === 14, "the server's new rows");
+      expect(screen()).toContain("BEFORE");
 
       // All at once, so STALE is still queued when the repaint is announced. The
       // offset goes back too, as it can in a stream that starts over.
@@ -358,13 +362,50 @@ describe("TerminalPanel at the server's size", () => {
     }
   });
 
+  it("scales its text to the width it has, and still sends no size", async () => {
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 600,
+    });
+    const { screen, unmount } = await mountSettled(teammatePanel());
+    try {
+      await waitFor(() => !!ptyGrid, "the panel");
+      ptyGrid?.({ cols: 100, rows: 12, repaint: false });
+      await waitFor(() => screen().includes("font-size: 10px"), "text that fits 100 columns");
+      setTerminalFontSize(20);
+      expect(screen()).toContain("font-size: 10px");
+      expect(resizeCalls).toBe(0);
+    } finally {
+      unmount();
+      setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+      if (real) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    }
+  });
+
+  it("leaves an ordinary terminal to its own size", async () => {
+    const { unmount } = await mountSettled(
+      createElement(TerminalPanel, { sessionId: "tab:own-size" }),
+    );
+    try {
+      await waitFor(() => resizeCalls > 0, "its own size to be sent");
+      expect(ptyGrid).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
   it("says it is trying again until a teammate's terminal can be reached", async () => {
     snapshotOf("HELLO");
     let reach = () => {};
-    holdAttach = (onRetry) => {
-      onRetry?.();
+    holdAttach = (onProblem) => {
+      onProblem?.("Trying again");
       return new Promise((resolve) => {
-        reach = resolve;
+        reach = () => {
+          onProblem?.(null);
+          resolve();
+        };
       });
     };
     const { host, screen, unmount } = await mountSettled(teammatePanel());

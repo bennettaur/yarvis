@@ -116,17 +116,39 @@ describe("the PTY socket client", () => {
   it("tries a teammate's first attach again, unless the server refused it", async () => {
     const unOutput = await onPtyOutput("ws-teammate:w/1/1", () => {});
     const before = fakeSockets().length;
-    let retries = 0;
-    const attached = attachPty("ws-teammate:w/1/1", 80, 24, undefined, () => retries++);
+    const attached = attachPty("ws-teammate:w/1/1", 80, 24);
     await waitFor(() => fakeSockets().length === before + 1, "the socket");
     fakeSockets()[before]?.serverClose(1011);
     await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
-    expect(retries).toBe(1);
     const second = fakeSockets()[before + 1];
     second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
     second?.serverClose(4400, "bad request");
     await expect(attached).rejects.toThrow("that teammate's terminal has closed");
-    expect(retries).toBe(1);
+    unOutput();
+  });
+
+  it("tells a teammate's viewer when the connection is lost, back, or refused", async () => {
+    const id = "ws-teammate:w/1/2";
+    const problems: (string | null)[] = [];
+    const unOutput = await onPtyOutput(id, () => {});
+    const before = fakeSockets().length;
+    const attached = attachPty(id, 80, 24, undefined, (p) => problems.push(p));
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    fakeSockets()[before]?.serverClose(1011);
+    await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ type: "attached", mode: "snapshot", startOffset: 0, endOffset: 2 });
+    second?.sendOutput(0, "hi");
+    expect((await attached).endOffset).toBe(2);
+    second?.sendJson({ type: "error", error: "too much input at once" });
+    second?.serverClose(4400, "bad request");
+    expect(problems).toEqual([
+      "Can't reach this terminal. Trying again…",
+      null,
+      "too much input at once",
+    ]);
+    // With no socket there is no other way to type into a teammate.
+    await writePty(id, "lost");
     unOutput();
   });
 

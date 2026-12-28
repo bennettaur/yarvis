@@ -2,7 +2,8 @@
  * The font every terminal renders with, and the one size they all share. The
  * Terminal tab and each workspace's agent session are the same `TerminalPanel`,
  * so a size change applies to every open terminal at once. It is kept in
- * `settings.json`, so it survives a restart.
+ * `settings.json`, so it survives a restart. A terminal whose columns the server
+ * decides scales its text to fit, and the shared size is its upper limit.
  */
 
 import { type ChordStyle, chordKey, holdsAppModifier } from "./chords";

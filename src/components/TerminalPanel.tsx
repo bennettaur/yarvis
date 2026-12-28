@@ -135,8 +135,8 @@ export default function TerminalPanel({
     };
     term.open(container);
     // xterm turns scrolling and mouse movement into input for some programs. A
-    // server-sized panel sits in a page the user scrolls past, so only one they
-    // clicked into may send any.
+    // server-sized panel sits in a page the user scrolls past, so only one with
+    // keyboard focus may send any.
     const passedOver = () => serverSized && document.activeElement !== term.textarea;
     term.attachCustomKeyEventHandler((e) => {
       const step = resolveFontSizeKey(e, currentChordStyle());
@@ -244,10 +244,9 @@ export default function TerminalPanel({
           term.cols,
           term.rows,
           cwdRef.current,
-          () => setError("Can't reach this terminal. Trying again…"),
+          serverSized ? setError : undefined,
         );
         if (disposed) return;
-        setError(null);
         // Synchronous from here, so no buffered event can interleave. A shell
         // that has produced nothing is one this attach just spawned. `endOffset`
         // does not answer that — a session replacing a dead one under the same id
@@ -311,7 +310,8 @@ export default function TerminalPanel({
       }),
     );
     // A new size changes how many cells fit, so the PTY is told the new grid
-    // the same way a container resize would.
+    // the same way a container resize would. A server-sized panel only scales its
+    // text again, with the new size as its limit.
     cleanups.push(
       onTerminalFontSize((size) => {
         term.options.fontSize = size;

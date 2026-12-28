@@ -68,8 +68,8 @@ interface Connection {
     resolve: (snapshot: PtySnapshot) => void;
     reject: (e: Error) => void;
     header: AttachHeader | null;
-    onRetry?: () => void;
   } | null;
+  onProblem?: (problem: string | null) => void;
   exited: boolean;
   /** Why the server refused the terminal, sent just before it closes the socket. */
   refusal?: string;
@@ -79,6 +79,8 @@ interface Connection {
 }
 
 const connections = new Map<string, Connection>();
+
+const isTeammate = (id: string) => id.startsWith("ws-teammate:");
 
 function connectionFor(id: string): Connection {
   let conn = connections.get(id);
@@ -117,6 +119,7 @@ function handleText(conn: Connection, text: string): void {
     for (const cb of conn.grid) cb({ cols, rows, repaint });
   }
   if (msg.type === "attached" || msg.type === "resync") {
+    conn.onProblem?.(null);
     // A resync's bytes go to the output listeners like any others; only the
     // first header after `attachPty` belongs to the snapshot it returns.
     if (conn.pendingAttach) conn.pendingAttach.header = msg as AttachHeader;
@@ -161,21 +164,20 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
   socket.addEventListener("close", (e) => {
     if (conn.socket !== socket) return;
     conn.socket = null;
-    // tmux can be briefly unreachable, and attaching again never starts a shell
-    // under a teammate's id.
-    const mayRetryAttach = id.startsWith("ws-teammate:") && !refusedByServer(e.code);
-    if (conn.pendingAttach && !mayRetryAttach) {
-      const reason = conn.refusal || e.reason || "the terminal connection closed";
+    const refused = refusedByServer(e.code);
+    const reason = conn.refusal || e.reason || "the terminal connection closed";
+    // A teammate's first attach is tried again: tmux can be briefly unreachable,
+    // and an attach never starts a shell under a teammate's id.
+    if (conn.pendingAttach && (refused || !isTeammate(id))) {
       conn.pendingAttach.reject(new Error(reason));
       conn.pendingAttach = null;
       return;
     }
-    conn.pendingAttach?.onRetry?.();
+    if (conn.exited || conn.output.size === 0) return;
+    conn.onProblem?.(refused ? reason : "Can't reach this terminal. Trying again…");
     // Reconnect while someone is still watching and the shell is alive. The
     // catch-up after a reconnect arrives as ordinary output from `nextOffset`.
-    if (!conn.exited && conn.output.size > 0 && !refusedByServer(e.code)) {
-      conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
-    }
+    if (!refused) conn.retry = setTimeout(() => void reconnect(id, conn), RECONNECT_MS);
   });
 }
 
@@ -223,25 +225,26 @@ onAuthChange((signedIn) => {
 });
 
 /** Attaches to session `id`, which the server spawns a shell for if it does
- * not yet exist. Returns the scrollback to replay and the offset it ends at.
- * `cwd` sets the working directory for a freshly spawned shell (ignored on
- * reattach). Subscribe with `onPtyOutput` first, so nothing after the
- * snapshot is missed. `onRetry` runs each time a try fails and another will
- * follow, which happens only for a teammate's terminal. */
+ * not yet exist, except under a teammate's id. Returns the scrollback to replay
+ * and the offset it ends at. `cwd` sets the working directory for a freshly
+ * spawned shell (ignored on reattach). Subscribe with `onPtyOutput` first, so
+ * nothing after the snapshot is missed. `onProblem` gets the reason whenever the
+ * connection is lost, and null once it is back. */
 export const attachPty = (
   id: string,
   cols: number,
   rows: number,
   cwd?: string,
-  onRetry?: () => void,
+  onProblem?: (problem: string | null) => void,
 ) => {
   const conn = connectionFor(id);
+  conn.onProblem = onProblem;
   conn.attachArgs = { cols, rows, cwd };
   conn.nextOffset = null;
   conn.exited = false;
   dropSocket(conn);
   return new Promise<PtySnapshot>((resolve, reject) => {
-    conn.pendingAttach = { resolve, reject, header: null, onRetry };
+    conn.pendingAttach = { resolve, reject, header: null };
     void openSocket(id, conn);
   });
 };
@@ -255,6 +258,8 @@ export const writePty = async (id: string, data: string): Promise<void> => {
     socket.send(JSON.stringify({ type: "input", data }));
     return;
   }
+  // Only a viewer's socket can type into a teammate.
+  if (isTeammate(id)) return;
   await core("pty_write", { id, data });
 };
 
