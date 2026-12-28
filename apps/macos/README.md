@@ -104,7 +104,7 @@ and Settings in their own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
 from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review and Factory take no
 digit, as on the web, and only the first nine pages that do get one, so
-Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none either; the
+Alarms, Automations, Sessions, Heads down, Voice and Agent Field have none either; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
 every page. Cmd-K (Go › Quick Switcher) opens the web's quick switcher over
@@ -118,7 +118,7 @@ Open chat tabs, the model pick, terminal layouts, the selected
 workspace and the quick switcher's recent places are saved on this Mac
 per server, since they hold that server's ids; signing in to another
 server shows that server's own. The last page and display choices (the
-Chats sidebar, Thinking, Show archived) are shared.
+Chats sidebar, Thinking, Show archived, Group by) are shared.
 
 Native:
 
@@ -140,7 +140,9 @@ Native:
   menu); a failed turn can be retried. The thread follows a reply until you
   scroll away by any means, and follows again once you're back at the end.
   The approval bar answers with A
-  and D, and offers Always allow for MCP tools. Replies render as markdown
+  and D, and for an MCP tool shows its risk and whether you trust its server,
+  both changeable there, and offers Always allow in chat, or in chat and
+  heads-down. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts
   open in a side pane (Excalidraw ones in the web UI). In an untrusted
@@ -196,7 +198,8 @@ Native:
   Below, Close Tab and the text size, tabs and panes have context menus, and
   files dropped on a pane paste their paths, shell-quoted. Shell titles and
   tab rename are not on the web.
-- **Workspaces.** The list grouped by repo, with status, PR glyphs and the
+- **Workspaces.** The list grouped by repo or by factory run, whose heading
+  opens the run's page, with status, PR glyphs and the
   attention dot. Right-clicking a row offers Open, Open PR, Copy path and
   Archive (there is no unarchive, as on the web). A workspace's page has
   rename, repos, linked PRs (link, unlink, detect, with their review state),
@@ -310,21 +313,27 @@ Native:
     Copying is by whole line. Draft comments from the verification report
     sit under their lines in a diff as one closed row, which opens to
     Accept, Edit and Drop (Undo once accepted); the Draft comments bar
-    above posts the accepted ones. A markdown file's diff has Diff and Preview,
+    above posts the accepted ones. A draft shows the raw text it posts
+    with, where the web renders its markdown. A markdown file's diff has Diff and Preview,
     which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
     TypeScript-aware answers, hover info or peek previews.
   - Ctrl-Tab and Cmd-Option-Left/Right step through tabs, Cmd-W closes
     the review tab rather than the window, Cmd-\ moves a tab to the
-    other side, and Option-J/K step through changed files. The tab
-    layout is saved per workspace and server.
+    other side, and Option-J/K step through changed files. Option-N/P
+    step through draft comments, or the report's items on the
+    Verification tab, and outline the one they reach. Option-A, X and R
+    accept, drop and reword an outlined draft, Option-V marks a file viewed
+    and opens the next, and Option-O goes to the Decision. The tab layout is
+    saved per workspace and server.
   - The verification Flow diagram is drawn natively. One from an older
     report is drawn by Mermaid in a web view that loads nothing remote,
     holds no token, runs only its own two scripts and opens no links.
     Mermaid is there in a `make-app.sh` build made after `bun install` at
     the repo root; otherwise the tab shows the Mermaid source.
-  - Not as on the web: images in descriptions and comments show as
+  - Not as on the web: report items have no Agree, Reject or Change rating
+    buttons, so Option-A, X and R do nothing on them. Images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph and
     the verification Flow diagram have no image export. Merge and Enable auto-merge ask first, naming the
     commit they're pinned to (merging past branch rules also names each
@@ -382,17 +391,20 @@ Native:
   or dismiss it, or an upcoming one to cancel it. When the list can't
   be read and none is on screen, Upcoming says so instead of "No alarms
   set."
-- **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
-  agent that runs it (Yarvis with an optional specialist, or a headless
-  Claude Code session with a directory, model and permission mode). Create,
-  edit and delete a job (Delete asks a second time), pick a schedule
-  preset, and Run now, which waits for the run to end and is off while
-  the job is running. Each job's run history opens a run in place to
-  show its output. The editor warns beside the permission modes that
-  ask for nothing. A search box filters the list by name or
-  description, and right-clicking a job offers Run now, Edit and Delete
-  (with a confirm). Opening another job or New job with unsaved edits
-  asks before dropping them.
+- **Automations.** Everything Yarvis runs for you, in one list by next run:
+  scheduled jobs, heads-down routines, watches and the tasks a chat
+  scheduled, with what each last found and what holds it back. Turn one on
+  or off, remove it (which asks first), open it for its details, or search
+  the list. A job opens in the editor: a cron schedule or preset, a
+  prompt, and the agent that runs it (Yarvis with an optional specialist,
+  or a headless Claude Code session with a directory, model and permission
+  mode), with Run now and a run history whose runs open in place. The editor
+  warns beside the permission modes that ask for nothing. Opening something
+  else with unsaved edits asks before dropping them. A routine shows its
+  cadence, tools, settings and instructions, and you can add your own or
+  reload the files. A watch shows what it waits for and its last check, takes
+  a comment, and can be marked Done; New adds one. Built-in jobs are below
+  the list, each with Run now.
 - **Sessions.** Live lists the sessions running in the workspaces and what
   each is doing; clicking one opens its terminal. The rest is Claude
   Code's sessions on the server's machine, by project, with each one's transcript, and its saved plans. Read-only.
@@ -401,11 +413,12 @@ Native:
 - **Heads down.** Start a run with a focus and an optional stop time,
   then wake it for a pass now, pause, resume, stop, change the stop time or clear old work. The
   header says when it looks next (or that today's pass limit is reached),
-  counts today's passes against the limit, and names the model passes
-  run on. Needs you lists the pass's
+  counts today's passes against the limit with the tokens and cost they
+  used, and names the model passes run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
-  (approve, deny, or always allow an MCP tool in heads-down mode), above
-  five tabs, as on the web:
+  (approve, deny, or always allow an MCP tool in heads-down mode or there and in
+  chat), above
+  four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop, comment on one; a stream shipping a PR also shows its
     stages, its review gate and Mark safe to ship), the live pass and the
@@ -415,11 +428,8 @@ Native:
   - Conversation: what you and Yarvis said across the run's passes, its
     questions and your answers, tool calls folded to a count, and a box
     to reply.
-  - Routines: what the next pass runs and why the rest wait, each
-    routine's cadence, status, tools, settings and instructions, Turn
-    on / Turn off, Add routine, Delete file for your own, and Reload
-    files.
-  - History: every pass, with its transcript.
+  - History: every pass, with its usage and transcript, and Show week by
+    week, the last weeks' scorecard.
   - Settings: the heads-down settings, always on, night shift, the
     daily pass limit and ship watching included. Always on is sent only
     when you change it, so saving after Stop doesn't turn it back on.
@@ -434,17 +444,22 @@ Native:
 - **Factory.** The factory's Pause and time limit, how many runs are
   building on each line, the form that queues a GitHub issue or a
   description, the requests waiting on you, the board of runs by line and
-  stage, and the issues feeders passed over. A run opens its page: its
+  stage, and the issues feeders passed over. Work through what's on me shows
+  the requests one at a time, with Skip and Show all. A card says when its run
+  is slower than usual, and Where time goes lists how long each line's stages
+  take. A run opens its page: its
   status, criteria, steps, reviews, metrics and timeline, a section per
   ticket for a run with several, Move up / Move down, Pause / Resume, Cancel,
-  Build it again, and a note for the run. The board's runs and requests, and
+  Build it again, a note for the run, and Report a problem once something has
+  merged. The board's runs and requests, and
   a run's page, are read again every 10 seconds. Request buttons ignore clicks for a moment after anything the
   cards show or sit under changes. A repo that needs a security key signature to approve its
   PR says so here, with Open in Browser, since the key works only in the web UI.
   Shape an idea starts a shaping run and lists them. Its page has the
   session's terminal beside the requirements doc (Copy markdown, Edit),
   and Finish, which ends the session and deletes its workspace but keeps
-  the doc. Its builds link to their runs. Build it opens the plan to edit
+  the doc. An unsaved edit of the doc or the plan is still there after you
+  leave the page and come back, until the app quits or you sign out. Its builds link to their runs. Build it opens the plan to edit
   before Accept and build: its title, its line, each repo's criteria, Drop
   to leave a repo out, and for a repo new to Yarvis its clone URL and how to
   build and test it. The review shows the plan and the doc as raw text, with
@@ -496,14 +511,15 @@ Native:
     factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
-    providers with their API key and header values, and a Test for each
-    chat, decision or speech-to-text model. The web's Test connection is
-    still missing.
+    providers with their API key and header values, Test connection, and a
+    Test for each chat, decision or speech-to-text model.
   - Tools & MCP: the decision model, its features, what it decided beside what
     happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
-    until shown; and the tool manager.
+    until shown; and the tool manager, with each
+    tool's risk rating, whether it needs approval, and which servers you
+    trust. A tool that changed since you allowed it says so.
   - Repositories: repos (scripts, env template, issues, tracker,
     protected paths, playbooks, verification checks, decision checks, who the factory builds
     as and how isolated its builders are, and Require a signed approval on a
@@ -514,8 +530,8 @@ Native:
     warning and pause thresholds, the shared Cargo build folder, and
     cleaning the build folders of archived or merged workspaces). Lines are
     saved as a whole list, so the app refuses to save them while it can't
-    read one or when they changed elsewhere. Exporting and importing the
-    factory's settings as a file is still only in the web UI.
+    read one or when they changed elsewhere. Move this setup exports and
+    imports the factory's settings as a file, under the web's rules.
   - PR review: the "Needs review" search and its presets, the
     "Reviewing" lookback, the review models (guided review, line
     questions, the verification report's budget, harness, per-tier
@@ -530,9 +546,9 @@ Native:
     API key and header values, Disable, and Re-embed all.
   - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
   - Work in progress: the sources and the GitHub issue labels.
-  - Assistant: the turn budget, code mode, complexity tiers, Yarvis's suggestions
-    (accept or dismiss), delegation specialists and background jobs (with
-    the session digest's consent).
+  - Assistant: the turn budget, code mode, complexity tiers, Yarvis's
+    suggestions (accept or dismiss), delegation specialists and the session
+    digest's consent, by project or for every Yarvis workspace.
   - Approvals, Account (passphrase, a new authenticator, backup codes,
     sign out other devices) and Devices (revoke, pair a device with a
     token, and list and revoke security keys or copy their public halves).
@@ -591,10 +607,8 @@ the app or its web view. Use Open in Browser and approve it on the Factory
 page there.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
-Stack tab, Link work, the Run pane, the inline repo creator and grouping by
-factory run; on Factory, working through requests one at a time,
-the slower-than-usual notes and stage times, Report a problem, and the
-warnings about hidden text in requests; voice in chat.
+Stack tab, Link work, the Run pane and the inline repo creator; voice in
+chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 

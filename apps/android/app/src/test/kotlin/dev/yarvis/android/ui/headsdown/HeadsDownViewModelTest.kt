@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.headsdown
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.FakeAttentionApi
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ChatEvent
@@ -19,6 +20,7 @@ import dev.yarvis.android.api.WeekScore
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.tools.ToolRisk
 import dev.yarvis.android.ui.workspaces.summary
 import java.io.IOException
@@ -27,6 +29,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
@@ -51,10 +55,11 @@ class HeadsDownViewModelTest {
     private val api = FakeHeadsDownApi()
     private val attentionApi = FakeAttentionApi()
     private val signingOut = MutableStateFlow(false)
+    private val writes by lazy { testWrites() }
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, api, repository, signingOut, workspaces)
+        return HeadsDownViewModel(api, api, repository, signingOut, writes, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -139,6 +144,20 @@ class HeadsDownViewModelTest {
     }
 
     @Test
+    fun `stuck side reads don't hold back new questions`() = runTest {
+        api.ratingGate = CompletableDeferred()
+        api.routinesGate = CompletableDeferred()
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded(viewModel(workspaces = { awaitCancellation() }))
+
+        api.questions = listOf(toolApproval("q1"), toolApproval("q2"))
+        vm.refresh()
+        advanceUntilIdle()
+
+        assertEquals(listOf("q1", "q2"), vm.state.value.questions!!.map { it.id })
+    }
+
+    @Test
     fun `nothing acts once the user signs out`() = runTest {
         api.questions = listOf(toolApproval("q1"))
         val vm = loaded()
@@ -162,6 +181,30 @@ class HeadsDownViewModelTest {
 
         assertTrue(api.calls.none { it.startsWith("allow:") })
         assertEquals(1, api.calls.size)
+    }
+
+    @Test
+    fun `allowing a tool finishes after the page is left`() = runTest {
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.allowTool(toolApproval("q1"))
+        vm.viewModelScope.cancel()
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(api.calls.any { it.startsWith("allow:") })
+    }
+
+    @Test
+    fun `an answer cut off by signing out does nothing more`() = runTest {
+        val vm = loaded()
+        api.actionGate = CompletableDeferred()
+        vm.allowTool(toolApproval("q1"))
+        writes.cancel()
+        api.actionGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(api.calls.none { it.startsWith("allow:") })
     }
 
     @Test
@@ -230,7 +273,7 @@ class HeadsDownViewModelTest {
         attentionApi.pending += item("a2", 2, sessionKey = "heads-down:q2")
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
         repository.reloadAttention()
-        val vm = loaded(HeadsDownViewModel(api, api, repository, signingOut) { emptyList() })
+        val vm = loaded(HeadsDownViewModel(api, api, repository, signingOut, testWrites()) { emptyList() })
 
         vm.answer(question("q2"), HeadsDownAnswer(answer = "Yes"))
         advanceUntilIdle()

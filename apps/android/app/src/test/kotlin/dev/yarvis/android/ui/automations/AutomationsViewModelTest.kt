@@ -1,11 +1,13 @@
 package dev.yarvis.android.ui.automations
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.BuiltInJob
 import dev.yarvis.android.api.ChatTask
 import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.JobRunOutcome
 import dev.yarvis.android.api.JobSchedule
 import dev.yarvis.android.api.ScheduledJobStatus
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
 import dev.yarvis.android.ui.headsdown.routine
 import dev.yarvis.android.ui.headsdown.stream
@@ -13,6 +15,7 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -34,6 +37,7 @@ import org.junit.Test
 class AutomationsViewModelTest {
     private val api = FakeAutomationsApi()
     private val headsDown = FakeHeadsDownApi()
+    private val writes by lazy { testWrites() }
 
     @Before
     fun setUp() = Dispatchers.setMain(StandardTestDispatcher())
@@ -42,7 +46,7 @@ class AutomationsViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     private fun TestScope.loaded(): AutomationsViewModel =
-        AutomationsViewModel(api, headsDown, workspaces = { emptyList() }).also {
+        AutomationsViewModel(api, headsDown, writes, workspaces = { emptyList() }).also {
             it.refresh()
             advanceUntilIdle()
         }
@@ -148,7 +152,7 @@ class AutomationsViewModelTest {
     @Test
     fun `a poll of the running jobs that began before a change doesn't undo it`() = runTest {
         api.jobs = listOf(ScheduledJobStatus(job("sweep"), running = true))
-        val vm = AutomationsViewModel(api, headsDown, workspaces = { emptyList() })
+        val vm = AutomationsViewModel(api, headsDown, writes, workspaces = { emptyList() })
         val following = launch { vm.follow() }
         runCurrent()
         val slow = CompletableDeferred<Unit>()
@@ -208,6 +212,27 @@ class AutomationsViewModelTest {
         assertEquals(1, headsDown.calls.size)
         assertNull(vm.page.pane)
         assertNull(vm.page.error)
+    }
+
+    @Test
+    fun `a change finishes after the page is left, and none is sent after signing out`() = runTest {
+        api.jobs = listOf(ScheduledJobStatus(job("sweep")))
+        val vm = loaded()
+        val sweep = vm.row("sweep")
+        vm.toggle(sweep)
+        vm.viewModelScope.cancel()
+        advanceUntilIdle()
+        assertEquals(listOf("enable:sweep:false"), api.calls)
+
+        val next = loaded()
+        writes.cancel()
+        next.toggle(next.row("sweep"))
+        next.runNow("sweep")
+        next.openNew()
+        next.edit(Pane.New(NewKind.Watch, watch = WatchForm("Release", "it is out")))
+        next.save()
+        advanceUntilIdle()
+        assertEquals(listOf("enable:sweep:false"), api.calls)
     }
 
     @Test
@@ -346,7 +371,7 @@ class AutomationsViewModelTest {
     @Test
     fun `the page reads its lists more often while a job runs`() = runTest {
         api.jobs = listOf(ScheduledJobStatus(job("sweep"), running = true))
-        val vm = AutomationsViewModel(api, headsDown, workspaces = { emptyList() })
+        val vm = AutomationsViewModel(api, headsDown, writes, workspaces = { emptyList() })
         val following = launch { vm.follow() }
         runCurrent()
         assertEquals(1, api.jobLoads)

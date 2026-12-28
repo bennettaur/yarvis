@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.terminal
 
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.AgentHarness
+import dev.yarvis.android.testWrites
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +24,7 @@ class TerminalSessionsViewModelTest {
         api.sessions += session("ws-claude:w1", kind = "agent", workspaceId = "w1")
         api.sessions += session("ws:w1/t2/p2", workspaceId = "w1")
         api.sessions += session("review-claude:r1", kind = "review", workspaceId = "r1")
-        val vm = TerminalSessionsViewModel(api)
+        val vm = TerminalSessionsViewModel(api, testWrites())
         vm.refresh()
 
         assertEquals(listOf("tab:terminal/t1/p1"), vm.state.value.sessions.map { it.id })
@@ -33,7 +34,7 @@ class TerminalSessionsViewModelTest {
     @Test
     fun `a failed load is shown`() = runTest {
         api.listError = IOException("offline")
-        val vm = TerminalSessionsViewModel(api)
+        val vm = TerminalSessionsViewModel(api, testWrites())
         vm.refresh()
 
         assertNotNull(vm.state.value.error)
@@ -44,7 +45,7 @@ class TerminalSessionsViewModelTest {
     fun `killing a session ends it and drops it from the list`() = runTest {
         api.sessions += session("tab:terminal/t1/a")
         api.sessions += session("tab:terminal/t1/b")
-        val vm = TerminalSessionsViewModel(api)
+        val vm = TerminalSessionsViewModel(api, testWrites())
         vm.refresh()
 
         vm.kill("tab:terminal/t1/a")

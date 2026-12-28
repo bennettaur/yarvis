@@ -68,8 +68,7 @@ data class PromptTool(
 class PromptTools(
     private val api: McpToolsApi,
     private val scope: CoroutineScope,
-    /** False once the user signs out, when nothing more may be sent. */
-    private val mayAct: () -> Boolean = { true },
+    private val writes: CoroutineScope,
 ) {
     private val _state = MutableStateFlow<Map<SeenTool, PromptTool>>(emptyMap())
     val state: StateFlow<Map<SeenTool, PromptTool>> = _state.asStateFlow()
@@ -129,9 +128,9 @@ class PromptTools(
 
     /** Runs one change at a time per tool. [change] answers why it was refused, or null. */
     private fun save(seen: SeenTool, change: suspend () -> String?) {
-        if (!mayAct() || _state.value[seen]?.busy != false) return
+        if (_state.value[seen]?.busy != false) return
         change(seen) { it.copy(busy = true, saveError = null) }
-        scope.launch {
+        writes.launch {
             val failure = try {
                 change()
             } catch (e: CancellationException) {

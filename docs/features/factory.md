@@ -33,8 +33,9 @@ assistant use.
 The session keeps the requirements in `docs/requirements.md`. The page shows
 it as it grows. **Edit** changes it there, and the session is told to read it
 again before each change. If the session has written a newer version while you
-were editing, your save is refused and your text stays on screen. **Copy
-markdown** copies the whole doc.
+were editing, your save is refused and your text stays on screen. An edit you
+haven't saved is still there when you leave the page and come back, until you
+close Yarvis or reload it. **Copy markdown** copies the whole doc.
 
 Yarvis checks the session's web fetches:
 
@@ -68,6 +69,10 @@ You review everything the builds will use, and can change it:
   follow as your own instructions;
 - the requirements, as raw text. To change these, go back to the session or
   use **Edit**, then review again.
+
+Your changes to the plan are kept too when you go back to the session or leave
+the page. **Load the latest** replaces them with the plan as the session has it
+now, which you need once the session has changed it.
 
 The page points out what a rendered page would hide: comments, collapsed
 sections, invisible characters, and links that go somewhere other than they
@@ -1599,8 +1604,8 @@ The Android app has the page under **More → Factory**, with these differences:
   stages with no runs.
 - A shaping run's session opens full screen with **Open session**, rather than
   beside the requirements.
-- The answer buttons, **Cancel** on a run's page and **Accept and build** go
-  grey for a moment whenever something that may have moved them changes, so a
+- The answer buttons, a run's own buttons such as **Cancel** and **Pause**, and
+  **Accept and build** go grey for a moment whenever something that may have moved them changes, so a
   tap can't land on the wrong one.
 - An answer isn't sent if the request changed or was answered elsewhere after
   it was shown. Approving a PR also stops if the commit on the card is no

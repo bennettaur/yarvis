@@ -75,6 +75,9 @@ class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
     /** While set, changes wait on it before they answer. */
     var actionGate: CompletableDeferred<Unit>? = null
 
+    /** While set, the routines read waits on it. */
+    var routinesGate: CompletableDeferred<Unit>? = null
+
     /** While set, reading a tool's rating waits on it. */
     var ratingGate: CompletableDeferred<Unit>? = null
 
@@ -164,7 +167,10 @@ class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
     override suspend fun headsDownMessages() = read(sent)
     override suspend fun sendHeadsDownMessage(body: String, streamId: String?) = change("send:$body:$streamId")
     override suspend fun deleteHeadsDownMessage(id: String) = change("delete-message:$id")
-    override suspend fun headsDownRoutines() = side(routines)
+    override suspend fun headsDownRoutines(): HeadsDownRoutines {
+        routinesGate?.await()
+        return side(routines)
+    }
     override suspend fun reloadHeadsDownRoutines(): HeadsDownRoutines {
         change("reload-routines")
         return routines

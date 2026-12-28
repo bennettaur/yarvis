@@ -21,6 +21,8 @@ final class ReviewWorkspaceModel {
     private(set) var claude: ReviewClaudeModel!
     /// The agent tabs' models, kept while the workspace is open.
     let tabModels = ReviewTabModelStore()
+    /// Where the shortcuts for findings and draft comments are.
+    let items = ReviewItems()
 
     /// Split or unified, for every diff-like tab. Saved app-wide.
     var diffMode: ReviewDiffMode = ReviewDiffMode(rawValue: UserDefaults.standard.string(forKey: "review.diffMode") ?? "")
@@ -45,7 +47,10 @@ final class ReviewWorkspaceModel {
     /// The open tabs, saved per workspace on every change but a divider drag,
     /// which saves when it ends.
     private(set) var layout: ReviewTabLayout {
-        didSet { if layout != oldValue && !draggingRatio { saveLayout() } }
+        didSet {
+            if layout != oldValue && !draggingRatio { saveLayout() }
+            if layout.activeTab?.id != oldValue.activeTab?.id { items.activated(layout.activeTab?.id) }
+        }
     }
     private var draggingRatio = false
     /// A focus asked for before the PR was in the workspace.

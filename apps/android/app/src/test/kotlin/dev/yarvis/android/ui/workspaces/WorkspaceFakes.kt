@@ -8,6 +8,7 @@ import dev.yarvis.android.api.PtyApi
 import dev.yarvis.android.api.PtyConnection
 import dev.yarvis.android.api.PtySession
 import dev.yarvis.android.api.Repo
+import dev.yarvis.android.api.Teammates
 import dev.yarvis.android.api.WorkspaceDetail
 import dev.yarvis.android.api.WorkspaceFactoryRun
 import dev.yarvis.android.api.WorkspaceRepoDetail
@@ -132,6 +133,15 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
 
     override suspend fun stopAgent(workspaceId: String) {
         calls += "stopAgent:$workspaceId"
+    }
+
+    var team = Teammates()
+    var teamFailure: Exception? = null
+
+    override suspend fun teammates(workspaceId: String): Teammates {
+        calls += "teammates:$workspaceId"
+        teamFailure?.let { throw it }
+        return team
     }
 
     override suspend fun ptySessions(): List<PtySession> = sessions.toList()

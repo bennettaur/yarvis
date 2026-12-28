@@ -16,7 +16,8 @@ struct SettingsReposTab: View {
             Text("Repositories").font(.title2.bold())
             ReposCard(model: model)
             AgentCard(model: model)
-            FactoryLinesCard(client: model.client, core: model.core, repos: model.repos)
+            FactoryLinesCard(client: model.client, core: model.core, repos: model.repos,
+                             onImported: model.refreshRepos)
             FactoryContainersCard(client: model.client, repos: model.repos)
             TerminalsCard(model: model)
             DiskCard(model: model)

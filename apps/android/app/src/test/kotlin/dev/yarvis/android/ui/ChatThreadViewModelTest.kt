@@ -2,6 +2,7 @@ package dev.yarvis.android.ui
 
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.yarvis.android.FakeChatApi
@@ -13,9 +14,12 @@ import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatTurns
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
 import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
+import dev.yarvis.android.ui.tools.ToolRisk
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -37,6 +41,7 @@ class ChatThreadViewModelTest {
     private val api = FakeChatApi()
     private val tools = FakeHeadsDownApi()
     private val prefs = FakePrefs()
+    private val writes by lazy { testWrites() }
     private var turns: ChatTurns? = null
 
     // The turns' own scope, as the app's live in the session's. Not backgroundScope: advanceUntilIdle doesn't run its work.
@@ -53,7 +58,7 @@ class ChatThreadViewModelTest {
         val shared = turns ?: ChatTurns(api, CoroutineScope(scope.coroutineContext + main.dispatcher)).also { turns = it }
         return ViewModelProvider.create(
             store,
-            viewModelFactory { initializer { ChatThreadViewModel(api, tools, prefs, shared, sessionId, threadKey) } },
+            viewModelFactory { initializer { ChatThreadViewModel(api, tools, prefs, shared, writes, sessionId, threadKey) } },
         )[threadKey, ChatThreadViewModel::class]
     }
 
@@ -354,9 +359,62 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `always allow finishes after its thread is left`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        api.approvalGate = CompletableDeferred()
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        vm.viewModelScope.cancel()
+        api.approvalGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("allow:mcp:slack:send@h1:chat"), tools.calls)
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+    }
+
+    @Test
+    fun `signing out during always allow leaves the call unanswered, and nothing starts after it`() = runTest {
+        val vm = askingAbout("mcp:slack:send")
+        val gate = CompletableDeferred<Unit>().also { tools.actionGate = it }
+        vm.alwaysAllow(vm.state.value.approvals.single(), headsDownToo = false)
+        advanceUntilIdle()
+        writes.cancel()
+        gate.complete(Unit)
+        vm.promptTools.setRisk(vm.state.value.approvals.single().mcpTool!!, ToolRisk.Read)
+        advanceUntilIdle()
+
+        assertTrue(api.approvalAnswers.isEmpty())
+        assertTrue(tools.calls.none { it.startsWith("rate") })
+    }
+
+    @Test
     fun `a built-in's approval has no rating to read`() = runTest {
         val vm = askingAbout("delete_task")
         assertNull(vm.state.value.approvals.single().mcpTool)
         assertTrue(vm.promptTools.state.value.isEmpty())
+    }
+
+    @Test
+    fun `an answer finishes after its thread is left, and is dropped by signing out`() = runTest {
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        vm.send("File two bugs")
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", name = "create_issue", server = "GitHub"))
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c2", name = "create_issue", server = "GitHub"))
+        advanceUntilIdle()
+        val (first, second) = vm.state.value.approvals
+
+        api.approvalGate = CompletableDeferred()
+        vm.answerApproval(first, approved = true)
+        vm.viewModelScope.cancel()
+        api.approvalGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
+
+        api.approvalGate = CompletableDeferred()
+        vm.answerApproval(second, approved = true)
+        writes.cancel()
+        api.approvalGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("c1" to true), api.approvalAnswers)
     }
 }

@@ -8,6 +8,7 @@ import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactoryTicket
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,14 +44,19 @@ data class FactoryRunState(
 }
 
 /** One run's page: what it waits on the user for, its actions, and what it did. */
-class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi, private val runId: String) : ViewModel() {
+class FactoryRunViewModel(
+    private val api: FactoryApi,
+    workspaces: WorkspacesApi,
+    private val runId: String,
+    private val writes: CoroutineScope,
+) : ViewModel() {
     private val _state = MutableStateFlow(FactoryRunState())
     val state: StateFlow<FactoryRunState> = _state.asStateFlow()
 
     val answerer = RequestAnswerer(
         api,
         repos = workspaces::repos,
-        scope = viewModelScope,
+        scope = writes,
         reload = ::reload,
         notify = { message -> _state.update { it.copy(actionError = message) } },
     )
@@ -149,7 +155,7 @@ class FactoryRunViewModel(private val api: FactoryApi, workspaces: WorkspacesApi
     private fun actThenReload(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
                 reload()

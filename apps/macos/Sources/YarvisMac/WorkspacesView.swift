@@ -47,6 +47,17 @@ private struct WorkspaceListColumn: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
             }
+            if model.canGroupByRun {
+                Picker("Group by", selection: $model.groupBy) {
+                    ForEach(WorkspaceGrouping.allCases) { Text($0.label).tag($0) }
+                }
+                .controlSize(.small)
+                .font(.caption)
+                .fixedSize()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
+            }
             if groups.isEmpty {
                 Text(model.showArchived || model.archivedCount == 0 ? "No workspaces yet." : "No active workspaces.")
                     .foregroundStyle(.secondary)
@@ -54,13 +65,21 @@ private struct WorkspaceListColumn: View {
             } else {
                 List(selection: $model.selectedId) {
                     ForEach(groups) { group in
-                        SwiftUI.Section(group.label.uppercased()) {
+                        SwiftUI.Section {
                             ForEach(group.workspaces) { ws in
                                 WorkspaceRow(ws: ws, needsYou: attention.contains(ws.id),
                                              selected: model.selectedId == ws.id,
                                              activity: model.agentActivity[ws.id])
                                     .tag(ws.id)
                                     .contextMenu { WorkspaceRowMenu(model: model, ws: ws) }
+                            }
+                        } header: {
+                            if let run = group.run {
+                                Button { model.openFactoryRun(run) } label: { Text(verbatim: showInvisible(group.label)).lineLimit(1) }
+                                    .buttonStyle(.plain)
+                                    .help(Text(verbatim: "Open the factory run: \(showInvisible(group.label))"))
+                            } else {
+                                Text(group.label.uppercased())
                             }
                         }
                     }

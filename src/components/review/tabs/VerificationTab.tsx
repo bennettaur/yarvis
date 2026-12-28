@@ -57,10 +57,12 @@ import {
   type ReportActions,
 } from "./ReportItemActions";
 import {
+  draftsKey,
   draftsPrefix,
   reportOf,
   useMutationTesting,
   useReviewChangedFiles,
+  useReviewDrafts,
   useReviewTree,
   useReviewViewed,
   useVerificationChecklist,
@@ -568,6 +570,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const { workspaceId, pr } = ctx;
   const checklist = useVerificationChecklist(workspaceId, pr.id);
   const items = checklist.data?.items ?? NO_ITEMS;
+  const reviewDrafts = useReviewDrafts(
+    workspaceId,
+    pr.id,
+    draftsKey(pr.id, pr.headSha, checklist.data),
+  );
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
@@ -1076,6 +1083,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           evidence={currentEvidence}
           currentSections={currentSections}
           changedPaths={changedPaths}
+          reviewDrafts={reviewDrafts}
           feedback={reportActions.feedback}
         />
       </div>

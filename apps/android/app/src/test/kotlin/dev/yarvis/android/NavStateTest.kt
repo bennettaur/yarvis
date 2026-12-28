@@ -3,6 +3,7 @@ package dev.yarvis.android
 import dev.yarvis.android.api.TaskScope
 import dev.yarvis.android.api.UserTask
 import dev.yarvis.android.api.WorkspaceTask
+import dev.yarvis.android.ui.artifacts.AppPlace
 import dev.yarvis.android.ui.attention.AttentionDestination
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -138,6 +139,40 @@ class NavStateTest {
         val form = Route.NewWorkspace("Ship it", WorkspaceTask("1a2b3c4d-5e6f", "Ship it"), startWork = true, formId = "f1")
         assertEquals(listOf(Route.WorkspaceList, form), nav.stack)
         assertEquals(listOf(Route.More, Route.Tasks), nav.stacks[Tab.More])
+    }
+
+    @Test
+    fun `a page link opens its tab as it was left, or its page over the More list`() {
+        val nav = NavState().select(Tab.Workspaces).push(Route.Workspace("w1", "api")).select(Tab.Chat)
+
+        assertEquals(Route.Workspace("w1", "api"), nav.open(AppPlace.Workspaces).top)
+        assertEquals(Tab.HeadsDown, nav.open(AppPlace.HeadsDown).tab)
+        assertEquals(Tab.Chat, nav.select(Tab.More).open(AppPlace.Chat).tab)
+        assertEquals(listOf(Route.More, Route.Tasks), nav.open(AppPlace.Tasks).stack)
+        assertEquals(listOf(Route.More, Route.TerminalSessions), nav.open(AppPlace.Terminal).stack)
+        assertEquals(listOf(Route.More, Route.Factory), nav.open(AppPlace.Factory).stack)
+        assertEquals(listOf(Route.More, Route.Automations), nav.open(AppPlace.Automations).stack)
+    }
+
+    @Test
+    fun `an artifact opens beside the chat already open, which keeps its screen`() {
+        val chat = NavState().push(Route.ChatThread("c1"))
+        val nav = chat.select(Tab.More).push(Route.Artifacts).push(Route.Artifact("a1")).openBesideChat("a1")
+
+        assertEquals(Tab.Chat, nav.tab)
+        assertEquals("a1", nav.chatArtifact)
+        assertEquals(chat.routeKeys("s1").last(), nav.routeKeys("s1").last())
+        assertEquals(listOf(Route.More, Route.Artifacts, Route.Artifact("a1")), nav.stacks[Tab.More])
+    }
+
+    @Test
+    fun `an artifact opens beside a new chat when none is open`() {
+        val nav = NavState().select(Tab.More).openBesideChat("a1")
+
+        assertEquals(Route.ChatList, nav.stack.first())
+        assertEquals(2, nav.stack.size)
+        assertEquals("a1", nav.chatArtifact)
+        assertNotEquals(nav.top, NavState().openBesideChat("a1").top)
     }
 
     @Test

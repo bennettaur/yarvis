@@ -18,6 +18,7 @@ import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkspaceSummary
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -126,6 +127,7 @@ data class AutomationsPage(
 class AutomationsViewModel(
     private val api: AutomationsApi,
     private val headsDown: HeadsDownApi,
+    private val writes: CoroutineScope,
     private val workspaces: suspend () -> List<WorkspaceSummary>,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AutomationsPage())
@@ -285,7 +287,7 @@ class AutomationsViewModel(
     private fun change(key: String, action: suspend () -> Unit) {
         if (key in _state.value.busy) return
         _state.update { it.copy(busy = it.busy + key, error = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 attempt(action).onFailure(::showError)
                 refresh().join()
@@ -367,7 +369,7 @@ class AutomationsViewModel(
     private fun <T> send(write: suspend () -> T, onSaved: (T) -> Unit) {
         val open = paneCount
         _state.update { it.copy(saving = true, paneError = null) }
-        viewModelScope.launch {
+        writes.launch {
             attempt(write).onSuccess { saved ->
                 if (open == paneCount) onSaved(saved)
                 refresh()
@@ -397,7 +399,7 @@ class AutomationsViewModel(
         if (!_state.value.canRun(id)) return
         _state.update { it.copy(startedHere = it.startedHere + id) }
         updateJob(id) { it.copy(notice = "Running…") }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 attempt { api.runScheduledJob(id) }
                     .onSuccess { outcome -> updateJob(id) { it.copy(notice = runNotice(outcome)) } }

@@ -38,6 +38,14 @@ fun armingKey(shown: List<ShownRequest>, pageErrors: List<String>, inputs: Map<S
     return listOf(shown, pageErrors, messages).joinToString("\n")
 }
 
+/** [armingKey] for a run's page. The run's own rows sit above its cards, so any change to it may move them. */
+fun runPageArmingKey(shown: List<ShownRequest>, pageErrors: List<String>, inputs: Map<String, RequestInput>, run: FactoryRun?): Any =
+    armingKey(shown, pageErrors, inputs) to run
+
+/** Whether a card's button for [choice], or its own-words Send when that is null, takes a tap. [armed] is false just after the page moved. */
+fun takesTap(request: FactoryRequest, choice: String?, input: RequestInput, armed: Boolean): Boolean =
+    armed && !input.busy && canSend(request, choice, input.text)
+
 fun isQuestion(request: FactoryRequest): Boolean = request.kind == "question"
 
 /** Whether it is gate A or B, where the user approves what the planner wrote. */

@@ -15,6 +15,7 @@ import dev.yarvis.android.data.PendingApproval
 import dev.yarvis.android.ui.tools.PromptTools
 import dev.yarvis.android.ui.tools.toolChangedMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +78,7 @@ class ChatThreadViewModel(
     private val tools: McpToolsApi,
     private val prefs: ChatModelPrefs,
     private val turns: ChatTurns,
+    private val writes: CoroutineScope,
     sessionId: String?,
     private val threadKey: String = sessionId ?: "new:${UUID.randomUUID()}",
 ) : ViewModel() {
@@ -84,7 +86,7 @@ class ChatThreadViewModel(
     val state: StateFlow<ThreadState> = _state.asStateFlow()
 
     /** The rating and server trust of the tool the front approval is about. */
-    val promptTools = PromptTools(tools, viewModelScope)
+    val promptTools = PromptTools(tools, viewModelScope, writes)
 
     // Set by [stop], so the turn's end shows the stop notice instead of a reply.
     private var stopping = false
@@ -202,7 +204,7 @@ class ChatThreadViewModel(
     }
 
     fun answerApproval(approval: PendingApproval, approved: Boolean) {
-        viewModelScope.launch { sendAnswer(approval, approved) }
+        writes.launch { sendAnswer(approval, approved) }
     }
 
     /**
@@ -214,7 +216,7 @@ class ChatThreadViewModel(
         val tool = approval.mcpTool ?: return
         if (_state.value.allowing != null) return
         _state.update { it.copy(allowing = approval.id, error = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 val unsaved = try {
                     if (!tools.allowTool(tool, chat = true, headsDown = headsDownToo)) {

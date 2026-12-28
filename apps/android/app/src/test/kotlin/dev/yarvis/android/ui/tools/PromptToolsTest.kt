@@ -6,6 +6,9 @@ import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -22,7 +25,7 @@ class PromptToolsTest {
 
     @Test
     fun `a rating is saved with the hash and suggestion the user was shown, then read again`() = runTest {
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         advanceUntilIdle()
 
@@ -40,7 +43,7 @@ class PromptToolsTest {
     @Test
     fun `a tool that changed since the call can't be rated from its prompt`() = runTest {
         api.ratedTools = mapOf(send.id to RatedTool("h9", suggestedRisk = "write"))
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         advanceUntilIdle()
 
@@ -54,7 +57,7 @@ class PromptToolsTest {
 
     @Test
     fun `a refused rating says so after the tool is read again`() = runTest {
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         advanceUntilIdle()
         api.toolChanged = true
@@ -74,7 +77,7 @@ class PromptToolsTest {
             send.id to RatedTool("h1", suggestedRisk = "write", server = server),
             list.id to RatedTool("h2", suggestedRisk = "read", server = server),
         )
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send, list))
         advanceUntilIdle()
 
@@ -87,7 +90,7 @@ class PromptToolsTest {
 
     @Test
     fun `a failed read keeps the last answer and says why`() = runTest {
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         advanceUntilIdle()
         api.sideError = IOException("timeout")
@@ -102,7 +105,7 @@ class PromptToolsTest {
     @Test
     fun `a tool gone from its server is loaded with nothing to show`() = runTest {
         api.ratedTools = emptyMap()
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         assertTrue(tools.state.value.getValue(send).canRemember)
         advanceUntilIdle()
@@ -116,7 +119,7 @@ class PromptToolsTest {
     @Test
     fun `a prompt answered while its tool is read doesn't come back`() = runTest {
         val gate = CompletableDeferred<Unit>().also { api.ratingGate = it }
-        val tools = PromptTools(api, this)
+        val tools = PromptTools(api, this, this)
         tools.show(setOf(send))
         testScheduler.runCurrent()
         tools.show(emptySet())
@@ -128,7 +131,8 @@ class PromptToolsTest {
 
     @Test
     fun `nothing is saved once the user signs out`() = runTest {
-        val tools = PromptTools(api, this, mayAct = { false })
+        val writes = CoroutineScope(SupervisorJob()).also { it.cancel() }
+        val tools = PromptTools(api, this, writes)
         tools.show(setOf(send))
         advanceUntilIdle()
         tools.setRisk(send, ToolRisk.Read)

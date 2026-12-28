@@ -109,8 +109,9 @@ struct FieldPromptsView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("Chat is waiting on you").font(.caption).foregroundStyle(.secondary).padding([.top, .horizontal], 12)
                         ToolApprovalBar(request: front, waitingCount: thread.approvals.count - 1, shortcuts: false,
+                                        client: thread.client, saving: thread.remembering.contains(front.id),
                                         answer: { thread.answer(front, approved: $0); returnFocus() },
-                                        alwaysAllow: { thread.alwaysAllow(front); returnFocus() })
+                                        alwaysAllow: { thread.alwaysAllow(front, headsDownToo: $0); returnFocus() })
                     }
                 }
             }
