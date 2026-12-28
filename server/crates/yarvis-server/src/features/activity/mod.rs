@@ -50,7 +50,7 @@ pub fn router() -> Router<AppState> {
 /// `/ingest/activity`, outside `/api` like the other session hooks, on the
 /// scoped attention token plus the PTY's own session token. All a caller can
 /// do is put an event for its own workspace on the Agent Field page, and
-/// change what the live session list says about its own terminal.
+/// change what Yarvis shows its own terminal's agent doing.
 pub fn ingest_router() -> Router<AppState> {
     Router::new().route("/", post(ingest_route))
 }
@@ -148,12 +148,12 @@ async fn ingest_route(
         Ok(hook) => hook,
         Err(e) => return ApiError::bad_request(e).into_response(),
     };
-    // Claude Code also sends its idle notification while a permission prompt
-    // sits unanswered. The turn isn't over then: it carries on once answered.
     let permissions = &state.attention_permissions;
     if hook.is_failed_turn_end() {
         permissions.forget_handed_back(session_key);
     }
+    // Claude Code also sends its idle notification while a permission prompt
+    // sits unanswered. The turn isn't over then: it carries on once answered.
     if !(hook.is_idle_prompt() && permissions.waiting_sessions().contains(session_key)) {
         state.activity.sessions.apply(session_key, &hook);
     }

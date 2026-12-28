@@ -256,8 +256,7 @@ impl PendingPermissions {
             .flatten();
         // Two questions with the same text share one answer key.
         let covers_every_question = texts.is_some_and(|texts| {
-            let unique: std::collections::HashSet<&str> =
-                texts.iter().map(String::as_str).collect();
+            let unique: HashSet<&str> = texts.iter().map(String::as_str).collect();
             answers.len() == unique.len() && answers.keys().all(|k| unique.contains(k.as_str()))
         });
         if !covers_every_question {

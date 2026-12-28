@@ -423,7 +423,7 @@ fn bash_input(command: &str) -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([("command".to_string(), command.into())])
 }
 
-/// Holds a Bash prompt with no attention item, as once the user has seen it.
+/// Holds a Bash prompt with no attention item, as once it is marked read.
 fn hold_prompt(api: &Api, key: &str, command: &str) -> ParkedPermission {
     let request = NewPermissionRequest {
         session_key: key.to_string(),

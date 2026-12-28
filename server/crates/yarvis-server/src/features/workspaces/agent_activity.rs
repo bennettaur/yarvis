@@ -27,10 +27,10 @@ pub enum AgentActivity {
     Blocked,
 }
 
-/// The session keys of the terminals waiting on a permission prompt. Seeing a
-/// prompt's attention item marks it read without answering the prompt, so a
-/// prompt still held, or handed back to the terminal, counts whatever its item
-/// says.
+/// The session keys of the terminals waiting on a permission prompt. Going to
+/// the session from a prompt's attention item marks it read without answering
+/// the prompt, so a prompt still held, or handed back to the terminal, counts
+/// whatever its item says.
 ///
 /// An item that names no workspace is left out: `/ingest/attention` checks a
 /// session key only against the workspace named, so this key went unchecked.

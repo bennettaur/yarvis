@@ -188,6 +188,20 @@ mod activity_ingest {
         assert_eq!(seen.last_action.as_deref(), Some("Read README.md"));
     }
 
+    fn bash_request(session_key: &str) -> NewPermissionRequest {
+        NewPermissionRequest {
+            session_key: session_key.into(),
+            workspace_id: None,
+            workspace_name: None,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::Map::new(),
+            cwd: None,
+            permission_mode: None,
+            last_reply: None,
+            last_prompt: None,
+        }
+    }
+
     #[tokio::test]
     async fn an_idle_notification_ends_the_turn_unless_a_permission_prompt_is_open() {
         let api = Api::without_db().await;
@@ -205,17 +219,7 @@ mod activity_ingest {
         ingest(&api, &pre_tool_use()).await;
 
         let store = &api.state.attention_permissions;
-        let request = NewPermissionRequest {
-            session_key: key.clone(),
-            workspace_id: None,
-            workspace_name: None,
-            tool_name: "Bash".into(),
-            tool_input: serde_json::Map::new(),
-            cwd: None,
-            permission_mode: None,
-            last_reply: None,
-            last_prompt: None,
-        };
+        let request = bash_request(&key);
         let parked = store.park(request.clone()).unwrap();
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Research));
@@ -232,7 +236,7 @@ mod activity_ingest {
         };
         assert!(store.decide(&parked.info.id, allow));
         ingest(&api, &pre_tool_use()).await;
-        let handed_back = store.park(request.clone()).unwrap();
+        let handed_back = store.park(request).unwrap();
         assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Research));
@@ -240,14 +244,19 @@ mod activity_ingest {
         store.settle(&key, Some(("Bash", &serde_json::Map::new())));
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Idle));
+    }
 
-        // An API error that ends the turn also ends the wait in the terminal,
-        // but a prompt still held here is left alone.
+    #[tokio::test]
+    async fn a_failed_turn_forgets_prompts_handed_back_but_not_held_ones() {
+        let api = Api::without_db().await;
+        let key = session_key(WORKSPACE_ID);
+        let store = &api.state.attention_permissions;
+        let request = bash_request(&key);
         let handed_back = store.park(request.clone()).unwrap();
         assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
         let mut failure = json!({
             "hook_event_name": "StopFailure",
-            "session_id": session,
+            "session_id": "d8cb83ea-8ef9-42b0-95b2-bf4602c282bc",
             "agent_id": "sub-1",
         });
         ingest(&api, &failure).await;

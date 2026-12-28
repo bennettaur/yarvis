@@ -5,8 +5,8 @@
 //! it is *waiting*: `completed` when a turn ends, `idle` when it sits at its
 //! prompt, `permission` when it is blocked on a tool approval. None of them
 //! says it is working, but a working agent writes its transcript. So a
-//! transcript written after the last waiting signal is a turn under way, and a pending
-//! permission prompt is a dialog the typed text would answer instead of
+//! transcript written after the last waiting signal is a turn under way, and a
+//! pending permission prompt is a dialog the typed text would answer instead of
 //! reaching the agent.
 //!
 //! This is a guess, not a guard. It errs towards asking: a session killed
