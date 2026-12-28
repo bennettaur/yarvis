@@ -12,6 +12,7 @@ folder.
   in `Tab`, `Tab.root()` and `TabIcon`. Apart from the More icons, these live in
   `MainActivity.kt`, and `NavStateTest` covers the rules.
 - A page's view model sends changes and answers in the `writes` scope it is given,
-  never in `viewModelScope`, which leaving the page cancels.
+  never in `viewModelScope`, which leaving the page cancels. Following a provision is the
+  exception, since the server finishes it whoever is watching.
 - The toolchain is pinned in this folder's `mise.toml`; build and test as the
   README describes.

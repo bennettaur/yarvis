@@ -62,7 +62,7 @@
   // text than fits is dragged sideways.
   const scaleText = () => {
     const fitted = Math.floor((container.clientWidth / (term.cols * cellWidth)) * 10) / 10;
-    term.options.fontSize = clampFont(Math.min(DEFAULT_FONT, fitted) + chosenFont - DEFAULT_FONT);
+    term.options.fontSize = clampFont(clampFont(Math.min(DEFAULT_FONT, fitted)) + chosenFont - DEFAULT_FONT);
     // The prompt is at the bottom, and the keyboard can leave too little room for every row.
     container.scrollTop = container.scrollHeight;
   };
@@ -198,9 +198,10 @@
     write(b64) {
       term.write(decode(b64), reportModes);
     },
+    // `ESC c` through the write queue: output already in it is drawn first, and an escape
+    // sequence that a dropped connection cut in half ends here rather than eating what follows.
     reset() {
-      term.reset();
-      reportModes();
+      term.write("\x1bc", reportModes);
     },
     // Through the write queue, so output already in it is drawn first, at its own size.
     resize(cols, rows) {
