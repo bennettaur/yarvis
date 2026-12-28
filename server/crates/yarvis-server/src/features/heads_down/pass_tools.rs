@@ -17,13 +17,18 @@ use yarvis_llm::schema::{UuidString, typed_tool};
 use super::attention::{MergeAnnouncement, MergeRisk, announce_merge, ask_user, merge_key};
 use super::merge_feedback::{MergeFeedbackLoader, MergeSubject, holds_merge};
 use super::policy::AnnouncedMerges;
+use super::reply_approvals::reply_question;
 use super::routines::{
     EVERY_PATTERN, NAME_PATTERN, NewRoutine, NightShiftMode, RoutineFileError, write_routine_file,
 };
 use super::service::{QuestionInput, QuestionKind};
 use crate::AppState;
+use crate::features::agent_tools::store::list_registry_tools_in;
 use crate::features::attention::nav_target::AttentionNavTarget;
 use crate::features::attention::tools::nav_target_variants;
+use crate::features::chat::tool_family::ToolPolicy;
+use crate::features::mcp::call_reason::split_call_reason;
+use crate::features::mcp::chat_tools::model_tool_key;
 use crate::features::web::extract::has_invisible_chars;
 use crate::features::work_streams::service::{
     UpdateOptions, UpdateStreamInput, get_stream, update_stream,
@@ -305,9 +310,31 @@ struct AskUserInput {
     /// The name of the tool the question is about, if any, e.g. jira_transition_issue
     #[schemars(length(max = 100))]
     action: Option<String>,
+    /// Only to ask before posting a message to Slack or email: the call that would post it. The user sees its destination and text, and agreeing lets that exact call run once. Yarvis writes the headline and the options, and shows your question and situation under the call, so leave options and action out
+    post: Option<PostInput>,
 }
 
-const ASK_USER: &str = "Ask the user something only they can answer. They answer on the Heads down page, maybe hours later; you don't wait. Their answer reaches a later pass. Give a streamId and that stream is marked waiting on them. Offer options when the answer is a choice, so it can be stored as a decision and reused. question and situation are both required. Keep the question short and put the background in situation; a call over any limit below fails.";
+#[derive(Deserialize, JsonSchema)]
+struct PostInput {
+    /// The posting tool, by its id or callAs name
+    #[schemars(length(min = 1, max = 300))]
+    tool: String,
+    /// The call's exact arguments. Give the message as an empty string when the user is to write it as their answer
+    args: serde_json::Map<String, Value>,
+}
+
+/// The registry id and content hash of the tool a pass named by id or callAs
+/// name. One the user turned off isn't found, since the call would be refused.
+async fn named_tool(db: &PgPool, name: &str) -> Result<Option<(String, String)>, ToolError> {
+    let registry = list_registry_tools_in(db).await.map_err(failed)?;
+    Ok(registry
+        .into_iter()
+        .filter(|t| t.policy != ToolPolicy::Disabled)
+        .find(|t| t.id == name || model_tool_key(&t.id) == name)
+        .map(|t| (t.id, t.content_hash)))
+}
+
+const ASK_USER: &str = "Ask the user something only they can answer. They answer on the Heads down page, maybe hours later; you don't wait. Their answer reaches a later pass. Give a streamId and that stream is marked waiting on them. Offer options when the answer is a choice, so it can be stored as a decision and reused. To ask before posting a message, give post and no options. question and situation are both required. Keep the question short and put the background in situation; a call over any limit below fails.";
 
 fn ask_user_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
     typed_tool("ask_user", ASK_USER, move |input: AskUserInput, _| {
@@ -325,30 +352,46 @@ fn ask_user_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
                     return Ok(refusal(WATCH_REPORTED_ONLY));
                 }
             }
-            let asked = ask_user(
-                db,
-                &QuestionInput {
-                    kind: QuestionKind::Question,
-                    question: input.question.clone(),
-                    stream_id: input.stream_id,
-                    situation: Some(input.situation),
-                    options: input.options.unwrap_or_default(),
-                    action: input.action,
-                    tool_args: None,
-                    tool_hash: None,
-                    decision_review: None,
-                },
-                None,
-            )
-            .await
-            .map_err(failed)?;
+            let mut question = QuestionInput {
+                kind: QuestionKind::Question,
+                question: input.question.clone(),
+                stream_id: input.stream_id,
+                situation: Some(input.situation),
+                options: input.options.unwrap_or_default(),
+                action: input.action,
+                tool_args: None,
+                tool_hash: None,
+                decision_review: None,
+                replaces: None,
+            };
+            if let Some(post) = input.post {
+                let Some((tool, tool_hash)) = named_tool(db, &post.tool).await? else {
+                    return Ok(refusal(
+                        "no tool you can use has that id: use an id or callAs name from search_tools",
+                    ));
+                };
+                let args = split_call_reason(Value::Object(post.args)).1;
+                let situation = question.situation.take().unwrap_or_default();
+                match reply_question(&deps.state, &tool, &args, &input.question, &situation).await {
+                    Ok(reply) => {
+                        question.question = reply.question;
+                        question.situation = Some(reply.situation);
+                        question.options = reply.options;
+                        question.action = Some(tool);
+                        question.tool_hash = Some(tool_hash);
+                        question.tool_args = Some(args);
+                    }
+                    Err(reason) => return Ok(refusal(&reason)),
+                }
+            }
+            let asked = ask_user(db, &question, None).await.map_err(failed)?;
             if let Some(id) = input.stream_id {
                 update_stream(
                     db,
                     id,
                     UpdateStreamInput {
                         status: Some(WorkStreamStatus::WaitingOnUser),
-                        waiting_on: Some(Some(input.question)),
+                        waiting_on: Some(Some(question.question)),
                         ..Default::default()
                     },
                     UpdateOptions::default(),

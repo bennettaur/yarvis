@@ -938,7 +938,7 @@ answers. These features aim at that wait:
 - **Learn from corrections.** Gate answers, notes, reported problems and the
   checkers' findings are already stored with their runs. The retro suggests
   playbook, line and instruction changes from them, which you apply, like the
-  review-reflection routine does. It runs once a week over every run rather than
+  generation-reflection routine does. It runs once a week over every run rather than
   at the end of each: one run's corrections are rarely a pattern, and a model
   run per merged PR would mostly report nothing.
 - **Optional daily note.** A shipped routine, off by default, leaves a note in
@@ -983,8 +983,8 @@ These are EcoVadis repos worked on from the personal Yarvis.
 - `inFlight: { limit: N, mode: warn }`, with a factory-wide threshold too.
 - Heads-down's standing guidance says how to get reviews, with the Slack MCP
   tools, and each repo's `pickReviewer` adds the channel or team for that repo.
-  Posting runs through heads-down, which asks before reaching people unless you
-  allowed the tool for heads-down.
+  Posting runs through heads-down, which posts only a message you agreed
+  to.
 
 ## Safety
 

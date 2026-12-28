@@ -388,7 +388,11 @@ pub async fn check_out_at(
     // The checkout itself runs without credentials, so whatever the tree
     // needs is downloaded first, in one batch.
     prefetch_tree(runners, clone_path, sha).await?;
-    checkout_worktree(runners.local.as_ref(), worktree, sha).await?;
+    let checkouts = &state.review_workspaces.checkouts;
+    checkouts.add(&worktree.to_string_lossy());
+    let checked_out = checkout_worktree(runners.local.as_ref(), worktree, sha).await;
+    checkouts.add(&worktree.to_string_lossy());
+    checked_out?;
     Ok(())
 }
 

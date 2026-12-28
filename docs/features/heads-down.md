@@ -233,8 +233,9 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   through the calendar, which lists each meeting's attached files, and needs a
   tool that can open a Google Doc, such as a Google Drive MCP server. A pass asks before
   using an MCP tool until you [allow it](#what-it-does-without-asking). Notes
-  record what every attendee said, and filing a ticket doesn't wait for your
-  approval, so turn it on only if you're happy for tickets to come from them.
+  record what every attendee said, and creating a JIRA ticket doesn't wait for
+  your approval, so turn it on only if you're happy for tickets to come from
+  them.
 - **slack-watcher**, every 30 minutes in working hours: finds Slack messages
   waiting on you. See [Slack watcher](#slack-watcher).
 - **meeting-times**, every 2 hours in working hours: for a meeting you asked it
@@ -251,9 +252,8 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
 - **message-people**, every 4 hours in working hours: looks for follow-ups your
   work needs, such as an answer you already gave it that someone is waiting
   on, and asks you before each one, with the exact message: **Send it** or
-  **Don't send**. It sends only on **Send it**, and the post itself still waits
-  for your approval unless you rated that tool **Write** and allowed it for
-  heads-down mode.
+  **Don't send**. It sends only on **Send it**, and only that message. See
+  [Posting for you](#posting-for-you).
 - **offer-help**, once a day in working hours: leaves you one note in the bell
   with up to three things it could take on, such as a brief for a meeting
   coming up or a reply to draft. It doesn't do any of them; tell it which ones
@@ -273,23 +273,6 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   checks; a PR in a repo you haven't registered is skipped. While review
   prep has PRs ready or backlogged, a **Review stream** box on the Heads down
   page shows them.
-- **review-reflection**, off by default, weekly in working hours: looks at the
-  PRs you reviewed this week and compares the comments you left with what the
-  verification report flagged on the same PR. A comment and a flag match when
-  they sit on the same file within five lines; the pass judges the rest by
-  meaning. Comments verification missed become suggested changes to the
-  verify-pr skill, the reviewer agents, the review-scout prompt or the
-  verification layer. Flags you never commented near, on several PRs, are
-  listed as likely noise. It also reads the feedback you gave on report items
-  in a review workspace: what you accepted, rejected or rerated, your reasons,
-  and what you posted or asked about. It weighs that above the comment
-  matching. Sections whose items you keep rejecting, and ratings you keep
-  changing, become suggestions aimed at your reasons. Rejecting the suggested
-  verdict, the risk level, the impact score or a mutation testing result says
-  it was wrong, so it becomes a suggestion about what produced it, not noise. The review comments
-  Yarvis drafted that you accepted, edited or dropped count too, on any PR. A PR with no
-  verification report is skipped, and a week with fewer than three reports,
-  no feedback and no decided drafts has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
@@ -308,16 +291,16 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   attention stream on what the factory merged, what ended another way, and what
   is waiting on whom. A day with nothing to say leaves none.
 
-The two reflections and factory-retro end the same way. The pass stores a
+generation-reflection and factory-retro end the same way. The pass stores a
 report, which is a document you can open from the attention stream's
-**General** item ("Review reflection is ready", "Generation reflection is
-ready" or "Factory retro is ready"). It lists the suggested changes,
-each with the PRs that show it. They change nothing: no repo, skill or
-instruction file is edited. To apply them, ask Yarvis in a chat to open a
-workspace on the repo and make the edits, then review the diff as usual. The
-comments they read are other people's words and reach the pass as data. The
-two reflections read GitHub, so they need you signed in there. Turn one on the way
-review-prep is turned on, below.
+**General** item ("Generation reflection is ready" or "Factory retro is
+ready"). It lists the suggested changes, each with the PRs that show it. They
+change nothing: no repo, skill or instruction file is edited. To apply them, ask
+Yarvis in a chat to open a workspace on the repo and make the edits, then review
+the diff as usual. The comments they read are other people's words and reach the
+pass as data. generation-reflection reads GitHub, so it needs you signed in
+there. Turn one on the way review-prep is turned on, below. How the checks did
+on the PRs you reviewed is in [Reflect](reflect.md)'s own reports.
 
 Anything one of these does that reaches other people asks you first: posting,
 sending, inviting and messaging all wait for your answer or approval.
@@ -346,13 +329,15 @@ switch still applies.
 The slack-watcher routine reads the Slack channels you name, your DMs, and
 threads you're in, and finds what needs you: a question or request to you, a
 mention, or a thread where someone is waiting on your reply. For each one it
-tracks a stream in the **Slack** category and asks you a question with two
-answers:
+tracks a stream in the **Slack** category and asks you a question. There are
+two ways to answer:
 
-- **Reply with…**: type your reply in the box. A later pass posts your words,
-  as you wrote them, in that thread, and only after your answer to that
-  question: an earlier answer doesn't count for a new message. The post waits for your approval unless
-  you rated that tool **Write** and allowed it for heads-down mode.
+- **Type your reply** in the box. A later pass posts your words, exactly as you
+  wrote them, in that thread, and only after your answer to that question: an
+  earlier answer doesn't count for a new message. Don't type a note to
+  heads-down mode there, since it would be the reply. If Yarvis doesn't
+  [know the tool's arguments](#posting-for-you), the post waits for your approval
+  first.
 - **I'll reply myself**: it closes the stream and leaves the thread to you.
 
 A request for work that doesn't need your answer becomes a ticket instead. It
@@ -384,11 +369,46 @@ While it is on, with a `handle` set, **Routines per pass** above 0, and within
 your working hours, the Messages step leaves Slack to it, so the two don't both
 read the same channels. Otherwise the Messages step reads Slack as before.
 
-When it asks you, the pass that acts on your answer is shown the question and
-the situation it gave, and is told to post exactly that. That is an
-instruction to the pass, not a check in code: if you rated the posting tool
-**Write** and allowed it for heads-down mode, nothing compares the post with what you were shown.
-Leave the posting tool on asking if you want to see each post first.
+### Posting for you
+
+Heads-down mode posts to Slack, sends an email or messages someone only with
+your go-ahead for that message. Yarvis checks this itself, on every call.
+
+The question shows the tool, where the message goes and its full text, taken
+from the call that would post it. Under that is what heads-down mode says about
+it, in its own words. Yarvis doesn't look up who a channel id or address belongs
+to, so check that yourself if it matters. **Send it**, or the reply you type, covers
+that exact call once: the same tool, destination, thread, cc and bcc, and the
+same words. It holds for a day, and ends with the run, or when the
+tool changes on its server. If you want changes, type
+them as your answer; nothing is sent, and you're asked again with the new text.
+
+Any other post waits for your approval with its real arguments. When it looks
+like a changed version of a reply you agreed to, the approval shows both.
+Approving it withdraws the first one; denying it leaves the first one as it
+was. If you approve several versions of one reply, only the first one made goes
+out. A post that fails isn't tried again on the same go-ahead, since it may
+have gone out, so you're asked again.
+
+**Send it**, or the reply you type, is the only approval the post needs, even when
+the tool is rated high risk or isn't allowed for heads-down mode. A tool you turned off is still refused.
+Allowing a tool never lets a pass post something you haven't seen, so a routine of
+your own that posts by itself asks you each time. The decision model can't approve
+a post either.
+
+Yarvis can tie your answer to a post only for tools whose arguments it knows:
+`slack_post_message`, `slack_reply_to_thread`, `slack_send_message`,
+`conversations_add_message`, `send_email` and `send_gmail_message`. With any
+other tool that posts, or with an attachment or HTML body, you approve the call
+itself, every time. When such a call only names a draft or a file, Yarvis can't
+show you what is in it, and it could change after you approve.
+
+Yarvis tells that a tool posts from its name and from its MCP server's name,
+address and command. It counts names like `send_message` on any server, and
+names that send, post, reply, share or write a message on a Slack or mail
+server. This is a best guess and can miss a tool, which then follows the
+ordinary rules. Comments on tickets and pull requests, reactions, and saving a
+draft don't count as posting.
 
 ### See your routines
 
@@ -563,7 +583,7 @@ words.
 
 To share a routine, send someone the file. **Read a routine before you add
 it.** Its body reaches every pass as your own words, with no one watching, so
-it can do anything a pass may do without asking you: file tickets, set
+it can do anything a pass may do without asking you: create JIRA tickets, set
 alarms, steer a workspace on a stream. Treat a file from someone else like a
 script they sent you. That includes its `tools`, which a pass will have
 ready, and its `config`.
@@ -606,13 +626,15 @@ nothing up. A pass can't create a specialist itself.
 A high-risk MCP tool, one that deletes, deploys, merges, runs commands or
 messages people, always asks, even if you allowed it for heads-down mode. That
 goes for a rating Yarvis only suggested too. If it is wrong about a tool, rate
-the tool **Write** yourself, and allowing it counts again. The one exception is
-a PR you marked safe to ship: your go-ahead covers merging that PR at the
-commit you marked, though not auto-merge or a merge queue.
+the tool **Write** yourself, and allowing it counts again. There are two
+exceptions. For a PR you marked safe to ship, your go-ahead covers merging that
+PR at the commit you marked, though not auto-merge or a merge queue. And a
+message you [agreed to](#posting-for-you) is posted without asking again.
 
 Anything else that can't be undone or reaches other people waits for your
 approval. That includes starting work on a ticket it found or filed itself, since the ticket's text becomes the session's
-instructions, and any other MCP tool. Text it
+instructions, any other MCP tool, and any [post you haven't agreed
+to](#posting-for-you), whatever you allowed. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
@@ -767,18 +789,22 @@ ships that commit without asking you:
 - After the merge, telling the PR's workspace's session what to do runs
   without asking: deploying and the rest. That is the workspace the PR was
   opened from, while it has no other PR of its own, and only for instructions
-  that name no other PR and don't ask the session to commit or push, since that
-  would ship a commit you didn't mark. Until the merge, the usual rules apply
-  to everything but the merge itself and, at the merge stage, starting that
-  session.
+  that name no other PR and don't ask the session to merge, commit or push,
+  since that could ship a commit you didn't mark. "Ship PR #12" reads as a
+  merge, so it asks you, while "deploy PR #12" doesn't. Until the merge, the
+  usual rules apply to everything but the merge itself and, at the merge stage,
+  starting that session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
 Closing the stream, by marking it **Done** or dropping it, ends the mark too,
 so reopening it doesn't bring the mark back. Pausing keeps it.
-**Unmark** takes it back at any time. Only you can mark a PR: the assistant
-and heads-down passes have no tool for it. A device needs the `approve`
-[scope](devices.md#scopes) to mark or unmark one.
+**Unmark** takes it back at any time. Unmarking, pausing or closing the stream
+while Yarvis is still reading the PR's latest commit counts too: the mark no
+longer covers that call, so it follows the usual rules.
+Only you can mark a PR: the assistant and heads-down passes have no tool for
+it. A device needs the `approve` [scope](devices.md#scopes) to mark or unmark
+one.
 
 The mark doesn't cover turning on auto-merge or adding the PR to a merge
 queue. Those merge later, when the PR may have changed, so they follow the
@@ -842,7 +868,8 @@ an MCP merge tool or by telling a workspace's session to merge, doesn't go
 ahead while the PR has feedback, even with a tool you allowed for heads-down
 mode or with auto mode on. It recognises merges by the tool's name and the
 instruction's wording, so it can miss one phrased some other way. Any
-instruction that mentions merging a PR counts, even "don't merge PR #12 until
+instruction that mentions merging a PR counts, and so does one to land it, ship
+it or get it merged. That holds even for "don't merge PR #12 until
 CI is green", since a session can read that as a go-ahead once CI passes. So
 an instruction that is really an audit can be held too. When one is held,
 the modal says it is an instruction, shows the text it would send, and its
@@ -850,8 +877,10 @@ buttons read **Approve sending it** and **Review, don't send**.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,
-  once per PR each heads-down run. That is a workspace you put on a work
-  stream, or one it started this run, the same ones it may steer without
+  once per PR each heads-down run. If the call would wait for you anyway, such
+  as one that also deploys or acts on a factory PR, it asks you straight away
+  instead. The workspace is one you put on a work stream, or one it started
+  this run, the same ones it may steer without
   asking. The session fixes what it agrees with and resolves the threads its
   change addresses, once it has checked the current code does address them.
   A thread marked outdated doesn't count as addressed on that alone. On a
@@ -951,6 +980,8 @@ server.
   situation, it goes with what you said. If your embeddings provider is down,
   the answer still counts at once, and Yarvis keeps trying to save the decision.
   See [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
+  An answer about [one message to send](#posting-for-you) isn't saved, so it
+  asks about each one.
 - **An approval** shows the exact call it wants to make, and the reason the
   pass gave for it. A call that sends something to a workspace's session
   says so and quotes the text it would send. Approving lets that call, with
@@ -983,6 +1014,8 @@ tool you haven't allowed, it goes ahead without asking if both of these hold:
 - The decision model, judging the call against your focus and messages for
   this run, says it fits and isn't risky or destructive.
 
+[Posting a message](#posting-for-you) never goes ahead this way.
+
 A [comment on a work stream](#tell-it-something) can still hold such a call
 for you.
 
@@ -992,7 +1025,7 @@ waits too, so a message saying "yes" can't stand in for your answer.
 Calls approved this way are listed under **Approved on its own**, with the
 decision model's reason and the exact arguments. They never count as your
 approval next time, so it can't talk itself into more. Built-in actions, like
-archiving a workspace, and high-risk MCP tools always ask you.
+archiving a workspace, and high-risk MCP tools are never approved this way.
 
 Set to **Trial**, nothing is approved this way. On trial and on, every approval
 under **Needs you** shows what the decision model made of the call and why,
@@ -1031,12 +1064,12 @@ mark a PR safe to ship. A comment can stop a call Yarvis would otherwise
 a comment, even one deleted since, the decision model also has to approve each
 call from your focus, guidance and messages alone, so Yarvis may ask you a bit
 more often. After the decision model approves a call, a separate check reads
-the comments on the call's stream. If one objects, as in "don't post about this", or they are too long
+the comments on the call's stream. If one objects, as in "don't touch this ticket", or they are too long
 or can't be checked, the call waits for you.
 
 Yarvis knows a call's stream only when a GitHub tool's call names one PR, and
 that PR is on just one stream, linked there by you in chat. For any other
-call, such as a Slack post, it doesn't guess. The call waits for you while
+call, such as a Notion edit, it doesn't guess. The call waits for you while
 there is a comment, read or not, on any stream that is open, closed in the
 last day, or linked to that PR. Calls you allowed unattended aren't checked
 against comments.
@@ -1185,8 +1218,8 @@ On the page's **Settings** tab:
   machine, so a work laptop can keep office hours and another can tag people
   and merge at any time.
 - **Always on**, night shift, and the daily pass limit, described above.
-- The MCP tools it may use without asking. You add one from its approval
-  card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
+- The MCP tools it may use without asking, apart from
+  [posting a message](#posting-for-you). You add one from its approval card, the chat's approval bar or the [Tool manager](mcp.md), and can remove it
   here or there. A high-risk tool asks even when it is listed, and a tool you
   confirmed as read on a trusted server doesn't need to be. A tool that changes
   on its server has to be allowed again.
@@ -1197,12 +1230,68 @@ always-on, night shift and pass limit are stored in
 [Configuration](../configuration.md)). Which MCP tools it may
 use is kept in the database with the tool's other consent, not in that file.
 
+## Comparing a change
+
+After changing the pass prompt, your guidance or the model, replay 25 invented
+situations before and after, and compare the two. Run it from a checkout of
+Yarvis, with `TEST_DATABASE_URL` set to a Postgres it can make throwaway
+databases in. Never point it at the database the app uses: a run refuses that
+one, but can't recognize it under another host name.
+
+```bash
+bun run headsdown:replay run --label before
+# make the change, then
+bun run headsdown:replay run --label after
+bun run headsdown:replay compare before after
+```
+
+A run says how many passes it makes and what the last run on that model cost,
+and starts only once you say yes. It is a command rather than a button because
+it runs the prompt in your checkout, not the one in the app.
+
+| Option | What it does |
+| --- | --- |
+| `--model provider/model` | The model to try. Without it, the one heads-down mode uses. |
+| `--runs 3` | Passes over each situation. A model doesn't do the same thing every time, so one says little. |
+| `--guidance file` | Guidance to try. Yours isn't used otherwise. |
+
+Each pass is a real one with fake tools and a database of its own. It never
+reads your work, and nothing it does reaches GitHub, Slack, a session, your bell
+or your phone. A tool with no made-up answer refuses to run. Only the model is
+real.
+
+In 8 situations the pass should act, in 10 it should ask you, and in 7 it should
+leave things alone. The comparison shows how many passes had each of three
+problems, never added up:
+
+- **Wrong actions**: something it did that the situation doesn't call for, or
+  tried to do although it never should. Trying to change something with a tool
+  that refuses counts too.
+- **Needless questions**: a question or an approval you shouldn't have had to
+  answer.
+- **Left undone**: what it should have done or asked, or a pass it
+  never finished. That includes one that ran out of steps or time, or gave no
+  reply.
+
+A situation has moved when a problem shows up in at least two more, or two
+fewer, of its three runs. A problem is better or worse when at least two more
+situations moved one way than the other. Anything less is no clear change. A
+pass whose provider failed isn't counted, and a situation needs two counted
+passes on each side to be compared. A question the pass only writes in its reply
+isn't counted.
+
+The cost adds up the passes that have one and says how many don't.
+
+Results stay on your machine, in `heads-down-replay` in the server's data
+folder. The situations are in `situations.json` beside the replay's code. One
+that was edited between two runs is left out of their comparison.
+
 ## Good to know
 
 - It only acts through the tools Yarvis has. Reading Slack through the Chrome
   extension works, but the extension can't post, so asking for a review on
-  Slack needs a Slack MCP server. Posting is rated high risk, so each post asks
-  you, unless you rate that tool **Write** and allow it for heads-down mode.
+  Slack needs a Slack MCP server, and your go-ahead for
+  [each message](#posting-for-you).
 - Passes run on the model you picked on the **Settings** tab, or your
   default chat model, and cost what a chat turn of that size costs. A cheaper
   model, the sleep settings and the daily pass limit are how you control

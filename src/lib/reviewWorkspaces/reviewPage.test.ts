@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { draftComments } from "./decision";
+import type { FeedbackItem } from "./feedback";
 import type { MutationRun } from "./mutation";
 import {
   claimBadge,
+  claimCounts,
   type ItemTarget,
   impactTarget,
   mutationTarget,
@@ -18,6 +20,8 @@ import {
   DEFAULT_SECTIONS,
   type EvidenceEntry,
   type EvidenceItem,
+  type PreventionSuggestion,
+  type ProofOutcome,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -428,20 +432,22 @@ describe("what folds", () => {
     const shown = page({
       bugs: check(finding("high", { severity: "high" }), finding("low", { severity: "low" })),
       improvements: check(finding("idea", { severity: "high" })),
-      quality: check(finding("refuted", { severity: "low", secondOpinion: disagree })),
+      quality: check(finding("disproved", { secondOpinion: disagree, folded: true })),
+      performance: check(finding("disputed", { secondOpinion: disagree })),
       risk: risk({ concerns: [{ title: "unrated", detail: "" }] }),
       claims: { items: [claim({ status: "verified" }), claim()], gaps: [] },
     });
-    expect(titles(shown.needsAnswer)).toEqual(["high", "Works offline", "unrated"]);
+    expect(titles(shown.needsAnswer)).toEqual(["high", "Works offline", "disputed", "unrated"]);
     expect(titles(shown.low)).toEqual(["low"]);
     expect(titles(shown.followUps)).toEqual(["idea"]);
-    expect(titles(shown.settled)).toEqual(["refuted"]);
+    expect(titles(shown.disproved)).toEqual(["disproved"]);
+    expect(shown.disproved[0]?.opinion).toEqual(disagree);
     expect(shown.claims.map((c) => c.status)).toEqual(["verified"]);
   });
 
   it("never folds a malicious-intent or security finding", () => {
     const low = (title: string, over: Partial<VerificationFinding> = {}) =>
-      finding(title, { severity: "low", secondOpinion: disagree, ...over });
+      finding(title, { severity: "low", secondOpinion: disagree, folded: true, ...over });
     const shown = page(
       {
         malice: check(low("m")),
@@ -453,30 +459,50 @@ describe("what folds", () => {
       { verdictOn: () => "rejected" },
     );
     expect(titles(shown.needsAnswer).sort()).toEqual(["i", "m", "q", "r", "s"]);
-    expect([...shown.low, ...shown.followUps, ...shown.settled]).toEqual([]);
+    const { low: lows, followUps, disproved, rejected } = shown;
+    expect([...lows, ...followUps, ...disproved, ...rejected]).toEqual([]);
   });
 
-  it("settles a rejected low finding, follow-up or risk concern, but not a refuted concern", () => {
+  it("leaves a disproved finding out of the verdict and its reasons", () => {
+    const report = (folded?: true) => ({ bugs: check(finding("b", { folded })) });
+    expect(page(report()).verdict).toBe("unknown");
+    expect(page(report()).reasons).toHaveLength(1);
+    expect(page(report(true)).verdict).toBe("ready");
+    expect(page(report(true)).reasons).toEqual([]);
+  });
+
+  it("puts what the server folded for a rejection with what the reviewer rejected, and leaves the rest in view", () => {
+    const rejectedBefore = { reason: "Made up", answers: [] };
+    const folding = {
+      rejectedBefore: { ...rejectedBefore, folds: true as const },
+      folded: true as const,
+    };
+    const shown = page({
+      bugs: check(finding("again", folding)),
+      quality: check(
+        finding("both", { ...folding, secondOpinion: disagree }),
+        finding("noted", { rejectedBefore, folded: true, secondOpinion: disagree }),
+      ),
+      tests: check(finding("worse", { rejectedBefore, severity: "high" })),
+      security: check(finding("hole", { rejectedBefore })),
+    });
+    expect(titles(shown.rejected).sort()).toEqual(["again", "both"]);
+    expect(titles(shown.disproved)).toEqual(["noted"]);
+    expect(titles(shown.needsAnswer)).toEqual(["worse", "hole"]);
+    expect(shown.needsAnswer.map((i) => i.rejectedBefore?.reason)).toEqual(["Made up", "Made up"]);
+  });
+
+  it("folds nothing for a rejection the server didn't fold it for", () => {
     const report = {
-      bugs: check(finding("low", { severity: "low" })),
+      bugs: check(finding("low", { severity: "low" }), finding("hole")),
       improvements: check(finding("idea")),
       risk: risk({ concerns: [finding("concern", { severity: "high", secondOpinion: disagree })] }),
     };
-    expect(titles(page(report).needsAnswer)).toEqual(["concern"]);
-    const seen: ItemTarget[] = [];
-    const rejected = page(report, {
-      verdictOn: (target) => {
-        seen.push(target);
-        return "rejected";
-      },
-    });
-    expect(titles(rejected.settled)).toEqual(["concern", "idea", "low"]);
-    expect(rejected.needsAnswer).toEqual([]);
-    expect(seen.map((t) => [t.section, t.kind])).toEqual([
-      ["bugs", "finding"],
-      ["improvements", "finding"],
-      ["risk", "concern"],
-    ]);
+    const shown = page(report, { verdictOn: () => "rejected" });
+    expect(shown.rejected).toEqual([]);
+    expect(titles(shown.needsAnswer)).toEqual(["concern", "hole"]);
+    expect(titles(shown.low)).toEqual(["low"]);
+    expect(titles(shown.followUps)).toEqual(["idea"]);
   });
 });
 
@@ -612,6 +638,53 @@ describe("the list", () => {
     ]);
   });
 
+  it("brings up only a claim its test ran for and didn't show", () => {
+    const proved = (outcome: ProofOutcome, current = true) =>
+      claim({
+        claim: outcome,
+        status: "verified",
+        support: "tested",
+        test: { path: "a.test.ts", line: 3 },
+        path: "a.ts",
+        line: 9,
+        proof: { outcome, reason: `why ${outcome}`, current },
+      });
+    const outcomes = [
+      "proved",
+      "weak",
+      "unchanged",
+      "not-proved",
+      "failed",
+      "flaky",
+      "couldnt-run",
+      "not-run",
+    ] as const;
+    const shown = page({ claims: { items: outcomes.map((o) => proved(o)), gaps: [] } });
+    expect(shown.needsAnswer.map((n) => [n.badge, n.path, n.details])).toEqual([
+      ["claim not proved", "a.test.ts", [{ text: "why not-proved" }]],
+      ["claim test fails", "a.test.ts", [{ text: "why failed" }]],
+      ["claim flaky test", "a.test.ts", [{ text: "why flaky" }]],
+    ]);
+    expect(shown.verdict).toBe("unknown");
+    expect(shown.assessment.concerns).toContain("3 claims their tests don't show");
+    expect(shown.claims.map(claimBadge)).toEqual([
+      "Proved",
+      "Weaker proof",
+      "Unchanged",
+      "Tested",
+      "Tested",
+    ]);
+    // Posted on the test, but still the claim's own feedback.
+    const target = shown.needsAnswer[1]?.target;
+    expect(target?.sectionLabel).toEndWith(": test fails");
+    expect(target?.place).toEqual({ path: "a.test.ts", line: 3 });
+    expect([target?.item.path, target?.item.line]).toEqual(["a.ts", 9]);
+
+    const stale = page({ claims: { items: outcomes.map((o) => proved(o, false)), gaps: [] } });
+    expect(stale.needsAnswer).toEqual([]);
+    expect(claimCounts(stale.claims)).toBe("8 tested");
+  });
+
   it("lists a covered claim by itself when its finding is folded or can't be told", () => {
     const covered = claim({ coveredBy: "bugs", path: "a.ts", line: 11 });
     const folded = page({
@@ -716,6 +789,16 @@ describe("the list", () => {
       ["new", true],
     ]);
     expect(shown.ranAt).toBe("Checks ran at abc1234");
+  });
+
+  it("says which commit reused results are from", () => {
+    const kept = (reusedFrom: string) => ({ result: run({ headSha: reusedFrom, reusedFrom }) });
+    const ranAt = (over: Parameters<typeof items>[0]) => page({}, { items: items(over) }).ranAt;
+    const one = { bugs: kept("0ld5678eeee"), tests: kept("0ld5678eeee") };
+    expect(ranAt(one)).toBe("Checks hold at abc1234, 2 reused from 0ld5678");
+    expect(ranAt({ ...one, risk: kept("1111111eeee") })).toBe(
+      "Checks hold at abc1234, 3 reused from earlier commits",
+    );
   });
 });
 
@@ -983,5 +1066,72 @@ describe("what a drafted comment is about", () => {
         .join("|");
     expect(drafted).toHaveLength(5);
     expect(drafted.map(parts).sort()).toEqual(shown.map(parts).sort());
+  });
+});
+
+describe("what would stop a problem from recurring", () => {
+  const suggestion = (id: string, ...caught: string[]): PreventionSuggestion => ({
+    id,
+    kind: "lint-rule",
+    change: "Ban it",
+    findings: caught.map((title) => ({ section: "bugs", title, path: null, line: null })),
+    check: { name: "bun run check", path: "package.json", line: 9 },
+    pastCases: [],
+    falseAlarms: [],
+    started: false,
+    workspaceId: null,
+  });
+  const report = {
+    bugs: check(finding("worst", { severity: "high" }), finding("minor", { severity: "low" })),
+    quality: check(finding("elsewhere")),
+  };
+  const shownOn = (input: Partial<ReviewPageInput>) => {
+    const p = page(report, input);
+    return [...p.needsAnswer, ...p.low, ...p.followUps, ...p.disproved, ...p.rejected].flatMap(
+      (i) => (i.prevention ? [[i.title, i.prevention.id]] : []),
+    );
+  };
+
+  it("shows once, on the worst finding it would have caught", () => {
+    expect(shownOn({ prevention: [suggestion("a", "worst", "minor")] })).toEqual([["worst", "a"]]);
+    // Another check's finding of the same name isn't the one it is about.
+    expect(shownOn({ prevention: [suggestion("a", "elsewhere")] })).toEqual([]);
+  });
+
+  it("goes on the finding at its line when two share a title", () => {
+    const twice = [3, 40].map((line) => finding("same", { path: "a.ts", line, severity: "high" }));
+    const about = { section: "bugs", title: "same", path: "a.ts", line: 40 };
+    const p = page(
+      { bugs: check(...twice) },
+      { prevention: [{ ...suggestion("a"), findings: [about] }] },
+    );
+    expect(p.needsAnswer.filter((i) => i.prevention).map((i) => i.line)).toEqual([40]);
+  });
+
+  it("gives each finding at most one", () => {
+    const prevention = [suggestion("a", "worst", "minor"), suggestion("b", "worst", "minor")];
+    expect(shownOn({ prevention })).toEqual([
+      ["worst", "a"],
+      ["minor", "b"],
+    ]);
+  });
+
+  it("leaves out a finding the reviewer rejected, wherever that shows", () => {
+    const rejecting = (title: string) => ({
+      prevention: [suggestion("a", "worst", "minor")],
+      verdictOn: (t: ItemTarget) => (t.item.title === title ? ("rejected" as const) : null),
+    });
+    expect(shownOn(rejecting("worst"))).toEqual([["minor", "a"]]);
+    expect(shownOn(rejecting("minor"))).toEqual([["worst", "a"]]);
+    expect(shownOn({ ...rejecting("minor"), prevention: [suggestion("a", "minor")] })).toEqual([]);
+    const answer = { runId: "r", section: "bugs", kind: "finding", itemKey: "k" } as const;
+    const suggests = (answers: (typeof answer & { item: FeedbackItem })[]) => {
+      const hole = finding("hole", { rejectedBefore: { reason: "no", answers } });
+      const shown = page({ bugs: check(hole) }, { prevention: [suggestion("a", "hole")] });
+      return shown.needsAnswer.map((i) => !!i.prevention);
+    };
+    expect(suggests([{ ...answer, item: { title: "hole", detail: "" } }])).toEqual([false]);
+    // Only one like it was rejected.
+    expect(suggests([])).toEqual([true]);
   });
 });

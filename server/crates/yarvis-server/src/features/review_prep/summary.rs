@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::features::review_workspaces::verification::report::Report;
+use crate::features::review_workspaces::verification::report::{Report, is_folded};
 use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +84,7 @@ pub fn summarize_prep(
         .iter()
         .flat_map(|s| list(field(s.as_str()).and_then(|v| v.get("findings"))))
         .chain(list(field("claims").and_then(|v| v.get("gaps"))))
+        .filter(|f| !is_folded(f))
         .collect();
     let severity = |level: &str| {
         findings
@@ -285,6 +286,16 @@ mod tests {
                 "1 medium finding",
             ]
         );
+    }
+
+    #[test]
+    fn leaves_out_what_the_second_opinion_folded() {
+        let mut folded = finding("medium");
+        folded["folded"] = true.into();
+        let r = report(json!({ "tests": { "status": "issues", "findings": [folded] } }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::NoProblems);
+        assert!(summary.reasons.is_empty());
     }
 
     #[test]

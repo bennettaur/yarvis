@@ -582,13 +582,15 @@ straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A factory build that runs in a container shows **In container**: its
-code is in the container, not on this Mac, so the workspace has no files,
-changes or worktrees column, and you can't start a session in it (see
-[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
-same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
-an approved PR still reads as failing. Hover a badge to see the repo, PR number
-and state.
+to it. A workspace with more than 8 shows a count for each state instead, such
+as `✗ 2  ◆ 30`. A factory build that runs in a container shows **In
+container**: its code is in the container, not on this Mac, so the workspace has
+no files, changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A
+repo can have several PRs: one per layer of a stack, an earlier PR on the same
+branch, or one linked by number. The badge shows whatever needs acting on first,
+so a red build on an approved PR still reads as failing. Hover a badge to see
+the repo, PR number and state, or a count's state name.
 
 | Badge | Meaning |
 | --- | --- |
@@ -620,7 +622,8 @@ Badges come from a background PR poll, paced to stay under your GitHub and
 Azure DevOps rate limits:
 
 - Every linked PR that isn't merged refreshes every 15 minutes, even while
-  Yarvis is in the background. For GitHub, all of them are read in one request.
+  Yarvis is in the background. Merged PRs are not read again. GitHub PRs are
+  read 25 to a request. Azure DevOps PRs are read one at a time.
 - While you're in a workspace with Yarvis in front of you, its PRs refresh
   about once a minute, or every 15 minutes once merged or closed. Its branches
   are also searched about once a minute, which is how a new PR gets picked up.

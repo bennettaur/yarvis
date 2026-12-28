@@ -111,9 +111,7 @@ private struct WorkspaceRow: View {
                     .help("Not opened and no agent activity for \(idle) days — archive it if the work is done")
             }
             AgentActivityIndicator(activity: activity)
-            ForEach(Array((ws.prs ?? []).enumerated()), id: \.offset) { _, pr in
-                PrGlanceBadge(pr: pr)
-            }
+            PrGlanceBadges(prs: ws.prs ?? [])
             if ws.codeInContainer == true { InContainerChip() }
             WorkspaceStatusChip(status: ws.status)
         }

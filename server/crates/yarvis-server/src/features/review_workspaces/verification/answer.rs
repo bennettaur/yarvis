@@ -169,6 +169,13 @@ fn quote_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
+fn security_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["boolean", "null"],
+        "description": "True for a security or privacy problem, or when you can't tell; false when it surely isn't one.",
+    })
+}
+
 fn optional_text_schema<const N: usize>(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": ["string", "null"], "description": format!("At most {N} characters.") })
 }
@@ -300,6 +307,10 @@ pub struct Finding {
     )]
     #[schemars(schema_with = "quote_schema")]
     pub quote: String,
+    /// Whether it is a security problem. The second opinion folds only an item that says it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "security_schema")]
+    pub security: Option<bool>,
     /// Set by the server when no quoted line was found for it: a missing or wrong quote, or a file with no text.
     #[serde(
         default,
@@ -499,6 +510,10 @@ pub struct FindingVerdict {
     )]
     #[schemars(schema_with = "optional_number_schema")]
     pub line: Option<u64>,
+    /// The line that disproves the finding. The server looks it up.
+    #[serde(default, deserialize_with = "optional_text::<_, QUOTE_CHARS>")]
+    #[schemars(schema_with = "quote_schema")]
+    pub quote: String,
 }
 
 /// The second opinion's answer: `findings` are what the first pass missed.
@@ -597,6 +612,10 @@ pub struct Concern {
     )]
     #[schemars(schema_with = "quote_schema")]
     pub quote: String,
+    /// As a [`Finding`]'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "security_schema")]
+    pub security: Option<bool>,
     /// As a [`Finding`]'s.
     #[serde(
         default,
@@ -1048,8 +1067,8 @@ pub enum ClaimStatus {
     Unverifiable,
 }
 
-/// How well a claim is supported, worked out from the lines cited for it. A test
-/// run on both the base and the head would prove one, and nothing does that yet.
+/// How well a claim is supported, worked out from the lines cited for it.
+/// Whether its test proves it is a `claim_proof` run's to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Support {
@@ -1065,6 +1084,21 @@ pub enum Support {
 pub struct Place {
     pub path: String,
     pub line: u64,
+}
+
+/// The test that would prove a claim, as the matcher named it. A name to look
+/// for, never a command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofTest {
+    pub name: String,
+    /// Why running it would show the claim.
+    pub reason: String,
+    /// Absent when the matcher didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow: Option<bool>,
+    /// The claim is that behaviour stays the same, so the test has to pass on the base too.
+    pub keeps_behaviour: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1100,6 +1134,9 @@ pub struct Claim {
     /// The test behind a `tested` claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<Place>,
+    /// Absent when no test at `test` can be named.
+    #[serde(rename = "proofTest", default, skip_serializing_if = "Option::is_none")]
+    pub proof_test: Option<ProofTest>,
     /// What the code does that this accounts for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviours: Vec<SeenBehaviour>,
@@ -1206,6 +1243,18 @@ pub struct MatchedClaim {
     #[serde(default, deserialize_with = "optional_text::<_, QUOTE_CHARS>")]
     #[schemars(schema_with = "quote_schema")]
     pub test_quote: String,
+    #[serde(default, deserialize_with = "optional_text::<_, 200>")]
+    #[schemars(schema_with = "optional_text_schema::<200>")]
+    pub test_name: String,
+    #[serde(default, deserialize_with = "optional_text::<_, 120>")]
+    #[schemars(schema_with = "optional_text_schema::<120>")]
+    pub test_reason: String,
+    #[serde(default)]
+    #[schemars(schema_with = "optional_bool_schema")]
+    pub test_slow: Option<bool>,
+    #[serde(default, deserialize_with = "false_if_null")]
+    #[schemars(schema_with = "optional_bool_schema")]
+    pub keeps_behaviour: bool,
     /// The ids of the behaviours it accounts for.
     #[serde(default)]
     pub behaviours: Vec<String>,

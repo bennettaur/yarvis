@@ -5,8 +5,10 @@
  * here, apart from the components.
  *
  * What may be folded is a safety rule. Malicious-intent and security findings,
- * and anything that keeps the verdict from being ready, always stay in view;
- * a rejection or a second opinion that disagrees doesn't change that.
+ * and anything that keeps the verdict from being ready, always stay in view,
+ * and a rejection doesn't change that. The one exception is what the server
+ * marked `folded`: a low or medium finding the second opinion disproved or the
+ * reviewer rejected, on this run or an earlier one.
  */
 
 import {
@@ -18,7 +20,13 @@ import {
   type Suggestion,
   withFix,
 } from "./decision";
-import type { FeedbackItem, FeedbackKind, FeedbackRating, FeedbackVerdict } from "./feedback";
+import type {
+  FeedbackItem,
+  FeedbackKind,
+  FeedbackRating,
+  FeedbackVerdict,
+  RejectedBefore,
+} from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
@@ -35,6 +43,8 @@ import {
   type FindingOpinion,
   findingListLabel,
   type ImpactBand,
+  PROOF_LABEL,
+  type PreventionSuggestion,
   type RepoCommand,
   type ReportSection,
   SECTION_LABEL,
@@ -51,6 +61,7 @@ import {
   type VerificationMustRead,
   type VerificationReport,
   type VerificationUpstack,
+  wrongProof,
 } from "./verification";
 
 /** Most must-reads shown before the rest fold away. */
@@ -94,8 +105,17 @@ const SUPPORT_LABEL: Record<ClaimSupport, string> = {
   unverified: "Unverified",
 };
 
+/** What a claim's test showed on this commit. */
+export const proofOutcome = ({ proof }: VerificationClaim) =>
+  proof?.current ? proof.outcome : undefined;
+
 /** What a claim's badge says: how well it is backed when it holds, else what is wrong with it. */
-export function claimBadge({ status, support }: VerificationClaim): string {
+export function claimBadge(claim: VerificationClaim): string {
+  const { status, support } = claim;
+  const outcome = proofOutcome(claim);
+  if (outcome === "proved" || outcome === "weak" || outcome === "unchanged") {
+    return PROOF_LABEL[outcome];
+  }
   if (!support || status === "missing") return CLAIM_LABEL[status];
   if (status === "partial" || (status === "contradicted" && support === "unverified")) {
     return `${CLAIM_LABEL[status]}, ${SUPPORT_LABEL[support].toLowerCase()}`;
@@ -130,6 +150,8 @@ export interface ItemTarget {
   kind: FeedbackKind;
   /** Its title, path and line key the saved feedback, so they must not change. */
   item: FeedbackItem & { severity?: Severity };
+  /** Where a comment or question goes, when that isn't the item's own line. */
+  place?: { path: string; line?: number };
   lines?: { start: number; end: number };
   canPost: boolean;
   /** A risk the reviewer accepts, rather than a finding they agree with. */
@@ -165,11 +187,16 @@ export interface PageItem {
   /** False when its check last answered at an older commit, whose lines may have moved. */
   current: boolean;
   opinion?: FindingOpinion;
+  /** The second opinion's disproof or the reviewer's rejection took it out of view. */
+  folded?: true;
+  rejectedBefore?: RejectedBefore;
   /** Whether tests cover the place, where the risk check scored a change there. */
   tests?: string;
   /** Unmet claims about this same problem. */
   claims: VerificationClaim[];
   source: ItemSource;
+  /** What would stop this kind of problem from recurring. */
+  prevention?: PreventionSuggestion;
   /** Absent for what CI, a scanner or mutation testing said. */
   target?: ItemTarget;
 }
@@ -216,8 +243,10 @@ export interface ReviewPage {
   notCovered: NotCovered[];
   low: PageItem[];
   followUps: PageItem[];
-  /** Rejected by the reviewer or refuted by the second opinion, where that may fold them. */
-  settled: PageItem[];
+  /** Disproved by the second opinion: they don't count towards the verdict. */
+  disproved: PageItem[];
+  /** Rejected by the reviewer, on this run or an earlier one, where that may fold them. */
+  rejected: PageItem[];
   /** The rest of the claims: verified, can't tell, and unmet ones shown on a problem above. */
   claims: VerificationClaim[];
   /** What the code does that no claim covers, and what to call it. It never affects the verdict. */
@@ -239,6 +268,7 @@ export interface ReviewPageInput {
   headSha: string | null;
   mutation?: MutationRun | null;
   upstack?: VerificationUpstack | null;
+  prevention?: readonly PreventionSuggestion[];
   /** The reviewer's saved verdict on an item. */
   verdictOn?: (target: ItemTarget) => FeedbackVerdict | null | undefined;
 }
@@ -313,12 +343,20 @@ export function themeTarget(theme: ChangeTheme): ItemTarget {
 }
 
 export function claimTarget(c: VerificationClaim): ItemTarget {
+  const wrong = wrongProof(c);
   return {
     section: "claims",
-    sectionLabel: `${claimsLabel(c)}: ${CLAIM_LABEL[c.status].toLowerCase()}`,
+    sectionLabel: `${claimsLabel(c)}: ${(wrong ? PROOF_LABEL[wrong.outcome] : CLAIM_LABEL[c.status]).toLowerCase()}`,
     kind: "claim",
-    item: { title: c.claim, detail: c.evidence, rating: c.status, path: c.path, line: c.line },
-    canPost: isUnmetClaim(c.status),
+    item: {
+      title: c.claim,
+      detail: wrong?.reason ?? c.evidence,
+      rating: c.status,
+      path: c.path,
+      line: c.line,
+    },
+    place: wrong ? c.test : undefined,
+    canPost: isUnmetClaim(c.status) || !!wrong,
   };
 }
 
@@ -424,7 +462,7 @@ export function verdictTarget(
 ): ItemTarget {
   const { blockers, concerns, notRun } = assessment;
   const said: [string, readonly string[]][] = [
-    // Counts and names first: the reflection reads only the start, and claims run long.
+    // Counts and names first, since claims run long.
     ["Why", reasons.map((r) => r.text)],
     ["Not run on this commit", notRun],
     ["Needs changes for", blockers],
@@ -457,7 +495,7 @@ const isFailedCheck = (f: { title: string; severity?: Severity; path?: string })
   f.title === CHECK_FAILED_TITLE && !f.path && (f.severity ?? "low") === "low";
 
 type UnplacedItem = Omit<PageItem, "id" | "claims">;
-type Fold = "low" | "followUps" | "settled";
+type Fold = "low" | "followUps" | "disproved" | "rejected";
 
 /** A finding, gap or concern: the same shape on the page whichever list it was in. */
 function problem(
@@ -482,6 +520,8 @@ function problem(
     foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
     current,
     opinion: f.secondOpinion,
+    folded: f.folded,
+    rejectedBefore: f.rejectedBefore,
     source,
     target,
   };
@@ -808,11 +848,15 @@ function ranAt(
   const saidAbove = reasons.some((r) => r.kind === "checks");
   if (saidAbove && current === 0) return "";
   if (results.length === 0) return "No check has run";
-  if (saidAbove || current === results.length) return `Checks ran at ${short(headSha)}`;
-  const older = `${plural(results.length - current, "check", "checks")} at an older commit`;
-  return current > 0
-    ? `Checks ran at ${short(headSha)}, ${older}`
-    : `Every check ran at an older commit than ${short(headSha)}`;
+  if (current === 0) return `Every check ran at an older commit than ${short(headSha)}`;
+  const reusedFrom = results.flatMap((i) => i.result?.reusedFrom ?? []);
+  const commits = [...new Set(reusedFrom)];
+  const said =
+    reusedFrom.length > 0
+      ? `Checks hold at ${short(headSha)}, ${reusedFrom.length} reused from ${commits.length === 1 ? short(commits[0]) : "earlier commits"}`
+      : `Checks ran at ${short(headSha)}`;
+  if (saidAbove || current === results.length) return said;
+  return `${said}, ${plural(results.length - current, "check", "checks")} at an older commit`;
 }
 
 export function reviewPage(input: ReviewPageInput): ReviewPage {
@@ -831,18 +875,20 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     list.push({ ...draft, id, claims: [] });
   };
   const needs: PageItem[] = [];
-  const folds: Record<Fold, PageItem[]> = { low: [], followUps: [], settled: [] };
+  const folds: Record<Fold, PageItem[]> = {
+    low: [],
+    followUps: [],
+    disproved: [],
+    rejected: [],
+  };
   const failedSections = new Set<ReportSection>();
 
   /** The fold a finding, gap or concern may go in, or null when it has to stay in view. */
   const foldFor = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]): Fold | null => {
     if (isSafety(section, alsoIn)) return null;
-    const rejected = !!draft.target && verdictOn?.(draft.target) === "rejected";
-    const refuted = draft.opinion?.verdict === "disagree";
-    if (FOLLOW_UP_CHECKS.has(section)) return rejected || refuted ? "settled" : "followUps";
-    if (draft.severity === "low") return rejected || refuted ? "settled" : "low";
-    // A risk concern doesn't hold the verdict, so the reviewer's rejection settles it.
-    return draft.source.kind === "concern" && rejected ? "settled" : null;
+    if (draft.folded) return draft.rejectedBefore?.folds ? "rejected" : "disproved";
+    if (FOLLOW_UP_CHECKS.has(section)) return "followUps";
+    return draft.severity === "low" ? "low" : null;
   };
   const route = (draft: UnplacedItem, section: ReportSection, alsoIn?: string[]) => {
     const fold = foldFor(draft, section, alsoIn);
@@ -914,6 +960,22 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
 
   const foldedClaims: VerificationClaim[] = [];
   for (const claim of report?.claims?.items ?? []) {
+    const wrong = wrongProof(claim);
+    if (wrong) {
+      place(needs, {
+        severity: "medium",
+        badge: `claim ${PROOF_LABEL[wrong.outcome].toLowerCase()}`,
+        title: claim.claim,
+        details: [{ text: wrong.reason }],
+        path: claim.test?.path,
+        line: claim.test?.line,
+        foundBy: [`${claimsLabel(claim)}, from ${claim.source}`],
+        current: isCurrent("claims"),
+        source: { kind: "claim" },
+        target: claimTarget(claim),
+      });
+      continue;
+    }
     if (!isUnmetClaim(claim.status)) {
       foldedClaims.push(claim);
       continue;
@@ -1020,6 +1082,27 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
   const byRank = (a: PageItem, b: PageItem) =>
     RANK[a.severity] - RANK[b.severity] || lineFirst(a, b);
 
+  // One the reviewer rejected, or the second opinion folded away, isn't worth preventing.
+  const preventable = [...needs, ...folds.low, ...folds.followUps].filter(
+    (i) => i.target && !i.rejectedBefore?.answers.length && verdictOn?.(i.target) !== "rejected",
+  );
+  for (const suggestion of input.prevention ?? []) {
+    // Its findings come most severe first, so it shows once, on the worst one in view.
+    for (const f of suggestion.findings) {
+      const item = preventable.find(
+        (i) =>
+          !i.prevention &&
+          i.target?.section === f.section &&
+          i.title === f.title &&
+          (i.path ?? null) === f.path &&
+          (i.line ?? null) === f.line,
+      );
+      if (!item) continue;
+      item.prevention = suggestion;
+      break;
+    }
+  }
+
   const raisedAbove = (m: VerificationMustRead) => {
     const { lines, flags } = m;
     // What looks off in it is said nowhere else.
@@ -1066,7 +1149,8 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     notCovered: notCoveredBy(input, assessment, failedSections),
     low: folds.low.sort(byRank),
     followUps: folds.followUps.sort(byRank),
-    settled: folds.settled.sort(byRank),
+    disproved: folds.disproved.sort(byRank),
+    rejected: folds.rejected.sort(byRank),
     claims: foldedClaims,
     unclaimed: report?.claims?.unclaimed ?? [],
     unclaimedLabel: unclaimedLabel(report?.claims),

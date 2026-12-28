@@ -29,7 +29,18 @@ use crate::features::workspaces::files::resolve_in_worktree;
 /// can be the PR's own account of itself.
 static PROSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)((^|/)(\.changes|\.changeset|changelog\.d)/.*|\.(md|markdown|mdx|mdc|txt|rst|adoc|asciidoc)|(^|/)(readme|changelog|changes|history|news|\.cursorrules))$",
+        r"(?i)(\.(md|markdown|mdx|mdc|txt|rst|adoc|asciidoc)|(^|/)(readme|changelog|changes|history|news|\.cursorrules))$",
+    )
+    .expect("valid pattern")
+});
+/// Folders of change notes, whose files can have any extension.
+static IN_NOTES_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|/)(\.changes|\.changeset|changelog\.d)/").expect("valid pattern")
+});
+/// Code in languages whose comments can't be blanked here.
+static CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\.(sh|bash|zsh|fish|ps1|rb|php|pl|lua|sql|cs|scala|clj|ex|exs|erl|hs|dart|zig|r|jl|groovy|gradle|vue|svelte)$",
     )
     .expect("valid pattern")
 });
@@ -52,27 +63,45 @@ static DATA: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid pattern")
 });
 /// What a comment opens with in most languages. A `//` after a colon is an address.
-static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static COMMENT_LIKE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(^|[^:])//|/\*|<!--|(^|\s)(#|--|;;|\*)(\s|$)|(^|\s)#[A-Z]").expect("valid pattern")
 });
 
 pub fn is_prose(path: &str) -> bool {
     // A `changes.ts` is code, and leaving it out would hide what it does.
-    PROSE.is_match(path) && !NOT_PROSE.is_match(path) || NOTES.is_match(path) && !is_known(path)
+    let is_code = is_known(path) || CODE.is_match(path);
+    PROSE.is_match(path) && !NOT_PROSE.is_match(path)
+        || (NOTES.is_match(path) || IN_NOTES_FOLDER.is_match(path)) && !is_code
 }
 
-/// The folder in what [`copy_checkout`] makes that holds the copy.
+/// Whether a changed file may do something, as code can, rather than hold
+/// values or text.
+pub fn is_code_like(path: &str) -> bool {
+    !is_prose(path) && !DATA.is_match(path)
+}
+
+/// The folder in what [`copy_files`] makes that holds the copy.
 pub const COPY: &str = "checkout";
 
-/// Copies the checkout's tracked files to a new folder in `root`, comments
-/// blanked and prose left out. Symlinks are skipped, so nothing in the copy
-/// leads out of it, and so are binary files and ones too big for a citation to
-/// be looked up in.
-pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, String> {
+/// The files git tracks in a checkout.
+pub async fn tracked_files(worktree: &Path) -> Result<Vec<String>, String> {
     let runner = review_git(&ReviewGitOptions::default()).local;
     let listed = git(&*runner, &["ls-files", "-z"], Some(worktree), None, None)
         .await
         .map_err(|e| e.to_string())?;
+    let paths = listed.split('\0').filter(|p| !p.is_empty());
+    Ok(paths.map(str::to_string).collect())
+}
+
+/// Copies `files` of the checkout to a new folder in `root`, comments
+/// blanked and prose left out. Symlinks are skipped, so nothing in the copy
+/// leads out of it, and so are binary files and ones too big for a citation to
+/// be looked up in.
+pub async fn copy_files(
+    worktree: &Path,
+    files: Vec<String>,
+    root: &Path,
+) -> Result<TempDir, String> {
     let (worktree, root) = (worktree.to_path_buf(), root.to_path_buf());
     // Reads and scans the whole repo, so it stays off the async workers. It
     // makes the folder too, which then goes when the copy ends if the caller is gone by then.
@@ -81,7 +110,7 @@ pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, Stri
         let dir = tempfile::Builder::new()
             .prefix(VERIFICATION_CONTEXT_DIR_PREFIX)
             .tempdir_in(root)?;
-        copy_files(&worktree, &listed, &dir.path().join(COPY))?;
+        write_copy(&worktree, &files, &dir.path().join(COPY))?;
         Ok(dir)
     };
     tokio::task::spawn_blocking(copy)
@@ -90,10 +119,10 @@ pub async fn copy_checkout(worktree: &Path, root: &Path) -> Result<TempDir, Stri
         .map_err(|e: std::io::Error| format!("could not copy the checkout: {e}"))
 }
 
-fn copy_files(worktree: &Path, listed: &str, to: &Path) -> std::io::Result<()> {
+fn write_copy(worktree: &Path, files: &[String], to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     let root = std::fs::canonicalize(worktree)?;
-    for path in listed.split('\0').filter(|p| !p.is_empty() && !is_prose(p)) {
+    for path in files.iter().filter(|p| !is_prose(p)) {
         let Some(text) = text_file(&root, path) else {
             continue;
         };
@@ -174,7 +203,8 @@ pub fn blind_sources(worktree: &Path, sources: Vec<PatchSource>) -> BlindSources
     BlindSources {
         sources: sources
             .into_iter()
-            .filter(|s| !is_prose(&s.path))
+            // Code renamed to prose, or back, still changes what the code does.
+            .filter(|s| !is_prose(&s.path) || s.old_path.as_deref().is_some_and(|p| !is_prose(p)))
             .map(blind)
             .collect(),
         not_blanked,

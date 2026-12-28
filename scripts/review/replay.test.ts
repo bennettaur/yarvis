@@ -44,6 +44,7 @@ function side(findings: VerificationFinding[], over: Partial<ReplaySide> = {}): 
     models: { bugs: "claude-code opus high" },
     setups: [{ sections: ["bugs"], secondOpinion: false, playbook: null }],
     reported: [],
+    folded: [],
     unjudged: 0,
     ...over,
   };
@@ -103,6 +104,35 @@ describe("factsOf", () => {
     const facts = factsOf(side([], { reported: [true, false, true] }), pr({ known }));
     expect(facts.agreed).toEqual([1, 2]);
     expect(facts.rejected).toEqual([1, 1]);
+  });
+
+  it("counts a folded finding as found but not shown, and names one the user agreed with", () => {
+    const known = [true, false].map((agreed, i) => ({
+      title: `Problem ${i}`,
+      path: null,
+      line: null,
+      agreed,
+    }));
+    const slow = finding("Slow loop", "medium");
+    const shown = side([slow], { reported: [true, true], folded: [false, false] });
+    const folding = side([{ ...slow, folded: true }], {
+      reported: [true, true],
+      folded: [true, true],
+    });
+    const [before, after] = [shown, folding].map((s) => factsOf(s, pr({ known })));
+    expect(after.agreed).toEqual([1, 1]);
+    expect(after.severities.medium).toBe(0);
+    expect([before.disproved, after.disproved]).toEqual([0, 1]);
+    expect([before.foldedWrongly, after.foldedWrongly]).toEqual([0, 1]);
+    expect(after.wordsInView).toBeLessThan(before.wordsInView);
+    expect(after.wordsFolded).toBeGreaterThan(before.wordsFolded);
+
+    const both = pr({ known, sides: [shown, folding] });
+    const text = compareText({ labels: ["before", "after"], prs: [both] });
+    expect(text).toMatch(/You agreed, folded +0 +1$/m);
+    expect(text).toContain("Folded wrongly in after: Problem 0");
+    expect(text).not.toContain("Folded wrongly in after: Problem 1");
+    expect(text).not.toContain("Missed in");
   });
 });
 

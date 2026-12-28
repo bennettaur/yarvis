@@ -13,7 +13,7 @@ import {
   type VerificationModel,
 } from "../../../lib/pr/models";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
-import { invalidate } from "../../../lib/resourceCache";
+import { invalidate, invalidatePrefix } from "../../../lib/resourceCache";
 import { verificationReportMarkdown } from "../../../lib/reviewWorkspaces/exportReport";
 import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
@@ -28,13 +28,16 @@ import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspac
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
+  dismissPreventionSuggestion,
   type EvidenceItem,
   type EvidenceSeverity,
   findingCommentBody,
   MAX_NAMED_TICKETS,
   type ReportSection,
+  startPreventionSession,
   startVerification,
   type VerificationReport,
+  wrongProof,
 } from "../../../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
 import { openExternal } from "../../../lib/url";
@@ -44,6 +47,7 @@ import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
+import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
 import DecisionPanel from "./DecisionPanel";
 import {
   type FeedbackController,
@@ -52,6 +56,7 @@ import {
   type ReportActions,
 } from "./ReportItemActions";
 import {
+  draftsPrefix,
   reportOf,
   useMutationTesting,
   useReviewChangedFiles,
@@ -169,10 +174,12 @@ export function resultVerdict(
     case "claims": {
       const { claims } = report;
       if (!claims) return null;
-      const { items, gaps, unclaimed } = claims;
+      const { items, unclaimed } = claims;
+      const gaps = claims.gaps.filter((g) => !g.folded);
       const verified = items.filter((c) => c.status === "verified").length;
       const anyUnmet = items.some((c) => c.status === "missing" || c.status === "contradicted");
-      const needsAttention = items.some((c) => c.status === "partial") || gaps.length > 0;
+      const needsAttention =
+        items.some((c) => c.status === "partial" || wrongProof(c)) || gaps.length > 0;
       // Only a test behind every claim, and nothing else going on, is a clean result.
       const clean = !unclaimed?.length && items.every((c) => !c.support || c.support === "tested");
       const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : clean ? "good" : "muted";
@@ -211,10 +218,16 @@ export function resultVerdict(
       const check = report[section];
       if (!check) return null;
       if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
-      if (check.findings.length === 0) return { text: "Pass", tone: "good" };
-      const high = check.findings.some((f) => f.severity === "high");
+      const inView = check.findings.filter((f) => !f.folded);
+      if (inView.length === 0) {
+        const rejected = check.findings.filter((f) => f.rejectedBefore?.folds).length;
+        const disproved = check.findings.length - rejected;
+        const folded = [disproved && `${disproved} disproved`, rejected && `${rejected} rejected`];
+        return { text: folded.filter(Boolean).join(", ") || "Pass", tone: "good" };
+      }
+      const high = inView.some((f) => f.severity === "high");
       return {
-        text: plural(check.findings.length, "finding", "findings"),
+        text: plural(inView.length, "finding", "findings"),
         tone: high ? "bad" : "warn",
       };
     }
@@ -238,6 +251,7 @@ export const usd = (n: number) => `$${n.toFixed(2)}`;
 function ChecklistRow({
   item,
   report,
+  pending,
   picked,
   onToggle,
   onRun,
@@ -248,6 +262,8 @@ function ChecklistRow({
 }: {
   item: ChecklistItem;
   report: VerificationReport | null;
+  /** Set when the server will start it by itself. */
+  pending: boolean;
   picked: boolean;
   onToggle: () => void;
   onRun: () => void;
@@ -285,6 +301,8 @@ function ChecklistRow({
     );
   } else if (running) {
     state = <span className="text-xs text-zinc-400">Running in another Yarvis instance</span>;
+  } else if (pending) {
+    state = <span className="text-xs text-zinc-400">Starts when the checks finish</span>;
   } else {
     state = (
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -298,6 +316,14 @@ function ChecklistRow({
         {result && !result.current && (
           <span className="text-[11px] text-amber-300">
             older head ({shortSha(result.headSha)})
+          </span>
+        )}
+        {result?.reusedFrom && (
+          <span
+            title="Nothing this check read has changed since that commit"
+            className="text-[11px] text-zinc-500"
+          >
+            reused from {shortSha(result.reusedFrom)}
           </span>
         )}
         {cost !== null && <span className="text-[11px] text-zinc-500">{usd(cost)}</span>}
@@ -345,7 +371,7 @@ function ChecklistRow({
             disabled={!canRun || starting}
             className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
-            {latest ? "Re-run" : "Run"}
+            {result?.reusedFrom ? "Run anyway" : latest ? "Re-run" : "Run"}
           </button>
         )
       )}
@@ -544,15 +570,25 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
-  const anyRunning = items.some((i) => i.latest?.status === "running");
+  const preventionCost = checklist.data?.preventionCostUsd;
+  const proofRun = checklist.data?.claimProof;
+  // Between the last check and the second opinion nothing runs, though more is to come.
+  const secondOpinionPending = !!checklist.data?.secondOpinionPending;
+  const polling =
+    secondOpinionPending ||
+    proofRun?.status === "running" ||
+    items.some((i) => i.latest?.status === "running");
   const { refresh } = checklist;
   useEffect(() => {
-    if (!anyRunning) return;
+    if (!polling) return;
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [anyRunning, refresh]);
+  }, [polling, refresh]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // Picked checks that kept their last result at this head, to offer running them anyway.
+  const [kept, setKept] = useState<{ headSha?: string | null; sections: ReportSection[] }>();
+  const reused = kept?.headSha === checklist.data?.headSha ? (kept?.sections ?? []) : [];
   // Empty means each check runs on its own model and effort from Settings.
   const [runChoice, setRunChoice] = useState<RunChoice>({});
   // Empty means the harness set in Settings.
@@ -611,7 +647,15 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       runFor: (section) => items.find((i) => i.section === section)?.result?.id ?? null,
       get: (section, runId, itemKey) =>
         feedback.find((f) => f.section === section && f.runId === runId && f.itemKey === itemKey),
-      save: saveFeedback,
+      save: async (input) => {
+        await saveFeedback(input);
+        // The server decides what folds: a rejection may, and agreeing or posting brings it back.
+        if (input.verdict !== undefined || input.action === "posted-pr") {
+          void refresh();
+          // Its draft goes or comes back too, which a diff already open must show.
+          invalidatePrefix(draftsPrefix(pr.id));
+        }
+      },
     };
     return {
       poster,
@@ -629,7 +673,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, ctx.prRef, ctx.pr.headSha]);
+  }, [poster, items, feedback, saveFeedback, refresh, pr.id, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(
@@ -637,10 +681,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     [items],
   );
 
-  const run = async (sections: ReportSection[]) => {
+  const run = async (sections: ReportSection[], fresh: boolean) => {
     if (sections.length === 0) return;
     setStarting(true);
     setActionError(null);
+    setKept(undefined);
     try {
       const { runs, failed } = await startVerification(
         workspaceId,
@@ -649,7 +694,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         namedTickets,
         runChoice,
         runHarness || undefined,
+        fresh,
       );
+      setKept({
+        headSha: checklist.data?.headSha,
+        sections: runs.filter((r) => r.reused).map((r) => r.section),
+      });
       // Untick only what started, so a check that failed to start stays picked
       // for another try. With nothing left ticked by hand, go back to the
       // suggestions, which follow the PR to its next head.
@@ -719,6 +769,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     headSha,
     mutation: mutationRun,
     upstack,
+    prevention: checklist.data?.prevention,
     verdictOn,
   });
   // Built on click, so polling a running check doesn't rebuild it every few seconds.
@@ -738,6 +789,28 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       evidence: currentEvidence,
       mutation: mutationRun,
     });
+
+  const claimsResult = items.find((i) => i.section === "claims")?.result;
+  const claimProof = headSha &&
+    claimsResult?.current && {
+      ran:
+        !!proofRun &&
+        proofRun.status !== "running" &&
+        !proofRun.error &&
+        unprovenTests(report?.claims?.items ?? []) === 0,
+      panel: (
+        <ClaimProofPanel
+          workspaceId={workspaceId}
+          prId={pr.id}
+          headSha={headSha}
+          claimsRunId={claimsResult.id}
+          claims={report?.claims?.items ?? []}
+          run={proofRun}
+          gate={mutation.data ?? null}
+          onOpenSetup={ctx.openSetup}
+        />
+      ),
+    };
 
   if (checklist.loading) {
     return (
@@ -812,7 +885,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         </select>
         <button
           type="button"
-          onClick={() => void run(picked)}
+          onClick={() => void run(picked, false)}
           disabled={starting || notReady || picked.length === 0}
           title={
             notReady
@@ -826,6 +899,20 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           {starting ? "Starting…" : `Run picked (${picked.length})`}
         </button>
       </div>
+      {reused.length > 0 && (
+        <p role="status" className="text-xs text-zinc-400">
+          {plural(reused.length, "check", "checks")} not run: nothing{" "}
+          {reused.length === 1 ? "it" : "they"} read has changed.{" "}
+          <button
+            type="button"
+            onClick={() => void run(reused, true)}
+            disabled={starting || notReady}
+            className="text-sky-400 hover:text-sky-300 disabled:opacity-50"
+          >
+            Run anyway
+          </button>
+        </p>
+      )}
       <p className="text-xs text-zinc-500">
         Each check is an agent that reads every changed file's diff. Run the ones you want; each
         runs on its own, and the page shows each check's newest result. Beside them is what CI, code
@@ -861,9 +948,10 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
                   key={item.section}
                   item={item}
                   report={report}
+                  pending={secondOpinionPending && item.section === "secondOpinion"}
                   picked={picked.includes(item.section)}
                   onToggle={() => toggle(item.section)}
-                  onRun={() => void run([item.section])}
+                  onRun={() => void run([item.section], true)}
                   onCancel={async (runId) => {
                     await cancelAgentRun(runId);
                     await refresh();
@@ -897,6 +985,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           </section>
         );
       })}
+
+      {preventionCost != null && (
+        <p className="text-[11px] text-zinc-500">
+          Looking for ways to stop problems recurring: {usd(preventionCost)}
+        </p>
+      )}
 
       <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
         <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
@@ -942,6 +1036,19 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               upstack={upstack}
               diffSource={{ workspaceId, pr }}
               onOpenMutation={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+              onDismissPrevention={async (id) => {
+                await dismissPreventionSuggestion(id);
+                await refresh();
+              }}
+              preventionUnlimitedTools={checklist.data?.preventionUnlimitedTools}
+              onStartPrevention={async (ids) => {
+                try {
+                  await startPreventionSession(workspaceId, pr.id, ids);
+                } finally {
+                  // A refusal can mean another window started or dismissed one.
+                  await refresh();
+                }
+              }}
               tools={
                 checklist.data && (
                   <CopyButton
@@ -952,6 +1059,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
                 )
               }
               checks={checks}
+              claimProof={claimProof || undefined}
             />
           )}
         </div>

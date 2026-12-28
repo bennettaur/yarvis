@@ -10,7 +10,7 @@
 //! checks the options, records the run, and turns its output into an outcome.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ use yarvis_agent_cli::process::{
 };
 use yarvis_agent_cli::sandboxed_cli::{SANDBOX_EXEC, SandboxOptions, sandbox_profile};
 use yarvis_agent_cli::stream_json::{
-    ClaudeStreamResult, FileRead, ProcessParser, StreamJsonParser,
+    ClaudeStreamResult, FileRead, FileSearch, ProcessParser, StreamJsonParser,
 };
 use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus, SubagentPhase};
 use yarvis_llm::error::redact_secrets;
@@ -77,6 +77,8 @@ pub struct RunActivity {
     /// The Read calls of a fan-out run's processes whose answers were kept. What
     /// a process read before it failed says nothing about the answers in hand.
     pub answered_reads: Vec<FileRead>,
+    /// What else its processes looked at, those that failed included.
+    pub searches: BTreeSet<FileSearch>,
     /// Each delegation's subagent type, by the delegation id a read carries.
     pub subagents: HashMap<String, String>,
 }
@@ -205,13 +207,14 @@ pub struct ClaudeRunOptions {
     pub meta: Value,
 }
 
-/// One process of a fan-out run: the plugin agent it runs as, and its task.
+/// One process of a fan-out run: the plugin agent it runs as, if any, and its task.
 #[derive(Debug, Clone)]
 pub struct RunPart {
     /// What sets it apart from the run's other parts, shown on its lane (e.g. "group 2").
     pub description: String,
     /// The plugin agent the process's main thread runs as, e.g. `yarvis-review:risk-reviewer`.
-    pub agent: String,
+    /// `None` runs plain Claude Code on the prompt; OpenCode and Pi need one.
+    pub agent: Option<String>,
     pub prompt: String,
     /// The part's answer when it fails twice, in the shape `part_schema`
     /// takes. Used only while another part answered.
@@ -231,6 +234,18 @@ pub struct PartOwn {
 }
 
 impl RunPart {
+    /// What its lane is called.
+    fn name(&self) -> &str {
+        self.agent.as_deref().unwrap_or(&self.description)
+    }
+
+    /// The agent a sandboxed backend takes its prompt from.
+    fn sandboxed_agent(&self) -> Result<&str, String> {
+        self.agent
+            .as_deref()
+            .ok_or_else(|| "a part on OpenCode or Pi needs an agent".to_string())
+    }
+
     /// Its answer's shape: its own, or else the run's.
     fn answer<'a>(&'a self, part_schema: &'a OutputSpec) -> &'a OutputSpec {
         self.own.as_ref().map_or(part_schema, |own| &own.answer)
@@ -251,7 +266,7 @@ pub struct FanOutRunOptions {
     pub kind: String,
     pub target_key: String,
     pub cwd: String,
-    /// Everything but the agent, which each part names.
+    /// Everything but the agent, which each part names if it runs as one.
     pub policy: RunPolicy,
     /// One process each, run at once as far as the slots allow. `timeout`
     /// bounds the whole run, waits for a slot included, and stops every part
@@ -828,6 +843,7 @@ pub async fn start_claude_run(
         let activity = RunActivity {
             answered_reads: reads.clone(),
             reads,
+            searches: parser.searches(),
             subagents: parser.subagents(),
         };
         let outcome = match ending_outcome(
@@ -935,6 +951,7 @@ struct FanOut {
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
     answered_reads: Mutex<Vec<FileRead>>,
+    searches: Mutex<BTreeSet<FileSearch>>,
     subagents: Mutex<HashMap<String, String>>,
     costs: Mutex<Vec<f64>>,
 }
@@ -976,7 +993,10 @@ impl FanOut {
                 _ => None,
             })
             .collect();
+        // A last part still to run may answer yet.
+        let all_ran = self.before_last.is_none_or(|before| results.len() > before);
         if let Some((_, first)) = failed.first()
+            && all_ran
             && failed.len() == results.len()
         {
             return Some(format!("every part of the run failed; the first: {first}"));
@@ -1083,6 +1103,7 @@ impl FanOut {
             Self::lock(&self.answered_reads).extend(reads.iter().cloned());
         }
         Self::lock(&self.reads).extend(reads);
+        Self::lock(&self.searches).extend(parser.searches());
         if let Some(cost) = cost {
             Self::lock(&self.costs).push(cost);
         }
@@ -1229,11 +1250,11 @@ impl FanOut {
 
     async fn run_part(&self, part: &RunPart, index: usize) -> PartRun {
         let lane = format!("part-{}", index + 1);
-        Self::lock(&self.subagents).insert(lane.clone(), part.agent.clone());
+        Self::lock(&self.subagents).insert(lane.clone(), part.name().to_string());
         let shown = |phase, failed| AgentRunEvent::Subagent {
             phase,
             id: lane.clone(),
-            name: part.agent.clone(),
+            name: part.name().to_string(),
             description: part.description.clone(),
             failed,
         };
@@ -1329,7 +1350,7 @@ pub async fn start_claude_fan_out_run(
             let env = deps.env.clone();
             let prepare: Prepare = Box::new(move |part, checkout| {
                 let mut policy = RunPolicy {
-                    agent: Some(part.agent.clone()),
+                    agent: part.agent.clone(),
                     ..policy.clone()
                 };
                 if let Some(own) = &part.own {
@@ -1402,6 +1423,7 @@ pub async fn start_claude_fan_out_run(
         prepare,
         reads: Mutex::default(),
         answered_reads: Mutex::default(),
+        searches: Mutex::default(),
         subagents: Mutex::default(),
         costs: Mutex::default(),
     });
@@ -1529,6 +1551,7 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     let activity = RunActivity {
         reads: FanOut::lock(&fan_out.reads).clone(),
         answered_reads: FanOut::lock(&fan_out.answered_reads).clone(),
+        searches: FanOut::lock(&fan_out.searches).clone(),
         subagents: FanOut::lock(&fan_out.subagents).clone(),
     };
     answer_outcome(
@@ -1704,11 +1727,12 @@ async fn open_code_setup(
                 .collect();
             let answer_schema = part.answer(&part_schema).json_schema();
             // The plugin's name isn't part of an OpenCode agent id.
-            let agent_id = part.agent.rsplit(':').next().unwrap_or(&part.agent);
+            let agent = part.sandboxed_agent()?;
+            let agent_id = agent.rsplit(':').next().unwrap_or(agent);
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
+                agent,
                 &open_code_instructions(&checkout_text, answer_schema),
             )?;
             write_open_code_config(
@@ -1798,7 +1822,7 @@ fn pi_setup(options: &FanOutRunOptions, deps: &RunDeps) -> Result<SandboxedSetup
             let checkout_text = checkout.to_string_lossy();
             let system = sandboxed_system_prompt(
                 append.as_deref(),
-                &part.agent,
+                part.sandboxed_agent()?,
                 &pi_instructions(&checkout_text, answer_schema, &tools),
             )?;
             write_pi_system_prompt(&dirs, &system).map_err(|e| e.to_string())?;

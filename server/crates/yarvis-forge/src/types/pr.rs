@@ -249,6 +249,12 @@ pub struct ReviewThread {
     pub start_line: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_side: Option<DiffSide>,
+    /// Where the range was on the commit it was written on, on `side`. GitHub only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_line: Option<i64>,
+    /// `None` for one line, or a range that starts on the other side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_start_line: Option<i64>,
     pub side: DiffSide,
     pub is_resolved: bool,
     pub is_outdated: bool,

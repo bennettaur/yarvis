@@ -199,7 +199,7 @@ Reply with one JSON object and nothing else:
   "level": "low",
   "clientImpact": "…",
   "mitigations": [{ "text": "…", "addresses": "Retry a failed charge once", "path": "src/payments/charge.ts", "line": 52 }],
-  "concerns": [{ "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…" }],
+  "concerns": [{ "title": "…", "detail": "…", "severity": "medium", "fix": "…", "path": "src/x.ts", "line": 12, "quote": "…", "security": false }],
   "changes": [
     { "title": "Retry a failed charge once", "kind": "logic", "reach": "core", "evidence": "partial", "sensitive": true, "count": 1, "check": "A retried charge can't bill the card twice", "proof": { "text": "A declined charge is retried once", "path": "src/payments/charge.test.ts", "line": 88 }, "fix": "Add a test that a retry after a timeout reuses the idempotency key", "path": "src/payments/charge.ts", "line": 40 },
     { "title": "Sort the staff queue-depth view by age", "kind": "logic", "reach": "local", "evidence": "partial", "internal": true, "count": 1, "check": "The queue-depth view still lists every queue, oldest first", "proof": null, "fix": "Add a test with two queues of different ages", "path": "src/staff/QueueDepth.tsx", "line": 22 },

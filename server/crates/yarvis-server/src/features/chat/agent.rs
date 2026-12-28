@@ -56,7 +56,8 @@ use crate::features::factory::created_issues::feeder_repo_aliases;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
 use crate::features::mcp::chat_tools::{
-    ApprovalHooks, McpLiveTool, StandingConsent, ToolsetOptions, assemble_agent_toolset,
+    ApprovalHooks, McpLiveTool, StandingConsent, ToolStandIn, ToolsetOptions,
+    assemble_agent_toolset,
 };
 use crate::features::memory::auto::{FinishedTurn, MemoryUse, consider_turn};
 use crate::features::scheduled_tasks::message::scheduled_task_model_message;
@@ -109,6 +110,10 @@ pub enum AgentEvent {
         /// The turn saved its own assistant row, with its calls, before
         /// ending on this error.
         saved: bool,
+        /// The model ended the turn with no reply, as when it runs out of
+        /// steps, rather than the provider failing.
+        #[serde(skip)]
+        model_stopped: bool,
     },
     /// The turn's full reply, for callers that don't want to add up the
     /// deltas.
@@ -128,6 +133,7 @@ impl AgentEvent {
             detail: None,
             transient: false,
             saved: false,
+            model_stopped: false,
         }
     }
 }
@@ -166,6 +172,8 @@ pub struct AgentTurnParams {
     pub budget: ChatConfig,
     /// The connected MCP tools to offer, in place of `state.mcp`'s.
     pub live_tools: Option<Vec<McpLiveTool>>,
+    /// See [`ToolsetOptions::stand_in`].
+    pub stand_in: Option<ToolStandIn>,
     /// The built-ins that go through `approval` on this turn, in place of
     /// the set the turn's source implies. For a surface with its own policy,
     /// like the heads-down loop.
@@ -206,6 +214,7 @@ impl AgentTurnParams {
             approval: None,
             budget: super::config::DEFAULT_CHAT_CONFIG,
             live_tools: None,
+            stand_in: None,
             confirm_builtins: None,
             instructions: None,
             extra_tools: Vec::new(),
@@ -666,6 +675,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
         approval,
         budget,
         live_tools,
+        stand_in,
         confirm_builtins,
         instructions,
         extra_tools,
@@ -829,6 +839,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
     options.is_user_given_url = Arc::new(move |url: &str| is_user_given_url(url, &user_urls));
     options.reviewer = reviewer;
     options.live_tools = live_tools;
+    options.stand_in = stand_in;
     let toolset = match assemble_agent_toolset(&state, options).await {
         Ok(toolset) => toolset,
         Err(error) => {
@@ -1014,6 +1025,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
                     detail: Some(detail),
                     transient: false,
                     saved: false,
+                    model_stopped: false,
                 })
                 .await;
                 return Ok(());
@@ -1024,6 +1036,7 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
             detail: Some(detail),
             transient: is_transient_error(&error),
             saved: false,
+            model_stopped: false,
         })
         .await;
         return Ok(());
@@ -1056,6 +1069,10 @@ async fn turn(db: &PgPool, params: AgentTurnParams, emit: &mut Emitter) -> sqlx:
             detail: None,
             transient: false,
             saved,
+            model_stopped: !matches!(
+                finish_reason,
+                Some(FinishReason::ContentFilter | FinishReason::Error)
+            ),
         })
         .await;
         return Ok(());

@@ -1,7 +1,10 @@
 import { Fragment, type RefObject, useMemo, useRef, useState } from "react";
+import { requestOpenWorkspace } from "../../../lib/nav";
 import { parsePatch } from "../../../lib/pr/diff";
+import { refNumber } from "../../../lib/pr/ref";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
-import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
+import { feedbackItemKey, type RejectedBefore } from "../../../lib/reviewWorkspaces/feedback";
+import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
 import {
   approachTarget,
   attentionChanges,
@@ -17,6 +20,7 @@ import {
   mutationTarget,
   type NotCovered,
   type PageItem,
+  proofOutcome,
   type ReviewPage,
   riskLevelTarget,
   themeTarget,
@@ -43,6 +47,8 @@ import {
   type ImpactBand,
   type InstructedCheck,
   OPINION_LABEL,
+  PROOF_LABEL,
+  type PreventionSuggestion,
   REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
@@ -69,6 +75,7 @@ import {
 } from "../../../lib/reviewWorkspaces/verification";
 import { openExternal } from "../../../lib/url";
 import { rowClass } from "../../diff/DiffRow";
+import { Button } from "../../ui/button";
 import { RatingFeedback, type ReportActions, ReportItemActions } from "./ReportItemActions";
 import { useReviewFileDiff } from "./reviewData";
 
@@ -83,7 +90,7 @@ const OPINION_CLASS: Record<FindingOpinion["verdict"], string> = {
   unsure: "border-zinc-700 text-zinc-400",
 };
 
-/** The second opinion's verdict on a finding, under the finding itself. */
+/** The second opinion's verdict on a finding, with why. */
 function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: OpenLocation }) {
   if (!opinion) return null;
   return (
@@ -94,6 +101,7 @@ function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: Op
         {OPINION_LABEL[opinion.verdict]}
       </span>
       {opinion.reason} <Location path={opinion.path} line={opinion.line} onOpen={onOpen} />
+      {opinion.quote && <code className="ml-1 break-all text-zinc-300">{opinion.quote}</code>}
       {opinion.sameModel && (
         <span className="text-[11px] text-zinc-500"> · same model as this check</span>
       )}
@@ -371,15 +379,21 @@ function UpstackNote({
 function ItemActions({
   target,
   current,
+  folded,
+  rejectedBefore,
   actions,
 }: {
   target: ItemTarget;
   current: boolean;
+  folded?: boolean;
+  rejectedBefore?: RejectedBefore;
   actions?: ReportActions;
 }) {
   return (
     <ReportItemActions
       {...target}
+      folded={folded}
+      rejectedBefore={rejectedBefore}
       actions={current ? actions : actions && { feedback: actions.feedback }}
     />
   );
@@ -641,6 +655,7 @@ function ClaimItem({
         {covering && <span className="text-[11px] text-zinc-500">see {covering}</span>}
       </div>
       <p className="text-xs text-zinc-400">{c.evidence}</p>
+      {c.proof?.current && <p className="text-xs text-zinc-400">{c.proof.reason}</p>}
       {c.behaviours?.map((b) => (
         <p
           key={`${b.behaviour}:${b.path}:${b.line}`}
@@ -1144,6 +1159,9 @@ const TONE_TEXT: Record<EvidenceItem["tone"], string> = {
 
 const HEADING = "text-xs font-semibold uppercase tracking-wide";
 
+/** Whether the opinion's reason shows without a click: when it is why the item is folded, or left open. */
+const showsReason = ({ folded, opinion }: PageItem) => folded || opinion?.verdict === "unsure";
+
 /** What only this kind of problem has, one click away. */
 function MoreDetail({
   item,
@@ -1156,8 +1174,9 @@ function MoreDetail({
 }) {
   const { source, opinion } = item;
   const limits = source.kind === "concern" ? mitigationsFor(mitigations, source.concern.title) : [];
-  const agreed = opinion?.verdict === "agree" ? opinion : undefined;
-  if (source.kind !== "theme" && limits.length === 0 && !agreed) return null;
+  // Said in a few words above, so the reason can wait.
+  const reason = opinion && !showsReason(item) ? opinion : undefined;
+  if (source.kind !== "theme" && limits.length === 0 && !reason) return null;
   return (
     <details className="text-xs">
       <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">More</summary>
@@ -1169,7 +1188,7 @@ function MoreDetail({
         )}
         {source.kind === "theme" && <ThemeDetail theme={source.theme} onOpen={onOpen} />}
         <MitigationList mitigations={limits} onOpen={onOpen} />
-        <OpinionNote opinion={agreed} onOpen={onOpen} />
+        <OpinionNote opinion={reason} onOpen={onOpen} />
       </div>
     </details>
   );
@@ -1188,7 +1207,19 @@ function ProblemActions({
   onOpenMutation?: () => void;
 }) {
   const { source, target } = item;
-  if (target) return <ItemActions target={target} current={item.current} actions={actions} />;
+  if (target) {
+    // A folded item is brought back before it can be posted.
+    const allowed = item.folded && actions ? { ...actions, poster: undefined } : actions;
+    return (
+      <ItemActions
+        target={target}
+        current={item.current}
+        folded={item.folded}
+        rejectedBefore={item.rejectedBefore}
+        actions={allowed}
+      />
+    );
+  }
   if (source.kind === "risk" && risk) {
     return (
       <ItemStop label={item.title}>
@@ -1215,6 +1246,138 @@ function ProblemActions({
   );
 }
 
+const PREVENTION_LABEL: Record<PreventionSuggestion["kind"], string> = {
+  "lint-rule": "a lint rule",
+  hook: "a hook",
+  test: "a test",
+  "custom-tool": "a custom check",
+};
+
+const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** The suggestions ticked to send to a session. */
+interface PreventionTicks {
+  ids: readonly string[];
+  toggle: (id: string) => void;
+  /** A session is being started with them. */
+  starting: boolean;
+}
+
+/** What would stop a problem from recurring: one line, with what backs it a click away. */
+function Prevention({
+  suggestion: s,
+  onOpen,
+  ticks,
+  onDismiss,
+}: {
+  suggestion: PreventionSuggestion;
+  onOpen: OpenLocation;
+  ticks?: PreventionTicks;
+  onDismiss?: (id: string) => Promise<void>;
+}) {
+  const [dismissing, setDismissing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dismiss = async () => {
+    setDismissing(true);
+    setError(null);
+    try {
+      await onDismiss?.(s.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDismissing(false);
+    }
+  };
+  const alarms = s.falseAlarms.length;
+  const pastPrs = new Set(s.pastCases.map((c) => refNumber(c.pr))).size;
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      {ticks && !s.started && (
+        <input
+          type="checkbox"
+          aria-label={`Send to a session: ${s.change}`}
+          checked={ticks.ids.includes(s.id)}
+          disabled={ticks.starting || dismissing}
+          onChange={() => ticks.toggle(s.id)}
+        />
+      )}
+      <details className="min-w-0">
+        <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">
+          Stop this recurring with {PREVENTION_LABEL[s.kind]}: {s.change} · seen on{" "}
+          {counted(pastPrs, "other PR")} ·{" "}
+          {alarms > 0 && <>{counted(alarms, "likely false alarm")} · </>}runs in{" "}
+          <code>{s.check.name}</code>
+        </summary>
+        <div className="mt-1 ml-3 space-y-1 text-zinc-400">
+          <div>
+            <span className="text-zinc-500">You agreed with:</span>
+            <ul className="space-y-0.5">
+              {s.pastCases.map((c, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: past cases have no id and never reorder while shown
+                <li key={i}>
+                  <button
+                    type="button"
+                    onClick={() => openExternal(prWebUrl(c.pr))}
+                    className={LINK}
+                  >
+                    #{refNumber(c.pr)}
+                  </button>{" "}
+                  {c.title}
+                </li>
+              ))}
+            </ul>
+          </div>
+          {alarms > 0 && (
+            <div>
+              <span className="text-zinc-500">Would also flag:</span>
+              <ul className="space-y-0.5">
+                {s.falseAlarms.map((a) => (
+                  <li key={`${a.path}:${a.line}`}>
+                    <Location path={a.path} line={a.line} onOpen={onOpen} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div>
+            <span className="text-zinc-500">Joins:</span>{" "}
+            <Location path={s.check.path} line={s.check.line} onOpen={onOpen} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onDismiss && !s.workspaceId && (
+              <button
+                type="button"
+                onClick={() => void dismiss()}
+                disabled={dismissing || ticks?.starting}
+                title="Yarvis won't suggest this again in this repo."
+                className="rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Dismiss
+              </button>
+            )}
+            {error && (
+              <span role="alert" className="text-red-400">
+                {error}
+              </span>
+            )}
+          </div>
+        </div>
+      </details>
+      {s.workspaceId ? (
+        <button
+          type="button"
+          onClick={() => requestOpenWorkspace({ id: s.workspaceId as string })}
+          className={`shrink-0 ${LINK}`}
+        >
+          Open workspace
+        </button>
+      ) : (
+        s.started && <span className="shrink-0 text-zinc-500">Session started</span>
+      )}
+    </div>
+  );
+}
+
 interface ItemContext {
   report: VerificationReport | null;
   onOpen: OpenLocation;
@@ -1222,6 +1385,8 @@ interface ItemContext {
   actions?: ReportActions;
   upstack: VerificationUpstack | null;
   onOpenMutation?: () => void;
+  preventionTicks?: PreventionTicks;
+  onDismissPrevention?: (id: string) => Promise<void>;
 }
 
 /** One problem: its title and place, what goes wrong and the fix, who found it, and its actions. */
@@ -1267,15 +1432,28 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
         {item.tests && (
           <span title="From the risk check's score of this change.">{item.tests}</span>
         )}
-        {opinion?.verdict === "agree" && <span>{OPINION_LABEL.agree}</span>}
+        {opinion && !showsReason(item) && (
+          <span className={opinion.verdict === "disagree" ? "text-amber-300" : undefined}>
+            {OPINION_LABEL[opinion.verdict]}
+          </span>
+        )}
         <UpstackNote
           upstack={item.current && source.kind === "finding" ? upstack : null}
           path={item.path}
           line={item.line}
         />
       </div>
-      {opinion?.verdict !== "agree" && <OpinionNote opinion={opinion} onOpen={onOpen} />}
+      {showsReason(item) && <OpinionNote opinion={opinion} onOpen={onOpen} />}
       <MoreDetail item={item} mitigations={mitigations} onOpen={onOpen} />
+      {item.prevention && (
+        <Prevention
+          key={item.prevention.id}
+          suggestion={item.prevention}
+          onOpen={onOpen}
+          ticks={ctx.preventionTicks}
+          onDismiss={ctx.onDismissPrevention}
+        />
+      )}
       <ProblemActions
         item={item}
         risk={risk}
@@ -1429,6 +1607,9 @@ function Fold({
   );
 }
 
+/** Claims whose test showed them, so there is nothing left to read. */
+const FOLDED_PROOF = ["proved", "unchanged"] as const;
+
 /** The claims counted, with the unmet ones last, as "raised above". */
 function claimsDetail(claims: readonly VerificationClaim[]): string {
   const raised = claims.filter((c) => isUnmetClaim(c.status)).length;
@@ -1555,8 +1736,12 @@ export default function VerificationReportView({
   upstack = null,
   diffSource,
   onOpenMutation,
+  onDismissPrevention,
+  onStartPrevention,
+  preventionUnlimitedTools,
   tools,
   checks,
+  claimProof,
 }: {
   page: ReviewPage;
   report: VerificationReport | null;
@@ -1569,12 +1754,68 @@ export default function VerificationReportView({
   /** Where a must-read's diff snippet is read from. */
   diffSource?: DiffSource;
   onOpenMutation?: () => void;
+  onDismissPrevention?: (id: string) => Promise<void>;
+  /** Starts one session on the ticked suggestions. */
+  onStartPrevention?: (ids: string[]) => Promise<void>;
+  /** That session would run on an agent whose tools Yarvis can't limit. */
+  preventionUnlimitedTools?: boolean;
   /** Buttons at the end of the verdict line. */
   tools?: React.ReactNode;
   /** The checklist and its run controls, folded with the scores. */
   checks?: React.ReactNode;
+  /** The claims' tests and the button that runs them. Once they all `ran`, it folds in with the claims. */
+  claimProof?: { ran: boolean; panel: React.ReactNode };
 }) {
-  const ctx: ItemContext = { report, onOpen, viewed, actions, upstack, onOpenMutation };
+  const claimItems = (claims: readonly VerificationClaim[]) => (
+    <ul className="space-y-1.5">
+      {claims.map((c) => (
+        <ClaimItem
+          key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
+          claim={c}
+          onOpen={onOpen}
+          viewed={viewed}
+          current={page.currentSections.has("claims")}
+          actions={actions}
+        />
+      ))}
+    </ul>
+  );
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [startingSession, setStartingSession] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  // Only what is still shown and waiting: a rejected finding takes its suggestion with it.
+  const picked = [...page.needsAnswer, ...page.low, ...page.followUps].flatMap(({ prevention }) =>
+    prevention && !prevention.started && ticked.includes(prevention.id) ? [prevention.id] : [],
+  );
+  const startSession = async () => {
+    setStartingSession(true);
+    setStartError(null);
+    try {
+      await onStartPrevention?.(picked);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStartingSession(false);
+    }
+  };
+  const proofInFold = !!claimProof?.ran && page.claims.length > 0;
+  const ctx: ItemContext = {
+    report,
+    onOpen,
+    viewed,
+    actions,
+    upstack,
+    onOpenMutation,
+    preventionTicks: onStartPrevention && {
+      ids: picked,
+      toggle: (id) => {
+        setStartError(null);
+        setTicked((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]));
+      },
+      starting: startingSession,
+    },
+    onDismissPrevention,
+  };
   const checksFold = useRef<HTMLDetailsElement>(null);
   const needsAnswer = useRef<HTMLElement>(null);
   const notCovered = useRef<HTMLElement>(null);
@@ -1711,6 +1952,8 @@ export default function VerificationReportView({
         />
       )}
 
+      {!proofInFold && claimProof?.panel}
+
       <div className="divide-y divide-zinc-800 border-y border-zinc-800">
         <Fold title="Low findings" count={page.low.length}>
           {list(page.low)}
@@ -1718,8 +1961,11 @@ export default function VerificationReportView({
         <Fold title="Follow-ups" count={page.followUps.length}>
           {list(page.followUps)}
         </Fold>
-        <Fold title="Refuted or rejected" count={page.settled.length}>
-          {list(page.settled)}
+        <Fold title="Disproved by the second opinion" count={page.disproved.length}>
+          {list(page.disproved)}
+        </Fold>
+        <Fold title="You rejected this before" count={page.rejected.length}>
+          {list(page.rejected)}
         </Fold>
         <Fold
           title={claimsLabel(report?.claims ?? {})}
@@ -1728,23 +1974,22 @@ export default function VerificationReportView({
         >
           {report?.claims?.unclaimed && (
             <p className="text-xs text-zinc-500">
-              Replaces Claims. Tested: a test checks it. Argued: only the code shows it. Unverified:
-              the code can't show it, or the line given for it isn't there. No tests were run for
-              this.
+              Replaces Claims. Proved: its test fails without the change and passes with it. Weaker
+              proof: without the change it can't load. Unchanged: it passes both ways. Tested: a
+              test checks it, but no run has shown it. Argued: only the code shows it. Unverified:
+              the code can't show it, or the line given for it isn't there.
             </p>
           )}
-          <ul className="space-y-1.5">
-            {page.claims.map((c) => (
-              <ClaimItem
-                key={`${c.source}:${c.claim}:${c.path}:${c.line}`}
-                claim={c}
-                onOpen={onOpen}
-                viewed={viewed}
-                current={page.currentSections.has("claims")}
-                actions={actions}
-              />
-            ))}
-          </ul>
+          {claimItems(page.claims.filter((c) => !FOLDED_PROOF.some((o) => o === proofOutcome(c))))}
+          {FOLDED_PROOF.map((outcome) => {
+            const shown = page.claims.filter((c) => proofOutcome(c) === outcome);
+            return (
+              <Fold key={outcome} title={PROOF_LABEL[outcome]} count={shown.length}>
+                {claimItems(shown)}
+              </Fold>
+            );
+          })}
+          {proofInFold && claimProof.panel}
         </Fold>
         <Fold title={page.unclaimedLabel} count={page.unclaimed.length}>
           <p className="text-xs text-zinc-500">
@@ -1802,6 +2047,25 @@ export default function VerificationReportView({
           </div>
         </details>
       </div>
+
+      {picked.length > 0 && (
+        <div className="flex items-center gap-3">
+          <Button size="sm" disabled={startingSession} onClick={() => void startSession()}>
+            Start a session with {picked.length}
+          </Button>
+          {preventionUnlimitedTools && (
+            <p className="text-xs text-amber-300">
+              Your default agent isn't Claude Code, so Yarvis can't limit its tools, and the brief
+              quotes findings from other people's PRs.
+            </p>
+          )}
+        </div>
+      )}
+      {startError && (
+        <p role="alert" className="text-xs text-red-400">
+          {startError}
+        </p>
+      )}
     </div>
   );
 }

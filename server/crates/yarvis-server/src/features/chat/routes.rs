@@ -586,6 +586,7 @@ mod tests {
             detail: None,
             transient: true,
             saved: false,
+            model_stopped: false,
         };
         assert_eq!(
             event_frame(&error),

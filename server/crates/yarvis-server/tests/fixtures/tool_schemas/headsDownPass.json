@@ -36,7 +36,7 @@
     }
   },
   "ask_user": {
-    "description": "Ask the user something only they can answer. They answer on the Heads down page, maybe hours later; you don't wait. Their answer reaches a later pass. Give a streamId and that stream is marked waiting on them. Offer options when the answer is a choice, so it can be stored as a decision and reused. question and situation are both required. Keep the question short and put the background in situation; a call over any limit below fails.",
+    "description": "Ask the user something only they can answer. They answer on the Heads down page, maybe hours later; you don't wait. Their answer reaches a later pass. Give a streamId and that stream is marked waiting on them. Offer options when the answer is a choice, so it can be stored as a decision and reused. To ask before posting a message, give post and no options. question and situation are both required. Keep the question short and put the background in situation; a call over any limit below fails.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -72,6 +72,25 @@
           "description": "The name of the tool the question is about, if any, e.g. jira_transition_issue",
           "type": "string",
           "maxLength": 100
+        },
+        "post": {
+          "description": "Only to ask before posting a message to Slack or email: the call that would post it. The user sees its destination and text, and agreeing lets that exact call run once. Yarvis writes the headline and the options, and shows your question and situation under the call, so leave options and action out",
+          "type": "object",
+          "properties": {
+            "tool": {
+              "description": "The posting tool, by its id or callAs name",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            },
+            "args": {
+              "description": "The call's exact arguments. Give the message as an empty string when the user is to write it as their answer",
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": ["tool", "args"],
+          "additionalProperties": false
         }
       },
       "required": ["question", "situation"],

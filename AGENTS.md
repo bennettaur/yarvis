@@ -125,6 +125,9 @@ bun run review:replay candidates   # run the PR checks again on past PRs, to
                                     #   docs/features/review-workspaces.md.
                                     #   `run` costs money: only the user
                                     #   starts one, at its prompt
+bun run headsdown:replay run --label x   # the same for heads-down mode, over
+                                    #   invented situations with fake tools; see
+                                    #   docs/features/heads-down.md
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -558,8 +561,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
   no session or factory tools (`factory/criteria_review/`). Its safety flag
   sends the criteria to the user at gate A whatever the line says. The PR
-  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
-  builder's live checkout: it reads an export (`git archive`, links removed)
+  reviewer (`factory/pr_review/`) is a fan-out run held to the same tools, but
+  never in the builder's live checkout. Blind readers (`blind_side.rs`, shared
+  with the verification report) first list what the code does, from a copy with
+  no comments or docs and no ticket or PR text. `pr_review/ledger.rs` makes a
+  finding of what the reviewer can't tie to a criterion or to a quote from the
+  ticket or the user. It checks that quote in code and keeps the whole sentence
+  it came from, so never add anything the builder can write to `UserWords`.
+  The one exception is an option the builder offered, once the user picks it:
+  they saw it and chose it. The question itself is only shown as context. A
+  pass whose readers left something out goes to the user. The reviewer reads an export (`git archive`, links removed)
   of the PR head GitHub reports, plus the diff and changed-file list beside
   it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
   server keeps per repo beside `settings.json` (`factory/snapshots/`),
@@ -945,9 +956,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hash). Never give an agent tool, the MCP endpoint, or the routes that add and
   edit servers a way to do either. Trust is void once the server's address or
   command changes. A tool rated `high`, suggested or confirmed, always asks in
-  heads-down mode, and auto mode there never approves one; the exception is the
-  merge of a PR the user marked safe to ship, when the call names the marked
-  commit and isn't auto-merge or a merge queue.
+  heads-down mode, and auto mode there never approves one; the exceptions are a
+  post the user agreed to (below) and the merge of a PR the user marked safe to
+  ship, when the call names the marked commit and isn't auto-merge or a merge
+  queue.
   A spoken turn ignores standing consent and ratings alike and asks for every MCP
   tool. A resync that finds a tool's description, schema or annotations changed
   drops its confirmed rating and resets its consent to
@@ -999,6 +1011,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   conversation, since anything a pass wrote or read back can repeat one. When
   the call's stream can't be told, any comment on a live stream leaves the call
   to the user.
+  A pass posts to Slack or email only with the user's go-ahead for that exact
+  call (`heads_down/reply_approvals.rs`), whatever tools they allowed.
+  That go-ahead is the only approval the call needs, even on a tool rated
+  `high`, but a tool the user turned off is refused. A new posting tool goes in `POST_TOOLS` with every argument the question can show
+  in full. One left out is known only by its name and its server's
+  (`posts_message`): if that recognises it, the user approves each call, and if
+  not, it follows the ordinary rules for MCP tools.
 - A pop-up that opens on its own ignores clicks and Escape until armed, and
   focuses the dialog, never a button (`src/lib/useArmed.ts`), so input already
   on its way can't answer it.
@@ -1315,7 +1334,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   change. A run nobody is watching (review prep, a specialist) passes
   `user_asked: false`, which keeps those commands from running unasked. Their wider command list (`AllowedCommands::RepoChecks`) isn't
   mutation testing's, and output that says a tool is missing makes a command
-  "couldn't run", never a pass. The server's own writes into the copy still
+  "couldn't run", never a pass. A claim's proof (`review_workspaces/claim_proof.rs`)
+  runs there too, behind mutation testing's gate and only from the user's route:
+  no agent, prep or replay may start one, and the model names a test, never a
+  command. The server's own writes into the copy still
   assume the tests may have planted links (`review_workspaces/mutants.rs`).
   The review workspace's **Ask Claude** tab is the interactive counterpart:
   one PTY session per review workspace that the user drives, started through

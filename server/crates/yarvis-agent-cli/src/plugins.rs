@@ -155,6 +155,11 @@ static YARVIS_REVIEW: LazyLock<PluginFiles> = LazyLock::new(|| {
             REREVIEW_INPUTS_AND_TRUST_MARKER,
         ),
     ));
+    // Its inputs are no other agent's, so its trust rules are in its own file.
+    files.push((
+        "agents/prevention-suggester.md".into(),
+        review_file!("agents/prevention-suggester.md").into(),
+    ));
     files
 });
 
@@ -365,7 +370,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 22);
+        assert_eq!(agents, 23);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));
@@ -463,11 +468,10 @@ mod tests {
     #[test]
     fn lets_every_agent_a_run_starts_as_its_main_thread_give_a_structured_answer() {
         let copy = write_plugin_copy(PluginName::YarvisReview, None).unwrap();
-        for agent in SECTION_AGENTS
-            .iter()
-            .copied()
-            .chain(["yarvis-review:rereviewer"])
-        {
+        for agent in SECTION_AGENTS.iter().copied().chain([
+            "yarvis-review:rereviewer",
+            "yarvis-review:prevention-suggester",
+        ]) {
             let name = agent.split_once(':').unwrap().1;
             let file = read(&copy.dir.join(format!("agents/{name}.md")));
             let tools: Vec<&str> = file

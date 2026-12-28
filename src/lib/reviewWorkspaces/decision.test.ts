@@ -254,6 +254,29 @@ describe("the suggested decision", () => {
     ]);
   });
 
+  it("doesn't count or draft what the second opinion disproved", () => {
+    const at = { detail: "d", severity: "medium" as const, path: "src/new.ts", line: 7 };
+    const report = (folded?: true): VerificationReport => ({
+      ...clean,
+      bugs: { status: "issues", findings: [{ title: "Bug", ...at, folded }] },
+      claims: { items: [], gaps: [{ title: "Gap", ...at, folded }] },
+      risk: {
+        level: "low",
+        clientImpact: "",
+        mitigations: [],
+        concerns: [{ title: "Concern", ...at, folded }],
+      },
+    });
+    const titles = (r: VerificationReport) =>
+      draftComments(r, [], new Set(["bugs", "claims", "risk"]))
+        .filter((d) => !d.folded)
+        .map((d) => d.title);
+    expect(titles(report()).sort()).toEqual(["Bug", "Concern", "Gap"]);
+    expect(titles(report(true))).toEqual([]);
+    expect(assessReview(report(), green, items()).concerns).toEqual(["2 medium findings"]);
+    expect(assessReview(report(true), green, items()).suggestion).toBe("approve");
+  });
+
   it("asks for changes for a high bug, like any other high finding", () => {
     const buggy: VerificationReport = {
       ...clean,

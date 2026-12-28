@@ -203,6 +203,43 @@ describe("VerificationReportView", () => {
     }
   });
 
+  it("says a disagreement on a finding in view in a few words, with the reason one click away", async () => {
+    const mounted = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          security: {
+            status: "issues",
+            findings: [
+              {
+                title: "Token is logged",
+                detail: "d",
+                severity: "medium",
+                secondOpinion: {
+                  verdict: "disagree",
+                  reason: "It is masked.",
+                  path: "a.ts",
+                  line: 3,
+                },
+              },
+            ],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+      }),
+    );
+    try {
+      const needs = mounted.host.querySelector('section[aria-label="Needs an answer"]');
+      expect(needs?.textContent).toContain("Second opinion disagrees");
+      const reason = [...(needs?.querySelectorAll("p") ?? [])].find((p) =>
+        p.textContent?.includes("It is masked."),
+      );
+      expect(reason?.closest("details")?.open).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it("shows the second opinion's verdict on the finding it judged, and says when it shares a model", async () => {
     const finding = report.tests?.findings[0];
     const concern = report.risk?.concerns[0];
@@ -264,7 +301,7 @@ describe("VerificationReportView", () => {
     expect(at("same model as this check")).toBeGreaterThan(at("No invalidation on write"));
     at("Ran on openai/gpt-6 with the oc harness.");
     at("Same model as Risk, so it may share their blind spots.");
-    at("2 of its verdicts are about results that have been replaced since.");
+    at("2 of its verdicts are about results that have been replaced since, so they aren't shown.");
   });
 
   it("reads from the verdict to the folds, each fact once", async () => {
@@ -1440,6 +1477,51 @@ describe("VerificationReportView", () => {
       const posted = buttons("Posted to PR")[0];
       expect(posted?.disabled).toBe(true);
       expect(textOf(host.innerHTML)).toContain("workspace repo not found");
+    } finally {
+      unmount();
+    }
+  });
+
+  it("posts a claim whose test failed on the test, under what went wrong", async () => {
+    const sent: string[] = [];
+    const { host, unmount } = await mountForInteraction(
+      reportView({
+        report: {
+          mustRead: [],
+          claims: {
+            items: [
+              {
+                claim: "Retries",
+                source: "title",
+                status: "verified",
+                support: "tested",
+                evidence: "e",
+                path: "src/a.ts",
+                line: 9,
+                test: { path: "src/a.test.ts", line: 3 },
+                proof: { outcome: "failed", reason: "Its test fails.", current: true },
+              },
+            ],
+            gaps: [],
+          },
+        },
+        onOpen: { open: () => {}, canOpen: () => true },
+        actions: {
+          poster: {
+            toPr: async (f, section) => {
+              sent.push(`${section} ${f.path}:${f.line}`);
+              return undefined;
+            },
+          },
+        },
+      }),
+    );
+    try {
+      const find = (label: string) =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+      find("Post to PR")?.click();
+      await waitFor(() => find("Posted to PR") != null, "the posted state");
+      expect(sent).toEqual(["Claim ledger: test fails src/a.test.ts:3"]);
     } finally {
       unmount();
     }

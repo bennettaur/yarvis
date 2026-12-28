@@ -64,12 +64,17 @@ use tokio::time::sleep_until;
 use tokio_util::sync::CancellationToken;
 use yarvis_agent_cli::args::{SECRET_HOME_PATHS, home_dir};
 use yarvis_git::exec::scrubbed_env;
+use yarvis_llm::error::{KEY_LEAD_BYTES, tail_for_redaction};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const PERL: &str = "/usr/bin/perl";
 
 /// How much output is kept: the tail, where runners print their summary.
 const MAX_OUTPUT_BYTES: usize = 64_000;
+
+/// How much is held while a command runs: what comes just before the tail
+/// tells whether it starts inside a private key.
+const HELD_OUTPUT_BYTES: usize = MAX_OUTPUT_BYTES + KEY_LEAD_BYTES;
 
 const KILL_GRACE: Duration = Duration::from_secs(5);
 
@@ -912,22 +917,27 @@ fn sandboxed_command(
     command
 }
 
-/// The last `MAX_OUTPUT_BYTES` of a stream, kept as it arrives.
+/// The last `HELD_OUTPUT_BYTES` of a stream, kept as it arrives.
 #[derive(Default)]
 struct Tail(Vec<u8>);
 
 impl Tail {
     fn push(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
-        if self.0.len() > MAX_OUTPUT_BYTES {
-            let cut = self.0.len() - MAX_OUTPUT_BYTES;
+        if self.0.len() > HELD_OUTPUT_BYTES {
+            let cut = self.0.len() - HELD_OUTPUT_BYTES;
             self.0.drain(..cut);
         }
     }
 
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0).into_owned()
+        output_tail(&self.0)
     }
+}
+
+/// What is kept of the bytes held, ready for `redact_secrets`.
+fn output_tail(held: &[u8]) -> String {
+    tail_for_redaction(&String::from_utf8_lossy(held), MAX_OUTPUT_BYTES)
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -1114,7 +1124,7 @@ while (my $line = <STDIN>) {
   });
 }
 "#
-    .replace("__MAX__", &MAX_OUTPUT_BYTES.to_string())
+    .replace("__MAX__", &HELD_OUTPUT_BYTES.to_string())
     .replace("__GRACE__", &EXIT_GRACE.as_secs().to_string())
 });
 
@@ -1704,7 +1714,7 @@ fn handle_reply(session: &Session, line: &str) {
                 .unwrap_or_default();
             HelperEvent::Exit {
                 code: reply["code"].as_i64().map(|c| c as i32),
-                output: String::from_utf8_lossy(&bytes).into_owned(),
+                output: output_tail(&bytes),
             }
         }
         Some("error") => HelperEvent::Error(reply["message"].as_str().unwrap_or("").to_string()),

@@ -87,7 +87,7 @@ pub fn question_origin(headers: &HeaderMap, signing_key: &str) -> QuestionOrigin
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderName, HeaderValue};
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     use super::*;

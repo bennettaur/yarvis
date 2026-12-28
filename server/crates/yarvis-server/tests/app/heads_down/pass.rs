@@ -24,6 +24,7 @@ use yarvis_server::features::heads_down::merge_feedback::{
 use yarvis_server::features::heads_down::pass::{
     PassOptions, PassResult, REACHED_STOP_TIME, STOPPED_BY_USER, run_pass,
 };
+use yarvis_server::features::heads_down::reply_approvals::SEND_IT;
 use yarvis_server::features::heads_down::routines::{
     reload_routines, routine_catalog, set_routine_enabled,
 };
@@ -541,6 +542,43 @@ mod a_heads_down_pass {
         );
         // The pass's transcript is a hidden session, kept out of the chat list.
         assert!(list_sessions(db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn is_told_of_a_reply_the_user_agreed_to_until_it_is_posted() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let args = json!({ "channel_id": "C1", "text": "Up in five minutes" });
+        let asked = ask_question(
+            db,
+            &QuestionInput {
+                action: Some("mcp:work:slack_post_message".into()),
+                tool_args: Some(args),
+                ..QuestionInput::question("Send this message?")
+            },
+        )
+        .await
+        .unwrap();
+        let answer = AnswerInput {
+            choice: Some(SEND_IT.into()),
+            answer: None,
+        };
+        answer_question(db, asked.id, &answer).await.unwrap();
+
+        // Two passes, as when the first stops before it posts.
+        for _ in 0..2 {
+            let model = PassModel::new(vec![stop()]);
+            pass(&api, &run, &model).await;
+            assert!(model.prompt(0).contains("Up in five minutes"));
+        }
+        sqlx::query("UPDATE heads_down_questions SET used_at = now()")
+            .execute(db)
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![stop()]);
+        pass(&api, &run, &model).await;
+        assert!(!model.prompt(0).contains("Up in five minutes"));
     }
 
     #[tokio::test]

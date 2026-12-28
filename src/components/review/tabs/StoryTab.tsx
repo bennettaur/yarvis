@@ -207,10 +207,9 @@ function ChapterFiles({
 
 /**
  * Story mode: the PR read theme by theme, the work that matters first, each
- * chapter's description above the hunks it covers. Beside the guided review,
- * which orders the reading by how the code calls itself; this orders it by
- * what the change is for. The chapters come from the verification report's
- * change map, which the tab offers to write when there is none.
+ * chapter's description above the hunks it covers. The chapters come from the
+ * verification report's change map, which the tab offers to write when there
+ * is none.
  */
 export default function StoryTab({ ctx }: { ctx: TabContext }) {
   const { workspaceId, pr } = ctx;

@@ -398,7 +398,7 @@ fn setup_of(
         .verify_playbook
         .as_ref()
         .filter(|_| sections.contains(&ReportSection::PlaybookVerify))
-        .map(|text| format!("{:x}", Sha256::digest(text)));
+        .map(|text| crate::features::hex(&Sha256::digest(text)));
     json!({
         "sections": sections,
         "secondOpinion": settings.second_opinion.enabled,

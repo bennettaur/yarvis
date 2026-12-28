@@ -24,7 +24,9 @@ opinion run once over the whole PR). The claims section is a ledger:
 `claims-lister` sees only the PR's text, `behaviour-reader` runs once per group
 on a copy of the checkout and patches with the comments blanked and no `pr.md`,
 and `claims-verifier` then matches the two lists in the real checkout
-(`review_workspaces/verification/ledger.rs`). The server checks each answer, asks a failed
+(`review_workspaces/verification/ledger.rs`). The factory's PR review runs
+`behaviour-reader` the same way before its own reviewer
+(`factory/pr_review/ledger.rs`). The server checks each answer, asks a failed
 one again once, and puts the answers together in code
 (`combine_section_answers`). It also looks up the line each finding quotes
 (`review_workspaces/verification/citations.rs`): an answer quoting a line that
@@ -52,6 +54,13 @@ the main thread (`--agent yarvis-review:rereviewer`). Its run starts from
 comments and one numbered interdiff per file changed since their last review,
 laid out the same way, and checks the answer against them and against what
 the agent read.
+
+The suggestions under the report's findings are the `prevention-suggester`
+agent alone, run once the checks have ended
+(`review_workspaces/verification/prevention.rs`). The server gives it the
+findings and the problems the user agreed with on the repo's other PRs, looks
+up every line it cites, and drops a suggestion that doesn't hold up. Its
+inputs and trust rules are in its own file.
 
 Every verification agent takes its inputs and trust rules from
 `shared/inputs-and-trust.md`, which `plugins.rs` puts in place of the

@@ -72,7 +72,7 @@ async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
     let raise = async |hash: &str| {
         (hooks.hooks.on_request)(ApprovalRequest {
             tool_call_id: hash.into(),
-            id: "mcp:slack:post_message".into(),
+            id: "mcp:notion:create_page".into(),
             args: json!({ "text": "hello" }),
             reason: None,
             description: None,
@@ -112,7 +112,7 @@ async fn an_approval_of_an_older_definition_is_retired_once_the_call_comes_up_ag
     let run = run(api.db(), None).await;
     let hooks = Hooks::new(&api, &run, PassHookOptions::default());
     let since = run.started_at.0;
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:create_page";
     let outdated = async |args: &Value, hash: Option<&str>| {
         user_answers(api.db(), "approve", tool, args.clone()).await;
         sqlx::query("UPDATE heads_down_questions SET tool_hash = $1 WHERE used_at IS NULL")
@@ -159,7 +159,7 @@ async fn an_approval_of_an_older_definition_is_retired_once_the_call_comes_up_ag
 async fn raising_an_approval_retires_only_outdated_approvals_of_the_same_call() {
     let api = Api::new().await;
     let since = chrono::Utc::now() - chrono::Duration::hours(1);
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:create_page";
     for text in ["same", "other"] {
         user_answers(api.db(), "approve", tool, json!({ "text": text })).await;
     }
@@ -204,7 +204,7 @@ async fn a_waiting_call_repeated_after_its_tool_is_allowed_keeps_its_one_questio
     let api = Api::new().await;
     let run = run(api.db(), None).await;
     let hooks = Hooks::new(&api, &run, PassHookOptions::default());
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:create_page";
     let waiting = json!({ "text": "hello" });
     hooks.request("post-1", tool, waiting.clone()).await;
     assert!(!approved(&api, "post-1").await);
@@ -237,7 +237,7 @@ async fn denying_a_waiting_call_holds_though_its_tool_was_allowed() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
     let hooks = Hooks::new(&api, &run, PassHookOptions::default());
-    let tool = "mcp:slack:post_message";
+    let tool = "mcp:notion:create_page";
     let waiting = json!({ "text": "hello" });
     hooks.request("post-1", tool, waiting.clone()).await;
     allow_unattended(api.db(), tool).await;

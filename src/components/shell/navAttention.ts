@@ -1,4 +1,4 @@
-import type { AttentionItem } from "../../lib/attention";
+import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
 import type { Tab } from "./nav";
 
 /**
@@ -8,6 +8,12 @@ import type { Tab } from "./nav";
  * page from the rail settles nothing, so it leaves the dot.
  */
 export function waitingByTab(items: readonly AttentionItem[]): Partial<Record<Tab, number>> {
-  const headsDown = items.filter((i) => i.navTarget?.type === "heads-down").length;
-  return headsDown > 0 ? { "heads-down": headsDown } : {};
+  const opening = (type: AttentionNavTarget["type"]) =>
+    items.filter((i) => i.navTarget?.type === type).length;
+  const headsDown = opening("heads-down");
+  const reports = opening("verification-report");
+  return {
+    ...(headsDown > 0 && { "heads-down": headsDown }),
+    ...(reports > 0 && { reflect: reports }),
+  };
 }

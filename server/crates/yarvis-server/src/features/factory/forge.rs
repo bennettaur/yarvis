@@ -137,7 +137,7 @@ pub(super) async fn forge_head(
 /// Whether the repo is private, snapshotted so a builder on a public repo is
 /// kept from the user's memories. A failed read leaves it unknown, which
 /// counts as public.
-pub(super) async fn repo_privacy(state: &AppState, repo: &Repo) -> Result<Option<bool>, String> {
+pub(crate) async fn repo_privacy(state: &AppState, repo: &Repo) -> Result<Option<bool>, String> {
     let read = match parse_repo_remote(&repo.clone_url) {
         Some(RepoRemote::Azure { org, project, repo }) => match azure_for(state, &org).await {
             Ok(azure) => azure

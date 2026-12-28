@@ -204,7 +204,7 @@ fn plan_text(plan: &ReplayPlan) -> String {
 }
 
 /// Asks on the terminal. A run costs money, so only someone at one can start it.
-fn confirmed() -> Result<bool, String> {
+pub(crate) fn confirmed() -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
         return Err(
             "only you can start a replay: run this on a terminal and answer the prompt".into(),
@@ -219,7 +219,7 @@ fn confirmed() -> Result<bool, String> {
 }
 
 /// Other people's text on one line, without what a terminal would act on.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()

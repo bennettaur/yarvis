@@ -289,7 +289,6 @@ async fn generate_guide_route(
             url,
             cancel,
             run_tour: state.pr.run_tour.clone(),
-            quiet: false,
         },
     )
     .await;

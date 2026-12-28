@@ -17,7 +17,7 @@ use yarvis_server::features::work_streams::types::{PrProvider, WorkStreamStatus}
 
 use super::*;
 
-const TOOL: &str = "mcp:slack:post_message";
+const TOOL: &str = "mcp:notion:delete_comment";
 /// The definition `user_answers` answers for.
 const HASH: Option<&str> = Some("h");
 

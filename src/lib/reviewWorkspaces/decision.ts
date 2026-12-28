@@ -7,7 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
-import type { FeedbackItem, FeedbackKind } from "./feedback";
+import type { FeedbackItem, FeedbackKind, RejectedBefore } from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
   CHECK_LABEL,
@@ -23,6 +23,7 @@ import {
   VERIFICATION_CHECKS,
   type VerificationReport,
   type VerificationUpstack,
+  wrongProof,
 } from "./verification";
 
 export type Suggestion = "approve" | "request_changes" | "review_deeper" | "run_checks";
@@ -67,7 +68,7 @@ function countFindings(report: VerificationReport, severity: Severity): number {
     (key) => report[key]?.findings ?? [],
   );
   const all = [...inChecks, ...(report.claims?.gaps ?? [])];
-  return all.filter((f) => f.severity === severity).length;
+  return all.filter((f) => f.severity === severity && !f.folded).length;
 }
 
 /** What CI says about approving: a blocker when it fails, a concern until it passes. */
@@ -86,7 +87,7 @@ function ciReasons(
  * The suggested decision. A reason added here is also counted by
  * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
- * look is due for a risky change, an outlier, a partial claim, a medium
+ * look is due for a risky change, an outlier, a partial claim, a claim its test doesn't show, a medium
  * finding, a simpler approach, a security bot's comment, CI that hasn't
  * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
  * when none of that is there.
@@ -132,6 +133,12 @@ export function assessReview(
     const partial = report.claims?.items.filter((c) => c.status === "partial").length ?? 0;
     if (partial > 0) {
       concerns.push(plural(partial, "claim only partly met", "claims only partly met"));
+    }
+    const unproved = report.claims?.items.filter(wrongProof).length ?? 0;
+    if (unproved > 0) {
+      concerns.push(
+        plural(unproved, "claim its test doesn't show", "claims their tests don't show"),
+      );
     }
 
     const high = countFindings(report, "high");
@@ -216,6 +223,9 @@ export interface DraftComment {
   pickedByDefault: boolean;
   /** The report item it came from, so posting it is kept as feedback on that item. Absent for CI. */
   about?: { section: ReportSection; kind: FeedbackKind; item: FeedbackItem };
+  /** What it is about is out of view: disproved, or with `rejectedBefore`, rejected. */
+  folded?: true;
+  rejectedBefore?: RejectedBefore;
 }
 
 interface DraftInput {
@@ -223,6 +233,8 @@ interface DraftInput {
   /** What the report item is; with `rating`, as its own buttons on the report save it. */
   kind?: FeedbackKind;
   rating?: string;
+  folded?: true;
+  rejectedBefore?: RejectedBefore;
   source: string;
   title: string;
   detail: string;
@@ -243,6 +255,8 @@ export const withFix = (f: { detail: string; fix?: string }) =>
  * numbers may point at different code now; `currentSections` names those.
  * So do only lines in `changedPaths`, when given: GitHub refuses a comment on
  * a file the PR doesn't change, which a bug or improvement can cite.
+ * What the server folded is marked, so a form can keep one
+ * the reviewer already picked.
  */
 export function draftComments(
   report: VerificationReport | null,
@@ -252,16 +266,9 @@ export function draftComments(
 ): DraftComment[] {
   const drafts: DraftComment[] = [];
   const ids = new Set<string>();
-  const add = ({
-    section,
-    kind,
-    rating,
-    source,
-    path,
-    line,
-    pickedByDefault,
-    ...f
-  }: DraftInput) => {
+  const add = (input: DraftInput) => {
+    const { section, kind, rating, source, path, line, pickedByDefault, ...rest } = input;
+    const { folded, rejectedBefore, ...f } = rest;
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -280,6 +287,7 @@ export function draftComments(
         section !== "evidence" && {
           about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
         }),
+      ...(folded && { folded, rejectedBefore }),
     });
   };
 
