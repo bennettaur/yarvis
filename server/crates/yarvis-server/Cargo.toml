@@ -35,7 +35,7 @@ portable-pty = "0.9"
 # Stdio MCP children run in their own process group, so npx grandchildren
 # die with the connection.
 process-wrap = { version = "11", features = ["tokio1", "process-group"] }
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
 # Credential screening's and memory ingest's patterns; no lookaround, so
