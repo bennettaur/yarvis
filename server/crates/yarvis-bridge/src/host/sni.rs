@@ -159,7 +159,7 @@ pub(super) mod tests {
 
     /// A real ClientHello, as rustls writes one for `name`.
     pub(crate) fn client_hello(name: &str) -> Vec<u8> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
