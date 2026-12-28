@@ -150,6 +150,8 @@ class ChatThreadViewModelTest {
         reload.complete(Unit)
         advanceUntilIdle()
         assertEquals(streamed.map { it.content }, vm.state.value.shownMessages.map { it.content })
+        // Only the saved copy has no tool calls.
+        assertTrue(vm.state.value.shownMessages.last().toolCalls.isEmpty())
     }
 
     @Test

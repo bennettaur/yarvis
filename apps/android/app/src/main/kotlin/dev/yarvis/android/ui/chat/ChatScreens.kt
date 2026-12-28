@@ -58,6 +58,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -100,6 +101,7 @@ import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -313,13 +315,20 @@ fun ChatThreadScreen(
  * Keeps the newest item in view, but only while the user is already at the
  * bottom, so reading back up isn't yanked down. Whether they are is decided
  * when a scroll of theirs ends, since growing content alone moves the bottom away.
+ *
+ * A chunk's text is laid out some time after it arrives, once it is parsed. So
+ * while a reply streams, the list follows its height as well as its length.
  */
 @Composable
 private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLength: Int?) {
     var follow by remember { mutableStateOf(true) }
+    val streaming by rememberUpdatedState(streamedLength != null)
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) {
+        var wasScrolling = true
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, moreBelow) ->
+            val scrollEnded = wasScrolling && !scrolling
+            wasScrolling = scrolling
+            if (scrollEnded) {
                 val layout = listState.layoutInfo
                 val last = layout.visibleItemsInfo.lastOrNull()
                 follow = isNearBottom(
@@ -330,14 +339,15 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
                     slack = NEAR_BOTTOM_PX,
                 )
             }
+            // Launched, so a drag that interrupts the scroll doesn't end this collector too.
+            if (!scrolling && moreBelow && follow && streaming) launch { listState.scrollBy(PAST_THE_END_PX) }
         }
     }
     LaunchedEffect(itemCount, streamedLength) {
         if (!follow || itemCount == 0) return@LaunchedEffect
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        if (streamedLength != null || lastVisible >= itemCount - 1) {
-            // An animation per chunk would stutter, so a streaming reply jumps; scrollBy stops at the end.
-            // So does one that just finished: scrolling to its item would go back to its first line.
+        if (jumpsToEnd(streaming = streamedLength != null, itemCount = itemCount, lastVisibleIndex = lastVisible)) {
+            // scrollBy stops at the end.
             listState.scrollToItem(itemCount - 1)
             listState.scrollBy(PAST_THE_END_PX)
         } else {
