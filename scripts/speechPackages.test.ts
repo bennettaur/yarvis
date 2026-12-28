@@ -19,7 +19,7 @@ test("the speech packages the server installs are the versions in uv.lock", asyn
   const constants = source.match(/^const (SERVER|DOWNLOAD)_PACKAGES?\b.*?= [^;]+;/gm);
   const specs = [...(constants ?? []).join("\n").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 
-  const expected = ["mlx-audio[server]", "misaki[en]", "setuptools", "huggingface_hub"].map(
+  const expected = ["mlx-audio[server]", "misaki[en]", "huggingface_hub"].map(
     (name) => `${name}==${locked.get(name.replace(/\[.*/, "").replace("_", "-"))}`,
   );
   expect(specs).toEqual(expected);
