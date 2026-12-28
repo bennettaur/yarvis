@@ -486,6 +486,7 @@ private fun RouteContent(
             val vm = viewModel(key = "thread:${session.id}:${top.key}") {
                 ChatThreadViewModel(
                     session.client,
+                    session.client,
                     container.chatModelPrefs,
                     session.chatTurns,
                     sessionId = top.key.takeUnless { it.startsWith(NEW_THREAD_PREFIX) },
@@ -601,7 +602,7 @@ private fun RouteContent(
         }
         Route.HeadsDown -> {
             val vm = viewModel(key = "heads-down:${session.id}") {
-                HeadsDownViewModel(session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
+                HeadsDownViewModel(session.client, session.client, session.attention, session.signingOut, workspaces = { session.client.workspaces(badges = false) })
             }
             val settings = viewModel(key = "heads-down-settings:${session.id}") {
                 HeadsDownSettingsViewModel(session.client, session.signingOut, session.client::providers, onSaved = vm::refresh)

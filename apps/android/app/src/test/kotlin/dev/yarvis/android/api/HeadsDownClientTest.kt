@@ -108,12 +108,33 @@ class HeadsDownClientTest {
         server.enqueue(json(200, """{"updated":[],"changed":["mcp:slack:send"],"missing":[]}"""))
         val tool = SeenTool("mcp:slack:send", "h1")
 
-        assertTrue(client.allowHeadsDownTool(tool))
-        assertFalse(client.allowHeadsDownTool(tool))
+        assertTrue(client.allowTool(tool, chat = false, headsDown = true))
+        assertFalse(client.allowTool(tool, chat = true, headsDown = false))
 
         val allow = server.next()
         assertEquals("PUT /api/sidecar/api/mcp/tools/consent", allow.line)
         assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"headsDown":true}""", allow.text)
+        assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"chat":"auto"}""", server.next().text)
+    }
+
+    @Test
+    fun `a rating and a server's trust carry what the user was shown`() = runTest {
+        server.enqueue(json(200, """{"updated":["mcp:slack:send"],"changed":[],"missing":[]}"""))
+        server.enqueue(json(200, """{"updated":[],"changed":["mcp:slack:send"],"missing":[]}"""))
+        server.enqueue(json(200, "{}"))
+        val tool = SeenTool("mcp:slack:send", "h1")
+
+        assertTrue(client.rateTool(tool, suggestedRisk = "write", risk = "read"))
+        assertFalse(client.rateTool(tool, suggestedRisk = "write", risk = "read"))
+        client.trustMcpServer(McpServer("s1", "Slack", command = "npx", args = listOf("slack"), endpointHash = "e1"), trusted = true)
+
+        val rate = server.next()
+        assertEquals("PUT /api/sidecar/api/mcp/tools/risk", rate.line)
+        assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","risk":"read"}]}""", rate.text)
+        server.next()
+        val trust = server.next()
+        assertEquals("PUT /api/sidecar/api/mcp/servers/s1/trust", trust.line)
+        assertEquals("""{"trusted":true,"endpointHash":"e1"}""", trust.text)
     }
 
     @Test

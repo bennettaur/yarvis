@@ -80,12 +80,6 @@ interface HeadsDownApi {
     suspend fun headsDownAllowedTools(): List<AllowedTool>
     suspend fun stopAllowingHeadsDownTool(id: String)
 
-    /** An MCP tool as its server has it now. Null when it is gone. */
-    suspend fun mcpTool(id: String): RatedTool?
-
-    /** Lets heads-down mode call [tool] without asking. False when it changed since, or is gone, so nothing was allowed. */
-    suspend fun allowHeadsDownTool(tool: SeenTool): Boolean
-
     suspend fun keepAwakeConfig(): KeepAwakeConfig
     suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig
 }
@@ -382,23 +376,6 @@ data class HeadsDownConfig(
 /** [id] is the tool's registry id, `mcp:<server>:<tool>`. */
 @Serializable
 data class AllowedTool(val id: String, val name: String)
-
-/** One definition of a tool. [contentHash] changes when the tool does, so a tool that changed isn't allowed unseen. */
-@Serializable
-data class SeenTool(val id: String, val contentHash: String)
-
-/** A tool's rating. The user's confirmed one outranks the suggested one. */
-@Serializable
-data class RatedTool(val contentHash: String, val suggestedRisk: String? = null, val confirmedRisk: String? = null) {
-    val risk: String? get() = confirmedRisk ?: suggestedRisk
-}
-
-@Serializable
-internal data class ToolConsent(val tools: List<SeenTool>, val headsDown: Boolean)
-
-/** [updated] holds the ids that changed. A tool that no longer matches its hash is left out. */
-@Serializable
-internal data class ToolConsentOutcome(val updated: List<String>)
 
 /** How the server keeps its Mac awake (server /api/keep-awake/config). */
 @Serializable

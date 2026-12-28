@@ -86,7 +86,7 @@ class YarvisClient(
     /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
     voiceHttp: OkHttpClient = http,
     private val codePrompt: CodePrompt,
-) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi, FactoryApi, ShapingApi {
+) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, McpToolsApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
     private val speech = Rest(baseUrl, voiceHttp, token)
 
@@ -473,9 +473,21 @@ class YarvisClient(
         if (e.status == 404) null else throw e
     }
 
-    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean = withFreshAuth {
-        val body = ToolConsent(listOf(tool), headsDown = true)
-        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolConsentOutcome.serializer()).updated.isNotEmpty()
+    override suspend fun rateTool(tool: SeenTool, suggestedRisk: String?, risk: String): Boolean = withFreshAuth {
+        val body = ToolRatings(listOf(ToolRating(tool.id, tool.contentHash, suggestedRisk, risk)))
+        rest.put("$SIDECAR/mcp/tools/risk", body, ToolRatings.serializer(), ToolChangeOutcome.serializer()).updated.isNotEmpty()
+    }
+
+    override suspend fun trustMcpServer(server: McpServer, trusted: Boolean) {
+        val body = ServerTrust(trusted, server.endpointHash)
+        withFreshAuth {
+            rest.put("$SIDECAR/mcp/servers/${encode(server.id)}/trust", body, ServerTrust.serializer(), Unit.serializer())
+        }
+    }
+
+    override suspend fun allowTool(tool: SeenTool, chat: Boolean, headsDown: Boolean): Boolean = withFreshAuth {
+        val body = ToolConsent(listOf(tool), chat = if (chat) "auto" else null, headsDown = if (headsDown) true else null)
+        rest.put("$SIDECAR/mcp/tools/consent", body, ToolConsent.serializer(), ToolChangeOutcome.serializer()).updated.isNotEmpty()
     }
 
     override suspend fun keepAwakeConfig(): KeepAwakeConfig = rest.get("$SIDECAR/keep-awake/config", KeepAwakeConfig.serializer())

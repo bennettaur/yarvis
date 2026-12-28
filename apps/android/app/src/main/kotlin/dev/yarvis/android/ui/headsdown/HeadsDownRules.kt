@@ -154,10 +154,7 @@ fun alwaysAsks(tool: SeenTool, listed: RatedTool?): Boolean =
  * The tool an approval could allow from now on. Only an MCP tool can be
  * allowed, and only when it is known which definition the user is asked about.
  */
-fun allowableTool(question: HeadsDownQuestion): SeenTool? {
-    val id = question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") } ?: return null
-    return question.toolHash?.let { SeenTool(id, it) }
-}
+fun allowableTool(question: HeadsDownQuestion): SeenTool? = ratedTool(question)?.takeIf { question.toolHash != null }
 
 private val PrettyJson = Json { prettyPrint = true }
 
@@ -175,6 +172,10 @@ fun argumentsText(args: JsonElement): String =
     PrettyJson.encodeToString(JsonElement.serializer(), args).replace(INVISIBLE) { match ->
         match.value.map { "\\u%04x".format(it.code) }.joinToString("")
     }
+
+/** The MCP tool an approval's call is to, whose rating its card shows. */
+fun ratedTool(question: HeadsDownQuestion): SeenTool? =
+    question.action?.takeIf { question.kind == "approval" && it.startsWith("mcp:") }?.let { SeenTool(it, question.toolHash.orEmpty()) }
 
 /** Whether the card offers to allow its tool. [alwaysAsking] holds the tools that can't be. */
 fun canAlwaysAllow(question: HeadsDownQuestion, alwaysAsking: Set<SeenTool>): Boolean =

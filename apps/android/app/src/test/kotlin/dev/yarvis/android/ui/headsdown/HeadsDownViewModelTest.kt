@@ -17,6 +17,7 @@ import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.ui.tools.ToolRisk
 import dev.yarvis.android.ui.workspaces.summary
 import java.io.IOException
 import java.time.Instant
@@ -51,7 +52,7 @@ class HeadsDownViewModelTest {
 
     private fun TestScope.viewModel(workspaces: suspend () -> List<WorkspaceSummary> = { emptyList() }): HeadsDownViewModel {
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
-        return HeadsDownViewModel(api, repository, signingOut, workspaces)
+        return HeadsDownViewModel(api, api, repository, signingOut, workspaces)
     }
 
     private suspend fun TestScope.loaded(vm: HeadsDownViewModel = viewModel()): HeadsDownViewModel {
@@ -227,7 +228,7 @@ class HeadsDownViewModelTest {
         attentionApi.pending += item("a2", 2, sessionKey = "heads-down:q2")
         val repository = AttentionRepository(attentionApi, { emptyFlow() }, backgroundScope, onSignedOut = {})
         repository.reloadAttention()
-        val vm = loaded(HeadsDownViewModel(api, repository, signingOut) { emptyList() })
+        val vm = loaded(HeadsDownViewModel(api, api, repository, signingOut) { emptyList() })
 
         vm.answer(question("q2"), HeadsDownAnswer(answer = "Yes"))
         advanceUntilIdle()
@@ -284,8 +285,31 @@ class HeadsDownViewModelTest {
         vm.allowTool(question("q2", kind = "approval", action = "merge_pr"))
         advanceUntilIdle()
 
-        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1"), api.calls)
+        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1:heads-down"), api.calls)
         assertTrue(vm.state.value.actionErrors.isEmpty())
+    }
+
+    @Test
+    fun `always allow in chat too covers both places`() = runTest {
+        val vm = loaded()
+        vm.allowTool(toolApproval("q1"), inChatToo = true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("answer:q1:approve:null", "allow:mcp:slack:send@h1:chat+heads-down"), api.calls)
+    }
+
+    @Test
+    fun `setting a tool's risk from its card leaves the approval waiting`() = runTest {
+        api.questions = listOf(toolApproval("q1"))
+        val vm = loaded()
+
+        vm.setToolRisk(toolApproval("q1"), ToolRisk.High)
+        advanceUntilIdle()
+
+        assertEquals(listOf("rate:mcp:slack:send@h1:write->high"), api.calls)
+        assertEquals(listOf("q1"), vm.state.value.questions.map { it.id })
+        assertEquals("high", vm.state.value.promptTools.values.single().tool!!.risk)
+        assertEquals(setOf(SeenTool("mcp:slack:send", "h1")), vm.state.value.alwaysAsking)
     }
 
     @Test

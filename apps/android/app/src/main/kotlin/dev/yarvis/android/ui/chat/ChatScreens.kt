@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +81,11 @@ import dev.yarvis.android.data.PendingApproval
 import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
+import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
+import dev.yarvis.android.ui.headsdown.rememberArmed
+import dev.yarvis.android.ui.tools.PromptTool
+import dev.yarvis.android.ui.tools.PromptToolTags
+import dev.yarvis.android.ui.tools.ToolRisk
 import dev.yarvis.android.ui.voice.VoiceControls
 import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
@@ -201,6 +208,7 @@ fun ChatThreadScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val promptTools by viewModel.promptTools.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
     val pending = state.pendingMessage
@@ -275,7 +283,12 @@ fun ChatThreadScreen(
             ToolApprovalBar(
                 approval = approval,
                 waiting = state.approvals.size - 1,
+                prompt = approval.mcpTool?.let { promptTools[it] ?: PromptTool() },
+                enabled = state.allowing != approval.id,
                 onAnswer = { approved -> viewModel.answerApproval(approval, approved) },
+                onAlwaysAllow = { headsDownToo -> viewModel.alwaysAllow(approval, headsDownToo) },
+                onRisk = { risk -> approval.mcpTool?.let { viewModel.promptTools.setRisk(it, risk) } },
+                onTrust = { trusted -> approval.mcpTool?.let { viewModel.promptTools.setTrusted(it, trusted) } },
             )
         }
         Composer(
@@ -449,8 +462,21 @@ internal fun ToolActivityList(calls: List<ToolActivity>, onOpenArtifact: (String
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (Boolean) -> Unit) {
+private fun ToolApprovalBar(
+    approval: PendingApproval,
+    waiting: Int,
+    /** Null for a call that has no rating, such as a built-in's. */
+    prompt: PromptTool?,
+    enabled: Boolean,
+    onAnswer: (Boolean) -> Unit,
+    onAlwaysAllow: (headsDownToo: Boolean) -> Unit,
+    onRisk: (ToolRisk) -> Unit,
+    onTrust: (Boolean) -> Unit,
+) {
+    // Reading the tool adds and moves controls, so they ignore a tap aimed at what was there.
+    val armed = rememberArmed(approval.id to prompt?.copy(busy = false), QUESTION_ARMING_MS)
     // Approving a new specialist approves its whole file, so none of it starts hidden.
     var expanded by rememberSaveable(approval.id) { mutableStateOf(approval.name == "create_specialist") }
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
@@ -479,9 +505,23 @@ private fun ToolApprovalBar(approval: PendingApproval, waiting: Int, onAnswer: (
                 )
                 if (long) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all") }
             }
+            if (prompt != null) {
+                PromptToolTags(prompt, armed, onRisk, onTrust)
+                if (prompt.canRemember) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = armed && enabled, onClick = { onAlwaysAllow(false) }) { Text("Always allow in chat") }
+                        // Heads-down mode asks about a high-risk tool whatever is allowed.
+                        if (prompt.tool?.risk != ToolRisk.High.value) {
+                            OutlinedButton(enabled = armed && enabled, onClick = { onAlwaysAllow(true) }) {
+                                Text("Always allow in chat and heads-down")
+                            }
+                        }
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OutlinedButton(onClick = { onAnswer(false) }) { Text("Deny") }
-                Button(onClick = { onAnswer(true) }) { Text("Approve") }
+                OutlinedButton(enabled = enabled, onClick = { onAnswer(false) }) { Text("Deny") }
+                Button(enabled = enabled, onClick = { onAnswer(true) }) { Text("Approve") }
             }
         }
     }

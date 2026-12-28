@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.ChatApi
 import dev.yarvis.android.api.ChatMessage
+import dev.yarvis.android.api.McpToolsApi
 import dev.yarvis.android.api.ProviderInfo
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ToolActivity
@@ -11,6 +12,8 @@ import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatModelPrefs
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
+import dev.yarvis.android.ui.tools.PromptTools
+import dev.yarvis.android.ui.tools.toolChangedMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +44,8 @@ data class ThreadState(
     val notice: String? = null,
     /** The artifact shown over the messages, if any. */
     val openArtifact: String? = null,
+    /** The approval whose "always allow" is being saved. */
+    val allowing: String? = null,
 ) {
     val running: Boolean get() = turn?.running == true
 
@@ -69,6 +74,7 @@ data class ThreadState(
  */
 class ChatThreadViewModel(
     private val api: ChatApi,
+    private val tools: McpToolsApi,
     private val prefs: ChatModelPrefs,
     private val turns: ChatTurns,
     sessionId: String?,
@@ -76,6 +82,9 @@ class ChatThreadViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(ThreadState(sessionId = sessionId, loading = sessionId != null))
     val state: StateFlow<ThreadState> = _state.asStateFlow()
+
+    /** The rating and server trust of the tool the front approval is about. */
+    val promptTools = PromptTools(tools, viewModelScope)
 
     // Set by [stop], so the turn's end shows the stop notice instead of a reply.
     private var stopping = false
@@ -115,7 +124,10 @@ class ChatThreadViewModel(
 
     private fun onTurn(turn: ChatTurns.Turn?) {
         val previous = _state.value.turn
+        val asked = _state.value.approvals.firstOrNull()
         _state.update { it.copy(turn = turn, sessionId = turn?.sessionId ?: it.sessionId) }
+        val asks = _state.value.approvals.firstOrNull()
+        if (asks?.id != asked?.id) promptTools.show(setOfNotNull(asks?.mcpTool))
         if (previous?.running != true) return
         when {
             turn == null && stopping -> {
@@ -190,18 +202,58 @@ class ChatThreadViewModel(
     }
 
     fun answerApproval(approval: PendingApproval, approved: Boolean) {
+        viewModelScope.launch { sendAnswer(approval, approved) }
+    }
+
+    /**
+     * Stops asking about the approval's tool, then approves this call. A tool
+     * that changed since the prompt was shown isn't the one the user decided
+     * about, so its call keeps waiting too.
+     */
+    fun alwaysAllow(approval: PendingApproval, headsDownToo: Boolean) {
+        val tool = approval.mcpTool ?: return
+        if (_state.value.allowing != null) return
+        _state.update { it.copy(allowing = approval.id, error = null) }
         viewModelScope.launch {
             try {
-                api.answerToolApproval(approval.id, approved)
-                turns.dropApproval(threadKey, approval.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: ReauthCancelledException) {
-                // The approval stays in the bar for another try.
-            } catch (e: Exception) {
-                _state.update { it.copy(error = "Couldn't send the answer: ${e.message}") }
+                val unsaved = try {
+                    if (!tools.allowTool(tool, chat = true, headsDown = headsDownToo)) {
+                        _state.update { it.copy(error = toolChangedMessage(approval.name)) }
+                        promptTools.reload()
+                        return@launch
+                    }
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: ReauthCancelledException) {
+                    // The approval stays in the bar for another try.
+                    return@launch
+                } catch (e: Exception) {
+                    e.message ?: "no answer from the server"
+                }
+                if (sendAnswer(approval, approved = true) && unsaved != null) {
+                    _state.update { it.copy(error = "Approved this call, but \"always allow\" wasn't saved: $unsaved") }
+                }
+            } finally {
+                _state.update { it.copy(allowing = null) }
             }
         }
+    }
+
+    /** Returns whether the server took the answer. */
+    private suspend fun sendAnswer(approval: PendingApproval, approved: Boolean): Boolean {
+        try {
+            api.answerToolApproval(approval.id, approved)
+            turns.dropApproval(threadKey, approval.id)
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: ReauthCancelledException) {
+            // The approval stays in the bar for another try.
+        } catch (e: Exception) {
+            _state.update { it.copy(error = "Couldn't send the answer: ${e.message}") }
+        }
+        return false
     }
 }
 

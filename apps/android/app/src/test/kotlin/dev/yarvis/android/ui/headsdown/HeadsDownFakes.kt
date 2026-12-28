@@ -15,6 +15,8 @@ import dev.yarvis.android.api.HeadsDownRun
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.KeepAwakeConfig
+import dev.yarvis.android.api.McpServer
+import dev.yarvis.android.api.McpToolsApi
 import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.RatedTool
@@ -51,7 +53,7 @@ fun config(alwaysOn: Boolean = false) = HeadsDownConfig(
 )
 
 /** Records every change in [calls], in order, as `name:args`. */
-class FakeHeadsDownApi : HeadsDownApi {
+class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
     val calls = mutableListOf<String>()
 
     /** Thrown by every change until cleared. */
@@ -201,10 +203,20 @@ class FakeHeadsDownApi : HeadsDownApi {
         ratingGate?.await()
         return side(ratedTools[id])
     }
-    override suspend fun allowHeadsDownTool(tool: SeenTool): Boolean {
+    override suspend fun allowTool(tool: SeenTool, chat: Boolean, headsDown: Boolean): Boolean {
         allowToolError?.let { throw it }
-        change("allow:${tool.id}@${tool.contentHash}")
+        val places = listOfNotNull("chat".takeIf { chat }, "heads-down".takeIf { headsDown }).joinToString("+")
+        change("allow:${tool.id}@${tool.contentHash}:$places")
         return !toolChanged
+    }
+    override suspend fun rateTool(tool: SeenTool, suggestedRisk: String?, risk: String): Boolean {
+        change("rate:${tool.id}@${tool.contentHash}:$suggestedRisk->$risk")
+        if (!toolChanged) ratedTools = ratedTools + (tool.id to ratedTools.getValue(tool.id).copy(confirmedRisk = risk))
+        return !toolChanged
+    }
+    override suspend fun trustMcpServer(server: McpServer, trusted: Boolean) {
+        change("trust:${server.id}@${server.endpointHash}:$trusted")
+        ratedTools = ratedTools.mapValues { (_, tool) -> if (tool.server?.id == server.id) tool.copy(server = server.copy(trusted = trusted)) else tool }
     }
     override suspend fun keepAwakeConfig() = side(keepAwake)
     override suspend fun saveKeepAwakeConfig(config: KeepAwakeConfig): KeepAwakeConfig {
