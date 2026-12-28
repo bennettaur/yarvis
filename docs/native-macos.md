@@ -165,9 +165,13 @@ Native:
   and findings go through `ReviewItems`: a view marked `.reviewItem` or
   `.reviewFinding` is a stop, and hands over the buttons a key may press. What
   the Verification tab shows where is decided in
-  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests
-  (all but suggestions for stopping a recurring problem and which results
-  were reused), so a rule changed there is changed here. "Was this right?" and what was done
+  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests, so
+  a rule changed there is changed here. The claims' tests are
+  `POST …/prs/{prId}/claim-proofs` and `…/claim-proofs/cancel`, held to
+  mutation testing's `blocked`. Suggestions for stopping a recurring problem
+  are dismissed with `POST /api/prevention-suggestions/{id}/dismiss` and sent
+  to a session with `POST …/prs/{prId}/prevention/start`. Both are read from
+  the checklist. "Was this right?" and what was done
   with an item are `GET` and `PUT …/prs/{prId}/verification/feedback`
   (`ReviewFeedback.swift`); an item's key must match the web's
   `JSON.stringify` byte for byte, or one app wouldn't show the other's

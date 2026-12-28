@@ -23,6 +23,20 @@ final class ReviewVerificationModel: ReviewTabModel {
     private(set) var starting = false
     var startError: String?
     var rowErrors: [String: String] = [:]
+    /// Picked checks that kept their last result, and the head they were picked at.
+    private var kept: (headSha: String?, sections: [String]) = (nil, [])
+
+    private(set) var startingClaimTests = false
+    /// The run being stopped, which takes a moment to end.
+    private(set) var stoppingClaimTests: String?
+    private(set) var claimTestsError: String?
+
+    /// Suggestions ticked to send to a session.
+    private(set) var tickedPrevention: Set<String> = []
+    private(set) var startingPrevention = false
+    private(set) var preventionError: String?
+    private(set) var dismissingPrevention: Set<String> = []
+    private(set) var dismissErrors: [String: String] = [:]
 
     private(set) var evidence: VerificationEvidence?
     private(set) var evidenceLoading = false
@@ -164,6 +178,10 @@ final class ReviewVerificationModel: ReviewTabModel {
         evidenceLoading = false
         starting = false
         deciding = false
+        startingClaimTests = false
+        stoppingClaimTests = nil
+        startingPrevention = false
+        dismissingPrevention = []
     }
 
     func loadEvidence() {
@@ -227,10 +245,15 @@ final class ReviewVerificationModel: ReviewTabModel {
         }
     }
 
-    func start(_ sections: [String], checklist: VerificationChecklist?, pr: ReviewPrModel) {
+    /// The checks of the last start that didn't run, since nothing they read has changed.
+    func keptSections(headSha: String?) -> [String] { kept.headSha == headSha ? kept.sections : [] }
+
+    /// `fresh` runs a check even where nothing it read has changed.
+    func start(_ sections: [String], fresh: Bool, checklist: VerificationChecklist?, pr: ReviewPrModel) {
         guard !sections.isEmpty else { return }
         starting = true
         startError = nil
+        kept = (nil, [])
         for s in sections { rowErrors[s] = nil }
         let request = verificationRunRequest(typedTickets: tickets, savedTickets: checklist?.namedTickets ?? [],
                                              model: model, effort: effort, harness: harness)
@@ -238,13 +261,79 @@ final class ReviewVerificationModel: ReviewTabModel {
             do {
                 let started = try await client.startVerification(
                     workspaceId: workspaceId, prId: prId, sections: sections, namedTickets: request.namedTickets,
-                    choice: request.choice, harness: request.harness)
+                    choice: request.choice, harness: request.harness, fresh: fresh)
+                kept = (checklist?.headSha, started.runs.filter { $0.reused == true }.map(\.section))
                 for f in started.failed { rowErrors[f.section] = f.error }
                 picked = pickedAfterStart(picked, started: Set(started.runs.map(\.section)))
             } catch {
                 startError = error.localizedDescription
             }
             starting = false
+            pr.loadChecklist(force: true)
+        }
+    }
+
+    func startClaimTests(headSha: String, claimsRunId: String, confirmRunTests: Bool, pr: ReviewPrModel) {
+        guard !startingClaimTests else { return }
+        startingClaimTests = true
+        claimTestsError = nil
+        run("claim-tests") { [self] in
+            do {
+                try await client.startClaimProof(workspaceId: workspaceId, prId: prId, headSha: headSha,
+                                                 claimsRunId: claimsRunId, confirmRunTests: confirmRunTests)
+            } catch {
+                if !Task.isCancelled { claimTestsError = error.localizedDescription }
+            }
+            startingClaimTests = false
+            pr.loadChecklist(force: true)
+        }
+    }
+
+    func stopClaimTests(runId: String, pr: ReviewPrModel) {
+        stoppingClaimTests = runId
+        claimTestsError = nil
+        run("stop-claim-tests") { [self] in
+            do {
+                try await client.cancelClaimProof(workspaceId: workspaceId, prId: prId)
+            } catch {
+                stoppingClaimTests = nil
+                if !Task.isCancelled { claimTestsError = error.localizedDescription }
+            }
+            pr.loadChecklist(force: true)
+        }
+    }
+
+    func togglePrevention(_ id: String) {
+        preventionError = nil
+        tickedPrevention.formSymmetricDifference([id])
+    }
+
+    func dismissPrevention(_ id: String, pr: ReviewPrModel) {
+        dismissingPrevention.insert(id)
+        dismissErrors[id] = nil
+        run("dismiss:\(id)") { [self] in
+            do {
+                try await client.dismissPreventionSuggestion(id: id)
+            } catch {
+                if !Task.isCancelled { dismissErrors[id] = error.localizedDescription }
+            }
+            dismissingPrevention.remove(id)
+            pr.loadChecklist(force: true)
+        }
+    }
+
+    func startPrevention(_ ids: [String], pr: ReviewPrModel) {
+        guard !startingPrevention else { return }
+        startingPrevention = true
+        preventionError = nil
+        run("start-prevention") { [self] in
+            do {
+                try await client.startPreventionSession(workspaceId: workspaceId, prId: prId, suggestionIds: ids)
+            } catch {
+                if !Task.isCancelled { preventionError = error.localizedDescription }
+            }
+            startingPrevention = false
+            // A start that failed may still have opened the workspace.
             pr.loadChecklist(force: true)
         }
     }
@@ -387,6 +476,7 @@ struct ReviewVerificationTab: View {
         let checklist = pr.checklist.value
         // Between the last check and the second opinion nothing runs, though more is to come.
         let anyRunning = checklist?.secondOpinionPending == true
+            || checklist?.claimProof?.status == "running"
             || checklist?.items.contains { $0.latest?.status == "running" } ?? false
         let mutationRunning = model.mutation?.run?.status == "running"
         let inputs = checklist.map { decisionInputs(checklist: $0, evidence: model.evidence, upstack: model.upstack) }
@@ -435,12 +525,18 @@ struct ReviewVerificationTab: View {
 
     private func page(_ model: ReviewVerificationModel, _ checklist: VerificationChecklist,
                       _ inputs: DecisionInputs?) -> ReviewPage {
-        reviewPage(ReviewPageInput(
+        let (said, items) = (model.feedback, checklist.items)
+        return reviewPage(ReviewPageInput(
             report: checklist.report, evidence: inputs?.evidence,
             evidenceNote: evidenceNote(model.evidence, error: model.evidenceError, headSha: checklist.headSha),
             items: checklist.items,
             defaultSections: checklist.defaultSections ?? VerificationSections.defaults, headSha: checklist.headSha,
-            mutation: model.mutation?.run, upstack: inputs?.upstack))
+            mutation: model.mutation?.run, upstack: inputs?.upstack, prevention: checklist.prevention ?? [],
+            isRejected: { t in
+                let runId = t.runId ?? items.first { $0.section == t.section }?.result?.id
+                return feedback(said, runId: runId, section: t.section, kind: t.kind, item: t.item)?.verdict
+                    == FeedbackVerdict.rejected.rawValue
+            }))
     }
 
     @ViewBuilder private func content(_ model: ReviewVerificationModel, _ checklist: VerificationChecklist, _ page: ReviewPage,
@@ -448,7 +544,8 @@ struct ReviewVerificationTab: View {
         let ctx = ReviewReportContext(context: context, model: model, items: checklist.items, upstack: inputs?.upstack)
         if let error = pr.checklist.error { ReviewErrorText(error) }
         ForEach([ReviewVerificationModel.SideRead.upstack, .linked, .feedback], id: \.self) { sideError(model, $0) }
-        ReviewReportView(page: page, report: checklist.report, ctx: ctx, scroll: scroll) {
+        ReviewReportView(page: page, report: checklist.report, claimTests: ClaimTests(checklist),
+                         preventionUnlimitedTools: checklist.preventionUnlimitedTools == true, ctx: ctx, scroll: scroll) {
             Button {
                 copyReport(checklist, assessment: page.assessment, evidence: inputs?.evidence, mutation: model.mutation?.run)
             } label: {
@@ -474,6 +571,16 @@ struct ReviewVerificationTab: View {
         runControls(model, checklist, picked: picked)
         sideError(model, .harnesses)
         if let error = model.startError { ReviewErrorText(error) }
+        let kept = model.keptSections(headSha: checklist.headSha)
+        if !kept.isEmpty {
+            HStack(spacing: 6) {
+                Text(keptText(kept.count)).foregroundStyle(.secondary)
+                Button("Run anyway") { model.start(kept, fresh: true, checklist: checklist, pr: pr) }
+                    .buttonStyle(.link)
+                    .disabled(model.starting || !pr.pr.checkoutReady)
+            }
+            .font(.caption)
+        }
         Text("Each check is an agent that reads every changed file's diff. Run the ones you want; each runs on its own, and the page shows each check's newest result. Beside them is what CI, code scanners and bots already reported on the PR.")
             .font(.caption).foregroundStyle(.secondary)
         HStack(spacing: 6) {
@@ -495,6 +602,9 @@ struct ReviewVerificationTab: View {
                     ForEach(evidenceRows, id: \.id) { ReviewEvidenceRow(item: $0, ctx: ctx) }
                 }
             }
+        }
+        if let cost = checklist.preventionCostUsd {
+            Text("Looking for ways to stop problems recurring: \(reportMoney(cost))").font(.caption).foregroundStyle(.secondary)
         }
         ticketsField(model, checklist)
         if let size = checklist.size {
@@ -528,7 +638,7 @@ struct ReviewVerificationTab: View {
             .fixedSize()
             .help("Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own.")
             Button(model.starting ? "Starting…" : "Run picked (\(picked.count))") {
-                model.start(picked, checklist: checklist, pr: pr)
+                model.start(picked, fresh: false, checklist: checklist, pr: pr)
             }
             .disabled(model.starting || !pr.pr.checkoutReady || picked.isEmpty)
             .help(!pr.pr.checkoutReady ? "Waiting for the checkout" : picked.isEmpty ? "Pick at least one check" : "")
@@ -593,6 +703,10 @@ struct ReviewVerificationTab: View {
                     if let result = item.result, !result.current {
                         Chip(text: "older head (\(reportSha(result.headSha)))", color: .orange)
                     }
+                    if let commit = item.result?.reusedFrom {
+                        Text("reused from \(reportSha(commit))").font(.caption).foregroundStyle(.secondary)
+                            .help("Nothing this check read has changed since that commit")
+                    }
                     if let cost = item.result?.costUsd { Text(reportMoney(cost)).font(.caption).foregroundStyle(.secondary) }
                     if item.result == nil && latest == nil { Text("Not run").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -603,8 +717,10 @@ struct ReviewVerificationTab: View {
                 if runningHere, let id = latest?.id {
                     Button("Cancel") { model.cancel(runId: id, section: item.section, pr: pr) }
                 } else if !running {
-                    Button(latest != nil ? "Re-run" : "Run") { model.start([item.section], checklist: checklist, pr: pr) }
-                        .disabled(!pr.pr.checkoutReady || model.starting)
+                    Button(item.result?.reusedFrom != nil ? "Run anyway" : latest != nil ? "Re-run" : "Run") {
+                        model.start([item.section], fresh: true, checklist: checklist, pr: pr)
+                    }
+                    .disabled(!pr.pr.checkoutReady || model.starting)
                 }
             }
             .controlSize(.small)
