@@ -76,10 +76,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.ReferenceLinkHandler
+import com.mikepenz.markdown.model.ReferenceLinkHandlerImpl
+import com.mikepenz.markdown.model.markdownAnimations
+import com.mikepenz.markdown.model.rememberMarkdownState
 import dev.yarvis.android.api.ArtifactsApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
-import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import dev.yarvis.android.ui.artifacts.AppPlace
@@ -218,8 +221,8 @@ fun ChatThreadScreen(
     val promptTools by viewModel.promptTools.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
-    val pending = state.pendingMessage
-    val itemCount = state.messages.size + (if (pending != null) 1 else 0) + (if (turn != null) 1 else 0)
+    val messages = state.shownMessages
+    val itemCount = messages.size + (if (turn != null) 1 else 0)
     FollowBottom(listState, itemCount, streamedLength = state.streaming?.length)
 
     // The parent consumes its own insets, so this is the only place the keyboard is padded for.
@@ -246,21 +249,13 @@ fun ChatThreadScreen(
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(state.messages) { message ->
+                        items(messages) { message ->
                             MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
-                        }
-                        if (pending != null) {
-                            item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact, onOpenPlace) }
                         }
                         if (turn != null) {
                             item {
                                 if (turn.running) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                            MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact, onOpenPlace)
-                                        }
-                                        WaitingLine(turn)
-                                    }
+                                    WaitingLine(turn)
                                 } else {
                                     FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                                 }
@@ -440,9 +435,19 @@ private fun MessageBubble(
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
-            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { Markdown(content = content) }
+            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { StreamedMarkdown(content) }
         }
     }
+}
+
+/** Markdown that may still be growing. The text already shown stays up while the longer version is parsed. */
+@Composable
+internal fun StreamedMarkdown(content: String, referenceLinkHandler: ReferenceLinkHandler = remember { ReferenceLinkHandlerImpl() }) {
+    Markdown(
+        rememberMarkdownState(content, retainState = true, referenceLinkHandler = referenceLinkHandler),
+        // The default animates each size change, which clips a new line until the animation catches up.
+        animations = markdownAnimations(animateTextSize = { this }),
+    )
 }
 
 /** One compact line per tool call; tapping it shows the result. */

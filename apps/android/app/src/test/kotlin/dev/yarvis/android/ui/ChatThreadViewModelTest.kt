@@ -121,6 +121,27 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `a finished reply keeps the place in the list it streamed in`() = runTest {
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        vm.send("What's on today?")
+        advanceUntilIdle()
+        assertEquals(listOf("What's on today?"), vm.state.value.shownMessages.map { it.content })
+
+        api.turnEvents.send(ChatEvent(type = "delta", text = "Two meetings."))
+        advanceUntilIdle()
+        val streamed = vm.state.value.shownMessages
+        assertEquals(listOf("What's on today?", "Two meetings."), streamed.map { it.content })
+
+        api.stored += ChatMessage("m1", "s1", "user", "What's on today?", null, "")
+        api.stored += ChatMessage("m2", "s1", "assistant", "Two meetings.", null, "")
+        api.turnEvents.close()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.running)
+        assertEquals(streamed, vm.state.value.shownMessages)
+    }
+
+    @Test
     fun `leaving the thread doesn't stop its turn, and reopening it shows the turn`() = runTest {
         val store = ViewModelStore()
         val first = thread(sessionId = null, store = store)
