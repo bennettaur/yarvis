@@ -233,8 +233,9 @@ async fn list_panes(mut listing: Process) -> io::Result<Vec<PaneInfo>> {
     let output = timeout(TMUX_WAIT, listing.kill_on_drop(true).output())
         .await
         .map_err(|_| io::ErrorKind::TimedOut)??;
-    if !output.status.success() {
-        let refusal = String::from_utf8_lossy(&output.stderr);
+    let refusal = String::from_utf8_lossy(&output.stderr);
+    // A team that finished leaves its socket behind, so this one is expected.
+    if !output.status.success() && !refusal.starts_with("no server running") {
         tracing::warn!("[teammates] tmux wouldn't list panes: {}", refusal.trim());
     }
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -262,7 +263,8 @@ mod tests {
         let tmux = dir.path().join("tmux");
         std::fs::write(
             &tmux,
-            "#!/bin/sh\n{ echo \"args $*\"; /usr/bin/env; } > \"$0.log\"\n",
+            // Names only, so a failure doesn't print anyone's secrets.
+            "#!/bin/sh\n{ echo \"args $*\"; /usr/bin/env | /usr/bin/cut -d= -f1; } > \"$0.log\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -276,7 +278,7 @@ mod tests {
 
         let log = std::fs::read_to_string(dir.path().join("tmux.log")).unwrap();
         assert!(log.starts_with("args -u -N -L claude-swarm-412 "), "{log}");
-        assert!(log.contains("\nTMUX_TMPDIR="), "{log}");
+        assert!(log.contains("\nTMUX_TMPDIR\n"), "{log}");
         // Cargo sets this for every test it runs.
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         assert!(!log.contains("CARGO_MANIFEST_DIR"), "{log}");
