@@ -18,7 +18,7 @@ const BUILT_IN = [
     id: "low-value-tests",
     name: "Low-value tests",
     description: "Looks for weak tests.",
-    definition: "Yarvis's definition.",
+    definition: { label: "What counts as low value", text: "Yarvis's definition." },
     paths: ["**/*.test.*", "**/test_*"],
   },
 ];
@@ -571,15 +571,25 @@ describe("ReposSection env template", () => {
       const own = { name: "Logs", question: "Any?", paths: ["src/**"] };
       const host = await openForm([own]);
       expect(toggle(host, "Malicious intent")?.checked).toBe(false);
-      expect(field(host, "Low-value tests definition")).toBeNull();
+      expect(field(host, "Low-value tests: What counts as low value")).toBeNull();
 
       toggle(host, "Low-value tests")?.click();
-      await waitFor(() => field(host, "Low-value tests definition") !== null, "its fields");
-      expect(field(host, "Low-value tests definition")?.value).toBe("Yarvis's definition.");
-      expect(field(host, "Low-value tests paths")?.value).toBe("**/*.test.*\n**/test_*");
+      await waitFor(
+        () => field(host, "Low-value tests: What counts as low value") !== null,
+        "its fields",
+      );
+      expect(field(host, "Low-value tests: What counts as low value")?.value).toBe(
+        "Yarvis's definition.",
+      );
+      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe(
+        "**/*.test.*\n**/test_*",
+      );
       toggle(host, "Malicious intent")?.click();
-      await waitFor(() => field(host, "Malicious intent paths") !== null, "the other's paths");
-      expect(field(host, "Malicious intent definition")).toBeNull();
+      await waitFor(
+        () => field(host, "Malicious intent: Paths, one pattern per line") !== null,
+        "the other's paths",
+      );
+      expect(field(host, "Malicious intent: What counts as low value")).toBeNull();
       // Neither is listed among the repo's own checks.
       expect(host.querySelectorAll('[aria-label="Check name"]')).toHaveLength(1);
 
@@ -594,11 +604,13 @@ describe("ReposSection env template", () => {
     it("save an edited definition and paths", async () => {
       const { definition: _, ownPaths: __, ...unedited } = edited;
       const host = await openForm([unedited]);
-      expect(field(host, "Low-value tests definition")?.value).toBe("Yarvis's definition.");
+      expect(field(host, "Low-value tests: What counts as low value")?.value).toBe(
+        "Yarvis's definition.",
+      );
       expect(button(host, "Use Yarvis's definition")).toBeUndefined();
       for (const [label, text] of [
-        ["Low-value tests definition", "Any test that sleeps."],
-        ["Low-value tests paths", "web/**"],
+        ["Low-value tests: What counts as low value", "Any test that sleeps."],
+        ["Low-value tests: Paths, one pattern per line", "web/**"],
       ] as const) {
         const input = field(host, label);
         if (!input) throw new Error(`no ${label}`);
@@ -612,16 +624,20 @@ describe("ReposSection env template", () => {
 
     it("go back to Yarvis's definition and paths", async () => {
       const host = await openForm([edited]);
-      expect(field(host, "Low-value tests definition")?.value).toBe("Mine.");
+      expect(field(host, "Low-value tests: What counts as low value")?.value).toBe("Mine.");
       button(host, "Use Yarvis's definition")?.click();
       await waitFor(
-        () => field(host, "Low-value tests definition")?.value === "Yarvis's definition.",
+        () =>
+          field(host, "Low-value tests: What counts as low value")?.value ===
+          "Yarvis's definition.",
         "the shipped definition",
       );
-      expect(field(host, "Low-value tests paths")?.value).toBe("e2e/**");
+      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe("e2e/**");
       button(host, "Use Yarvis's paths")?.click();
       await waitFor(
-        () => field(host, "Low-value tests paths")?.value === "**/*.test.*\n**/test_*",
+        () =>
+          field(host, "Low-value tests: Paths, one pattern per line")?.value ===
+          "**/*.test.*\n**/test_*",
         "the shipped paths",
       );
       const [saved] = (await save(host)) ?? [];
@@ -638,9 +654,38 @@ describe("ReposSection env template", () => {
       };
       await flip(false);
       await flip(true);
-      expect(field(host, "Low-value tests definition")?.value).toBe("Mine.");
+      expect(field(host, "Low-value tests: What counts as low value")?.value).toBe("Mine.");
+      expect(host.textContent).not.toContain("removes your edits");
       await flip(false);
+      expect(host.textContent).toContain("Saving with this off removes your edits to it.");
       expect(await save(host)).toEqual([]);
+    });
+
+    it("say nothing about edits when one without any is switched off", async () => {
+      const { definition: _, ownPaths: __, ...unedited } = edited;
+      const host = await openForm([unedited]);
+      toggle(host, "Low-value tests")?.click();
+      await waitFor(() => toggle(host, "Low-value tests")?.checked === false, "it switched off");
+      expect(host.textContent).not.toContain("removes your edits");
+    });
+
+    it("show the shipped paths when the saved copy of them is old", async () => {
+      const { definition: _, ownPaths: __, ...unedited } = edited;
+      const host = await openForm([{ ...unedited, paths: ["old/**"] }]);
+      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe(
+        "**/*.test.*\n**/test_*",
+      );
+    });
+
+    it("come before the repo's own checks, each with its description", async () => {
+      const host = await openForm([{ name: "Logs", question: "Any?", paths: [] }, edited]);
+      const own = host.querySelector('[aria-label="Check name"]');
+      for (const { name, description } of BUILT_IN) {
+        const builtIn = toggle(host, name);
+        expect(builtIn?.closest("label")?.textContent).toContain(description);
+        const order = own ? builtIn?.compareDocumentPosition(own) : 0;
+        expect(order).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      }
     });
 
     it("show and keep one from a newer version", async () => {
@@ -648,6 +693,15 @@ describe("ReposSection env template", () => {
       const host = await openForm([later]);
       expect(toggle(host, "Claims")?.checked).toBe(true);
       expect(await save(host)).toEqual([{ ...later, paths: [""] }]);
+    });
+
+    it("list a newer version's until it is saved off", async () => {
+      const later = { name: "Claims", question: "Any?", paths: [], builtin: "later" };
+      const host = await openForm([later]);
+      toggle(host, "Claims")?.click();
+      await waitFor(() => toggle(host, "Claims")?.checked === false, "it switched off");
+      expect(host.textContent).toContain("this version of Yarvis can't turn it back on");
+      expect(await save(host)).toEqual([]);
     });
 
     it("are kept by a save when the list of them can't be loaded", async () => {

@@ -93,7 +93,7 @@ export type RepoPlaybooks = Partial<Record<PlaybookKey, string>>;
 export interface DecisionCheck {
   name: string;
   question: string;
-  /** Globs from the repo's root; empty covers every changed file. */
+  /** Globs from the repo's root; empty covers every changed file except lockfiles. */
   paths: string[];
   /** The built-in check this is. The server fills in its name and question. */
   builtin?: string;
@@ -109,7 +109,7 @@ export interface BuiltInDecisionCheck {
   name: string;
   description: string;
   /** The part of its question a repo can replace; null when there is none. */
-  definition: string | null;
+  definition: { label: string; text: string } | null;
   paths: string[];
 }
 

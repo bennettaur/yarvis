@@ -814,7 +814,8 @@ function VerificationChecks({
 
 const CHECK_INPUT_CLASS =
   "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
-const PATHS_PLACEHOLDER = "One pattern per line, e.g. src/**/*.ts. Blank covers every file.";
+const PATHS_PLACEHOLDER =
+  "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.";
 
 /** The repo's yes/no checks, which the decision model answers from the Verification tab. */
 function DecisionChecksEditor({
@@ -929,6 +930,7 @@ function BuiltInChecks({
       {(shipped ?? []).map(({ id, name, description, definition, paths }) => {
         const saved = checks.find((c) => c.builtin === id);
         const on = saved !== undefined && !saved.off;
+        const hasEdits = saved?.definition !== undefined || saved?.ownPaths;
         return (
           <div key={id} className="space-y-2 rounded-md border border-zinc-800 p-2">
             <BuiltInSwitch
@@ -937,15 +939,20 @@ function BuiltInChecks({
               on={on}
               onToggle={() => toggle(id, name, saved)}
             />
+            {saved?.off && hasEdits && (
+              <OffNote>Saving with this off removes your edits to it.</OffNote>
+            )}
             {on && definition !== null && (
               <div>
-                <textarea
-                  aria-label={`${name} definition`}
-                  value={saved.definition ?? definition}
-                  rows={6}
-                  onChange={(e) => edit(id, { definition: e.target.value })}
-                  className={CHECK_INPUT_CLASS}
-                />
+                <Labeled label={definition.label}>
+                  <textarea
+                    aria-label={`${name}: ${definition.label}`}
+                    value={saved.definition ?? definition.text}
+                    rows={6}
+                    onChange={(e) => edit(id, { definition: e.target.value })}
+                    className={CHECK_INPUT_CLASS}
+                  />
+                </Labeled>
                 {saved.definition !== undefined && (
                   <ResetButton
                     label="Use Yarvis's definition"
@@ -956,14 +963,16 @@ function BuiltInChecks({
             )}
             {on && (
               <div>
-                <textarea
-                  aria-label={`${name} paths`}
-                  value={saved.ownPaths ? saved.paths : paths.join("\n")}
-                  rows={3}
-                  placeholder={PATHS_PLACEHOLDER}
-                  onChange={(e) => edit(id, { paths: e.target.value, ownPaths: true })}
-                  className={`${CHECK_INPUT_CLASS} font-mono`}
-                />
+                <Labeled label="Paths, one pattern per line">
+                  <textarea
+                    aria-label={`${name}: Paths, one pattern per line`}
+                    value={saved.ownPaths ? saved.paths : paths.join("\n")}
+                    rows={3}
+                    placeholder={PATHS_PLACEHOLDER}
+                    onChange={(e) => edit(id, { paths: e.target.value, ownPaths: true })}
+                    className={`${CHECK_INPUT_CLASS} font-mono`}
+                  />
+                </Labeled>
                 {saved.ownPaths && (
                   <ResetButton
                     label="Use Yarvis's paths"
@@ -979,10 +988,15 @@ function BuiltInChecks({
         <div key={check.builtin} className="rounded-md border border-zinc-800 p-2">
           <BuiltInSwitch
             name={check.name}
-            description="From a newer version of Yarvis. This one asks the question saved with it."
+            description="Added by a newer version of Yarvis. This version uses the wording saved with it."
             on={!check.off}
             onToggle={() => edit(check.builtin!, { off: !check.off })}
           />
+          {check.off && (
+            <OffNote>
+              Once you save with this off, this version of Yarvis can't turn it back on.
+            </OffNote>
+          )}
         </div>
       ))}
     </div>
@@ -1016,6 +1030,14 @@ function BuiltInSwitch({
         <span className="mt-0.5 block text-xs text-zinc-500">{description}</span>
       </span>
     </label>
+  );
+}
+
+function OffNote({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="mt-1 pl-6 text-xs text-amber-400">
+      {children}
+    </p>
   );
 }
 
