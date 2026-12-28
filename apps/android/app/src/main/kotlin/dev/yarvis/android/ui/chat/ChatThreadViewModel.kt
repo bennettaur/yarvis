@@ -66,8 +66,9 @@ data class ThreadState(
         get() = turn?.text?.takeUnless(messages::endsWithUser)
 
     /**
-     * Every message on screen, the running turn's included. A finished reply
-     * keeps the position it streamed in, so the list doesn't redraw it.
+     * Every message on screen, the running turn's included. The list keys its
+     * rows by position, so a reply must finish in the position it streamed in,
+     * or it blanks while its text is parsed again.
      */
     val shownMessages: List<ThreadMessage>
         get() = messages + listOfNotNull(

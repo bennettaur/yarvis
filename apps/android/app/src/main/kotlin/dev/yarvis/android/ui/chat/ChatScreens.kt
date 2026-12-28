@@ -334,8 +334,10 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
     }
     LaunchedEffect(itemCount, streamedLength) {
         if (!follow || itemCount == 0) return@LaunchedEffect
-        if (streamedLength != null) {
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        if (streamedLength != null || lastVisible >= itemCount - 1) {
             // An animation per chunk would stutter, so a streaming reply jumps; scrollBy stops at the end.
+            // So does one that just finished: scrolling to its item would go back to its first line.
             listState.scrollToItem(itemCount - 1)
             listState.scrollBy(PAST_THE_END_PX)
         } else {
@@ -440,9 +442,13 @@ private fun MessageBubble(
     }
 }
 
-/** Markdown that may still be growing. The text already shown stays up while the longer version is parsed. */
+/**
+ * Markdown that may still be growing. The text already shown stays up while the
+ * longer version is parsed. The default link handler is made afresh for each
+ * [content], since it never forgets the links of the text before.
+ */
 @Composable
-internal fun StreamedMarkdown(content: String, referenceLinkHandler: ReferenceLinkHandler = remember { ReferenceLinkHandlerImpl() }) {
+internal fun StreamedMarkdown(content: String, referenceLinkHandler: ReferenceLinkHandler = remember(content) { ReferenceLinkHandlerImpl() }) {
     Markdown(
         rememberMarkdownState(content, retainState = true, referenceLinkHandler = referenceLinkHandler),
         // The default animates each size change, which clips a new line until the animation catches up.
