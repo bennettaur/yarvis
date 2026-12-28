@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 17;
+    const BUILTIN_COUNT: usize = 18;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
