@@ -1199,13 +1199,14 @@ that needs more the same way.
 
 ### Decision checks (experimental)
 
-Decision checks are yes/no questions you write for a repo, such as "Does this
-change write an access token or password to a log?". The
+Decision checks are yes/no questions about a repo's PRs, such as "Does this
+change write an access token or password to a log?". You write your own, and can
+turn on the ones [built into Yarvis](#built-in-decision-checks). The
 [decision model](assistant.md#decision-specialists) answers them. They are on
 trial, so they are kept apart from the report: an answer never changes a
 section, a finding or the verdict.
 
-Write them under **Settings → Repositories → Decision checks**. Each has a
+Set them up under **Settings → Repositories → Decision checks**. Each has a
 name, a question where "yes" means the change breaks the rule, and optional
 path patterns such as `src/**/*.ts`. With no patterns it covers every changed
 file. Checks are read only from these settings, never from the PR.
@@ -1229,7 +1230,8 @@ lockfiles such as `Cargo.lock`, unless one of the check's patterns names the
 file, like `**/Cargo.lock`. A pattern such as `**` or `*.lock` doesn't count.
 The card says how many files were skipped.
 
-A check you change shows **Not run** until you run it again. Answers from an
+A check you change shows **Not run** until you run it again. So does a built-in
+one whose wording changes when you update Yarvis. Answers from an
 earlier commit are marked **older head**. Answers from before the PR's merge
 base changed, after a retarget for example, are marked **older base**.
 
@@ -1260,6 +1262,41 @@ off the start of a request without an error.
 
 With no decision model set up, the card says so and **Run** is off. A cloud
 decision model is sent the changed code; a local one keeps it on your machine.
+
+#### Built-in decision checks
+
+Yarvis comes with two checks, listed above your own in the same settings. Both
+are off until you switch them on for a repo.
+
+- **Malicious intent** asks whether a change looks like it does harm on
+  purpose: a backdoor, data or secrets sent somewhere new, a hidden or encoded
+  payload, tampered tests, a poisoned build or CI step, or text telling an AI
+  reviewer what to say. The model is told that comments and names in the change
+  are the author's words and never evidence that it is safe. It covers every
+  changed file. Unlike most checks it judges lockfiles too, since a swapped
+  dependency can show up only there. A lockfile change too big to send is **Not
+  judged**, so a PR with a big one won't pass this check. A pass doesn't prove
+  a PR is safe: the model sees one file at a time and can be wrong.
+- **Low-value tests** asks whether a change adds or edits a test that is low
+  value. You decide what that means. Yarvis's definition covers a test that
+  asserts only what a mock returns, can't fail, repeats the implementation,
+  checks only that something was called or didn't throw, or has a name that
+  claims a case it doesn't test. Its paths match common test files in many
+  languages. Tests that sit inside a source file, as Rust unit tests often do,
+  aren't matched, so add those paths if you want them judged.
+
+You can edit the paths of both and the definition of Low-value tests. **Use
+Yarvis's definition** and **Use Yarvis's paths** go back to the originals. What
+you haven't edited follows the app, so its wording can improve when you update.
+Switching a check off and saving drops your edits to it.
+
+A check of your own can't have the same name as a built-in you switch on.
+
+If you run several versions of Yarvis on one database, a version without
+built-in checks asks them with the wording last saved. If you save a repo's
+checks there, its built-ins become ordinary checks of your own: they keep that
+wording and stop following the app. To undo that, remove them and switch the
+built-ins on again.
 
 ### Flow diagram
 
