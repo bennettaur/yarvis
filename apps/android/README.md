@@ -39,7 +39,8 @@ Factory. It does eight things:
   repos, branches, PRs, tasks and issues, creating one (repos, a
   picked or typed existing branch per repo, a linked task) with its
   provisioning log streamed in, and archiving. From a workspace you start,
-  open or stop its agent session and open its shells.
+  open or stop its agent session, open its shells, and open the terminals of its
+  agent team's teammates, one at a time.
 - **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
@@ -210,6 +211,9 @@ devices list, so you can revoke it there.
   A row of extra keys gives Esc, Tab, Shift-Tab, Ctrl, the arrows and Ctrl-C.
   Opening, tapping or typing in a terminal takes over the PTY's size, so the
   shell draws for the phone rather than for another client's window.
+  A teammate's terminal (`ws-teammate:`) is the exception: tmux decides its size,
+  so the page scales its text to the size the server sends, and the app sends no
+  size, and no input until the terminal is tapped.
   `assets/terminal/README.md` says how to update the vendored xterm.js.
 - Markdown is rendered with
   [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer).

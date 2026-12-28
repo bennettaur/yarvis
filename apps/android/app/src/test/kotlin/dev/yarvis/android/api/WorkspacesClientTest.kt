@@ -332,4 +332,24 @@ class WorkspacesClientTest {
         assertEquals("/api/core/pty_kill", kill.url.encodedPath)
         assertEquals(Json.parseToJsonElement("""{"id":"$id"}"""), bodyOf(kill))
     }
+
+    @Test
+    fun `teammates decode, with what nothing reported left null`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"teammates":[
+                    {"id":"ws-teammate:$workspaceId/4242/3","name":"tester","scrolledInTmux":true,"work":"testing","lastAction":"cargo test","model":"opus"},
+                    {"id":"ws-teammate:$workspaceId/4242/4","name":null,"scrolledInTmux":false,"work":null,"lastAction":null,"model":null}
+                ],"tmuxMissing":false}""",
+            ),
+        )
+
+        val team = client.teammates(workspaceId)
+
+        assertEquals("/api/sidecar/api/workspaces/$workspaceId/teammates", server.next().url.encodedPath)
+        assertEquals(Teammate("ws-teammate:$workspaceId/4242/3", "tester", true, "testing", "cargo test", "opus"), team.teammates[0])
+        assertEquals(Teammate("ws-teammate:$workspaceId/4242/4"), team.teammates[1])
+        assertFalse(team.tmuxMissing)
+    }
 }

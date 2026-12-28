@@ -4,6 +4,9 @@ package dev.yarvis.android.ui.terminal
 interface TerminalSink {
     fun reset()
     fun write(bytes: ByteArray)
+
+    /** The size the server gives the terminal, in order with the output around it. */
+    fun resize(cols: Int, rows: Int)
 }
 
 /** The server keeps 1 MiB of scrollback per session, so a replay never needs more. */
@@ -63,6 +66,8 @@ class ReplayBuffer(private val capacity: Int = REPLAY_CAPACITY) {
 sealed interface OutputBatch {
     data object Reset : OutputBatch
 
+    data class Resize(val cols: Int, val rows: Int) : OutputBatch
+
     class Bytes(val bytes: ByteArray) : OutputBatch
 }
 
@@ -74,27 +79,49 @@ sealed interface OutputBatch {
  */
 class OutputBatcher(private val maxBatchBytes: Int = 256 * 1024) {
     private var resetPending = false
-    private val pending = ReplayBuffer(Int.MAX_VALUE)
 
-    val isEmpty: Boolean get() = !resetPending && pending.size == 0
+    /** Output, split wherever the size changed. */
+    private val pending = mutableListOf<Pending>()
 
-    fun write(bytes: ByteArray) = pending.append(bytes)
+    private sealed interface Pending {
+        class Output(val buffer: ReplayBuffer = ReplayBuffer(Int.MAX_VALUE)) : Pending
+        class Size(val resize: OutputBatch.Resize) : Pending
+    }
 
-    /** Output written before a reset would be cleared straight away, so it is dropped. */
+    val isEmpty: Boolean get() = !resetPending && pending.isEmpty()
+
+    fun write(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        val last = pending.lastOrNull() as? Pending.Output ?: Pending.Output().also(pending::add)
+        last.buffer.append(bytes)
+    }
+
+    fun resize(cols: Int, rows: Int) {
+        if (pending.lastOrNull() is Pending.Size) pending.removeAt(pending.lastIndex)
+        pending += Pending.Size(OutputBatch.Resize(cols, rows))
+    }
+
+    /** Output written before a reset would be cleared straight away, so it is dropped. The size still holds. */
     fun reset() {
+        val size = pending.lastOrNull { it is Pending.Size }
         pending.clear()
+        if (size != null) pending += size
         resetPending = true
     }
 
     fun drain(): List<OutputBatch> {
         val out = mutableListOf<OutputBatch>()
         if (resetPending) out += OutputBatch.Reset
-        val bytes = pending.snapshot()
-        var at = 0
-        while (at < bytes.size) {
-            val end = minOf(bytes.size, at + maxBatchBytes)
-            out += OutputBatch.Bytes(bytes.copyOfRange(at, end))
-            at = end
+        for (part in pending) {
+            when (part) {
+                is Pending.Size -> out += part.resize
+                is Pending.Output -> {
+                    val bytes = part.buffer.snapshot()
+                    for (at in bytes.indices step maxBatchBytes) {
+                        out += OutputBatch.Bytes(bytes.copyOfRange(at, minOf(bytes.size, at + maxBatchBytes)))
+                    }
+                }
+            }
         }
         resetPending = false
         pending.clear()

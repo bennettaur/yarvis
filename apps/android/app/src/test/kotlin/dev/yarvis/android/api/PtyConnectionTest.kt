@@ -325,4 +325,27 @@ class PtyConnectionTest {
         assertArrayEquals(ByteArray(0), state.accept(11, "bc".encodeToByteArray()).second)
         assertEquals(16L, state.nextOffset)
     }
+
+    @Test
+    fun `a teammate's size comes before the output drawn for it, and 1011 is tried again`() = runTest {
+        connection { ws ->
+            ws.send(attached("snapshot", 0, 2))
+            ws.send(frame(0, "ab"))
+            ws.close(1011, "internal error")
+        }
+        connection { ws ->
+            ws.send(attached("snapshot", 100, 102))
+            ws.send(frame(100, "cd"))
+            ws.send("""{"type":"error","error":"gone"}""")
+            ws.close(4400, null)
+        }
+
+        val updates = run(connect(id = "ws-teammate:0b6a3f1e/4242/3"))
+
+        val size = "Size(cols=80, rows=24, owner=7)"
+        assertEquals(
+            listOf(size, "Reset", "out:ab", "Reconnecting", size, "Reset", "out:cd", "Error(message=gone)", "Refused(code=4400)"),
+            updates,
+        )
+    }
 }

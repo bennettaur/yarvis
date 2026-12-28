@@ -256,6 +256,9 @@ class YarvisClient(
         WorkspaceDetail.serializer(),
     )
 
+    override suspend fun teammates(workspaceId: String): Teammates =
+        rest.get("$SIDECAR/workspaces/${encode(workspaceId)}/teammates", Teammates.serializer())
+
     override suspend fun createWorkspace(new: NewWorkspace): WorkspaceSummary {
         // The server wants a task id to be a uuid, so a blank one is a 400.
         val body = new.copy(

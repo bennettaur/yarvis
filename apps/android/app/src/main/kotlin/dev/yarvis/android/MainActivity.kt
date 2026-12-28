@@ -109,11 +109,15 @@ import dev.yarvis.android.ui.terminal.TerminalSessionsScreen
 import dev.yarvis.android.ui.voice.ChatVoiceViewModel
 import dev.yarvis.android.ui.workspaces.NewWorkspaceScreen
 import dev.yarvis.android.ui.workspaces.NewWorkspaceViewModel
+import dev.yarvis.android.ui.workspaces.TeammateScreen
+import dev.yarvis.android.ui.workspaces.TeammatesScreen
+import dev.yarvis.android.ui.workspaces.TeammatesViewModel
 import dev.yarvis.android.ui.workspaces.TerminalTarget
 import dev.yarvis.android.ui.workspaces.WorkspaceDetailScreen
 import dev.yarvis.android.ui.workspaces.WorkspaceDetailViewModel
 import dev.yarvis.android.ui.workspaces.WorkspaceListScreen
 import dev.yarvis.android.ui.workspaces.WorkspaceListViewModel
+import dev.yarvis.android.ui.workspaces.teammateName
 import java.util.UUID
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -208,6 +212,14 @@ internal sealed interface Route {
      * agent the New Workspace form picked, for the detail's first start. */
     @Serializable
     data class Workspace(val id: String, val name: String, val harness: String? = null) : Route
+
+    /** A workspace's agent team. */
+    @Serializable
+    data class Teammates(val workspaceId: String) : Route
+
+    /** One teammate's terminal. [id] is its session id. */
+    @Serializable
+    data class Teammate(val workspaceId: String, val id: String, val name: String) : Route
 
     /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
      * forms for the same task, so the second doesn't open with the first one's edits. */
@@ -450,7 +462,7 @@ private fun SignedInScreens(
         },
         bottomBar = {
             // A terminal gets the whole height; Back leaves it.
-            if (top !is Route.Terminal) {
+            if (top !is Route.Terminal && top !is Route.Teammate) {
                 NavigationBar {
                     for (tab in Tab.entries) {
                         NavigationBarItem(
@@ -541,7 +553,29 @@ private fun RouteContent(
             val vm = viewModel(key = "workspace:${session.id}:${top.id}") {
                 WorkspaceDetailViewModel(session.client, session.client, top.id, session.writes, top.harness)
             }
-            WorkspaceDetailScreen(vm, onOpenTerminal = openTerminal)
+            WorkspaceDetailScreen(
+                vm,
+                onOpenTerminal = openTerminal,
+                onOpenTeammates = { navigate { it.push(Route.Teammates(top.id)) } },
+            )
+        }
+        is Route.Teammates -> {
+            val vm = viewModel(key = "teammates:${session.id}:${top.workspaceId}") { TeammatesViewModel(session.client, top.workspaceId) }
+            TeammatesScreen(vm, onOpen = { navigate { nav -> nav.push(Route.Teammate(top.workspaceId, it.id, teammateName(it))) } })
+        }
+        is Route.Teammate -> {
+            val vm = viewModel(key = "teammates:${session.id}:${top.workspaceId}") { TeammatesViewModel(session.client, top.workspaceId) }
+            TeammateScreen(vm, top.id) { modifier ->
+                TerminalScreen(
+                    pty = session.client,
+                    sessionId = top.id,
+                    title = top.name,
+                    cwd = null,
+                    onSignedOut = { container.onSessionRevoked(session) },
+                    modifier = modifier,
+                    viewModelKey = session.id,
+                )
+            }
         }
         is Route.NewWorkspace -> {
             val vm = viewModel(key = "new-workspace:${session.id}") {
@@ -659,6 +693,8 @@ internal fun title(route: Route): String = when (route) {
     Route.ChatList, is Route.ChatThread -> "Chat"
     Route.WorkspaceList -> "Workspaces"
     is Route.Workspace -> route.name
+    is Route.Teammates -> "Teammates"
+    is Route.Teammate -> route.name
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"
