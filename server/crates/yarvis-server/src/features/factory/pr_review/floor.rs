@@ -394,16 +394,23 @@ pub fn is_binary_type(lower: &str) -> bool {
         "psd",
     ];
     const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2", "eot"];
-    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     const MEDIA: &[&str] = &[
         "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
     ];
     let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
         return false;
     };
-    [IMAGES, FONTS, ARCHIVES, MEDIA]
-        .iter()
-        .any(|kind| kind.contains(&ext))
+    is_archive(lower)
+        || [IMAGES, FONTS, MEDIA]
+            .iter()
+            .any(|kind| kind.contains(&ext))
+}
+
+pub fn is_archive(lower: &str) -> bool {
+    const ARCHIVES: [&str; 8] = ["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
+    file_name(lower)
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ARCHIVES.contains(&ext))
 }
 
 /// Compiled or packaged code: what runs can't be read from the diff, whether

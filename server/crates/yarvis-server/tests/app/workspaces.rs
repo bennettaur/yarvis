@@ -425,7 +425,7 @@ async fn turns_on_a_built_in_decision_check_by_its_id() {
         .collect();
     assert_eq!(ids, ["malicious-intent", "low-value-tests"]);
     assert_eq!(shipped[0]["definition"], Value::Null);
-    assert!(shipped[1]["definition"].is_string() && shipped[1]["paths"][0].is_string());
+    assert!(shipped[1]["definition"]["text"].is_string() && shipped[1]["paths"][0].is_string());
 
     let path = format!("/api/repos/{}", widget(&api).await["id"].as_str().unwrap());
     let save = async |checks: Value| {
@@ -439,7 +439,7 @@ async fn turns_on_a_built_in_decision_check_by_its_id() {
     assert_eq!(stored["name"], "Low-value tests");
     assert_eq!(stored["paths"], shipped[1]["paths"]);
     let question = stored["question"].as_str().unwrap();
-    assert!(question.contains(shipped[1]["definition"].as_str().unwrap()));
+    assert!(question.contains(shipped[1]["definition"]["text"].as_str().unwrap()));
     assert_eq!(stored.get("definition"), None);
 
     let unknown = json!({ "name": "Later", "question": "Any?", "paths": [], "builtin": "later" });

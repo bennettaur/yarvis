@@ -8,7 +8,7 @@
 //! The model sees only the patch, which the PR's author wrote and which may
 //! argue for a pass. A file it couldn't be asked about, or gave no answer
 //! for, is "not judged" and keeps the check from passing. So does a submodule
-//! the PR moves, whose changes aren't in the PR's diff. Images and the like,
+//! the PR moves, whose changes aren't in the PR's diff. Images, fonts and media,
 //! and lockfiles no pattern names, are skipped and counted instead.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -51,7 +51,7 @@ use crate::AppState;
 use crate::error::ApiResult;
 use crate::features::agents::decide::decision_model_config;
 use crate::features::chat::tool_review::{SYSTEM_ONE_CONFIDENCE, clean_reason};
-use crate::features::factory::pr_review::{is_binary_type, is_lockfile};
+use crate::features::factory::pr_review::{is_archive, is_binary_type, is_lockfile};
 use crate::features::fencing::{fence, new_nonce};
 use crate::features::lib::keyed_lock::KeyedLock;
 use crate::features::llm::provider_context;
@@ -101,6 +101,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const CALL_RETRIES: u32 = 2;
 
 const STOPPED_ANSWERING: &str = "the decision model stopped answering before this file's turn";
+const QUESTION_TOO_LONG: &str = "the check's question is too long for the decision model";
 const SUBMODULE: &str = "this is a submodule, so what changed in it isn't in the PR's diff";
 
 /// One start at a time per PR, so two clicks can't start two runs.
@@ -154,7 +155,7 @@ struct CheckResult {
     /// Every file that didn't pass, worst first.
     files: Vec<FileResult>,
     passed_files: usize,
-    /// Images, fonts, archives and media, which have no patch to judge.
+    /// Images, fonts and media, which have no patch to judge.
     skipped_binary: usize,
     /// Lockfiles that none of the check's patterns names. Missing from runs
     /// saved before they were skipped.
@@ -196,8 +197,8 @@ async fn newest_run(
     .await
 }
 
-/// The repo's checks as they are asked. An answer is kept with this text, so
-/// one to wording that has changed since, the app's included, isn't shown.
+/// The repo's checks with the wording a run uses. A run saves that wording
+/// beside each answer, and an answer shows only while the two still match.
 async fn repo_checks(db: &PgPool, pr: &ReviewWorkspacePr) -> ReviewResult<Vec<DecisionCheck>> {
     Ok(find_repo_for_pr(db, &locator_for(&pr.pr_ref))
         .await?
@@ -509,7 +510,9 @@ impl<'a> Run<'a> {
                 }
                 // Git calls any file with a NUL byte near its start binary, so
                 // a source file it calls binary is reported rather than skipped.
-                if source.binary && is_binary_type(&source.path.to_lowercase()) {
+                // An archive can hold code, so it is reported too.
+                let lower = source.path.to_lowercase();
+                if source.binary && is_binary_type(&lower) && !is_archive(&lower) {
                     current.skipped_binary += 1;
                     continue;
                 }
@@ -606,8 +609,13 @@ impl<'a> Run<'a> {
             + part_note(usize::MAX, usize::MAX).len()
             + ANSWER_RULES.len()
             + fence("", &nonce, "patch").len();
-        let (pieces, too_big) =
-            split_patch(&patch, self.max_request_bytes.saturating_sub(around_patch));
+        let room = self.max_request_bytes.saturating_sub(around_patch);
+        // Without room for the file's header, no change to it could ever fit.
+        let header = patch.find("\n@@ ").map_or(patch.len(), |end| end + 1);
+        if room < header {
+            return Err(not_judged(QUESTION_TOO_LONG));
+        }
+        let (pieces, too_big) = split_patch(&patch, room);
         let worst = if too_big {
             not_judged("part of the change is too big for the decision model")
         } else {
@@ -1289,6 +1297,28 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(judged[0].result, expected);
+    }
+
+    #[tokio::test]
+    async fn a_question_that_leaves_no_room_for_a_change_is_what_gets_the_blame() {
+        let asked = async |question: String| {
+            let model = Scripted {
+                replies: vec![],
+                prompts: Mutex::default(),
+            };
+            let check = DecisionCheck {
+                question,
+                ..check("Long")
+            };
+            let patch = format!("{HEADER}@@ -1 +1 @@\n+{}\n", "x".repeat(4000));
+            let cancel = CancellationToken::new();
+            let results = judge(&model, &[check], &[source("f", patch)], 4000, &cancel).await;
+            assert!(model.prompts.lock().unwrap().is_empty());
+            results[0].files[0].note.clone().unwrap()
+        };
+        assert_eq!(asked("Any? ".repeat(1000)).await, QUESTION_TOO_LONG);
+        // Here a smaller change would have fit.
+        assert!(asked("Any?".into()).await.contains("change is too big"));
     }
 
     #[tokio::test]

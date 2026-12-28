@@ -19,7 +19,7 @@ pub struct DecisionCheck {
     pub name: String,
     /// "Yes" means the change breaks the rule.
     pub question: String,
-    /// Globs from the repo's root. Empty covers every changed file.
+    /// Globs from the repo's root. Empty covers every changed file except lockfiles.
     #[serde(default)]
     pub paths: Vec<String>,
     /// The id of the built-in check this is. One this version doesn't know
@@ -39,9 +39,10 @@ impl DecisionCheck {
         self.builtin.as_deref().and_then(built_in_check)
     }
 
-    /// The check as the model is asked it, with nothing left that says where
-    /// its text came from. A built-in takes the text this version ships
-    /// wherever the user didn't write their own.
+    /// The name, question and paths a run uses. For a built-in these are the
+    /// ones this version ships, except where the user wrote their own. The
+    /// built-in fields are left out, so two checks are equal when they ask the
+    /// same thing.
     pub fn as_asked(&self) -> DecisionCheck {
         let (name, question, paths) = match self.shipped() {
             Some(shipped) => (
@@ -63,8 +64,11 @@ impl DecisionCheck {
         }
     }
 
-    /// Drops what the user left as shipped and refreshes a built-in's copy.
-    fn with_fresh_copy(mut self) -> Self {
+    /// Makes the built-in fields ready to store. A definition or paths that
+    /// match the shipped ones don't count as the user's own, a built-in's name,
+    /// question and paths become the ones a run uses now, and an ordinary
+    /// check has none of these fields.
+    fn with_normalized_built_in_fields(mut self) -> Self {
         let Some(shipped) = self.shipped() else {
             if self.builtin.is_none() {
                 self.definition = None;
@@ -75,7 +79,9 @@ impl DecisionCheck {
         self.definition = self
             .definition
             .map(|own| own.trim().to_string())
-            .filter(|own| !own.is_empty() && shipped.definition.is_some_and(|d| d != own));
+            .filter(|own| {
+                !own.is_empty() && shipped.definition.as_ref().is_some_and(|d| d.text != own)
+            });
         self.own_paths = self.own_paths && self.paths != shipped.paths;
         let copy = self.as_asked();
         DecisionCheck {
@@ -93,22 +99,22 @@ impl DecisionCheck {
         }
         let mut set = GlobSetBuilder::new();
         for path in &self.paths {
-            set.add(path_glob(path)?);
+            set.add(path_glob(path, false)?);
         }
         set.build().map(Some).map_err(|e| e.to_string())
     }
 
     /// Whether a pattern covers `path` and spells out its file name, like
     /// `**/Cargo.lock` or `{Cargo.toml,Cargo.lock}`. A wildcard in the name
-    /// doesn't count.
+    /// doesn't count. Case is ignored, as it is in telling what a lockfile is.
     pub fn names_file(&self, path: &str) -> bool {
-        let file_name = path.rsplit('/').next();
+        let file_name = path.rsplit('/').next().unwrap_or_default();
         self.paths.iter().any(|pattern| {
             let last_part = pattern.rsplit('/').next().unwrap_or_default();
             last_part
                 .split(['{', ',', '}'])
-                .any(|name| Some(name) == file_name)
-                && matches(pattern, path)
+                .any(|name| name.eq_ignore_ascii_case(file_name))
+                && path_glob(pattern, true).is_ok_and(|glob| glob.compile_matcher().is_match(path))
         })
     }
 
@@ -128,11 +134,12 @@ impl DecisionCheck {
 }
 
 fn matches(pattern: &str, path: &str) -> bool {
-    path_glob(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(path))
+    path_glob(pattern, false).is_ok_and(|glob| glob.compile_matcher().is_match(path))
 }
 
-fn path_glob(pattern: &str) -> Result<Glob, String> {
+fn path_glob(pattern: &str, ignore_case: bool) -> Result<Glob, String> {
     GlobBuilder::new(pattern)
+        .case_insensitive(ignore_case)
         .literal_separator(true)
         .build()
         .map_err(|e| format!("\"{pattern}\" isn't a valid path pattern: {}", e.kind()))
@@ -175,7 +182,7 @@ pub fn normalize_decision_checks(checks: Vec<DecisionCheck>) -> Result<Vec<Decis
                 .collect(),
             ..check
         }
-        .with_fresh_copy();
+        .with_normalized_built_in_fields();
         if check.name.is_empty() {
             return Err("decisionChecks: every check needs a name".into());
         }
@@ -283,6 +290,7 @@ mod tests {
             "web/package-lock.json",
             "**/package-lock.json",
             "**/{package.json,package-lock.json}",
+            "Web/Package-Lock.JSON",
         ] {
             assert!(names(pattern), "{pattern}");
         }
@@ -392,7 +400,7 @@ mod tests {
                 .ends_with("Any test that sleeps.")
         );
 
-        for definition in [" ", shipped.definition.unwrap()] {
+        for definition in [" ", shipped.definition.as_ref().unwrap().text] {
             let same = normalized(DecisionCheck {
                 definition: Some(definition.into()),
                 own_paths: true,

@@ -482,10 +482,12 @@ async fn a_built_in_is_asked_with_the_users_definition_and_the_patch_stays_fence
     assert_eq!(calls.len(), 1);
     let system = calls[0]["messages"][0]["content"].as_str().unwrap();
     let prompt = calls[0]["messages"][1]["content"].as_str().unwrap();
-    assert!(system.contains("add or edit a test that is low value"));
     assert!(system.contains(own), "{system}");
     // The shipped definition isn't sent beside it.
-    assert!(!system.contains("asserts only what a mock returns"));
+    let route = "/api/repos/builtin-decision-checks";
+    let (_, shipped) = checks.env.api.call("GET", route, None).await;
+    let shipped = shipped[1]["definition"]["text"].as_str().unwrap();
+    assert!(!system.contains(shipped));
     assert!(prompt.starts_with("<patch-") && !system.contains("export const b = 3;"));
 
     let read = checks.read().await;
@@ -530,6 +532,7 @@ async fn an_answer_to_wording_the_app_has_since_changed_isnt_shown() {
 async fn malicious_intent_judges_lockfiles_and_every_other_file() {
     let env = Env::new().await;
     env.remote.push_to_pr("web/package-lock.json", "{}\n");
+    env.remote.push_to_pr("tools/Yarn.LOCK", "a\n");
     let intent = json!({ "name": "", "question": "", "builtin": "malicious-intent" });
     let every = check("Every file", "Any?", &[]);
     let checks = Checks::on(env, "ollama", json!([intent, every])).await;
@@ -538,10 +541,31 @@ async fn malicious_intent_judges_lockfiles_and_every_other_file() {
     let read = checks.read().await;
     let count = |i: usize, field: &str| read["checks"][i]["result"][field].as_u64().unwrap();
     assert_eq!(count(0, "skippedLockfiles"), 0, "{read}");
-    assert_eq!(count(1, "skippedLockfiles"), 1, "{read}");
-    // The same files as a check with no patterns, and the lockfile too.
+    assert_eq!(count(1, "skippedLockfiles"), 2, "{read}");
+    // The same files as a check with no patterns, and the lockfiles too.
+    let files = |i: usize| read["checks"][i]["result"]["files"].as_array().unwrap();
+    let covered = |i: usize| count(i, "passedFiles") + files(i).len() as u64;
     assert!(count(1, "passedFiles") > 1, "{read}");
-    assert_eq!(count(0, "passedFiles"), count(1, "passedFiles") + 1);
+    assert_eq!(covered(0), covered(1) + 2, "{read}");
+    let unjudged = |f: &Value| f["path"].as_str().unwrap().to_lowercase().contains("lock");
+    assert!(!files(0).iter().any(unjudged), "{read}");
+}
+
+#[tokio::test]
+async fn an_archive_keeps_the_check_from_passing() {
+    let env = Env::new().await;
+    env.remote.push_to_pr("fixtures/Data.XZ", "xz\0");
+    env.remote.push_to_pr("logo.png", "PNG\0");
+    let paths = &["src/a.ts", "fixtures/**", "logo.png"];
+    let checks = Checks::on(env, "ollama", no_debug_code(paths)).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged", "{result}");
+    assert_eq!(result["files"][0]["path"], "fixtures/Data.XZ");
+    assert_eq!(
+        (&result["passedFiles"], &result["skippedBinary"]),
+        (&json!(1), &json!(1))
+    );
 }
 
 #[tokio::test]
