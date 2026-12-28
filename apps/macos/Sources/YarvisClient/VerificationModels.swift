@@ -478,12 +478,27 @@ public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     /// The test that checks it, on a "tested" claim.
     public var test: TestPlace?
     public var proof: ClaimProof?
+    /// A test that could show it, which the reviewer can have run.
+    public var proofTest: ProofTest?
     /// What the code does that this claim accounts for.
     public var behaviours: [SeenBehaviour]?
 
     public struct TestPlace: Codable, Sendable, Equatable, Hashable {
         public var path: String
         public var line: Int?
+    }
+
+    public struct ProofTest: Codable, Sendable, Equatable, Hashable {
+        public var name: String
+        public var reason: String
+        public var slow: Bool?
+        /// It checks something the change leaves alone, so it should pass either way.
+        public var keepsBehaviour: Bool?
+
+        public var summary: String {
+            let speed = slow.map { $0 ? " (slow)" : " (quick)" } ?? ""
+            return "\(name): \(reason)\(speed)"
+        }
     }
 
     /// The proof that counts against it.
@@ -595,6 +610,8 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     public var finishedAt: String?
     /// Why its answer covers only part of the change, on a result where it does.
     public var incomplete: String?
+    /// The commit the answer is from, when nothing the check read has changed since.
+    public var reusedFrom: String?
 }
 
 public struct ChecklistItem: Codable, Sendable, Equatable {
@@ -636,6 +653,118 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
     public var defaultSections: [String]?
     /// Set while the second opinion waits for the checks, or runs.
     public var secondOpinionPending: Bool?
+    /// What would stop a finding in the report from recurring, newest first.
+    public var prevention: [PreventionSuggestion]?
+    /// What looking for those cost at this head, over every run.
+    public var preventionCostUsd: Double?
+    /// Set when a session on those would run on an agent whose tools Yarvis can't limit.
+    public var preventionUnlimitedTools: Bool?
+    /// The newest run of the shown claims' tests. Its results are on the claims.
+    public var claimProof: ClaimProofRun?
+}
+
+public struct ClaimProofRun: Codable, Sendable, Equatable {
+    public var id: String
+    /// "running", "succeeded", "failed" or "cancelled".
+    public var status: String
+    /// Why no test ran.
+    public var error: String?
+    public var current: Bool
+}
+
+/// A check that would have caught some of the report's findings.
+public struct PreventionSuggestion: Codable, Sendable, Equatable, Identifiable {
+    public struct Finding: Codable, Sendable, Equatable {
+        public var section: String
+        public var title: String
+        public var path: String?
+        public var line: Int?
+    }
+
+    public struct JoinedCheck: Codable, Sendable, Equatable {
+        public var name: String
+        public var path: String
+        public var line: Int
+    }
+
+    public struct PastCase: Codable, Sendable, Equatable {
+        public var pr: PrRef
+        public var title: String
+        public var path: String?
+        public var line: Int?
+    }
+
+    public struct Place: Codable, Sendable, Equatable {
+        public var path: String
+        public var line: Int
+    }
+
+    public var id: String
+    /// "lint-rule", "hook", "test" or "custom-tool".
+    public var kind: String
+    public var change: String
+    /// The report's findings it would have caught, most severe first.
+    public var findings: [Finding]
+    /// The command it joins, and the line that defines it.
+    public var check: JoinedCheck
+    /// Problems on the repo's other PRs that the reviewer agreed with.
+    public var pastCases: [PastCase]
+    public var falseAlarms: [Place]
+    /// The reviewer sent it to a session.
+    public var started: Bool
+    /// The session's workspace, until it is deleted.
+    public var workspaceId: String?
+
+    public var kindLabel: String { Self.kindLabels[kind] ?? kind }
+
+    static let kindLabels = [
+        "lint-rule": "a lint rule", "hook": "a hook", "test": "a test", "custom-tool": "a custom check",
+    ]
+
+    /// How often it came up and what it would cost, as "seen on 2 other PRs · …".
+    public var facts: String {
+        let prs = Set(pastCases.map(\.pr)).count
+        var parts = ["seen on \(reportPlural(prs, "other PR", "other PRs"))"]
+        if !falseAlarms.isEmpty { parts.append(reportPlural(falseAlarms.count, "likely false alarm", "likely false alarms")) }
+        parts.append("runs in \(check.name)")
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The claims whose tests can be run at this commit, and their newest run.
+public struct ClaimTests: Sendable, Equatable {
+    public var headSha: String
+    public var claimsRunId: String
+    public var runnable: [VerificationClaim]
+    public var run: ClaimProofRun?
+
+    /// Nil without a claims result for the PR's head.
+    public init?(_ checklist: VerificationChecklist) {
+        guard let head = checklist.headSha, let result = checklist.items.first(where: { $0.section == "claims" })?.result,
+              result.current else { return nil }
+        headSha = head
+        claimsRunId = result.id
+        runnable = (checklist.report?.claims?.items ?? []).filter { $0.proofTest != nil }
+        run = checklist.claimProof
+    }
+
+    /// How many haven't been run on this commit.
+    public var unproven: Int {
+        runnable.filter { $0.proof?.current != true || $0.proof?.outcome == "not-run" }.count
+    }
+
+    /// The last run left no claim to try again.
+    public var isDone: Bool {
+        guard let run else { return false }
+        return run.status != "running" && run.error == nil && unproven == 0
+    }
+
+    public var title: String {
+        let count = runnable.count
+        if unproven == 0 { return "Run the claims' tests again" }
+        if unproven < count { return "\(unproven) of \(count) claims' tests haven't run yet" }
+        return count == 1 ? "1 claim has a test that could prove it" : "\(count) claims have a test that could prove them"
+    }
 }
 
 /// The report's sections, in report order, as the server lists them.
@@ -655,7 +784,10 @@ public enum VerificationSections {
 public struct StartedCheck: Codable, Sendable, Equatable {
     public var section: String
     public var runId: String
+    /// True when nothing new started: a run was already going, or the last result was reused.
     public var existing: Bool
+    /// Its last result is shown again, since nothing it read has changed.
+    public var reused: Bool?
 }
 
 public struct StartedVerification: Codable, Sendable, Equatable {

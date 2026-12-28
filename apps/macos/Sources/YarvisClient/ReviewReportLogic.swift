@@ -461,6 +461,11 @@ public func evidenceNote(_ evidence: VerificationEvidence?, error: String?, head
     return "CI results are for \(reportSha(evidence.headSha)); the checkout is at \(reportSha(headSha))."
 }
 
+/// Says why `count` picked checks kept their last result.
+public func keptText(_ count: Int) -> String {
+    "\(reportPlural(count, "check", "checks")) not run: nothing \(count == 1 ? "it" : "they") read has changed."
+}
+
 /// What a "Run" sends beyond its sections. Empty picks mean the Settings choice.
 public struct VerificationRunRequest: Sendable, Equatable {
     public var namedTickets: [String]
