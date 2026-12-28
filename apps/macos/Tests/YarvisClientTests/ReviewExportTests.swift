@@ -127,6 +127,21 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(!(before + after).contains("Disproved by the second opinion"))
     }
 
+    @Test func namesBothHeadingsWhenACheckHasNothingLeft() {
+        func folded(_ change: (inout VerificationFinding) -> Void) -> VerificationFinding {
+            var f = VerificationFinding(title: "t", detail: "d", severity: "medium")
+            f.folded = true
+            change(&f)
+            return f
+        }
+        let report = VerificationReport(bugs: VerificationCheck(status: "issues", findings: [
+            folded { $0.secondOpinion = FindingOpinion(verdict: "disagree", reason: "no") },
+            folded { $0.rejectedBefore = RejectedBefore(reason: "Single thread", answers: [], folds: true) },
+        ]))
+        #expect(verificationReportMarkdown(input(report: report), nonce: "n")
+            .contains("None left: see \"Disproved by the second opinion\" and \"You rejected this before\"."))
+    }
+
     @Test func saysHowWellEachClaimIsBackedAndWhatThePRDoesntMention() {
         var claim = VerificationClaim(claim: "Backs off", source: "title", status: "verified", evidence: "It doubles the wait.",
                                       path: "up.ts", line: 20, support: "tested", test: .init(path: "up.test.ts", line: 8))
@@ -173,6 +188,9 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
                      "Add a cap test", "Rate limit (limits: Retry) (`lim.ts:2`)", "5/5"] {
             #expect(md.contains(text), "\(text)")
         }
+        #expect(md.contains("  > Risk: It hangs.\n  > Proof it's handled:\n  > - Stops at three (`up.test.ts:9`)\n  > Not covered: A timeout."))
+        #expect(md.contains("- **Docs** (core, no risk)\n  > What Docs does.\n  > Files:"))
+        #expect(md.contains("  > Proof: Gives up (`up.test.ts:20`)\n  > To prove it: Add a cap test"))
         // Only Wiring: Docs has no risk to prove, and Old is from before themes carried proof.
         #expect(md.lowercased().components(separatedBy: "none found").count == 2)
     }
@@ -319,7 +337,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         {
           "tests": { "status": "issues", "findings": [
             { "title": "Untested", "detail": "d", "severity": "high", "path": "a.ts", "line": 2,
-              "secondOpinion": { "verdict": "disagree", "reason": "b.ts covers it", "path": "b.ts", "line": 9, "sameModel": true } }
+              "secondOpinion": { "verdict": "disagree", "reason": "b.ts covers it", "path": "b.ts", "line": 9, "quote": "if ok:", "sameModel": true } }
           ] },
           "secondOpinion": {
             "status": "issues", "findings": [{ "title": "Two tabs race", "detail": "d", "severity": "medium" }],
@@ -329,7 +347,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         }
         """#.utf8))
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
-        #expect(md.contains("- **[high] Untested** (`a.ts:2`)\n  > d\n  > Second opinion disagrees (same model as this check) (`b.ts:9`): b.ts covers it"))
+        #expect(md.contains("- **[high] Untested** (`a.ts:2`)\n  > d\n  > Second opinion disagrees (same model as this check) (`b.ts:9`): b.ts covers it `if ok:`"))
         #expect(md.contains("## Second opinion\n\n- **[medium] Two tabs race**\n  > d\n\nRan on sonnet with the claude harness."))
         #expect(md.contains("Same model as Test quality, so it may share their blind spots."))
         #expect(resultVerdict(section: "secondOpinion", report: report)

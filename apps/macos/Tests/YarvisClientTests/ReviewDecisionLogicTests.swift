@@ -118,6 +118,9 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let a = assessReview(report: clean, evidence: green, items: partial)
         #expect(a.suggestion == .reviewDeeper)
         #expect(a.concerns == ["quality is incomplete: 3 changed files not read"])
+        partial[quality].result?.current = false
+        let old = assessReview(report: clean, evidence: green, items: partial)
+        #expect(old.concerns.isEmpty && old.notRun == ["quality"])
     }
 
     @Test func stillBlocksOnAHighFindingAStackedLayerChangesAndSaysWhereToLook() {
@@ -239,6 +242,17 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(assessReview(report: report(folded: true), evidence: green, items: items()).suggestion == .approve)
     }
 
+    @Test func anUnrelatedChangeIsDraftedOnlyWithAQuestionToAsk() {
+        let themes = [("Bump", "Why?"), ("Silent", "")].map {
+            ChangeTheme(title: $0.0, description: "", risk: "low", cohesion: "outlier", question: $0.1, files: [.init(path: "a.ts")])
+        }
+        let drafts = draftComments(
+            report: VerificationReport(changeMap: VerificationChangeMap(intent: "", themes: themes, unmapped: [])),
+            evidence: nil, currentSections: ["changeMap"])
+        #expect(drafts.map(\.title) == ["Bump"])
+        #expect(drafts.first?.pickedByDefault == true && drafts.first?.line == 1)
+    }
+
     @Test func improvementsNeverHoldThePR() {
         var report = clean
         report.improvements = VerificationCheck(status: "issues", findings: [finding("Idea", "high", path: "a.ts", line: 4)])
@@ -324,5 +338,24 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(kept.map(\.item.title) == ["On a line", "In the summary"])
         #expect(kept.allSatisfy { $0.runId == "r" && $0.section == "bugs" && $0.change == .action(.postedPr) })
         #expect(postedFeedback(outcome.landed, items: []).isEmpty)
+        var rerunning = items()
+        let bugs = rerunning.firstIndex { $0.section == "bugs" }!
+        rerunning[bugs].result?.id = "wrote-it"
+        rerunning[bugs].latest?.id = "newer"
+        #expect(postedFeedback(outcome.landed, items: rerunning).map(\.runId) == ["wrote-it", "wrote-it"])
+    }
+
+    @Test func requestChangesKeepsWhatWentUpWhenOnlyTheVerdictFails() async {
+        let (session, _) = StubProtocol.session { req, _ in
+            req.url?.path.hasSuffix("/reviews") == true
+                ? (500, json(#"{"error":"boom"}"#)) : (200, json(#"{"ok":true,"placement":"line"}"#))
+        }
+        let client = YarvisClient(baseURL: URL(string: "https://yarvis.test")!, token: "t", session: session)
+        let summaryOnly = draft("s", path: nil, line: nil)
+        let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), summaryOnly],
+                                               summary: summaryOnly.body, seen: SeenCommits(), posted: [])
+        #expect(outcome.error != nil)
+        #expect(outcome.posted == ["a"])
+        #expect(outcome.landed == [draft("a")])
     }
 }

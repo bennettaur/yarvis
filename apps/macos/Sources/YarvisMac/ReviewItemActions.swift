@@ -277,7 +277,8 @@ struct ReviewItemActions: View {
         Task {
             do {
                 answer = try await model.ask(request, ctx.context.pr, record: input(.action(.asked)))
-                form = nil
+                // A rejection being typed meanwhile stays open.
+                if form == .ask { form = nil }
                 question = ""
             } catch {
                 self.error = error.localizedDescription

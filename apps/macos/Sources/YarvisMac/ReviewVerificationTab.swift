@@ -390,7 +390,7 @@ struct ReviewVerificationTab: View {
             || checklist?.items.contains { $0.latest?.status == "running" } ?? false
         let mutationRunning = model.mutation?.run?.status == "running"
         let inputs = checklist.map { decisionInputs(checklist: $0, evidence: model.evidence, upstack: model.upstack) }
-        let page = checklist.map { page(model, $0, inputs) }
+        let page: ReviewPage? = checklist.map { self.page(model, $0, inputs) }
         GeometryReader { pane in
             VStack(spacing: 0) {
                 ScrollViewReader { scroller in

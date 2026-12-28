@@ -803,12 +803,16 @@ public struct Keyed<Item>: Identifiable {
 }
 
 public func keyed<Item>(_ items: [Item], by key: (Item) -> String) -> [Keyed<Item>] {
-    var seen: [String: Int] = [:]
+    var ids: Set<String> = []
     return items.map { item in
         let base = key(item)
-        let n = seen[base, default: 0]
-        seen[base] = n + 1
-        return Keyed(id: n == 0 ? base : "\(base)#\(n)", item: item)
+        var id = base
+        var n = 2
+        while !ids.insert(id).inserted {
+            id = "\(base)#\(n)"
+            n += 1
+        }
+        return Keyed(id: id, item: item)
     }
 }
 

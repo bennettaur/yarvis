@@ -144,7 +144,7 @@ private struct ReviewRequestChangesForm: View {
                         Toggle("", isOn: Binding(get: { isPicked(d) }, set: { ticks[d.id] = $0 }))
                             .labelsHidden()
                             .disabled(posted.contains(d.id))
-                            .accessibilityLabel("Include \(d.title)")
+                            .accessibilityLabel(Text(verbatim: "Include \(d.title)"))
                         Text(d.severity.uppercased()).font(.caption2).foregroundStyle(.secondary)
                         Text(d.title).font(.callout)
                         Text(d.source).font(.caption).foregroundStyle(.secondary)

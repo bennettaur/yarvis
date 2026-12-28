@@ -126,6 +126,13 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(approvalWarning(ready) == nil)
     }
 
+    @Test func aContradictedClaimAloneNeedsChanges() {
+        let shown = page(report { $0.claims = claims(claim(status: "contradicted")) })
+        #expect(shown.verdict == .changesNeeded)
+        #expect(shown.needsAnswer.map(\.severity) == ["high"])
+        #expect(shown.assessment.blockers == ["Claim contradicted: Works offline"])
+    }
+
     /// Each thing that can keep the verdict from ready, alone, is on the list and is the one reason given.
     @Test func keepsWhateverHoldsTheVerdictInView() {
         let reports: [(String, VerificationReport)] = [
@@ -548,6 +555,13 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(Set(shown.needsAnswer.map(\.id)).count == 2)
     }
 
+    @Test func aProblemKeepsItsIdWhenAnotherIsListedAboveIt() {
+        let before = page(report { $0.bugs = check(finding("b")) })
+        let after = page(report { $0.bugs = check(finding("a"), finding("b")) })
+        #expect(titles(after.needsAnswer) == ["a", "b"])
+        #expect(after.needsAnswer.last?.id == before.needsAnswer.first?.id)
+    }
+
     @Test func marksWhatACheckSaidAboutAnOlderCommit() {
         let shown = page(report {
             $0.bugs = check(finding("old"))
@@ -741,7 +755,8 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
     }
 
     @Test func rowsAreKeyedByContentSoOneKeepsItsIdWhenTheListShifts() {
-        #expect(keyed(["a", "b", "a"], by: { $0 }).map(\.id) == ["a", "b", "a#1"])
+        #expect(keyed(["a", "b", "a"], by: { $0 }).map(\.id) == ["a", "b", "a#2"])
+        #expect(keyed(["a", "a", "a#2"], by: { $0 }).map(\.id) == ["a", "a#2", "a#2#2"])
         #expect(keyed(["new", "a", "b"], by: { $0 }).map(\.id) == ["new", "a", "b"])
     }
 
