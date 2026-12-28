@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use serde_json::Value;
+use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
@@ -15,6 +16,7 @@ use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
+use crate::features::workspaces::decision_checks::DecisionCheck;
 use crate::features::workspaces::tracker::RepoTracker;
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +32,8 @@ pub struct CreateRepoInput {
     /// Verification report sections its PRs run when none are picked; `None`
     /// for the app's defaults.
     pub verification_checks: Option<Vec<String>>,
+    /// Already normalized (`decision_checks::normalize_decision_checks`).
+    pub decision_checks: Vec<DecisionCheck>,
     pub env: EnvSettings,
 }
 
@@ -54,6 +58,8 @@ pub struct UpdateRepoInput {
     /// Already normalized; replaces every prompt.
     pub playbooks: Option<Value>,
     pub verification_checks: Option<Option<Vec<String>>>,
+    /// Already normalized; replaces the list.
+    pub decision_checks: Option<Vec<DecisionCheck>>,
     pub github_identity: Option<GithubIdentity>,
     pub min_builder_isolation: Option<Option<BuilderIsolation>>,
     pub container_builds: Option<bool>,
@@ -126,8 +132,8 @@ pub async fn create_repo(
         "INSERT INTO repos
            (name, owner, repo, clone_url, primary_clone_path, setup_script, run_script,
             pull_issues, tracker, playbooks, verification_checks,
-            env_template, env_path, env_ttl_minutes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            env_template, env_path, env_ttl_minutes, decision_checks)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          RETURNING *",
     )
     .bind(name)
@@ -148,6 +154,7 @@ pub async fn create_repo(
     .bind(input.env.template.flatten())
     .bind(input.env.path.flatten())
     .bind(input.env.ttl_minutes.flatten())
+    .bind(Json(input.decision_checks))
     .fetch_one(db)
     .await
     .map_err(|e| {
@@ -325,6 +332,9 @@ pub async fn update_repo(
         query
             .push(", verification_checks = ")
             .push_bind(json_or_null(checks.as_ref()));
+    }
+    if let Some(checks) = patch.decision_checks {
+        query.push(", decision_checks = ").push_bind(Json(checks));
     }
     if let Some(url) = patch.clone_url {
         assert_safe_clone_url(&url).map_err(WorkspaceError::Invalid)?;

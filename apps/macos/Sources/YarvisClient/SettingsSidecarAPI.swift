@@ -86,6 +86,20 @@ public struct CustomProviderModel: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// One way the app uses a model, tested on its own.
+public struct ModelCheckResult: Decodable, Sendable, Equatable, Identifiable {
+    /// `chat`, `decision` or `transcription`.
+    public var check: String
+    public var ok: Bool
+    public var latencyMs: Double
+    /// What a passed check answered: the transcript for `transcription`.
+    public var reply: String?
+    public var error: String?
+    public var detail: String?
+
+    public var id: String { check }
+}
+
 public struct CustomProviderInput: Sendable, Equatable {
     public var name: String
     public var baseUrl: String
@@ -208,10 +222,12 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var pickSpecialists: Bool
     public var triageAttention: DecisionMode
     public var decideMemory: DecisionMode
+    public var checkWebPages: Bool
 
     public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
-                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off) {
+                triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off,
+                checkWebPages: Bool = false) {
         self.model = model
         self.autoApproveTools = autoApproveTools
         self.autoApproveHeadsDown = autoApproveHeadsDown
@@ -219,6 +235,7 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
         self.pickSpecialists = pickSpecialists
         self.triageAttention = triageAttention
         self.decideMemory = decideMemory
+        self.checkWebPages = checkWebPages
     }
 }
 
@@ -231,6 +248,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case pickSpecialists(Bool)
     case triageAttention(DecisionMode)
     case decideMemory(DecisionMode)
+    case checkWebPages(Bool)
 
     var json: JSONValue {
         switch self {
@@ -242,6 +260,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
         case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
+        case .checkWebPages(let on): return .object(["checkWebPages": .bool(on)])
         }
     }
 
@@ -256,6 +275,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): c.pickSpecialists = on
         case .triageAttention(let mode): c.triageAttention = mode
         case .decideMemory(let mode): c.decideMemory = mode
+        case .checkWebPages(let on): c.checkWebPages = on
         }
         return c
     }
@@ -478,6 +498,7 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    public var decisionChecks: [DecisionCheck]
     /// Nil when adding a repo, since only a saved one has the field.
     public var protectedPaths: [String]?
     public var envTemplate: String?
@@ -504,6 +525,7 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "decisionChecks": .array(decisionChecks.map(\.json)),
             "envTemplate": optionalString(envTemplate),
             "envPath": optionalString(envPath),
             "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
@@ -682,6 +704,19 @@ extension YarvisClient {
 
     public func deleteCustomProvider(id: String) async throws {
         try await send("DELETE", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"))
+    }
+
+    /// The checks run one after another: up to a minute each for chat and
+    /// speech to text, and 20 seconds for a decision.
+    static let modelTestTimeout: TimeInterval = 4 * 60
+
+    /// Runs the chat, decision and transcription checks that fit the model's
+    /// tags. A failed check is a result with the provider's own message, not a thrown error.
+    public func testCustomProviderModel(id: String, model: String) async throws -> [ModelCheckResult] {
+        struct Answer: Decodable { var checks: [ModelCheckResult] }
+        let path = Self.sidecar("/api/custom-providers/\(encodePathSegment(id))/test-model")
+        let data = try await send("POST", path, body: .object(["model": .string(model)]), timeout: Self.modelTestTimeout)
+        return try Self.decode(Answer.self, data).checks
     }
 
     // MARK: Decision model

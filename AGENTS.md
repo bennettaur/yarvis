@@ -63,7 +63,9 @@ the design):
   started. That makes a resume something only the sweep may start: it needs a
   `ResumeGrant`, which only `find_resumable`
   (`features/workspaces/agent_sessions.rs`) builds, from a hook-verified
-  session row. Never expose it to an agent tool.
+  session row, and only when the process was seen in the tab's foreground as
+  it registered. That leaves out an agent team's teammate in a tmux pane.
+  Never expose it to an agent tool.
 - **React frontend** (`src/`) — Vite + TypeScript + Tailwind. Served by
   yarvis-server and talks only to it, on its own origin, with a device token
   (`lib/server.ts`): `core()` (`lib/core.ts`) for what the Rust core did
@@ -178,9 +180,10 @@ and `codeql.yml` follow neither convention yet. No workflow merges a PR.
 PR comments, as the default branch's copy, checks out no PR code, and may only
 set a commit status. Keep it that way, since it holds a credential on a public
 repo; see "Signed approvals" in `docs/development.md`. A pre-commit
-hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
-checks on staged files — `cargo clippy` blocks the commit if it fails since it
-has no safe autofix.
+hook (lefthook, installed via the `prepare` script) runs biome and `cargo fmt`
+on staged files. It doesn't run `cargo clippy`; CI does, on Linux. The server's
+macOS-only code is linted on macOS only after a merge and in the nightly run, so
+run clippy yourself when you change that code.
 
 `.github/workflows/nightly.yml` builds and publishes the `nightly` prerelease.
 On macOS it always hands Tauri a signing identity — the `APPLE_SIGNING_IDENTITY`
@@ -1459,7 +1462,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     run always takes a call that names its specialist, which is what an
     approval prompt on `delegate` shows.
     A use with a trial mode (`DecisionMode`) calls `judge` instead and stores
-    every answer in `decision_records`, acted on or not. Attention triage
+    every answer in `decision_records`, acted on or not. The web page check
+    (`web/page_check.rs`) calls it too, to tell a failed answer from a check
+    that is off, but has no trial mode and records nothing. Attention triage
     (`attention/triage.rs`) can only set an item's `quiet` flag, and
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
@@ -1683,7 +1688,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   visitor: no cookies, the SSRF guard on every redirect hop, and the deadline
   covering the body read. Before the model sees a page, `web/extract.rs` drops
   what a browser wouldn't show and strips invisible Unicode, `detect_injection`
-  flags instruction-like text, and the result is nonce-fenced. Extraction runs
+  flags instruction-like text, and the result is nonce-fenced. With
+  `checkWebPages` on, the decision model judges the page too
+  (`web/page_check.rs`). Its verdict only ever adds a warning, and it is the
+  result's first key (`check`), because the clients read it off the start of
+  the stored result, which is cut short. Extraction runs
   synchronously on up to 5MB, so its patterns must stay linear and nesting is
   tracked with counters rather than stack scans. A page is also a way in and a
   URL a way out, so two approvals hang off it, both decided at call time by

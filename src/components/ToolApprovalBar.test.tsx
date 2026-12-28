@@ -43,6 +43,19 @@ function click(host: HTMLElement, label: string) {
   button?.click();
 }
 
+/** Holds the bar off screen until the function it hands to `onShow` is called. */
+function HiddenHost({
+  onRespond,
+  onShow,
+}: {
+  onRespond: (id: string, ok: boolean) => void;
+  onShow: (reveal: () => void) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  onShow(() => setVisible(true));
+  return <ToolApprovalBar approvals={[approval()]} onRespond={onRespond} visible={visible} />;
+}
+
 describe("ToolApprovalBar", () => {
   it("renders nothing with no pending calls", async () => {
     expect(await renderToHtml(<ToolApprovalBar approvals={[]} onRespond={() => {}} />)).toBe("");
@@ -288,18 +301,15 @@ describe("ToolApprovalBar", () => {
   it("re-arms when a hidden bar comes back into view", async () => {
     const answered: Array<[string, boolean]> = [];
     let show: () => void = () => {};
-    function Host() {
-      const [visible, setVisible] = useState(false);
-      show = () => setVisible(true);
-      return (
-        <ToolApprovalBar
-          approvals={[approval()]}
-          onRespond={(id, ok) => answered.push([id, ok])}
-          visible={visible}
-        />
-      );
-    }
-    const mounted = await mountForInteraction(<Host />, 500);
+    const mounted = await mountForInteraction(
+      <HiddenHost
+        onRespond={(id, ok) => answered.push([id, ok])}
+        onShow={(reveal) => {
+          show = reveal;
+        }}
+      />,
+      500,
+    );
     cleanup = mounted.unmount;
 
     show();

@@ -183,8 +183,8 @@ private func countGlances(_ glances: [PrGlance]) -> [PrGlanceCount] {
 }
 
 /// A list row with more PRs than this shows a count per state, since that many
-/// badges would push the workspace's name off the row.
-public let maxPrBadges = 8
+/// badges are hard to read at a glance.
+public let maxPrBadges = 5
 
 /// A repo with more PRs than this shows only its main one until asked for the rest.
 let maxPrsShown = 3

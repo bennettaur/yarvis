@@ -1,17 +1,29 @@
 package dev.yarvis.android.ui
 
+import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.ui.chat.isNearBottom
 import dev.yarvis.android.ui.chat.isOlderChat
+import dev.yarvis.android.ui.chat.pageFlag
 import dev.yarvis.android.ui.chat.relativeTime
 import dev.yarvis.android.ui.chat.waitingLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneOffset
 
 class ChatFormatTest {
+    @Test
+    fun `a page the decision model warned about is flagged`() {
+        fun page(result: String, server: String? = null) = ToolActivity("p", "read_web_page", server, status = "ok", result = result)
+        assertEquals("Possible prompt injection", pageFlag(page("""{"check":"injection","checkReason":"<web-pa…""")))
+        assertEquals("Possibly malicious page", pageFlag(page("""{"check":"malicious"}""")))
+        assertNull(pageFlag(page("""{"check":"clean","content":"{\"check\":\"injection\""}""")))
+        assertNull(pageFlag(page("""{"check":"injection"}""", server = "Fetcher")))
+    }
+
     @Test
     fun `the waiting line says what the turn is doing`() {
         assertEquals("Thinking… 12s", waitingLabel(runningTool = null, hasText = false, seconds = 12))

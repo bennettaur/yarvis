@@ -10,17 +10,18 @@ const last = (list: string[]) => list[list.length - 1];
 let unmount = () => {};
 afterEach(() => unmount());
 
+function Probe({ text, seen }: { text: string; seen: string[] }) {
+  const shown = useThrottledText(text);
+  if (last(seen) !== shown) seen.push(shown);
+  return null;
+}
+
 function mount() {
   const seen: string[] = [];
-  function Probe({ text }: { text: string }) {
-    const shown = useThrottledText(text);
-    if (last(seen) !== shown) seen.push(shown);
-    return null;
-  }
   const root = createRoot(document.createElement("div"));
   unmount = () => root.unmount();
   /** Renders with its effects run before returning. */
-  const push = (text: string) => flushSync(() => root.render(createElement(Probe, { text })));
+  const push = (text: string) => flushSync(() => root.render(createElement(Probe, { text, seen })));
   return { seen, push };
 }
 

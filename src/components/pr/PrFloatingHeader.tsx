@@ -39,12 +39,7 @@ import SinceReviewNote from "./SinceReviewNote";
  * nothing left to approve or request changes on.
  */
 export type PrUiStatus =
-  | "draft"
-  | "ci_failing"
-  | "awaiting_review"
-  | "ready_to_merge"
-  | "merged"
-  | "closed";
+  "draft" | "ci_failing" | "awaiting_review" | "ready_to_merge" | "merged" | "closed";
 
 /**
  * Derives the single-line status shown in the floating header. Provider state

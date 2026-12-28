@@ -80,6 +80,21 @@ function Probe({ subject, freshness }: { subject: string | null; freshness?: Fre
   return createElement("span", null, text);
 }
 
+/** Renders the list cached under "k", handing each one it renders to `onData`. */
+function ListProbe({
+  load,
+  freshness,
+  onData,
+}: {
+  load: () => Promise<string[]>;
+  freshness?: Freshness;
+  onData?: (data: string[]) => void;
+}) {
+  const { data } = useCachedResource("k", load, freshness);
+  if (data) onData?.(data);
+  return createElement("span", null, (data ?? []).join(","));
+}
+
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Goes stale inside a test's patience, so staleness is exercised for real. */
@@ -265,17 +280,13 @@ describe("useCachedResource", () => {
     // to hand every list a fresh array, re-rendering it to draw the same rows.
     const seen: unknown[] = [];
     const listProbe = () =>
-      createElement(function ListProbe() {
-        const { data } = useCachedResource<string[]>(
-          "k",
-          async () => {
-            fetchCount++;
-            return ["a", "b"];
-          },
-          { ttlMs: 5, hardMs: 60_000 },
-        );
-        if (data) seen.push(data);
-        return createElement("span", null, (data ?? []).join(","));
+      createElement(ListProbe, {
+        load: async () => {
+          fetchCount++;
+          return ["a", "b"];
+        },
+        freshness: BRIEF,
+        onData: (data) => seen.push(data),
       });
 
     const first = mount(listProbe());
@@ -359,12 +370,7 @@ describe("useCachedResource", () => {
   it("primes through an updater, so a load landing in between isn't clobbered", async () => {
     primeCache("k", ["a"]);
     primeCache<string[]>("k", (current) => [...(current ?? []), "b"]);
-    const { host, root } = mount(
-      createElement(function Probe2() {
-        const { data } = useCachedResource<string[]>("k", async () => []);
-        return createElement("span", null, (data ?? []).join(","));
-      }),
-    );
+    const { host, root } = mount(createElement(ListProbe, { load: async () => [] }));
     await settle();
     expect(host.textContent).toBe("a,b");
     root.unmount();
