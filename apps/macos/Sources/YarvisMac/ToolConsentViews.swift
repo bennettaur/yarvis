@@ -41,7 +41,7 @@ struct RiskControl: View {
     var body: some View {
         if let risk = tool.effectiveRisk {
             HStack(spacing: 8) {
-                Picker("", selection: Binding(get: { risk }, set: onSet)) {
+                Picker("", selection: Binding(get: { risk }, set: { onSet($0) })) {
                     ForEach(ToolRisk.allCases, id: \.self) { Text("Risk: \($0.label)").tag($0) }
                 }
                 .labelsHidden()
@@ -74,7 +74,7 @@ struct ServerTrust: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Toggle(isOn: Binding(get: { server.trusted }, set: onSet)) {
+            Toggle(isOn: Binding(get: { server.trusted }, set: { onSet($0) })) {
                 Text(server.trusted ? "Trusted server" : "Untrusted server")
                     .foregroundStyle(server.trusted ? .green : .orange)
             }

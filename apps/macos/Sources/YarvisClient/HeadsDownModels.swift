@@ -608,8 +608,13 @@ public struct WorkStream: Decodable, Sendable, Identifiable, Equatable {
     public var wakeAt: String?
     /// Set while the user has paused it: heads-down mode leaves it alone.
     public var pausedAt: String?
+    /// A watch's condition, how often it is checked, and when it gives up; nil on other streams.
+    public var watchCondition: String?
+    public var watchEveryMinutes: Int?
+    public var expiresAt: String?
     /// Set when the stream ships one PR.
     public var ship: WorkStreamShip?
+    public var createdAt: String?
     public var updatedAt: String
     public var links: [WorkStreamLink]
     /// What the user said about this stream, newest first. Nil from a server

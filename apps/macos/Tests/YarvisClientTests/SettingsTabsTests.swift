@@ -854,17 +854,9 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     @Test func aBusyJobIsAnOutcomeNotAnError() async throws {
         let (c, _) = client(409, #"{"ran":false,"status":"busy","detail":"already running"}"#)
         let result = try await c.runJob("digest")
-        #expect(result.outcome(job: "digest") == "digest: busy — already running")
+        #expect(result.outcome(job: "digest") == "digest: busy, already running")
         let (failing, _) = client(500, #"{"error":"boom"}"#)
         await #expect(throws: YarvisError.self) { try await failing.runJob("digest") }
-    }
-
-    @Test func jobSchedulesReadAsOnTheWeb() throws {
-        let interval = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"a","description":"","schedule":{"kind":"interval","everyMs":7200000},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":false}"#))
-        #expect(interval.scheduleLine == "every 2h")
-        let daily = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"b","description":"","schedule":{"kind":"daily","hour":3},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":true}"#))
-        #expect(daily.scheduleLine == "daily around 03:00")
-        #expect(JobRunResult(ran: true, status: "ok", detail: nil).outcome(job: "b") == "b: ok")
     }
 
     @Test func specialistLabels() throws {

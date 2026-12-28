@@ -4,11 +4,10 @@ import YarvisClient
 /// How many passes the Overview shows before pointing at History.
 private let overviewPassLimit = 3
 
-/// The Heads down page: the run and what needs the user above five tabs.
+/// The Heads down page: the run and what needs the user above four tabs.
 /// Overview has what it is working on and a place to tell it things,
-/// Conversation what was said across the run's passes,
-/// Routines the routines passes take on, History every pass, and Settings
-/// the heads-down settings.
+/// Conversation what was said across the run's passes, History every pass,
+/// and Settings the heads-down settings.
 struct HeadsDownView: View {
     @Bindable var model: HeadsDownModel
 
@@ -46,7 +45,6 @@ struct HeadsDownView: View {
                 switch model.tab {
                 case .overview: overview
                 case .conversation: HeadsDownSection("Conversation") { HeadsDownConversationView(model: model) }
-                case .routines: HeadsDownSection("Routines") { HeadsDownRoutineList(model: model) }
                 case .history: HeadsDownSection("What it has been doing") { HeadsDownPassList(model: model) }
                 case .settings: settings
                 }
@@ -66,11 +64,10 @@ struct HeadsDownView: View {
         .task { await model.follow() }
     }
 
-    /// A tab's name, with how many routines are on or how many passes finished.
+    /// A tab's name, with how many passes finished.
     private func tabLabel(_ tab: HeadsDownTab) -> String {
         let count: Int?
         switch tab {
-        case .routines: count = model.routines?.routines.filter(\.enabled).count
         case .history: count = model.passes.map { finishedPasses($0).count }
         case .overview, .conversation, .settings: count = nil
         }
@@ -83,7 +80,10 @@ struct HeadsDownView: View {
                 if let approvals = model.autoApprovals, !approvals.isEmpty {
                     HeadsDownSection("Approved on its own") { HeadsDownAutoApprovals(approvals: approvals) }
                 }
-                HeadsDownSection("Work streams") { HeadsDownStreamList(model: model) }
+                HeadsDownSection("Work streams") {
+                    HeadsDownStreamList(model: model)
+                    alsoRuns
+                }
                 HeadsDownSection("What it has been doing") {
                     HeadsDownPassList(model: model, limit: overviewPassLimit) { model.tab = .history }
                 }
@@ -98,6 +98,20 @@ struct HeadsDownView: View {
             }
             .frame(width: 300, alignment: .leading)
         }
+    }
+
+    /// What passes do beside the work streams, which the Automations page lists.
+    private var alsoRuns: some View {
+        HStack(spacing: 4) {
+            if let routines = model.routines {
+                Text(verbatim: alsoRunsLine(routines, streams: model.streams ?? []))
+            } else if let error = model.routinesError {
+                Text(verbatim: "Couldn't load the routines: \(error)")
+            }
+            Button("See them in Automations") { model.openAutomations() }.buttonStyle(.link)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private var settings: some View {
