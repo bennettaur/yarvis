@@ -284,21 +284,22 @@ impl EntityStore {
                 key.as_ref().map(|k| k.text.clone()),
                 input.entity_id,
                 // Two pages can be the same once their links are shortened.
-                (shortened || holds_link(&name)).then(|| (input.name.clone(), input.key.clone())),
+                shortened.then(|| (input.name.clone(), input.key.clone())),
             )) {
                 continue;
             }
-            let mut same = previous
-                .iter()
-                .filter(|p| p.kind == input.kind.as_str() && same_text(&p.name, &name));
-            // A link in the name can have lost what tells this page from the
-            // one named before.
-            let is_same_name = !holds_link(&name) || (key.is_some() && !shortened);
+            let mut same = previous.iter().filter(|p| {
+                let same_name = if holds_link(&name) {
+                    // A shortened link can be another page's, and links can
+                    // differ only by case.
+                    p.name == name && !shortened && !p.key_shortened
+                } else {
+                    same_text(&p.name, &name)
+                };
+                p.kind == input.kind.as_str() && same_name
+            });
             let kept = same.next().filter(|_| {
-                same.next().is_none()
-                    && is_same_name
-                    && given_key.is_none()
-                    && input.entity_id.is_none()
+                same.next().is_none() && given_key.is_none() && input.entity_id.is_none()
             });
             let resolved = match kept {
                 // Matching the name again could undo what link_entity settled.
@@ -431,7 +432,7 @@ impl EntityStore {
     pub async fn find(&self, text: &str) -> Result<Found, MemoryError> {
         let mut db = self.pool.acquire().await?;
         let name = clean_name(text).unwrap_or_default();
-        let mut ids = match EntityKey::parse(text).or_else(|| key_in_name(text)) {
+        let mut ids = match EntityKey::parse(text) {
             Some(key) => key_matches(&mut db, &key, None).await?,
             None => Vec::new(),
         };
@@ -509,56 +510,48 @@ pub(super) async fn lock(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// A name on one line, with any link in it held to the same rules as a key.
-/// `None` when nothing is left, or it holds a credential or a link that can't
-/// be stored. Postgres rejects text holding a NUL.
+/// A name on one line. One that is nothing but a web link is stored as its key
+/// is. `None` when any other name may hold a secret: cutting that part out
+/// could leave two things with one name. Postgres rejects text holding a NUL.
 fn clean_name(name: &str) -> Option<String> {
-    let words: Option<Vec<String>> = name
-        .replace('\0', " ")
-        .split_whitespace()
-        .map(|word| match link_in(word) {
-            // The scheme stays, so `resolve` can tell that this was a link.
-            Some(link) => EntityKey::parse(&link).map(|k| k.text),
-            None => Some(word.to_string()),
-        })
-        .collect();
-    let name = words?.join(" ");
-    (!name.is_empty() && redact_secrets(&name) == name).then_some(name)
+    let name = name.replace('\0', " ");
+    if let Some(key) = key_in_name(&name) {
+        return Some(key.text);
+    }
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let name = words.join(" ");
+    let is_safe = !words.into_iter().any(may_hold_secret) && redact_secrets(&name) == name;
+    (is_safe && !name.is_empty()).then_some(name)
 }
 
 fn holds_link(text: &str) -> bool {
     text.contains("://")
 }
 
-/// The link a word is, with its scheme. One typed without it only counts when
-/// it has a part that can hold a secret, as in `figma.com/x?t=abc`.
-fn link_in(word: &str) -> Option<String> {
-    let word = word.trim_matches(|c: char| "()[]<>,.;!?\"'".contains(c));
+/// Whether a word has a part of a link that can hold a secret: a login, a query
+/// or a fragment. Links are often typed without `https://`.
+fn may_hold_secret(word: &str) -> bool {
     if holds_link(word) {
-        return Some(word.to_string());
+        return word.contains(['?', '#', '@']);
     }
-    let bare = word.trim_start_matches('/');
-    let host = bare.split(['/', '?', '#']).next()?;
-    let has_port = host
-        .split_once(':')
-        .is_some_and(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
-    let is_host = host.contains('.') || has_port || host == "localhost";
-    let has_login = bare
-        .split_once('@')
-        .and_then(|(login, _)| login.split_once(':'))
-        .is_some_and(|(user, password)| !user.is_empty() && !password.is_empty());
-    let has_secret_part = bare.contains(['?', '#']) || (bare.contains('@') && bare.contains('/'));
-    let is_link = has_login || (is_host && has_secret_part);
-    (is_link && EntityKey::parse(word).is_none()).then(|| format!("https://{bare}"))
+    let word = word.strip_prefix("mailto:").unwrap_or(word);
+    let has_login = word.split_once('@').is_some_and(|(login, rest)| {
+        let has_password = login.split_once(':').is_some_and(|(_, p)| !p.is_empty());
+        has_password || (!login.is_empty() && rest.contains('/'))
+    });
+    let has_value = word
+        .split_once(['?', '#'])
+        .is_some_and(|(_, rest)| rest.contains('='));
+    has_login || has_value
 }
 
-/// The key in a name that is nothing but a link.
+/// The key in a name that is nothing but a web link.
 fn key_in_name(name: &str) -> Option<EntityKey> {
     let name = name.trim();
-    if name.contains(char::is_whitespace) {
+    if !holds_link(name) || name.contains(char::is_whitespace) {
         return None;
     }
-    EntityKey::parse(&link_in(name)?)
+    EntityKey::parse(name)
 }
 
 /// What to look for to find a memory that names `text`: as typed, and as a
@@ -799,24 +792,34 @@ mod tests {
     }
 
     #[test]
-    fn cleans_the_links_and_credentials_out_of_a_name() {
+    fn keeps_a_name_as_written_unless_it_may_hold_a_secret() {
+        for name in [
+            "C# at acme/billing#12",
+            "sam@acme.com",
+            "mailto:sam@acme.com",
+            "@types/node",
+            "main.rs#L10",
+            "Is 2.0 ready?",
+            "docs.acme.com/spec",
+            "Spec (https://x.co/s)",
+            "https://x.co/wiki/Oklahoma!",
+        ] {
+            assert_eq!(clean_name(name).as_deref(), Some(name));
+        }
         for (raw, cleaned) in [
             (" Samantha\n Lee ", "Samantha Lee"),
-            ("C# at acme/billing#12", "C# at acme/billing#12"),
-            ("sam@acme.com", "sam@acme.com"),
-            ("Is 2.0 ready?", "Is 2.0 ready?"),
-            ("docs.acme.com/spec", "docs.acme.com/spec"),
-            ("Spec (https://a:b@x.co/s?t=1)", "Spec https://x.co/s"),
-            ("figma.com/x?token=abc", "https://figma.com/x"),
-            ("acme.com?t=s3cret", "https://acme.com"),
-            ("localhost:3000/x?t=abc", "https://localhost:3000/x"),
-            ("sam:pw@acme.com/x", "https://acme.com/x"),
-            ("sam:hunter2@acme.com", "https://acme.com"),
+            ("https://a:b@x.co/s?t=1", "https://x.co/s"),
         ] {
-            assert_eq!(clean_name(raw).as_deref(), Some(cleaned), "{raw}");
+            assert_eq!(clean_name(raw).as_deref(), Some(cleaned));
         }
         for raw in [
             " ",
+            "Spec https://x.co/s?t=1",
+            "figma.com/x?token=abc",
+            "wiki/plan?t=s3cret",
+            "acme.com/x#access_token=abc",
+            "sam:hunter2@acme.com",
+            "t0ken@acme.com/x",
             "bot ghp_abcdefghijklmnopqrstuvwxyz0123",
             "bot Bearer abcdefgh12345678",
             "Ledger postgres://sam:pw@db/ledger",

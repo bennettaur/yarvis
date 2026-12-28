@@ -408,10 +408,12 @@ fn holds_name(text: &str, name: &str) -> bool {
         && text.match_indices(&name).any(|(start, found)| {
             let before = text[..start].chars().next_back();
             let after = text[start + found.len()..].chars().next();
+            // Scripts without upper and lower case often have no spaces, so
+            // only a cased letter or a digit continues a word.
             ![before, after]
                 .into_iter()
                 .flatten()
-                .any(char::is_alphanumeric)
+                .any(|c| c.is_lowercase() || c.is_numeric())
         })
 }
 

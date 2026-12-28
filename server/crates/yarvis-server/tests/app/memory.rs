@@ -890,26 +890,31 @@ mod entities {
     async fn links_that_lost_their_query_never_join_two_pages() {
         let s = setup().await;
         let doc = |name: &str| named(EntityType::Document, name);
-        for page in [
-            "https://x.co/watch",
-            "y.co/watch",
-            "Talk https://z.co/watch",
-        ] {
-            let rust = s.memory("A talk on Rust").await;
-            // Named together, they are still two pages.
-            let both = [doc(&format!("{page}?v=A")), doc(&format!("{page}?v=B"))];
-            let named = s.name(rust, both.to_vec()).await;
-            let video = new_id(&named[0]);
-            assert_eq!(candidates(&named[1]), [video], "{page}");
-            let other = s.save("A talk on Go", doc(&format!("{page}?v=C"))).await;
-            assert_eq!(candidates(&other), [video], "{page}");
-        }
+        let rust = s.memory("A talk on Rust").await;
+        // Named together, they are still two pages.
+        let both = ["https://x.co/watch?v=A", "https://x.co/watch?v=B"].map(doc);
+        let both = s.name(rust, both.to_vec()).await;
+        let video = new_id(&both[0]);
+        assert_eq!(candidates(&both[1]), [video]);
+        let other = s.save("A talk on Go", doc("https://x.co/watch?v=C")).await;
+        assert_eq!(candidates(&other), [video]);
+
+        // Without a scheme or inside other words, a link that would have to be
+        // shortened leaves the name out.
+        let left_out = ["y.co/watch?v=A", "Talk https://y.co/watch?v=A"].map(doc);
+        assert!(s.name(rust, left_out.to_vec()).await.is_empty());
 
         // A correction can name another page.
-        let talk = s.memory("A talk on C").await;
-        let c = new_id(&s.name(talk, vec![doc("w.co/watch?v=C")]).await[0]);
-        let other = s.name(talk, vec![doc("w.co/watch?v=D")]).await;
-        assert!(!matches!(&other[0].link, EntityLink::Known(e) if e.id == c));
+        for (old, new) in [
+            ("https://w.co/watch?v=A", "https://w.co/watch?v=B"),
+            ("https://w.co/talk?v=A", "https://w.co/talk"),
+            ("https://w.co/AbC", "https://w.co/aBc"),
+        ] {
+            let talk = s.memory("A talk on C").await;
+            let before = new_id(&s.name(talk, vec![doc(old)]).await[0]);
+            let after = s.name(talk, vec![doc(new)]).await.remove(0);
+            assert_ne!(new_id(&after), before, "{new}");
+        }
 
         // The stored link is the shortened one, and the new one isn't.
         let page = |name, link| keyed(EntityType::Document, name, link);
