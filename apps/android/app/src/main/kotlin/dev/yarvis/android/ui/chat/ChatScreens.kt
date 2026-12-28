@@ -59,6 +59,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -78,10 +79,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.ReferenceLinkHandler
+import com.mikepenz.markdown.model.ReferenceLinkHandlerImpl
+import com.mikepenz.markdown.model.markdownAnimations
+import com.mikepenz.markdown.model.rememberMarkdownState
 import dev.yarvis.android.api.ArtifactsApi
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.api.ToolActivity
-import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.data.PendingApproval
 import dev.yarvis.android.ui.artifacts.AppPlace
@@ -100,6 +104,7 @@ import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
 import java.time.Instant
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -221,8 +226,8 @@ fun ChatThreadScreen(
     val promptTools by viewModel.promptTools.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val turn = state.turn
-    val pending = state.pendingMessage
-    val itemCount = state.messages.size + (if (pending != null) 1 else 0) + (if (turn != null) 1 else 0)
+    val messages = state.shownMessages
+    val itemCount = messages.size + (if (turn != null) 1 else 0)
     val voiceState = voice.state.collectAsStateWithLifecycle()
     // Derived, so the thread isn't recomposed each time voice starts or stops hearing something.
     val handsFree by remember(voiceState) { derivedStateOf { voiceState.value.handsFree } }
@@ -273,21 +278,13 @@ fun ChatThreadScreen(
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(state.messages) { message ->
+                            items(messages) { message ->
                                 MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
-                            }
-                            if (pending != null) {
-                                item { MessageBubble("user", pending, emptyList(), turn?.source == TurnSource.Voice, viewModel::openArtifact, onOpenPlace) }
                             }
                             if (turn != null) {
                                 item {
                                     if (turn.running) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (turn.reply.isNotEmpty() || turn.activity.isNotEmpty()) {
-                                                MessageBubble("assistant", turn.reply, turn.activity, spoken = false, viewModel::openArtifact, onOpenPlace)
-                                            }
-                                            WaitingLine(turn)
-                                        }
+                                        WaitingLine(turn)
                                     } else {
                                         FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
                                     }
@@ -357,13 +354,20 @@ fun ChatThreadScreen(
  * Keeps the newest item in view, but only while the user is already at the
  * bottom, so reading back up isn't yanked down. Whether they are is decided
  * when a scroll of theirs ends, since growing content alone moves the bottom away.
+ *
+ * A chunk's text is laid out some time after it arrives, once it is parsed. So
+ * while a reply streams, the list follows its height as well as its length.
  */
 @Composable
 private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLength: Int?) {
     var follow by remember { mutableStateOf(true) }
+    val streaming by rememberUpdatedState(streamedLength != null)
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (!scrolling) {
+        var wasScrolling = true
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }.collect { (scrolling, moreBelow) ->
+            val scrollEnded = wasScrolling && !scrolling
+            wasScrolling = scrolling
+            if (scrollEnded) {
                 val layout = listState.layoutInfo
                 val last = layout.visibleItemsInfo.lastOrNull()
                 follow = isNearBottom(
@@ -374,12 +378,15 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
                     slack = NEAR_BOTTOM_PX,
                 )
             }
+            // Launched, so a drag that interrupts the scroll doesn't end this collector too.
+            if (!scrolling && moreBelow && follow && streaming) launch { listState.scrollBy(PAST_THE_END_PX) }
         }
     }
     LaunchedEffect(itemCount, streamedLength) {
         if (!follow || itemCount == 0) return@LaunchedEffect
-        if (streamedLength != null) {
-            // An animation per chunk would stutter, so a streaming reply jumps; scrollBy stops at the end.
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        if (jumpsToEnd(streaming = streamedLength != null, itemCount = itemCount, lastVisibleIndex = lastVisible)) {
+            // scrollBy stops at the end.
             listState.scrollToItem(itemCount - 1)
             listState.scrollBy(PAST_THE_END_PX)
         } else {
@@ -482,9 +489,23 @@ private fun MessageBubble(
     } else {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (toolCalls.isNotEmpty()) ToolActivityList(toolCalls, onOpenArtifact)
-            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { Markdown(content = content) }
+            if (content.isNotEmpty()) ModelLinks(untrusted = false, onOpenArtifact, onOpenPlace) { StreamedMarkdown(content) }
         }
     }
+}
+
+/**
+ * Markdown that may still be growing. The text already shown stays up while the
+ * longer version is parsed. The default link handler is made afresh for each
+ * [content], since it never forgets the links of the text before.
+ */
+@Composable
+internal fun StreamedMarkdown(content: String, referenceLinkHandler: ReferenceLinkHandler = remember(content) { ReferenceLinkHandlerImpl() }) {
+    Markdown(
+        rememberMarkdownState(content, retainState = true, referenceLinkHandler = referenceLinkHandler),
+        // The default animates each size change, which clips a new line until the animation catches up.
+        animations = markdownAnimations(animateTextSize = { this }),
+    )
 }
 
 /** One compact line per tool call; tapping it shows the result. */

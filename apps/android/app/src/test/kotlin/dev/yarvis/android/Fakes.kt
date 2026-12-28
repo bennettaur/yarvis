@@ -66,7 +66,13 @@ class FakeChatApi : ChatApi {
         created++
         return ChatSession("new-$created", null, "", "")
     }
-    override suspend fun messages(sessionId: String) = stored.filter { it.sessionId == sessionId }
+    /** While set, loading a thread waits on it, as a slow server would. */
+    var messagesGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun messages(sessionId: String): List<ChatMessage> {
+        messagesGate?.await()
+        return stored.filter { it.sessionId == sessionId }
+    }
     override fun streamChat(request: ChatRequest): Flow<ChatEvent> {
         streamError?.let { error -> return flow { throw error } }
         requests += request

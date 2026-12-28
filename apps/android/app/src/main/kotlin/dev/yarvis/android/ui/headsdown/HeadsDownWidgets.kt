@@ -31,8 +31,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import com.mikepenz.markdown.m3.Markdown
 import dev.yarvis.android.ui.artifacts.ModelLinks
+import dev.yarvis.android.ui.chat.StreamedMarkdown
 import java.time.LocalTime
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
@@ -95,7 +95,7 @@ internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
             if (id != null) links.open(id, links.names.getValue(id))
             id != null
         },
-    ) { Markdown(content = linked, referenceLinkHandler = references) }
+    ) { StreamedMarkdown(linked, references) }
 }
 
 @Composable

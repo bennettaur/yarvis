@@ -12,10 +12,12 @@ import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatMessage
 import dev.yarvis.android.api.ReauthCancelledException
+import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatModelChoice
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
+import dev.yarvis.android.ui.chat.ThreadMessage
 import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
 import dev.yarvis.android.ui.tools.ToolRisk
 import java.io.IOException
@@ -121,6 +123,38 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `a finished reply keeps the place in the list it streamed in`() = runTest {
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        vm.send("What's on today?", TurnSource.Voice)
+        advanceUntilIdle()
+        assertEquals(listOf(ThreadMessage("user", "What's on today?", spoken = true)), vm.state.value.shownMessages)
+
+        api.turnEvents.send(ChatEvent(type = "tool_call", id = "c1", name = "list_events"))
+        advanceUntilIdle()
+        assertEquals("pending", vm.state.value.shownMessages.last().toolCalls.single().status)
+
+        api.turnEvents.send(ChatEvent(type = "delta", text = "Two meetings."))
+        advanceUntilIdle()
+        val streamed = vm.state.value.shownMessages
+        assertEquals(listOf("What's on today?", "Two meetings."), streamed.map { it.content })
+
+        val reload = CompletableDeferred<Unit>().also { api.messagesGate = it }
+        api.stored += ChatMessage("m1", "s1", "user", "What's on today?", null, "")
+        api.stored += ChatMessage("m2", "s1", "assistant", "Two meetings.", null, "")
+        api.turnEvents.close()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.running)
+        assertEquals(streamed, vm.state.value.shownMessages)
+
+        reload.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(streamed.map { it.content }, vm.state.value.shownMessages.map { it.content })
+        // Only the saved copy has no tool calls.
+        assertTrue(vm.state.value.shownMessages.last().toolCalls.isEmpty())
+    }
+
+    @Test
     fun `leaving the thread doesn't stop its turn, and reopening it shows the turn`() = runTest {
         val store = ViewModelStore()
         val first = thread(sessionId = null, store = store)
@@ -223,6 +257,7 @@ class ChatThreadViewModelTest {
         assertNull(s.error)
         assertTrue(s.messages.none { it.role == "assistant" })
         assertEquals("Hi", s.pendingMessage)
+        assertEquals(listOf("Hi"), s.shownMessages.map { it.content })
     }
 
     @Test
