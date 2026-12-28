@@ -323,6 +323,7 @@ data class WorkStream(
     val watchCondition: String? = null,
     val watchEveryMinutes: Int? = null,
     val expiresAt: String? = null,
+    val createdAt: String = "",
     /** Set when the stream ships one PR. */
     val ship: WorkStreamShip? = null,
     val links: List<WorkStreamLink> = emptyList(),
@@ -340,6 +341,8 @@ data class HeadsDownRoutine(
     /** What it does during night shift: "run", "slow" or "skip". */
     val nightShift: String = "run",
     val enabled: Boolean,
+    /** Whether the file itself turns it on. */
+    val enabledByDefault: Boolean = false,
     /** The user's switch for it; null when the file's default decides. */
     val switchedTo: Boolean? = null,
     val once: Boolean = false,

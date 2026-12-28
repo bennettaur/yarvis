@@ -7,9 +7,7 @@ import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownConversation
 import dev.yarvis.android.api.HeadsDownMessage
 import dev.yarvis.android.api.HeadsDownPassModel
-import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
-import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewBacklogItem
 import dev.yarvis.android.api.ReviewSlot
@@ -226,49 +224,6 @@ class HeadsDownRulesTest {
         assertEquals("workspace", label(WorkStreamLinkRef("workspace", workspaceId = "w2"), title = "billing"))
         assertEquals("workspace", label(WorkStreamLinkRef("workspace", workspaceId = "w2")))
         assertEquals("review request, sent 14:00: #dev", label(WorkStreamLinkRef("review-request", conversation = "#dev", sentAt = "14:00")))
-    }
-
-    @Test
-    fun `a routine says how often it runs and where it stands`() {
-        val base = routine("triage")
-        assertEquals("every 3h", describeCadence(base))
-        assertEquals("once, working hours, skip at night", describeCadence(base.copy(once = true, workingHoursOnly = true, nightShift = "skip")))
-
-        val expected = mapOf(
-            base.copy(enabled = false, switchedTo = false) to "Turned off",
-            base.copy(enabled = false) to "Off: ships turned off",
-            base.copy(enabled = false, source = "user") to "Off in your file",
-            base.copy(nextPass = true) to "Runs on the next pass",
-            base.copy(queued = true) to "Due, waiting for a free slot",
-            base.copy(heldBy = "working-hours") to "Waits for working hours",
-            base.copy(heldBy = "night-shift") to "Skipped during night shift",
-            base.copy(heldBy = "retry", dueAt = "2026-12-20T13:00:00Z") to "Didn't finish last time; tries again in 1 hour",
-            base.copy(dueAt = "2026-12-20T15:00:00Z") to "Due in 3 hours",
-            base to "Done",
-        )
-        for ((routine, label) in expected) assertEquals(label, routineStatus(routine, now).label)
-    }
-
-    @Test
-    fun `the routines line names what the next pass runs`() {
-        val data = HeadsDownRoutines(listOf(routine("a").copy(nextPass = true), routine("b")), maxRoutinesPerPass = 2)
-        assertEquals("Next pass runs: a. Up to 2 per pass, most overdue first.", nextRoutinesLine(data))
-        assertEquals("Nothing is due for the next pass. Up to 2 per pass, most overdue first.", nextRoutinesLine(data.copy(routines = emptyList())))
-        assertNull(nextRoutinesLine(data.copy(maxRoutinesPerPass = 0)))
-        assertEquals("a, b", routineConfigValue(Json.parseToJsonElement("""["a","b"]""")))
-        assertEquals("a", routineConfigValue(Json.parseToJsonElement(""""a"""")))
-    }
-
-    @Test
-    fun `the routine form sends only what differs from the defaults`() {
-        val form = RoutineForm(" check ", " Checks ", body = "Look")
-        assertTrue(form.ready)
-        assertFalse(form.copy(body = " ").ready)
-        assertEquals(NewHeadsDownRoutine("check", "Checks", every = "1d", body = "Look"), form.toRoutine())
-        assertEquals(
-            NewHeadsDownRoutine("check", "Checks", once = true, workingHours = true, nightShift = "skip", tools = listOf("a", "b"), body = "Look"),
-            form.copy(once = true, workingHours = true, nightShift = "skip", tools = "a, b,").toRoutine(),
-        )
     }
 
     @Test

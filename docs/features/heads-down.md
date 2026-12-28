@@ -975,9 +975,7 @@ page instead.
 
 In the Android app nothing opens on its own. Questions, approvals, held merges
 and merge alerts are cards at the top of its **Heads down** tab, and opening one
-from the bell goes there. An approval there can allow a tool in heads-down mode,
-but not in chat, and doesn't show the tool's risk or whether you trust its
-server.
+from the bell goes there.
 
 - **A question** offers choices, plus a box for your own words. Your answer is
   saved as a decision, so the next time the same question comes up in the same

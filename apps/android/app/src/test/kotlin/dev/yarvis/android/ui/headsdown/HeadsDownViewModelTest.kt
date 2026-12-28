@@ -100,7 +100,7 @@ class HeadsDownViewModelTest {
     }
 
     @Test
-    fun `routines that fail to load say so in their own tab, not over the page`() = runTest {
+    fun `routines that fail to load say so on their own line, not over the page`() = runTest {
         api.sideError = IOException("timeout")
         val vm = loaded()
 
@@ -523,44 +523,6 @@ class HeadsDownViewModelTest {
 
         assertEquals(listOf("send:First:null"), api.calls)
         assertEquals("First and more", vm.state.value.drafts[ActionKey.MESSAGE])
-    }
-
-    @Test
-    fun `a routine list read before a toggle doesn't undo it`() = runTest {
-        api.routines = HeadsDownRoutines(listOf(routine("triage")), maxRoutinesPerPass = 2)
-        val vm = loaded()
-        api.routinesGate = CompletableDeferred()
-        vm.refresh()
-
-        vm.toggleRoutine(vm.state.value.routines!!.routines.single())
-        assertFalse(vm.state.value.routines!!.routines.single().enabled)
-        api.routinesGate!!.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(listOf("routine:triage:false"), api.calls)
-        assertFalse(vm.state.value.routines!!.routines.single().enabled)
-    }
-
-    @Test
-    fun `the routine form closes once saved and stays with its error when refused`() = runTest {
-        val vm = loaded()
-        vm.setRoutineForm(RoutineForm(name = "check-release"))
-        vm.saveRoutine()
-        assertTrue(api.calls.isEmpty())
-
-        val form = RoutineForm("check-release", "Checks it", body = "Look")
-        vm.setRoutineForm(form)
-        api.actionError = IOException("already exists")
-        vm.saveRoutine()
-        advanceUntilIdle()
-        assertEquals(form, vm.state.value.routineForm)
-        assertEquals("already exists", vm.state.value.actionErrors[ActionKey.ROUTINE_FORM])
-
-        api.actionError = null
-        vm.saveRoutine()
-        advanceUntilIdle()
-        assertNull(vm.state.value.routineForm)
-        assertEquals(listOf("check-release"), vm.state.value.routines!!.routines.map { it.name })
     }
 
     @Test

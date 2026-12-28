@@ -86,7 +86,7 @@ class HeadsDownSettingsViewModel(
     /** True once the user taps Sign out. The form stays up until the server answers, but must not save. */
     private val signingOut: StateFlow<Boolean>,
     private val providers: suspend () -> List<ProviderInfo>,
-    /** The page's header and routine list depend on these settings. */
+    /** The page's header and routine line depend on these settings. */
     private val onSaved: () -> Unit,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownSettingsState())

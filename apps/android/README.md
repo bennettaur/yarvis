@@ -1,8 +1,8 @@
 # Yarvis for Android
 
 A small native client for a Yarvis server. The bottom bar has Chat, Workspaces,
-Heads down, Attention and More, and More lists Terminal, Tasks, Artifacts and
-Factory. It does eight things:
+Heads down, Attention and More, and More lists Terminal, Tasks, Artifacts,
+Automations and Factory. It does nine things:
 
 - **Chat** with the assistant: the thread list (chats idle for two weeks fold
   under Older, and each can be deleted after a confirmation), a thread's
@@ -35,7 +35,8 @@ Factory. It does eight things:
   8 hours, or a custom number of minutes, as on the web. On every other tab,
   the oldest waiting server approval shows in a banner above the page, with
   the same answers.
-- **Workspaces**: the list with each PR's state and checks, a workspace's
+- **Workspaces**: the list with each PR's state and checks, grouped by repo or
+  by the factory run that made them, a workspace's
   repos, branches, PRs, tasks and issues, creating one (repos, a
   picked or typed existing branch per repo, a linked task) with its
   provisioning log streamed in, and archiving. From a workspace you start,
@@ -44,8 +45,8 @@ Factory. It does eight things:
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
   The tabs are the web's: Overview (what it approved on its own, work streams
-  with their comments, the pass in flight and recent ones, messages and the
-  review stream), Conversation, Routines, History and Settings. The web pops up
+  with their comments, the pass in flight and recent ones, messages, the
+  review stream and the weekly scorecard), Conversation, History and Settings. The web pops up
   questions, held merges and merge alerts over any page; here they show only on
   this tab.
 - **Terminals**: every PTY session on the server, the agent sessions and
@@ -65,6 +66,12 @@ Factory. It does eight things:
   image, and are drawn without Excalidraw's sketchy lines and hatching. The web
   cuts off what sticks out of a frame, and the app shows it. A diagram with an
   extreme number of dashes has some lines drawn solid.
+- **Automations**: everything that runs without you, soonest first, as on the
+  web: scheduled jobs, heads-down routines, watches, and what the assistant
+  scheduled in a chat. Turn one off, open it for its details, or remove it,
+  which asks first. **New** adds a job, a routine or a watch. A job's page has
+  its history and **Run now**, and Yarvis's own jobs are folded at the bottom.
+  A watch's comments are under its work stream on the Heads down tab.
 - **Factory**: the software factory, with the web's labels and rules. Queue a
   GitHub issue or a description, answer what it's waiting on you for, pause it,
   and see the board, with each line's runs listed under their stage. A run's
@@ -189,6 +196,12 @@ devices list, so you can revoke it there.
   work streams ignore taps for a moment after they change, so a tap can't land
   on one that just moved. The rules are in `ui/headsdown/HeadsDownRules.kt`, and
   what a card shows is in `ui/headsdown/QuestionCards.kt`.
+- Automations reads scheduled jobs, routines, work streams, chat tasks and
+  built-in jobs from their own routes, each on its own, so one that fails says
+  so beside the rest. While the page is on screen it reads them every 30
+  seconds, or every 5 while a job runs. **Run now** answers only when the run
+  ends, so it goes through the client with no time limit. The rules are in
+  `ui/automations/AutomationRules.kt`.
 - Artifacts go through the server's `/api/artifacts` routes. An open one is
   read again on each change its stream reports, and the stream closes when it leaves the
   screen. Its content is model-written and may quote the web, so it never

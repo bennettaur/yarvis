@@ -142,7 +142,7 @@ internal fun SafeToShipDialog(head: HeadToMark, viewModel: HeadsDownViewModel) {
 
 /** A PR or ticket opens in the browser, and a workspace the user has on its tab. The rest are only named. */
 @Composable
-private fun StreamLink(link: WorkStreamLink, links: WorkspaceLinks) {
+internal fun StreamLink(link: WorkStreamLink, links: WorkspaceLinks) {
     val context = LocalContext.current
     val workspaceId = link.ref.workspaceId?.lowercase()
     val workspaceName = links.names[workspaceId]

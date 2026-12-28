@@ -10,7 +10,6 @@ import dev.yarvis.android.api.HeadsDownConversation
 import dev.yarvis.android.api.HeadsDownMessage
 import dev.yarvis.android.api.HeadsDownPass
 import dev.yarvis.android.api.HeadsDownQuestion
-import dev.yarvis.android.api.HeadsDownRoutine
 import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.McpToolsApi
@@ -46,7 +45,6 @@ import kotlinx.coroutines.launch
 enum class HeadsDownTab(val label: String) {
     Overview("Overview"),
     Conversation("Conversation"),
-    Routines("Routines"),
     History("History"),
     Settings("Settings"),
 }
@@ -95,8 +93,6 @@ data class HeadsDownPage(
     val startStopTime: LocalTime? = null,
     /** The commit the user is being asked to mark safe to ship. */
     val headToMark: HeadToMark? = null,
-    /** The Add routine form while it is open. */
-    val routineForm: RoutineForm? = null,
 ) {
     /** The tools whose approvals can't offer to allow them. One that hasn't been read yet isn't here. */
     val alwaysAsking: Set<SeenTool>
@@ -112,8 +108,6 @@ object ActionKey {
     const val ALLOW_TOOL = "allow-tool"
     const val MESSAGE = "message"
     const val REPLY = "reply"
-    const val ROUTINES = "routines"
-    const val ROUTINE_FORM = "routine-form"
 
     fun question(id: String) = "question:$id"
     fun stream(id: String) = "stream:$id"
@@ -123,7 +117,7 @@ object ActionKey {
 
 /**
  * The Heads down page: the run and its controls, what it waits on the user
- * for, its work streams, passes and routines. The page's stream says when to
+ * for, its work streams and its passes. The page's stream says when to
  * read the lists again and carries the pass in flight.
  */
 class HeadsDownViewModel(
@@ -157,9 +151,6 @@ class HeadsDownViewModel(
 
     /** Questions answered here. A list read before the answer landed must not offer them again. */
     private val settled = mutableSetOf<String>()
-
-    /** Counts the routine lists that came back from an action, so a read that began earlier doesn't replace one. */
-    private var routinesVersion = 0
 
     init {
         viewModelScope.launch { promptTools.state.collect { tools -> _state.update { it.copy(promptTools = tools) } } }
@@ -210,14 +201,13 @@ class HeadsDownViewModel(
 
     private suspend fun loadAll() = coroutineScope {
         val passAtStart = _live.value?.passId
-        val routinesAtStart = routinesVersion
         _state.update { it.copy(refreshing = true) }
 
         launch { load(workspaces) { list -> copy(workspaceNames = list.associate { it.id.lowercase() to it.name }) } }
         launch { load(api::headsDownAutoApprovals) { copy(autoApprovals = it) } }
         launch { load(api::reviewStream) { copy(reviewStream = it) } }
         launch {
-            val error = load(api::headsDownRoutines) { if (routinesVersion == routinesAtStart) copy(routines = it) else this }
+            val error = load(api::headsDownRoutines) { copy(routines = it) }
             _state.update { it.copy(routinesError = error) }
         }
         if (_state.value.tab == HeadsDownTab.Conversation) launch { loadConversation() }
@@ -430,35 +420,6 @@ class HeadsDownViewModel(
     /** Leaves anything typed while the request ran. */
     private fun dropSentDraft(key: String, sent: String) =
         _state.update { if (it.drafts[key].orEmpty() == sent) it.copy(drafts = it.drafts - key) else it }
-
-    // ---- routines ----
-
-    fun toggleRoutine(routine: HeadsDownRoutine) =
-        changeRoutines { api.setHeadsDownRoutineEnabled(routine.name, !routine.enabled) }
-
-    fun deleteRoutine(routine: HeadsDownRoutine) = changeRoutines { api.deleteHeadsDownRoutine(routine.name) }
-
-    fun reloadRoutines() = changeRoutines { api.reloadHeadsDownRoutines() }
-
-    /** Null closes the form. */
-    fun setRoutineForm(form: RoutineForm?) = _state.update {
-        it.copy(routineForm = form, actionErrors = if (form == null) it.actionErrors - ActionKey.ROUTINE_FORM else it.actionErrors)
-    }
-
-    fun saveRoutine() {
-        val form = _state.value.routineForm?.takeIf { it.ready } ?: return
-        changeRoutines(ActionKey.ROUTINE_FORM) {
-            api.createHeadsDownRoutine(form.toRoutine()).also {
-                _state.update { if (it.routineForm == form) it.copy(routineForm = null) else it }
-            }
-        }
-    }
-
-    private fun changeRoutines(key: String = ActionKey.ROUTINES, change: suspend () -> HeadsDownRoutines) = act(key) {
-        val routines = change()
-        routinesVersion++
-        _state.update { it.copy(routines = routines, routinesError = null) }
-    }
 
     /**
      * Runs one action at a time per control, so a double tap can't act twice.

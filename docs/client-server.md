@@ -504,7 +504,7 @@ bodies (`{ "error": "...", "detail": "..." }`), and WebSocket messages as
 tagged JSON (`{"type": "...", ...}`).
 
 **Android app.** A Kotlin and Jetpack Compose app in `apps/android/`, scoped to
-chat, the attention stream, workspaces, terminals, tasks, artifacts, heads-down mode and the factory: answering tool approvals,
+chat, the attention stream, workspaces, terminals, tasks, artifacts, automations, heads-down mode and the factory: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
 shells over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, running heads-down mode, queueing, answering and shaping factory runs, and talking to a chat with the server's speech providers and turn detector. Terminals render with xterm.js in a local WebView.
