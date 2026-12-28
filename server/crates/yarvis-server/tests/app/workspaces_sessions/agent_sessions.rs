@@ -251,7 +251,7 @@ async fn registers_a_started_session_with_its_pid() {
 async fn forgets_prompts_handed_back_to_a_terminal_when_its_session_starts_or_ends() {
     let c = Ctx::new().await;
     let store = &c.api.state.attention_permissions;
-    let hand_back = || {
+    let hold = || {
         let request = NewPermissionRequest {
             session_key: agent_tab(),
             workspace_id: None,
@@ -263,7 +263,10 @@ async fn forgets_prompts_handed_back_to_a_terminal_when_its_session_starts_or_en
             last_reply: None,
             last_prompt: None,
         };
-        let parked = store.park(request).unwrap();
+        store.park(request).unwrap()
+    };
+    let hand_back = || {
+        let parked = hold();
         assert!(store.decide(&parked.info.id, PermissionDecision::Terminal));
     };
     let in_pane = Hook {
@@ -273,6 +276,7 @@ async fn forgets_prompts_handed_back_to_a_terminal_when_its_session_starts_or_en
 
     hand_back();
     c.hook(start("pane"), in_pane).await;
+    c.hook(start_from("s1", "compact"), Hook::default()).await;
     assert!(store.waiting_sessions().contains(&agent_tab()));
     c.hook(start("s1"), Hook::default()).await;
     assert!(store.waiting_sessions().is_empty());
@@ -280,6 +284,12 @@ async fn forgets_prompts_handed_back_to_a_terminal_when_its_session_starts_or_en
     hand_back();
     c.hook(end("s1", "logout"), Hook::default()).await;
     assert!(store.waiting_sessions().is_empty());
+
+    // One still held here stays, since its own hook says when it is over.
+    let _held = hold();
+    c.hook(start("s2"), Hook::default()).await;
+    c.hook(end("s2", "logout"), Hook::default()).await;
+    assert!(store.has_pending(&agent_tab()));
 }
 
 #[tokio::test]

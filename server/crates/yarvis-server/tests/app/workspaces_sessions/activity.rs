@@ -577,9 +577,16 @@ async fn shows_a_prompt_handed_back_to_the_terminal_as_waiting_until_the_session
     // Only the call it asked about answers it.
     store.settle(&key, Some(("Bash", &bash_input("ls"))));
     store.settle("ws-claude:another", None);
+    store.settle("ws-claude:another", Some(("Bash", &bash_input("bun test"))));
     assert_eq!(shown(&api, ws).await, "blocked");
     store.settle(&key, Some(("Bash", &bash_input("bun test"))));
     assert_eq!(shown(&api, ws).await, "working");
+
+    // One run answers only one of two identical prompts.
+    hand_back("bun test");
+    hand_back("bun test");
+    store.settle(&key, Some(("Bash", &bash_input("bun test"))));
+    assert_eq!(shown(&api, ws).await, "blocked");
 
     // As when the turn ends or the user sends the next prompt.
     hand_back("bun test");

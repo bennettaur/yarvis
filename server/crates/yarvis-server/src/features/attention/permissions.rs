@@ -80,16 +80,24 @@ pub struct PermissionRequestInfo {
     pub created_at: Timestamp,
 }
 
-impl PermissionRequestInfo {
-    /// Whether a call that ran is the one this request asked about. Claude
-    /// Code may add input fields, so only the request's own are compared.
-    fn is_call(&self, tool_name: &str, tool_input: &Map<String, Value>) -> bool {
-        self.tool_name == tool_name
-            && self
-                .tool_input
-                .iter()
-                .all(|(key, value)| tool_input.get(key) == Some(value))
-    }
+/// Whether a call that ran is the one a request asked about. Claude Code may
+/// add input fields, so only the request's own are compared.
+fn is_same_call(
+    (asked_name, asked_input): (&str, &Map<String, Value>),
+    (ran_name, ran_input): (&str, &Map<String, Value>),
+) -> bool {
+    asked_name == ran_name
+        && asked_input
+            .iter()
+            .all(|(key, value)| ran_input.get(key) == Some(value))
+}
+
+/// A request handed back to Claude Code's dialog: what it takes to tell when
+/// its call has run.
+struct HandedBack {
+    session_key: String,
+    tool_name: String,
+    tool_input: Map<String, Value>,
 }
 
 /// A request as the route hands it in.
@@ -121,7 +129,7 @@ pub struct PendingPermissions {
     /// be answered here any more, but the session still waits on the user.
     /// Lock it only while holding `inner`, so a request moves between the two
     /// in one step.
-    handed_back: Arc<Mutex<Vec<PermissionRequestInfo>>>,
+    handed_back: Arc<Mutex<Vec<HandedBack>>>,
     next_seq: Arc<AtomicU64>,
 }
 
@@ -154,7 +162,7 @@ impl PendingPermissions {
         self.inner.lock().expect("permissions lock")
     }
 
-    fn lock_handed_back(&self) -> std::sync::MutexGuard<'_, Vec<PermissionRequestInfo>> {
+    fn lock_handed_back(&self) -> std::sync::MutexGuard<'_, Vec<HandedBack>> {
         self.handed_back.lock().expect("handed-back lock")
     }
 
@@ -224,7 +232,11 @@ impl PendingPermissions {
             return false;
         };
         if decision == PermissionDecision::Terminal {
-            self.lock_handed_back().push(entry.info);
+            self.lock_handed_back().push(HandedBack {
+                session_key: entry.info.session_key,
+                tool_name: entry.info.tool_name,
+                tool_input: entry.info.tool_input,
+            });
         }
         // The hook may have gone in the meantime; it is answered either way.
         let _ = entry.reply.send(decision);
@@ -284,9 +296,9 @@ impl PendingPermissions {
             .collect();
         held.sort_by_key(|(seq, _, _)| **seq);
         let matches: Vec<String> = match ran {
-            Some((tool_name, tool_input)) => held
+            Some(ran) => held
                 .iter()
-                .filter(|(_, _, info)| info.is_call(tool_name, tool_input))
+                .filter(|(_, _, info)| is_same_call((&info.tool_name, &info.tool_input), ran))
                 .take(1)
                 .map(|(_, id, _)| (*id).clone())
                 .collect(),
@@ -294,16 +306,16 @@ impl PendingPermissions {
         };
         let mut handed_back = self.lock_handed_back();
         match ran {
-            Some((tool_name, tool_input)) if matches.is_empty() => {
-                let ran = handed_back.iter().position(|info| {
-                    info.session_key == session_key && info.is_call(tool_name, tool_input)
+            Some(ran) if matches.is_empty() => {
+                let answered = handed_back.iter().position(|h| {
+                    h.session_key == session_key && is_same_call((&h.tool_name, &h.tool_input), ran)
                 });
-                if let Some(ran) = ran {
-                    handed_back.remove(ran);
+                if let Some(at) = answered {
+                    handed_back.remove(at);
                 }
             }
             Some(_) => {}
-            None => handed_back.retain(|info| info.session_key != session_key),
+            None => handed_back.retain(|h| h.session_key != session_key),
         }
         drop(handed_back);
         for id in matches {
@@ -324,12 +336,12 @@ impl PendingPermissions {
         held.into_iter().map(|p| p.info.clone()).collect()
     }
 
-    /// Forgets the requests a terminal's session handed back, once another
-    /// session starts there or that one ends: their dialog is gone.
+    /// Forgets the requests handed back to a terminal, once its dialog is gone.
+    /// Requests still held here are left alone.
     pub fn forget_handed_back(&self, session_key: &str) {
         let _pending = self.lock();
         self.lock_handed_back()
-            .retain(|info| info.session_key != session_key);
+            .retain(|h| h.session_key != session_key);
     }
 
     /// The session keys waiting on the user at a permission prompt, held here
@@ -339,9 +351,9 @@ impl PendingPermissions {
         let handed_back = self.lock_handed_back();
         pending
             .values()
-            .map(|p| &p.info)
-            .chain(handed_back.iter())
-            .map(|info| info.session_key.clone())
+            .map(|p| &p.info.session_key)
+            .chain(handed_back.iter().map(|h| &h.session_key))
+            .cloned()
             .collect()
     }
 

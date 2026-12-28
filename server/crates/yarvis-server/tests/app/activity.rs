@@ -232,7 +232,7 @@ mod activity_ingest {
         };
         assert!(store.decide(&parked.info.id, allow));
         ingest(&api, &pre_tool_use()).await;
-        let handed_back = store.park(request).unwrap();
+        let handed_back = store.park(request.clone()).unwrap();
         assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Research));
@@ -240,6 +240,24 @@ mod activity_ingest {
         store.settle(&key, Some(("Bash", &serde_json::Map::new())));
         ingest(&api, &idle).await;
         assert_eq!(work(), Some(WorkKind::Idle));
+
+        // An API error that ends the turn also ends the wait in the terminal,
+        // but a prompt still held here is left alone.
+        let handed_back = store.park(request.clone()).unwrap();
+        assert!(store.decide(&handed_back.info.id, PermissionDecision::Terminal));
+        let mut failure = json!({
+            "hook_event_name": "StopFailure",
+            "session_id": session,
+            "agent_id": "sub-1",
+        });
+        ingest(&api, &failure).await;
+        assert!(store.waiting_sessions().contains(&key), "a subagent's");
+        failure.as_object_mut().unwrap().remove("agent_id");
+        ingest(&api, &failure).await;
+        assert!(!store.waiting_sessions().contains(&key));
+        let _held = store.park(request).unwrap();
+        ingest(&api, &failure).await;
+        assert!(store.has_pending(&key));
     }
 }
 

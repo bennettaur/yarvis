@@ -151,6 +151,9 @@ async fn ingest_route(
     // Claude Code also sends its idle notification while a permission prompt
     // sits unanswered. The turn isn't over then: it carries on once answered.
     let permissions = &state.attention_permissions;
+    if hook.is_failed_turn_end() {
+        permissions.forget_handed_back(session_key);
+    }
     if !(hook.is_idle_prompt() && permissions.waiting_sessions().contains(session_key)) {
         state.activity.sessions.apply(session_key, &hook);
     }
