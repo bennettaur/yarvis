@@ -29,6 +29,13 @@ import {
   type BuilderIsolation,
 } from "../lib/settings";
 
+interface DecisionCheckDraft {
+  name: string;
+  question: string;
+  /** One glob per line. */
+  paths: string;
+}
+
 interface Draft {
   id?: string;
   name: string;
@@ -45,6 +52,7 @@ interface Draft {
   playbooks: Record<PlaybookKey, string>;
   /** Null keeps Yarvis's default checks, which change with the app. */
   verificationChecks: ReportSection[] | null;
+  decisionChecks: DecisionCheckDraft[];
   githubIdentity: GithubIdentity;
   /** "" means no floor. */
   minBuilderIsolation: "" | BuilderIsolation;
@@ -87,6 +95,7 @@ function blankDraft(): Draft {
     jiraProjectKey: "",
     playbooks: playbookDraft({}),
     verificationChecks: null,
+    decisionChecks: [],
     githubIdentity: "user",
     minBuilderIsolation: "",
     containerBuilds: false,
@@ -116,6 +125,7 @@ function draftFromRepo(r: Repo): Draft {
     jiraProjectKey: t?.provider === "jira" ? t.projectKey : "",
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
+    decisionChecks: (r.decisionChecks ?? []).map((c) => ({ ...c, paths: c.paths.join("\n") })),
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
@@ -238,6 +248,7 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
+        decisionChecks: draft.decisionChecks.map((c) => ({ ...c, paths: c.paths.split("\n") })),
         envTemplate: draft.envTemplate.trim() || null,
         envPath: draft.envPath.trim() || null,
         envTtlMinutes: envTtl ? Number(envTtl) : null,
@@ -647,6 +658,11 @@ function DraftEditor({
         onChange={(verificationChecks) => setDraft((d) => ({ ...d, verificationChecks }))}
       />
 
+      <DecisionChecksEditor
+        checks={draft.decisionChecks}
+        onChange={(decisionChecks) => setDraft((d) => ({ ...d, decisionChecks }))}
+      />
+
       <div className="mt-4 flex justify-end gap-2">
         <button
           onClick={onCancel}
@@ -783,6 +799,81 @@ function VerificationChecks({
           </label>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** The repo's own yes/no checks, which the decision model answers from the Verification tab. */
+function DecisionChecksEditor({
+  checks,
+  onChange,
+}: {
+  checks: DecisionCheckDraft[];
+  onChange: (checks: DecisionCheckDraft[]) => void;
+}) {
+  const edit = (index: number, change: Partial<DecisionCheckDraft>) =>
+    onChange(checks.map((c, i) => (i === index ? { ...c, ...change } : c)));
+  const inputClass =
+    "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
+  return (
+    <div className="mt-4">
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
+        Decision checks (experimental)
+      </div>
+      <p className="mb-2 text-xs text-zinc-500">
+        Yes/no questions the decision model answers about a PR, one changed file at a time, when you
+        run them from its Verification tab. "Yes" means the change breaks the rule. They don't
+        affect the verification report. A cloud decision model is sent the changed code.
+      </p>
+      <div className="space-y-3">
+        {checks.map((check, i) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
+            key={i}
+            className="space-y-2 rounded-md border border-zinc-800 p-2"
+          >
+            <div className="flex gap-2">
+              <input
+                aria-label="Check name"
+                value={check.name}
+                placeholder="No tokens in logs"
+                onChange={(e) => edit(i, { name: e.target.value })}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                onClick={() => onChange(checks.filter((_, other) => other !== i))}
+                className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Remove
+              </button>
+            </div>
+            <textarea
+              aria-label="Question"
+              value={check.question}
+              rows={2}
+              placeholder="Does this change write an access token or password to a log?"
+              onChange={(e) => edit(i, { question: e.target.value })}
+              className={inputClass}
+            />
+            <textarea
+              aria-label="Paths"
+              value={check.paths}
+              rows={2}
+              placeholder={"One pattern per line, e.g. src/**/*.ts. Blank covers every file."}
+              onChange={(e) => edit(i, { paths: e.target.value })}
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={() => onChange([...checks, { name: "", question: "", paths: "" }])}
+        className="mt-2 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+      >
+        Add check
+      </button>
     </div>
   );
 }

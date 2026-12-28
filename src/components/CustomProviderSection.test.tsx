@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import { mountForInteraction } from "../test/render";
+import { mountForInteraction, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import CustomProviderSection from "./CustomProviderSection";
 
@@ -13,6 +13,7 @@ const PROVIDER = {
     { id: "bedrock-claude-opus-5-5", capabilities: ["chat"] },
     { id: "gpt-typo", capabilities: ["chat"] },
     { id: "whisper-1", capabilities: ["stt"] },
+    { id: "tts-1", capabilities: ["tts"] },
   ],
   headerNames: [],
   createdAt: "2026-10-21T00:00:00.000Z",
@@ -22,22 +23,33 @@ const PROVIDER = {
 /** Requests the section made, so a test can assert what it wrote. */
 const calls: { url: string; method: string; body?: string }[] = [];
 
-const CONNECTED = { ok: true, latencyMs: 42, models: ["bedrock-claude-opus-5-5", "whisper-1"] };
+const CONNECTED = {
+  ok: true,
+  latencyMs: 42,
+  models: ["bedrock-claude-opus-5-5", "whisper-1", "tts-1"],
+};
 /** What the next connection test answers; a test can swap it for a failure. */
 let connectionReply: unknown = CONNECTED;
 
+const CHAT_FAILED = {
+  check: "chat",
+  ok: false,
+  latencyMs: 9,
+  error: "Invalid JSON response (status 200)",
+  detail: "body=...",
+};
+/** What the next model test answers. */
+let modelChecks: unknown[] = [CHAT_FAILED];
+/** The status the next model test answers with. */
+let modelTestStatus = 200;
+/** The provider's API protocol; a test can swap it. */
+let apiKind = PROVIDER.apiKind;
+
 function reply(url: string, method: string): unknown {
   if (url.endsWith("/test")) return connectionReply;
-  if (url.endsWith("/test-model")) {
-    return {
-      ok: false,
-      latencyMs: 9,
-      error: "Invalid JSON response (status 200)",
-      detail: "body=...",
-    };
-  }
+  if (url.endsWith("/test-model")) return { checks: modelChecks };
   if (method === "PATCH") return PROVIDER;
-  return [PROVIDER];
+  return [{ ...PROVIDER, apiKind }];
 }
 
 stubSidecarApi({
@@ -52,7 +64,7 @@ stubSidecarApi({
     const method = init.method ?? "GET";
     calls.push({ url, method, body: init.body as string | undefined });
     return new Response(JSON.stringify(reply(url, method)), {
-      status: 200,
+      status: url.endsWith("/test-model") ? modelTestStatus : 200,
       headers: { "content-type": "application/json" },
     });
   },
@@ -67,6 +79,9 @@ afterEach(() => {
   unmount = null;
   calls.length = 0;
   connectionReply = CONNECTED;
+  modelChecks = [CHAT_FAILED];
+  modelTestStatus = 200;
+  apiKind = PROVIDER.apiKind;
 });
 
 async function mount(props: { onChanged?: () => void } = {}) {
@@ -101,7 +116,7 @@ describe("CustomProviderSection", () => {
 
     const sent = calls.find((c) => c.url === "/api/custom-providers/p1/test-model");
     expect(JSON.parse(sent?.body ?? "{}")).toEqual({ model: "bedrock-claude-opus-5-5" });
-    expect(host.textContent).toContain("Invalid JSON response (status 200)");
+    expect(host.textContent).toContain("Chat: Invalid JSON response (status 200)");
   });
 
   it("saves a model's capability tags from the editor", async () => {
@@ -126,6 +141,7 @@ describe("CustomProviderSection", () => {
       { id: "bedrock-claude-opus-5-5", capabilities: ["chat", "reasoning"] },
       { id: "gpt-typo", capabilities: ["chat"] },
       { id: "whisper-1", capabilities: ["stt"] },
+      { id: "tts-1", capabilities: ["tts"] },
     ]);
   });
 
@@ -175,11 +191,48 @@ describe("CustomProviderSection", () => {
     expect(host.textContent).not.toContain("Connected in");
   });
 
-  it("offers Test only for models that answer a text prompt", async () => {
+  it("shows each check of a model on its own, with what it answered", async () => {
+    modelChecks = [
+      CHAT_FAILED,
+      { check: "decision", ok: true, latencyMs: 30, reply: "Yes" },
+      { check: "transcription", ok: true, latencyMs: 80, reply: "And so my fellow Americans" },
+    ];
     const host = await mount();
-    // Two chat models get a button; the speech-only model doesn't.
-    expect(
-      [...host.querySelectorAll("button")].filter((b) => b.textContent === "Test"),
-    ).toHaveLength(2);
+    button(host, "Test", 0)?.click();
+    await waitFor(() => host.textContent?.includes("Decision:") ?? false);
+
+    expect(host.textContent).toContain("Chat: Invalid JSON response (status 200)");
+    expect(host.textContent).toContain("Decision: answered in 30 ms · “Yes”");
+    expect(host.textContent).toContain(
+      "Speech to text: answered in 80 ms · “And so my fellow Americans”",
+    );
+  });
+
+  it("says why the server refused a test, and lets it be run again", async () => {
+    modelTestStatus = 400;
+    const host = await mount();
+    button(host, "Test", 0)?.click();
+    await waitFor(() => host.textContent?.includes("test custom provider model") ?? false);
+    expect(button(host, "Test", 0)?.disabled).toBe(false);
+  });
+
+  /** How many of the four models offer a Test button on `kind`. */
+  async function testButtons(kind: string): Promise<number> {
+    apiKind = kind;
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("tts-1") ?? false);
+    return [...host.querySelectorAll("button")].filter((b) => b.textContent === "Test").length;
+  }
+
+  it("offers no Test for a model that only speaks", async () => {
+    expect(await testButtons("openai")).toBe(3);
+  });
+
+  it("offers no Test for speech-to-text on an API with no audio endpoint", async () => {
+    expect(await testButtons("anthropic")).toBe(2);
+  });
+
+  it("offers Test for every System One model, since all of them make decisions", async () => {
+    expect(await testButtons("systemone")).toBe(4);
   });
 });

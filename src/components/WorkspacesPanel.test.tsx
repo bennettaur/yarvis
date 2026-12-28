@@ -294,9 +294,7 @@ describe("WorkspacesPanel", () => {
     );
     try {
       await waitFor(
-        () =>
-          host.querySelector('main [aria-label="Agent is waiting on a permission prompt"]') !==
-          null,
+        () => host.querySelector('main [aria-label="Agent is waiting on you"]') !== null,
         "the open workspace's activity in its header",
       );
       const row = [...host.querySelectorAll("aside li button")].find((b) =>
