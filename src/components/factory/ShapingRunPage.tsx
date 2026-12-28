@@ -11,8 +11,8 @@ import { ptyExists } from "../../lib/pty";
 import { useCachedResource } from "../../lib/resourceCache";
 import {
   clearPlanEdit,
-  clearSavedDocEdit,
   type DocEdit,
+  docSaved,
   setDocEdit,
   useShapingEdits,
 } from "../../lib/shapingEdits";
@@ -94,12 +94,13 @@ function Doc({
 
   const save = (draft: DocEdit) =>
     act(async () => {
-      await saveShapingDoc(run.id, draft.text, draft.hash);
-      clearSavedDocEdit(run.id, draft);
+      const saved = await saveShapingDoc(run.id, draft.text, draft.hash);
+      docSaved(run.id, draft, saved.hash);
       await onSaved();
     });
 
-  const changedSince = edit !== undefined && hash !== null && hash !== edit.hash;
+  // A save changes the version too, until the page has read it back.
+  const changedSince = !busy && edit !== undefined && hash !== null && hash !== edit.hash;
 
   return (
     <section aria-label="Requirements" className="flex min-h-0 flex-col gap-2 overflow-y-auto p-4">
@@ -200,6 +201,13 @@ export default function ShapingRunPage({
   const edits = useShapingEdits(runId);
   const editing = edits.doc !== undefined;
   const [reviewing, setReviewing] = useState(edits.plan !== undefined);
+  // An accept closes the review, even one sent before the page was left.
+  const { accepts } = edits;
+  const [seenAccepts, setSeenAccepts] = useState(accepts);
+  if (accepts !== seenAccepts) {
+    setSeenAccepts(accepts);
+    setReviewing(false);
+  }
   const { refresh } = res;
   const run = res.data?.run;
   const active = run?.status === "active";
@@ -282,10 +290,7 @@ export default function ShapingRunPage({
           runId={runId}
           edited={edits.plan}
           onClose={() => setReviewing(false)}
-          onAccepted={async () => {
-            await refresh();
-            setReviewing(false);
-          }}
+          onAccepted={refresh}
         />
       ) : run && res.data ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-xl border border-zinc-800 lg:grid-cols-2">

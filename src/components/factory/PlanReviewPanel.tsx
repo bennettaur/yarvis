@@ -5,6 +5,7 @@ import {
   clearPlanEdit,
   editPlan,
   type PlanDraft,
+  planAccepted,
   planEdit,
   type RepoDraft,
 } from "../../lib/shapingEdits";
@@ -185,9 +186,7 @@ export default function PlanReviewPanel({
           tooling: registered ? "" : tooling,
         })),
       });
-      // The accepted plan stays on screen until the page has read the new build.
-      setLoaded(draft);
-      clearPlanEdit(runId);
+      planAccepted(runId);
       await onAccepted();
     } catch (e) {
       setError(errorText(e));

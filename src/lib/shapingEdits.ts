@@ -25,6 +25,8 @@ export interface PlanDraft {
 interface ShapingEdits {
   doc?: DocEdit;
   plan?: PlanDraft;
+  /** How many plans were accepted, so a page opened during an accept sees it land. */
+  accepts?: number;
 }
 
 const NONE: ShapingEdits = {};
@@ -49,9 +51,11 @@ export function setDocEdit(runId: string, doc: DocEdit | undefined): void {
   replace(new Map(edits).set(runId, { ...edits.get(runId), doc }));
 }
 
-/** Drops the doc edit once it is saved, unless the user has typed more since. */
-export function clearSavedDocEdit(runId: string, saved: DocEdit): void {
-  if (edits.get(runId)?.doc === saved) setDocEdit(runId, undefined);
+/** Drops the doc edit once it is saved. Text typed since stays, as an edit of the saved version. */
+export function docSaved(runId: string, saved: DocEdit, hash: string): void {
+  const doc = edits.get(runId)?.doc;
+  if (doc === saved) setDocEdit(runId, undefined);
+  else if (doc?.hash === saved.hash) setDocEdit(runId, { ...doc, hash });
 }
 
 export function planEdit(runId: string): PlanDraft | undefined {
@@ -74,6 +78,11 @@ export function editPlan(
 export function clearPlanEdit(runId: string): void {
   if (!edits.get(runId)?.plan) return;
   replace(new Map(edits).set(runId, { ...edits.get(runId), plan: undefined }));
+}
+
+export function planAccepted(runId: string): void {
+  const run = edits.get(runId);
+  replace(new Map(edits).set(runId, { ...run, plan: undefined, accepts: (run?.accepts ?? 0) + 1 }));
 }
 
 export function useShapingEdits(runId: string): ShapingEdits {

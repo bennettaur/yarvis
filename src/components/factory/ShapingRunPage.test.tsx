@@ -35,7 +35,7 @@ let builds: PlanBuild[] = [];
 let openedBuilds: string[] = [];
 let acceptRefusal: string | null = null;
 let saveRefusal: string | null = null;
-/** Holds plan loads and doc saves until it resolves. */
+/** Holds plan loads, accepts and doc saves until it resolves. */
 let held: Promise<void> | null;
 let calls: { method: string; path: string; body: unknown }[] = [];
 let unmount = () => {};
@@ -113,6 +113,7 @@ beforeEach(() => {
         return Response.json(plan);
       }
       if (path.endsWith("/accept")) {
+        await held;
         if (acceptRefusal) return Response.json({ error: acceptRefusal }, { status: 409 });
         builds = [{ id: "f1", repo: "acme/widget", status: "queued" }];
         return Response.json({ builds });
@@ -336,6 +337,25 @@ describe("ShapingRunPage", () => {
     await waitFor(() => title(host)?.value === "Faster refunds", "the plan loaded");
   });
 
+  it("closes the review when an accept from before the page was left goes through", async () => {
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    button(host, "Drop")?.click();
+    await waitFor(() => host.querySelectorAll("fieldset").length === 1, "a repo dropped");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Accept and build")?.click();
+    unmount();
+    host = await mountPage();
+    await shows(host, "Review the plan");
+    release();
+    await waitFor(() => button(host, "Build it") !== undefined, "the session");
+    expect(host.textContent).not.toContain("Review the plan");
+  });
+
   it("keeps what is typed in the doc while a save is on its way", async () => {
     const host = await mountPage();
     button(host, "Edit")?.click();
@@ -347,8 +367,12 @@ describe("ShapingRunPage", () => {
     button(host, "Save")?.click();
     typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "typed during the save");
     release();
-    await shows(host, "The session has changed the doc");
+    await waitFor(() => button(host, "Save")?.disabled === false, "the save landed");
     expect(host.querySelector("textarea")?.value).toBe("typed during the save");
+    expect(host.textContent).not.toContain("The session has changed the doc");
+    button(host, "Save")?.click();
+    await waitFor(() => host.querySelector("textarea") === null, "the second save");
+    expect(calls.map((c) => (c.body as { hash: string }).hash)).toEqual(["h1", "h2"]);
   });
 
   it("drops an edited plan once its run is over", async () => {

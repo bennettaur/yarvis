@@ -80,9 +80,10 @@ final class FactoryLinesModel {
         let sent = warning
         await save("Warning saved.") {
             let settings = try await self.client.setFactoryInFlightWarning(FactoryLineRules.warning(sent))
-            guard self.warning == sent else { return false }
+            let typedSince = self.warning != sent ? self.warning : nil
             self.adoptWarning(settings)
-            return true
+            if let typedSince { self.warning = typedSince }
+            return typedSince == nil
         }
     }
 
