@@ -4,6 +4,8 @@ import { waitFor } from "../../src/test/render";
 
 /** How loud each fake source is, by the label of its track. */
 const loudness: Record<string, number> = {};
+/** The microphone each capture asked Chrome for. */
+let askedMicrophones: (string | undefined)[] = [];
 let pushSamples: (samples: Float32Array) => void = () => {};
 
 function fakeStream(label: string) {
@@ -77,8 +79,15 @@ beforeEach(() => {
   for (const [name, fake] of Object.entries(fakes)) replace(g, name, fake);
   replace(navigator, "permissions", { query: async () => ({ state: "granted" }) });
   replace(navigator, "mediaDevices", {
-    getUserMedia: async ({ audio }: { audio: { mandatory?: unknown } }) =>
-      fakeStream(audio.mandatory ? "tab" : "Desk mic"),
+    getUserMedia: async ({
+      audio,
+    }: {
+      audio: { mandatory?: unknown; deviceId?: { exact: string } };
+    }) => {
+      if (audio.mandatory) return fakeStream("tab");
+      askedMicrophones.push(audio.deviceId?.exact);
+      return fakeStream("Desk mic");
+    },
   });
   const info = spyOn(console, "info").mockImplementation(() => {});
   restore.push(() => info.mockRestore());
@@ -87,11 +96,15 @@ beforeEach(() => {
 afterEach(() => {
   for (const undo of restore.reverse()) undo();
   restore = [];
+  askedMicrophones = [];
   for (const label of Object.keys(loudness)) delete loudness[label];
 });
 
-/** Starts a capture against a server that is ready at once and ends when asked to finish. */
-async function start() {
+/**
+ * Starts a capture against a server that ends when asked to finish. It is ready
+ * at once unless `ready` is false.
+ */
+async function start({ includeMicrophone = true, ready = true } = {}) {
   const seen = {
     levels: [] as { tab: number; microphone: number | null }[],
     turns: [] as string[],
@@ -102,8 +115,8 @@ async function start() {
   let endStream: (value?: unknown) => void = () => {};
   const listener = await listenToTab({
     tabId: 1,
-    includeMicrophone: true,
-    microphoneId: "",
+    includeMicrophone,
+    microphoneId: "usb",
     ask: (op, _fields, onEvent) => {
       if (op === "listen") {
         emit = onEvent ?? emit;
@@ -124,9 +137,11 @@ async function start() {
     onWarning: (message) => seen.warnings.push(message),
     onEnd: (message) => seen.ended.push(message),
   });
-  emit({ type: "listening", id: "x" });
-  pushSamples(new Float32Array(512));
-  await waitFor(() => seen.levels.length > 0);
+  if (ready) {
+    emit({ type: "listening", id: "x" });
+    pushSamples(new Float32Array(512));
+    await waitFor(() => seen.levels.length > 0);
+  }
   const stop = async () => {
     await listener.finish();
     await waitFor(() => seen.ended.length > 0);
@@ -160,10 +175,34 @@ describe("listenToTab", () => {
     expect(seen.turns).toEqual(["add a queue"]);
   });
 
-  it("leaves a warning on screen instead of explaining over it", async () => {
+  it("keeps an earlier warning in front of the explanation", async () => {
     const { seen, emit, stop } = await start();
-    emit({ type: "warning", message: "Speech to text failed." });
+    emit({ type: "warning", message: "Some was missed." });
+    expect(seen.warnings).toEqual(["Some was missed."]);
+    expect(await stop()).toStartWith("Some was missed. Only silence came in.");
+  });
+
+  it("records from the picked microphone", async () => {
+    const { stop } = await start();
+    await stop();
+    expect(askedMicrophones).toEqual(["usb"]);
+  });
+
+  it("opens no microphone, and doesn't mention one, when it is left out", async () => {
+    const { seen, stop } = await start({ includeMicrophone: false });
+    expect(seen.levels[0]).toEqual({ tab: 0, microphone: null });
+    expect(await stop()).not.toContain("microphone");
+    expect(askedMicrophones).toEqual([]);
+  });
+
+  it("passes on the server's error rather than explaining the silence", async () => {
+    const { seen, emit } = await start();
+    emit({ type: "error", message: "Lost the connection to turn detection." });
+    expect(seen.ended).toEqual(["Lost the connection to turn detection."]);
+  });
+
+  it("says nothing when it is stopped before listening began", async () => {
+    const { stop } = await start({ ready: false });
     expect(await stop()).toBeNull();
-    expect(seen.warnings).toEqual(["Speech to text failed."]);
   });
 });

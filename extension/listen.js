@@ -42,7 +42,20 @@ async function openTab(tabId) {
 function describeTrack(stream) {
   const track = stream.getAudioTracks()[0];
   const { label, muted, enabled, readyState } = track;
-  return { label, muted, enabled, readyState, settings: track.getSettings() };
+  // Not all the settings: they hold Chrome's device ids, and this log gets shared.
+  const { sampleRate, channelCount, echoCancellation, noiseSuppression, autoGainControl } =
+    track.getSettings();
+  return {
+    label,
+    muted,
+    enabled,
+    readyState,
+    sampleRate,
+    channelCount,
+    echoCancellation,
+    noiseSuppression,
+    autoGainControl,
+  };
 }
 
 /** Returns a function that gives the source's current loudness, 0..1. */
@@ -99,11 +112,13 @@ async function openCapture(options) {
     // A node with no path to the output may never be processed.
     const mute = new GainNode(speech, { gain: 0 });
     capture.connect(mute).connect(speech.destination);
-    const [readTab, readMicrophone] = streams.map((stream) => {
+    const listenTo = (stream) => {
       const source = speech.createMediaStreamSource(stream);
       source.connect(capture);
       return createLoudnessReader(source);
-    });
+    };
+    const readTab = listenTo(tab);
+    const readMicrophone = microphone && listenTo(microphone);
     levelTimer = setInterval(
       () => onLevels({ tab: readTab(), microphone: readMicrophone?.() ?? null }),
       LEVEL_INTERVAL_MS,
@@ -133,7 +148,8 @@ async function openCapture(options) {
 
 /**
  * Starts listening. Rejects when the sound can't be captured; after that,
- * `onEnd` is called once, with a message when it failed or no text came of it.
+ * `onEnd` is called once, with a message when it failed or no text came
+ * of it, and null otherwise or when it was stopped before listening began.
  *
  * `ask(op, fields, onEvent)` and `cancel(id)` are the panel's requests to the
  * server. `onState` gets "listening", "hearing" or "finishing", and `onTurn`
@@ -145,9 +161,9 @@ export async function listenToTab(options) {
   const { tabId, includeMicrophone, microphoneId, ask, cancel } = options;
   const { onState, onTurn, onLevels, onEnd } = options;
   const stats = createCaptureStats();
-  let warned = false;
+  let warning = null;
   const onWarning = (message) => {
-    warned = true;
+    warning = message;
     options.onWarning(message);
   };
   let listenId = null;
@@ -188,8 +204,9 @@ export async function listenToTab(options) {
     ended = true;
     capture.close();
     console.info("[listen] ended", { ...stats, error: message });
-    // A warning already on screen says more about what went wrong.
-    onEnd(message ?? (listenId && !warned ? explainNoText(stats) : null));
+    const reason = message ?? (listenId ? explainNoText(stats) : null);
+    // The panel shows one note, so the warning on screen goes in front of the reason.
+    onEnd(reason && warning ? `${warning} ${reason}` : reason);
   };
 
   const request = ask("listen", {}, (event) => {

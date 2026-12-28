@@ -18,6 +18,22 @@ export async function listMicrophones() {
   );
 }
 
+/**
+ * What the picker offers, as `{ id, label }`; "" is Chrome's default. A picked
+ * microphone that isn't connected stays in the list, since it is used again once
+ * it is plugged back in.
+ */
+export function microphoneChoices(microphones, pickedId) {
+  if (microphones.length === 0) return [];
+  const choices = [
+    { id: "", label: "Chrome's default microphone" },
+    ...microphones.map(({ id, label }) => ({ id, label: label || "Microphone" })),
+  ];
+  if (!choices.some(({ id }) => id === pickedId))
+    choices.push({ id: pickedId, label: "Your pick (not connected, using the default)" });
+  return choices;
+}
+
 /** Opens the picked microphone, or Chrome's default when `id` is "" or isn't connected. */
 export async function openMicrophone(id) {
   const processing = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };

@@ -12,7 +12,7 @@ import {
   titleFor,
 } from "./conversation.js";
 import { listenToTab } from "./listen.js";
-import { listMicrophones } from "./microphones.js";
+import { listMicrophones, microphoneChoices } from "./microphones.js";
 import { loadProfile } from "./profile.js";
 
 const instanceSelect = document.getElementById("instance");
@@ -441,13 +441,8 @@ function showLevels({ tab, microphone }) {
 }
 
 async function renderMicrophones() {
-  const microphones = await listMicrophones();
-  const options = microphones.map(({ id, label }) => new Option(label || "Microphone", id));
-  if (options.length > 0) options.unshift(new Option("Chrome's default microphone", ""));
-  // Kept as a choice, since it is used again once it is plugged back in.
-  if (options.length > 0 && microphoneId && !microphones.some(({ id }) => id === microphoneId))
-    options.push(new Option("Your pick (not connected, using the default)", microphoneId));
-  microphoneSelect.replaceChildren(...options);
+  const choices = microphoneChoices(await listMicrophones(), microphoneId);
+  microphoneSelect.replaceChildren(...choices.map(({ id, label }) => new Option(label, id)));
   microphoneSelect.value = microphoneId;
   renderListening();
 }

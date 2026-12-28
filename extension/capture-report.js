@@ -35,16 +35,17 @@ export function explainNoText(stats) {
   if (stats.textTurns > 0) return null;
   if (stats.samples === 0)
     return "Chrome didn't pass on any sound, so nothing was heard. Reload the extension and try again.";
-  if (stats.speechStarts > 0)
-    return "Something sounded like speech, but no words came back. If people were talking, check Settings → Voice in Yarvis.";
 
   const usesMicrophone = stats.microphoneLabel !== null;
   const tabSilent = stats.tabPeak < SILENT_LEVEL;
   const microphoneSilent = usesMicrophone && stats.microphonePeak < SILENT_LEVEL;
-  const allSilent = tabSilent && (microphoneSilent || !usesMicrophone);
-  const parts = [
-    allSilent ? "Only silence came in." : "Sound came in, but no speech was detected in it.",
-  ];
+  const parts = [];
+  if (stats.speechStarts > 0)
+    parts.push(
+      "Something sounded like speech, but no words came back. If people were talking, check Settings → Voice in Yarvis.",
+    );
+  else if (tabSilent && (microphoneSilent || !usesMicrophone)) parts.push("Only silence came in.");
+  else parts.push("Sound came in, but no speech was detected in it.");
   if (tabSilent)
     parts.push(
       "The tab was silent. If others were talking, check you pressed Listen on their tab.",

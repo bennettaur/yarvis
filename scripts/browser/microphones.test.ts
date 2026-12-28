@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { listMicrophones, openMicrophone } from "../../extension/microphones.js";
+import { listMicrophones, microphoneChoices, openMicrophone } from "../../extension/microphones.js";
 
 const saved = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
 
@@ -25,6 +25,27 @@ describe("listMicrophones", () => {
       ],
     });
     expect(await listMicrophones()).toEqual([{ id: "usb", label: "usb" }]);
+  });
+});
+
+describe("microphoneChoices", () => {
+  const usb = { id: "usb", label: "USB Headset" };
+
+  it("offers Chrome's default first, and names a microphone that has no label", () => {
+    expect(microphoneChoices([usb, { id: "b", label: "" }], "usb")).toEqual([
+      { id: "", label: "Chrome's default microphone" },
+      usb,
+      { id: "b", label: "Microphone" },
+    ]);
+  });
+
+  it("keeps a pick that isn't connected, and says so", () => {
+    const gone = microphoneChoices([usb], "gone").find(({ id }) => id === "gone");
+    expect(gone?.label).toContain("not connected");
+  });
+
+  it("offers nothing until Chrome lists a microphone", () => {
+    expect(microphoneChoices([], "usb")).toEqual([]);
   });
 });
 

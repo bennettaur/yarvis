@@ -55,6 +55,12 @@ describe("explainNoText", () => {
     expect(leftOut).not.toContain("microphone");
   });
 
+  it("still names a silent microphone when something sounded like speech", () => {
+    const message = explainNoText(stats({ speechStarts: 1, tabPeak: 0.2 }));
+    expect(message).toContain("no words came back");
+    expect(message).toContain("Your microphone (Studio Display) was silent.");
+  });
+
   it("points at speech to text when speech was heard", () => {
     expect(explainNoText(stats({ speechStarts: 2, microphonePeak: 0.2 }))).toContain(
       "no words came back",
