@@ -53,13 +53,9 @@ Native:
   (`OmniChatContext.swift`).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
-  0.21 does (`OmniSpec.swift`), except that an array index more than one
-  past the end drops the patch (an `add` appends) instead of padding the
-  array. The web uses 0.24, which keeps the line breaks in the prose,
-  replaces a null on a patch's path instead of dropping the patch, and
-  drops an `add` past the end of an array. Props resolve
-  `$state`, `$bindState` and `$template` against the spec's state;
-  `visible`, `repeat` and `$cond` aren't supported, and `$item`,
+  0.24, the web's version, does (`OmniSpec.swift`). Props resolve
+  `$state`, `$bindState`, `$cond` and `$template` against the spec's state;
+  `visible` and `repeat` aren't supported, and `$item`,
   `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
   on the web outside `repeat`. The layout widgets, the four calendar
   views, Tasks, Memory, PullRequests, Sessions, Alarms, Settings (the
