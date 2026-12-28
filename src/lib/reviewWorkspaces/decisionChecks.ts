@@ -32,9 +32,10 @@ export interface DecisionChecksState {
   /** Whether a usable decision model is saved. Always false for a repo with no checks. */
   modelReady: boolean;
   /** The repo's checks as saved now; `result` is null until one is judged as it stands. */
-  checks: (DecisionCheck & { result: DecisionCheckResult | null })[];
+  checks: (Pick<DecisionCheck, "name" | "question"> & { result: DecisionCheckResult | null })[];
   /** What the results were judged on, and by which model; null with no result to show. */
   resultHeadSha: string | null;
+  resultMergeBaseSha: string | null;
   resultModel: string | null;
   /** The newest run, whose answers are the results above only once it succeeds. */
   run: {

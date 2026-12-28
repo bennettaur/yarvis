@@ -6,8 +6,9 @@
 //! its verdict or its draft comments.
 //!
 //! The model sees only the patch, which the PR's author wrote and which may
-//! argue for a pass. Whatever it couldn't be asked about, or gave no answer
-//! for, is "not judged" and keeps the check from passing.
+//! argue for a pass. A file it couldn't be asked about, or gave no answer
+//! for, is "not judged" and keeps the check from passing. Submodule changes
+//! are the exception: they aren't in the PR's diff, so no check sees them.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -57,14 +58,16 @@ const OLLAMA_TEMPLATE_TOKENS: u32 = 400;
 
 /// The most bytes a request to a custom provider's model may hold. Ollama
 /// drops what doesn't fit from the front without an error, and a token is at
-/// least one byte, so this many bytes always fit. A custom provider of another
-/// kind can be a local server that does the same, so it gets no more.
+/// least one byte, so this many bytes always fit the window we ask it for. A
+/// custom provider of another kind can be a local server that does the same,
+/// so it gets no more, but its window is its own and could be smaller.
 const CUSTOM_REQUEST_BYTES: usize =
     (OLLAMA_NUM_CTX - OLLAMA_NUM_PREDICT - OLLAMA_TEMPLATE_TOKENS) as usize;
 
 /// The most bytes a request to a System One or built-in provider's model may
-/// hold. These refuse a request that is too long instead of cutting it. A
-/// local System One server's documented limit, 64 KiB, is the lowest of them.
+/// hold. These refuse a request that is too long instead of cutting it. The
+/// lowest limit is a local System One server's: 64 KiB, or its loaded context
+/// window if that is smaller (<https://docs.ollama.com/api/systemone>).
 const REQUEST_BYTES: usize = 60_000;
 
 /// One start at a time per PR, so two clicks can't start two runs.
@@ -83,7 +86,7 @@ pub fn router() -> Router<AppState> {
 /// file's status, and a file its worst piece's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Status {
+enum Status {
     Failed,
     NotJudged,
     Unsure,
@@ -194,7 +197,6 @@ async fn read(state: &AppState, workspace_id: Uuid, pr_id: Uuid) -> ReviewResult
             json!({
                 "name": check.name,
                 "question": check.question,
-                "paths": check.paths,
                 "result": result,
             })
         })
@@ -204,6 +206,7 @@ async fn read(state: &AppState, workspace_id: Uuid, pr_id: Uuid) -> ReviewResult
         "checks": checks,
         // What the results above were judged on, and by which model.
         "resultHeadSha": shown.as_ref().map(|run| run.meta["headSha"].clone()),
+        "resultMergeBaseSha": shown.as_ref().map(|run| run.meta["mergeBaseSha"].clone()),
         "resultModel": shown.as_ref().map(|run| run.meta["model"].clone()),
         "run": latest.map(|run| json!({
             "id": run.id,
@@ -268,6 +271,8 @@ async fn start(state: &AppState, workspace_id: Uuid, pr_id: Uuid) -> ReviewResul
     .bind(json!({
         "refKey": pr.ref_key,
         "headSha": head_sha,
+        // A new base can add files to the diff without moving the head.
+        "mergeBaseSha": pr.merge_base_sha,
         "model": judge.selection.model,
     }))
     // This process's clock, which the startup sweep compares with its boot time.
@@ -358,6 +363,7 @@ async fn judge_pr(
         // waiting for it counts against each call's timeout.
         for source in judgeable {
             if cancel.is_cancelled() {
+                // The caller records a cancelled run without reading this.
                 return Ok(Vec::new());
             }
             files.push(judge.judge_file(check, source, cancel).await);
@@ -410,6 +416,7 @@ struct Answer {
 }
 
 impl Answer {
+    /// Uses auto mode's bar, which isn't measured for these questions either.
     fn from_probability(yes: f64) -> Self {
         Self {
             reason: None,
@@ -516,7 +523,8 @@ impl Judge {
                     answer.probability,
                     answer.reason.as_deref().map(clean_reason),
                 ),
-                Err(e) => not_judged(e),
+                // The error can quote the model's malformed answer.
+                Err(e) => not_judged(clean_reason(&e)),
             };
             if part.status < worst.status {
                 worst = part;

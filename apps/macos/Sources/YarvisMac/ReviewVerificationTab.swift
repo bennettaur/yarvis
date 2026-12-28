@@ -339,6 +339,7 @@ struct ReviewVerificationTab: View {
                 } else {
                     ReviewWaiting("Loading the verification checklist…")
                 }
+                ReviewDecisionChecks(model: model, pr: pr, links: ReviewLinks(context: context))
             }
             .padding(16)
             .frame(maxWidth: 900, alignment: .leading)
@@ -394,7 +395,6 @@ struct ReviewVerificationTab: View {
             Divider()
             ReviewReportView(report: report, ctx: reportContext(model, currentSections, upstack))
         }
-        ReviewDecisionChecks(model: model, pr: pr, ctx: reportContext(model, currentSections, upstack))
     }
 
     private func reportContext(_ model: ReviewVerificationModel, _ current: Set<String>,

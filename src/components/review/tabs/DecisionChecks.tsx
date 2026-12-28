@@ -84,7 +84,15 @@ export default function DecisionChecks({
     setStarting(false);
   };
   const notReady = pr.status !== "ready" || pr.worktreeStatus !== "ready";
-  const older = data.resultHeadSha !== null && data.resultHeadSha !== pr.headSha;
+  // A new base can add files to the diff without moving the head.
+  const older =
+    data.resultHeadSha === null
+      ? null
+      : data.resultHeadSha !== pr.headSha
+        ? `older head (${data.resultHeadSha.slice(0, 7)})`
+        : data.resultMergeBaseSha !== pr.mergeBaseSha
+          ? "older base"
+          : null;
 
   return (
     <section
@@ -98,7 +106,7 @@ export default function DecisionChecks({
         </span>
         {older && (
           <span className="rounded border border-amber-800 px-1.5 text-[11px] text-amber-300">
-            older head ({data.resultHeadSha?.slice(0, 7)})
+            {older}
           </span>
         )}
         <span className="ml-auto flex items-center gap-2">

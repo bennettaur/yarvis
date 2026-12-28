@@ -7,7 +7,7 @@ import YarvisClient
 struct ReviewDecisionChecks: View {
     let model: ReviewVerificationModel
     let pr: ReviewPrModel
-    let ctx: ReviewReportContext
+    let links: ReviewLinks
 
     var body: some View {
         if let state = model.decisionChecks {
@@ -43,8 +43,8 @@ struct ReviewDecisionChecks: View {
         HStack(spacing: 8) {
             Text("Decision checks").font(.headline)
             Chip(text: "Experimental")
-            if let sha = state.resultHeadSha, sha != pr.pr.headSha {
-                Chip(text: "older head (\(reportSha(sha)))", color: .orange)
+            if let older = decisionChecksOlder(state, headSha: pr.pr.headSha, mergeBaseSha: pr.pr.mergeBaseSha) {
+                Chip(text: older, color: .orange)
             }
             Spacer()
             if let run = state.run, run.status == "running" {
@@ -83,7 +83,8 @@ struct ReviewDecisionChecks: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Chip(decisionCheckChip(file.status))
-                            ReviewPathLink(path: file.path, canOpen: ctx.canOpen(file.path)) { ctx.open(file.path, nil) }
+                            // Always a changed file, unless the PR has moved on since.
+                            ReviewPathLink(path: file.path, canOpen: links.isChanged(file.path)) { links.open(file.path) }
                             if let probability = file.probability {
                                 Text("\(Int((probability * 100).rounded()))%")
                                     .help("How likely the model thinks this breaks the rule")

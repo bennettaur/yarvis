@@ -122,10 +122,10 @@ async fn a_yes_fails_the_check_and_names_the_file() {
     assert!(!calls[0].to_string().contains("Feature work"));
 
     let read = checks.read().await;
-    assert_eq!(
-        read["resultHeadSha"],
-        checks.env.pr_row(&checks.pr).await["headSha"]
-    );
+    let row = checks.env.pr_row(&checks.pr).await;
+    assert!(row["mergeBaseSha"].is_string(), "{row}");
+    assert_eq!(read["resultHeadSha"], row["headSha"]);
+    assert_eq!(read["resultMergeBaseSha"], row["mergeBaseSha"]);
     assert_eq!(read["resultModel"], "jev");
 }
 
@@ -136,6 +136,20 @@ async fn a_file_moved_out_of_a_covered_path_is_still_judged() {
     let result = checks.result().await;
     assert_eq!(result["status"], "failed");
     assert_eq!(result["files"][0]["path"], "src/new.ts");
+}
+
+#[tokio::test]
+async fn an_answer_keeps_the_base_it_was_judged_on_when_the_base_moves() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    checks.says("no");
+    assert_eq!(checks.result().await["status"], "passed");
+    let judged_on = checks.env.pr_row(&checks.pr).await["mergeBaseSha"].clone();
+    sqlx::query("UPDATE review_workspace_prs SET merge_base_sha = 'moved' WHERE id = $1::uuid")
+        .bind(&checks.pr)
+        .execute(checks.env.api.db())
+        .await
+        .unwrap();
+    assert_eq!(checks.read().await["resultMergeBaseSha"], judged_on);
 }
 
 #[tokio::test]
@@ -160,7 +174,8 @@ async fn a_failed_check_leaves_the_verification_checklist_as_it_was() {
     .unwrap();
     let (_, before) = checks.call("GET", "verification").await;
     assert!(before.to_string().contains("b is never read"), "{before}");
-    let (_, drafts) = checks.call("GET", "drafts").await;
+    let (status, drafts) = checks.call("GET", "drafts").await;
+    assert_eq!(status, StatusCode::OK, "{drafts}");
     checks.says("yes");
     assert_eq!(checks.result().await["status"], "failed");
     assert_eq!(checks.call("GET", "verification").await.1, before);
@@ -204,6 +219,60 @@ async fn a_nul_in_the_models_reason_doesnt_lose_the_answer() {
     let result = checks.result().await;
     assert_eq!(result["status"], "failed");
     assert_eq!(result["files"][0]["note"], "it adds logging");
+}
+
+#[tokio::test]
+async fn a_nul_in_a_malformed_answer_doesnt_lose_the_run() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    checks.model.answering(Some(
+        json!({ "reason": "r", "answer": format!("may\u{0}be {}", "x".repeat(500)) }),
+    ));
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged");
+    let note = result["files"][0]["note"].as_str().unwrap();
+    assert!(!note.contains("\u{0}") && note.len() < 300, "{note:?}");
+}
+
+#[tokio::test]
+async fn a_secret_the_model_quotes_is_redacted() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    checks.model.answering(Some(
+        json!({ "reason": format!("it logs {token}"), "answer": "yes" }),
+    ));
+    let result = checks.result().await;
+    let note = result["files"][0]["note"].as_str().unwrap();
+    assert!(note.contains("it logs") && !note.contains(&token), "{note}");
+}
+
+#[tokio::test]
+async fn a_result_that_cant_be_saved_ends_the_run_and_lets_another_start() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    checks.says("no");
+    sqlx::query(
+        "ALTER TABLE agent_runs ADD CONSTRAINT refuses_results
+         CHECK (kind <> 'decision-checks' OR result IS NULL)",
+    )
+    .execute(checks.env.api.db())
+    .await
+    .unwrap();
+    checks.start().await;
+    let body = checks.ended().await;
+    assert_eq!(body["run"]["status"], "failed");
+    assert_eq!(body["run"]["error"], "the results couldn't be saved");
+    checks.start().await;
+    checks.ended().await;
+}
+
+#[tokio::test]
+async fn a_model_that_refuses_long_requests_gets_more_at_once() {
+    let env = Env::new().await;
+    env.remote
+        .push_to_pr("long.txt", &"a line of text\n".repeat(1000));
+    let checks = Checks::on(env, "systemone", no_debug_code(&["long.txt"])).await;
+    checks.model.probabilities(json!({ "breaksRule": 0.05 }));
+    assert_eq!(checks.result().await["status"], "passed");
+    assert_eq!(checks.model.calls().len(), 1);
 }
 
 #[tokio::test]

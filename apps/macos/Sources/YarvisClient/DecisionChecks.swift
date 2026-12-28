@@ -83,8 +83,18 @@ public struct DecisionChecksState: Codable, Sendable, Equatable {
     public var checks: [Check]
     /// What the results were judged on, and by which model; nil with no result to show.
     public var resultHeadSha: String?
+    public var resultMergeBaseSha: String?
     public var resultModel: String?
     public var run: Run?
+}
+
+/// What to call results that aren't for the PR as it is now; nil when they
+/// are, or when there are none. A new base can add files to the diff without
+/// moving the head.
+public func decisionChecksOlder(_ state: DecisionChecksState, headSha: String?, mergeBaseSha: String?) -> String? {
+    guard let judged = state.resultHeadSha else { return nil }
+    if judged != headSha { return "older head (\(reportSha(judged)))" }
+    return state.resultMergeBaseSha == mergeBaseSha ? nil : "older base"
 }
 
 public func decisionCheckChip(_ status: String) -> ReportChip {

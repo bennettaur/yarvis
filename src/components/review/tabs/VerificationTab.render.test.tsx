@@ -69,6 +69,7 @@ const NO_DECISION_CHECKS: DecisionChecksState = {
   modelReady: false,
   checks: [],
   resultHeadSha: null,
+  resultMergeBaseSha: null,
   resultModel: null,
   run: null,
 };
@@ -283,7 +284,6 @@ describe("VerificationTab", () => {
         {
           name: "Debug code",
           question: "Does it add debug code?",
-          paths: [],
           result: {
             status: "failed",
             files: [{ path: "src/a.ts", status: "failed", probability: 0.97, note: null }],

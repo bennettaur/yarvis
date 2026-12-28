@@ -5,17 +5,29 @@ import Testing
 @Suite struct DecisionChecksTests {
     @Test func readsTheChecksAndTheirAnswers() throws {
         let body = """
-        {"modelReady": true, "resultHeadSha": "h", "resultModel": "judge-1",
+        {"modelReady": true, "resultHeadSha": "h", "resultMergeBaseSha": "b", "resultModel": "judge-1",
          "run": {"id": "r1", "status": "succeeded", "error": null, "live": false},
          "checks": [
-           {"name": "Logs", "question": "Any?", "paths": [],
+           {"name": "Logs", "question": "Any?",
             "result": {"status": "failed", "passedFiles": 1, "skippedBinary": 0, "files": [
               {"path": "src/a.ts", "status": "failed", "probability": 0.9, "note": null}]}},
-           {"name": "New", "question": "Any?", "paths": ["src/**"], "result": null}]}
+           {"name": "New", "question": "Any?", "result": null}]}
         """
         let state = try JSONDecoder().decode(DecisionChecksState.self, from: Data(body.utf8))
         #expect(state.checks[0].result?.files.first?.probability == 0.9)
         #expect(state.checks[1].result == nil && state.run?.live == false)
+        #expect(state.resultHeadSha == "h" && state.resultMergeBaseSha == "b")
+    }
+
+    @Test func marksAnswersThatArentForThePrAsItIsNow() {
+        func older(head: String?, base: String?) -> String? {
+            let state = DecisionChecksState(modelReady: true, checks: [], resultHeadSha: head, resultMergeBaseSha: base)
+            return decisionChecksOlder(state, headSha: "h", mergeBaseSha: "b")
+        }
+        #expect(older(head: "h", base: "b") == nil)
+        #expect(older(head: "0123456789", base: "b") == "older head (0123456)")
+        #expect(older(head: "h", base: "other") == "older base")
+        #expect(older(head: nil, base: nil) == nil)
     }
 
     @Test func onlyAPassReadsAsGood() {

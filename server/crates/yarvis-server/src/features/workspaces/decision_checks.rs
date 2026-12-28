@@ -9,7 +9,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct DecisionCheck {
     pub name: String,
     /// "Yes" means the change breaks the rule.
@@ -94,6 +94,14 @@ mod tests {
             normalize_decision_checks(vec![check(" Logs ", " Any? ", &[" ./src/** ", " ", "/a"])])
                 .unwrap();
         assert_eq!(saved, vec![check("Logs", "Any?", &["src/**", "a"])]);
+    }
+
+    // Instances share a database, and one that can't read a repo's row can't list any repo.
+    #[test]
+    fn reads_a_check_a_newer_version_added_a_field_to() {
+        let stored = r#"{"name":"Logs","question":"Any?","paths":[],"later":1}"#;
+        let read: DecisionCheck = serde_json::from_str(stored).unwrap();
+        assert_eq!(read, check("Logs", "Any?", &[]));
     }
 
     #[test]

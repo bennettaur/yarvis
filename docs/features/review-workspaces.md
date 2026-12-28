@@ -1174,17 +1174,26 @@ time. A check takes the worst answer any file got:
 - **Not judged**: a call failed or timed out, a change was too big to send, git
   reads the file as binary, or no changed file could be judged. It is never
   counted as a pass.
-- **Unsure**: the model's answer was too close to call.
+- **Unsure**: the model couldn't tell. For a model that gives a probability,
+  that is anything between 20% and 80%.
 - **Passed**: the model says no for every file it was asked about.
 
 Some models give a probability of "yes", shown beside the file. Others give a
 short reason instead. Images, fonts, archives and media are skipped, and the
 card says how many. A check you change shows **Not run** until you run it
-again. Answers from an earlier commit are marked **older head**.
+again. Answers from an earlier commit are marked **older head**. Answers from
+before the PR's merge base changed, after a retarget for example, are marked
+**older base**.
 
 The model never sees the whole PR. A big change to one file is sent in parts,
-in smaller ones to a custom provider, so a rule that only two distant edits
-break together can be missed. Submodule changes aren't judged.
+so a rule that only two distant edits break together can be missed. The parts
+are smaller for a custom provider, unless it is a System One one. Submodule
+changes aren't judged, and the card doesn't say when there are any.
+
+For a local model on Ollama, add the provider as the Ollama kind. Yarvis can
+then ask for a context window its requests fit in. Through an
+OpenAI-compatible address it can't, and a server with a small window may cut
+off the start of a request without an error.
 
 With no decision model set up, the card says so and **Run** is off. A cloud
 decision model is sent the changed code; a local one keeps it on your machine.

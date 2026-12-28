@@ -12,11 +12,13 @@ import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi
 import DecisionChecks from "./DecisionChecks";
 
 const HEAD = "h".repeat(40);
+const BASE = "b".repeat(40);
 const pr = {
   id: "pr-decision",
   status: "ready",
   worktreeStatus: "ready",
   headSha: HEAD,
+  mergeBaseSha: BASE,
 } as ReviewWorkspacePr;
 
 const result = (over: Partial<DecisionCheckResult> = {}): DecisionCheckResult => ({
@@ -35,10 +37,10 @@ const state = (
   checks: results.map((r, i) => ({
     name: `Check ${i + 1}`,
     question: "Any?",
-    paths: [],
     result: r,
   })),
   resultHeadSha: HEAD,
+  resultMergeBaseSha: BASE,
   resultModel: "judge-1",
   run: null,
   ...over,
@@ -157,6 +159,18 @@ describe("DecisionChecks", () => {
     expect(host.textContent).toContain("older head (0123456)");
   });
 
+  it("marks answers from an older base", async () => {
+    const host = await mount(state([result()], { resultMergeBaseSha: "0123456789" }));
+    await waitFor(() => host.textContent !== "", "the card");
+    expect(host.textContent).toContain("older base");
+  });
+
+  it("doesn't mark answers for the PR as it is now", async () => {
+    const host = await mount(state([result()]));
+    await waitFor(() => host.textContent !== "", "the card");
+    expect(host.textContent).not.toContain("older");
+  });
+
   it("starts a run, then cancels it", async () => {
     const host = await mount(state([null]));
     await waitFor(() => button(host, "Run") !== undefined, "the Run button");
@@ -194,7 +208,7 @@ describe("DecisionChecks", () => {
 
   it("says why the last run failed or couldn't start", async () => {
     const host = await mount(
-      state([null], { run: run({ status: "failed" as never, error: "no checkout" }) }),
+      state([null], { run: run({ status: "failed", error: "no checkout" }) }),
     );
     await waitFor(() => button(host, "Re-run") !== undefined, "the failed run");
     expect(host.textContent).toContain("The last run failed: no checkout");
