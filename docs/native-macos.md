@@ -155,9 +155,13 @@ Native:
   the accepted ones with `POST …/drafts/post`, whose 502 still says how
   many went up. An accept that lands on a draft that changed since it was
   shown is reopened, and posting reads the drafts first and stops if the
-  accepted ones changed. The verification Flow diagram is Mermaid in a
-  locked-down `WKWebView` (bundled by `make-app.sh` from
-  `node_modules`); the guide's flow graph is drawn natively. A session tab attaches to the
+  accepted ones changed. The Verification tab's decision checks are
+  `GET` and `POST …/prs/{prId}/decision-checks`, read again every few seconds
+  while a run is going and cancelled through `POST /api/agent-runs/{id}/cancel`
+  (`DecisionChecks.swift`). The verification Flow diagram and the guide's
+  flow graph are drawn natively; an older report's Mermaid flow is drawn
+  in a locked-down `WKWebView` (bundled by `make-app.sh` from
+  `node_modules`). A session tab attaches to the
   connected workspace's `ws-claude:` PTY only while it is on screen, so a
   hidden tab doesn't hold the terminal's size. Azure's
   viewed files are kept on this Mac per server. Merge and auto-merge

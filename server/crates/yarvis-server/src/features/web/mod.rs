@@ -3,6 +3,7 @@
 
 pub mod extract;
 pub mod fetch;
+mod page_check;
 pub mod provenance;
 pub mod search;
 pub mod tools;

@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 16;
+    const BUILTIN_COUNT: usize = 17;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -369,6 +369,7 @@ mod the_catalogue {
                 "session-summarizer",
                 "specialist-picker",
                 "ticket-drafter",
+                "web-page-check",
                 "work-scout",
                 "workspace-recap",
                 "yarvis-guide",
@@ -427,6 +428,10 @@ mod the_catalogue {
                 ("memory-replace", &[][..]),
                 ("memory-save", &["save".to_string(), "skip".into()][..]),
                 ("specialist-picker", &[][..]),
+                (
+                    "web-page-check",
+                    &["clean".to_string(), "injection".into(), "malicious".into()][..]
+                ),
             ]
         );
     }
@@ -818,6 +823,8 @@ pub mod decision_model {
         calls: Arc<Mutex<Vec<Value>>>,
         /// The reply body, or a 500 when `None`.
         reply: Arc<Mutex<Option<Value>>>,
+        /// Choices for a request holding some text, tried before `reply`.
+        choices: Arc<Mutex<Vec<(String, String)>>>,
         /// Never answers.
         stuck: Arc<Mutex<bool>>,
     }
@@ -934,6 +941,12 @@ pub mod decision_model {
                 answer.map(|a| json!({ "message": { "content": a.to_string() } }));
         }
 
+        /// The fake picks `choice`, Ollama's way, for a request holding `text`.
+        pub fn choosing_when(&self, text: &str, choice: &str) {
+            let rule = (text.to_string(), choice.to_string());
+            self.fake.choices.lock().unwrap().push(rule);
+        }
+
         /// The fake takes requests and never answers them.
         pub fn stuck(&self) {
             *self.fake.stuck.lock().unwrap() = true;
@@ -1005,10 +1018,17 @@ pub mod decision_model {
         axum::extract::State(fake): axum::extract::State<Fake>,
         axum::Json(body): axum::Json<Value>,
     ) -> (StatusCode, axum::Json<Value>) {
+        let asked = body.to_string();
         fake.calls.lock().unwrap().push(body);
         let stuck = *fake.stuck.lock().unwrap();
         if stuck {
             std::future::pending::<()>().await;
+        }
+        let rules = fake.choices.lock().unwrap().clone();
+        if let Some((text, choice)) = rules.iter().find(|(text, _)| asked.contains(text)) {
+            let answer = json!({ "reason": format!("saw {text}"), "choice": choice });
+            let reply = json!({ "message": { "content": answer.to_string() } });
+            return (StatusCode::OK, axum::Json(reply));
         }
         match fake.reply.lock().unwrap().clone() {
             Some(reply) => (StatusCode::OK, axum::Json(reply)),

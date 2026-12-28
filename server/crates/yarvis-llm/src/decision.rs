@@ -82,6 +82,9 @@ pub struct DecisionModelConfig {
     /// Let it save a fact the assistant missed, and replace a stored memory
     /// that a new one makes out of date.
     pub decide_memory: DecisionMode,
+    /// Let it say whether a web page the assistant fetched looks malicious or
+    /// like a prompt injection. Its answer can only add a warning.
+    pub check_web_pages: bool,
 }
 
 /// A partial save. `model: null` clears the selection; a field left out
@@ -99,6 +102,7 @@ pub struct DecisionModelConfigPatch {
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
     pub decide_memory: Option<DecisionMode>,
+    pub check_web_pages: Option<bool>,
 }
 
 impl DecisionModelConfig {
@@ -109,6 +113,7 @@ impl DecisionModelConfig {
         let flags = [
             (&mut self.route_complexity, patch.route_complexity),
             (&mut self.pick_specialists, patch.pick_specialists),
+            (&mut self.check_web_pages, patch.check_web_pages),
         ];
         for (field, value) in flags {
             if let Some(value) = value {
@@ -141,11 +146,11 @@ pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
 /// Ollama's context window for a decision call. Its default can be smaller
 /// than a review prompt, and Ollama drops the overflow from the front without
 /// an error, which is where the instructions sit.
-const OLLAMA_NUM_CTX: u32 = 8192;
+pub const OLLAMA_NUM_CTX: u32 = 8192;
 
 /// A verdict is a few booleans and a sentence; anything longer is a model
 /// looping.
-const OLLAMA_NUM_PREDICT: u32 = 256;
+pub const OLLAMA_NUM_PREDICT: u32 = 256;
 
 /// The saved decision model, or `None` when none is saved or it is no longer
 /// a usable `decision` model: untagged in the catalogue, or its provider lost
@@ -183,6 +188,10 @@ pub struct DecisionRequest<'a, T> {
     /// verdict's worth; a caller whose answer carries free text and URLs
     /// needs more, or the JSON is cut off mid-answer.
     pub ollama_max_tokens: Option<u32>,
+    /// How often a call through a [`crate::model::LanguageModel`] is retried
+    /// on a passing failure. `None` is the usual number. Ollama, System One
+    /// and Gemini Decision calls are never retried.
+    pub max_retries: Option<u32>,
     /// Cancels the call along with the turn it serves.
     pub cancel: CancellationToken,
 }
@@ -280,6 +289,9 @@ async fn decide_inner<T: DeserializeOwned>(
         schema: request.schema.clone(),
     });
     options.cancel = cancel.clone();
+    if let Some(max_retries) = request.max_retries {
+        options.max_retries = max_retries;
+    }
     let result = generate_text(options).await?;
     parse_answer(&result.text)
 }

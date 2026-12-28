@@ -132,6 +132,7 @@ private struct RepoEditor: View {
             }
             playbooks
             verificationChecks
+            decisionChecks
             HStack {
                 Spacer()
                 Button("Cancel") { model.cancelEdit() }
@@ -203,6 +204,48 @@ private struct RepoEditor: View {
             Text("One file or folder per line, from the repo's root. A factory PR that changes one always waits for you, whatever its reviewer says.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// The repo's own yes/no checks, which the decision model answers from the Verification tab.
+    private var decisionChecks: some View {
+        let checks = model.draft?.decisionChecks ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("DECISION CHECKS (EXPERIMENTAL)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(checks.indices, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        TextField("Check name", text: decisionCheck(i, \.name), prompt: Text("No tokens in logs"))
+                            .textFieldStyle(.roundedBorder)
+                        Button("Remove") { model.draft?.decisionChecks.remove(at: i) }.controlSize(.small)
+                    }
+                    BorderedEditor(text: decisionCheck(i, \.question),
+                                   placeholder: "Does this change write an access token or password to a log?")
+                        .accessibilityLabel("Question")
+                    BorderedEditor(text: decisionCheck(i, \.paths),
+                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
+                                   monospaced: true)
+                        .accessibilityLabel("Paths")
+                }
+                .padding(8)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            }
+            Button("Add check") { model.draft?.decisionChecks.append(DecisionCheckDraft()) }.controlSize(.small)
+        }
+    }
+
+    /// A removed row's fields can be read once more before the list redraws.
+    private func decisionCheck(_ i: Int, _ key: WritableKeyPath<DecisionCheckDraft, String>) -> Binding<String> {
+        Binding(
+            get: {
+                guard let checks = model.draft?.decisionChecks, checks.indices.contains(i) else { return "" }
+                return checks[i][keyPath: key]
+            },
+            set: {
+                guard model.draft?.decisionChecks.indices.contains(i) == true else { return }
+                model.draft?.decisionChecks[i][keyPath: key] = $0
+            })
     }
 
     /// The checks a PR here runs when a run names none. Repo verification

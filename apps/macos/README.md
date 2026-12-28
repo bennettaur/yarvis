@@ -297,7 +297,7 @@ Native:
   DevOps).
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
-    graph, Story, Verification with the decision panel and Copy as
+    graph, Story, Verification with the decision panel, decision checks and Copy as
     Markdown, Flow diagram, Mutation testing, Ask Claude (one read-only
     session per workspace), the connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
@@ -319,14 +319,14 @@ Native:
     the review tab rather than the window, Cmd-\ moves a tab to the
     other side, and Option-J/K step through changed files. The tab
     layout is saved per workspace and server.
-  - The verification Flow diagram is drawn by Mermaid in a web view that
-    loads nothing remote, holds no token, runs only its own two scripts
-    and opens no links. It's there in a `make-app.sh` build made after
-    `bun install` at the repo root; otherwise the tab shows the Mermaid
-    source.
+  - The verification Flow diagram is drawn natively. One from an older
+    report is drawn by Mermaid in a web view that loads nothing remote,
+    holds no token, runs only its own two scripts and opens no links.
+    Mermaid is there in a `make-app.sh` build made after `bun install` at
+    the repo root; otherwise the tab shows the Mermaid source.
   - Not as on the web: images in descriptions and comments show as
-    their alt text, not the picture, and the guided review's graph has
-    no image export. Merge and Enable auto-merge ask first, naming the
+    their alt text, not the picture, and the guided review's graph and
+    the verification Flow diagram have no image export. Merge and Enable auto-merge ask first, naming the
     commit they're pinned to (merging past branch rules also names each
     rule, as on the web), and while the provider is still working
     out mergeability the PR is read again for a few minutes, less often
@@ -496,14 +496,16 @@ Native:
     factory GitHub App settings.
   - LLM Providers: the model catalogue (capability tags, the per-model
     summarize threshold, reset to the built-in list) and custom
-    providers with their API key and header values.
+    providers with their API key and header values, and a Test for each
+    chat, decision or speech-to-text model. The web's Test connection is
+    still missing.
   - Tools & MCP: the decision model, its features, what it decided beside what
     happened, its playground, and the test of its approvals; MCP
     servers (HTTP or stdio, OAuth sign-in in the browser, header and env
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    protected paths, playbooks, verification checks, who the factory builds
+    protected paths, playbooks, verification checks, decision checks, who the factory builds
     as and how isolated its builders are, and Require a signed approval on a
     repo that builds as the yarvis GitHub App), the workspace agent with its
     harnesses and their secrets, allowed slash commands, channel messaging,

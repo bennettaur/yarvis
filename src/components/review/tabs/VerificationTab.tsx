@@ -48,6 +48,7 @@ import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
+import DecisionChecks from "./DecisionChecks";
 import DecisionPanel from "./DecisionPanel";
 import {
   type FeedbackController,
@@ -193,7 +194,7 @@ export function resultVerdict(
     }
     case "flow":
       if (!report.flow) return null;
-      return report.flow.mermaid
+      return report.flow.graph || report.flow.mermaid
         ? { text: "Drawn", tone: "muted" }
         : { text: "Not drawn", tone: "muted" };
     case "secondOpinion": {
@@ -1062,6 +1063,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               claimProof={claimProof || undefined}
             />
           )}
+          <DecisionChecks workspaceId={workspaceId} pr={pr} onOpen={open} />
         </div>
       </div>
       {/* Capped by the pane, not the window, so an open form never covers the whole report. */}

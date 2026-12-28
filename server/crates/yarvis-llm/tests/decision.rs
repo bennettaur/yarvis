@@ -51,6 +51,7 @@ fn request<'a>(
         schema,
         system_one,
         ollama_max_tokens: None,
+        max_retries: None,
         cancel: CancellationToken::new(),
     }
 }
@@ -121,6 +122,7 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
             "pickSpecialists": false,
             "triageAttention": "off",
             "decideMemory": "off",
+            "checkWebPages": false,
         })
     );
     let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());

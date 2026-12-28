@@ -123,9 +123,9 @@ private fun countGlances(glances: List<PrGlance>): List<Pair<PrGlance, Int>> {
 
 /**
  * A list row with more PRs than this shows a count per state, since that many
- * badges would push the workspace's name off the row.
+ * badges are hard to read at a glance.
  */
-const val MAX_PR_BADGES = 8
+const val MAX_PR_BADGES = 5
 
 /** A repo with more PRs than this shows only its main one until asked for the rest. */
 private const val MAX_PRS_SHOWN = 3

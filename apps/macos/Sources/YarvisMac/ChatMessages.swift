@@ -179,6 +179,7 @@ struct ToolCard: View {
                     if let ms = tool.durationMs {
                         Text(formatToolDuration(ms)).font(.caption2).foregroundStyle(.secondary)
                     }
+                    if let flag = pageFlag(tool) { statusLabel(flag, .orange) }
                     badge
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }
