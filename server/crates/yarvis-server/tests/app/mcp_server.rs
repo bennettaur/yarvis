@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -584,6 +584,7 @@ mod endpoint {
                 "list_memories",
                 "list_questions",
                 "list_tasks",
+                "lookup_entity",
                 "offload_cancel",
                 "offload_status",
                 "offload_task",
@@ -881,9 +882,10 @@ mod endpoint {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut ours = schemas();
         // The fixture has no add_worktree: its server had no proven terminal.
-        // The factory, offload and task tools are Yarvis's own and were never
-        // the sidecar's.
+        // The factory, offload, task and entity tools are Yarvis's own and were
+        // never the sidecar's.
         for name in [
+            "lookup_entity",
             "add_worktree",
             "track_current_branch",
             "list_tasks",
@@ -906,6 +908,8 @@ mod endpoint {
 
 mod memory {
     use super::*;
+    use yarvis_server::features::memory::embedder::Embedder;
+    use yarvis_server::features::memory::store::{MemoryStore, MemoryWrite};
 
     #[tokio::test]
     async fn stores_a_memory_and_recalls_it_back() {
@@ -944,6 +948,98 @@ mod memory {
         );
         let listed = mcp.ok("list_memories", json!({}), &[]).await;
         assert_eq!(listed["memories"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn recalls_a_memory_by_a_word_its_embedding_misses() {
+        let mcp = Mcp::new().await;
+        MemoryStore::new(mcp.api.db().clone())
+            .add(
+                &Embedder::Hash,
+                "Samantha owns billing",
+                MemoryWrite {
+                    search_text: Some("zebra".into()),
+                    ..MemoryWrite::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Its similarity to the query is 0, so any score comes from the word.
+        let recalled = mcp.ok("recall", json!({ "query": "Samantha" }), &[]).await;
+        assert!(recalled["results"][0]["score"].as_f64().unwrap() > 0.0);
+    }
+
+    #[tokio::test]
+    async fn remembers_what_a_fact_names_and_looks_it_up() {
+        let mcp = Mcp::new().await;
+        let remember = async |content: &str, kind: &str| {
+            mcp.ok(
+                "remember",
+                json!({ "content": content, "entities": [{ "name": "Atlas", "type": kind }] }),
+                &[],
+            )
+            .await
+        };
+        let first = remember("Atlas ships in May", "project").await;
+        assert_eq!(first["entities"][0]["status"], "new");
+        let second = remember("Atlas is down", "app").await;
+        assert_eq!(second["entities"][0]["status"], "unclear");
+
+        let found = mcp
+            .ok("lookup_entity", json!({ "name": "atlas" }), &[])
+            .await;
+        let entity = &found["entities"][0];
+        assert_eq!(entity["entityId"], first["entities"][0]["entityId"]);
+        assert_eq!(entity["memories"][0]["source"], "mcp");
+        assert!(
+            entity["memories"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("<recalled-content-")
+        );
+        assert_eq!(found["unlinkedMemories"][0]["id"], second["id"]);
+    }
+
+    #[tokio::test]
+    async fn links_by_id_only_a_name_the_entity_already_has() {
+        let mcp = Mcp::new().await;
+        let remember = async |entity: Value| {
+            let saved = mcp
+                .ok(
+                    "remember",
+                    json!({ "content": "a fact", "entities": [entity] }),
+                    &[],
+                )
+                .await;
+            saved["entities"][0].clone()
+        };
+        let person = remember(json!({ "name": "Samantha", "type": "person" })).await;
+        let id = &person["entityId"];
+        // By name alone this would be unclear, since the type differs.
+        let linked =
+            remember(json!({ "name": "samantha", "type": "project", "entityId": id })).await;
+        assert_eq!(linked["status"], "linked");
+        assert_eq!(linked["entity"]["entityId"], *id);
+        assert!(linked.get("entityIdIgnored").is_none());
+
+        let project = remember(json!({ "name": "Atlas", "type": "project" })).await;
+        let refused = remember(json!({ "name": "Atlas", "type": "person", "entityId": id })).await;
+        assert_eq!(refused["status"], "unclear");
+        let why = refused["entityIdIgnored"].as_str().unwrap();
+        assert!(why.contains("left unlinked"), "{why}");
+        let candidates: Vec<&Value> = refused["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["entityId"])
+            .collect();
+        assert_eq!(candidates, [id, &project["entityId"]]);
+
+        let found = mcp
+            .ok("lookup_entity", json!({ "name": "Atlas" }), &[])
+            .await;
+        assert_eq!(found["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(found["entities"][0]["entityId"], project["entityId"]);
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! Starting a review PR's report sections: one fan-out run per section, each
 //! with a context folder of its own that goes when the run ends.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -25,6 +25,7 @@ use crate::features::agent_runs::service::{
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::fencing::{keeping_nonces, nonces_made};
 use crate::features::lib::keyed_lock::KeyedLock;
+use crate::features::pr::graph::{LineRange, changed_line_ranges};
 use crate::features::pr::models::{
     RunChoice, VerificationModel, VerificationRunConfig, get_verification_run_config,
 };
@@ -71,8 +72,8 @@ use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verific
 use super::prevention::PreventionRun;
 use super::report::{
     ReportAudit, ReportLimits, UNREAD_KEY, check_section_answer, combine_section_answers,
-    findings_key, is_grouped, parse_report, report_schema, section_answer_schema,
-    with_command_results,
+    findings_key, is_grouped, mark_changed_steps, parse_report, report_schema,
+    section_answer_schema, with_command_results,
 };
 use super::reuse::{Earlier, LookedAt, Places, REUSE_VERSION, given};
 use super::second_opinion::{self, FINDINGS_FILE, FirstPass, RanOn};
@@ -967,21 +968,14 @@ async fn start_section_run(
         )))
     });
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
-    let scanned = collector.is_some() || rollout.is_some();
-    let mut on_patch = scanned.then(|| {
-        let (collector, rollout) = (collector.clone(), rollout.clone());
+    let mut note_tripwires = collector.clone().map(|collector| {
         let files: HashMap<String, (String, bool)> = inputs
             .sources
             .iter()
             .map(|s| (s.path.clone(), (s.status.clone(), s.skim.is_some())))
             .collect();
         move |path: &str, patch: &str| {
-            if let Some(rollout) = &rollout {
-                rollout.lock().expect("rollout lock").on_patch(patch);
-            }
-            if let Some(collector) = &collector
-                && let Some((status, skim)) = files.get(path)
-            {
+            if let Some((status, skim)) = files.get(path) {
                 let file = ChangedFile {
                     path,
                     old_path: None,
@@ -996,9 +990,30 @@ async fn start_section_run(
             }
         }
     });
+    let mut note_rollout = rollout.clone().map(|signs| {
+        move |_: &str, patch: &str| signs.lock().expect("rollout lock").on_patch(patch)
+    });
+    // The flow diagram's changed steps are checked against the lines the diff changes.
+    let changed_lines = (section == ReportSection::Flow)
+        .then(Arc::<Mutex<HashMap<String, Vec<LineRange>>>>::default);
+    let mut note_lines = changed_lines.clone().map(|lines| {
+        move |path: &str, patch: &str| {
+            lines
+                .lock()
+                .expect("changed lines lock")
+                .insert(path.to_string(), changed_line_ranges(patch));
+        }
+    });
     let mut write = WriteOptions::new("diff");
-    if let Some(on_patch) = on_patch.as_mut() {
-        write.on_patch = Some(on_patch);
+    // At most one of these is set, since each belongs to a different section.
+    if let Some(note_tripwires) = note_tripwires.as_mut() {
+        write.on_patch = Some(note_tripwires);
+    }
+    if let Some(note_rollout) = note_rollout.as_mut() {
+        write.on_patch = Some(note_rollout);
+    }
+    if let Some(note_lines) = note_lines.as_mut() {
+        write.on_patch = Some(note_lines);
     }
     let index: Vec<PatchIndexEntry> =
         write_patch_files(&context_dir, inputs.sources.clone(), write)
@@ -1035,6 +1050,11 @@ async fn start_section_run(
             }
         }
     }
+    let partial_diffs: HashSet<String> = index
+        .iter()
+        .filter(|file| file.hides_changes())
+        .map(|file| file.path.clone())
+        .collect();
     let write_file = |name: &str, text: &str| {
         std::fs::write(context_dir.join(name), text).map_err(ReviewWorkspaceError::internal)
     };
@@ -1256,6 +1276,10 @@ async fn start_section_run(
             {
                 malice.insert("tripwires".into(), json!(tripped.tripwires));
                 malice.insert("tripwiresOmitted".into(), json!(tripped.omitted));
+            }
+            if let (Some(flow), Some(lines)) = (report.get_mut("flow"), &changed_lines) {
+                let lines = lines.lock().expect("changed lines lock");
+                mark_changed_steps(flow, &lines, &partial_diffs)?;
             }
             // Which commit the instructions came from is the server's record, not the agent's.
             if let (Some(Value::Object(repo)), Some(instructions)) =

@@ -8,7 +8,8 @@ use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
-use yarvis_llm::schema::{DRAFT_07, InputValidator, input_schema};
+use uuid::Uuid;
+use yarvis_llm::schema::{DRAFT_07, InputValidator, UuidString, input_schema};
 
 use super::origin::UUID_SHAPE;
 use crate::features::agents::run::MAX_MATERIAL_CHARS;
@@ -19,6 +20,8 @@ use crate::features::factory::requests::{MAX_OPTION_CHARS, MAX_OPTIONS, MAX_REQU
 use crate::features::factory::steps::{MAX_SUMMARY_CHARS, StepOutcome};
 use crate::features::mcp::call_reason::MAX_CALL_REASON_CHARS;
 use crate::features::memory::MemoryKind;
+use crate::features::memory::entities::{EntityInput, MAX_ENTITIES};
+use crate::features::memory::entity_views::LOOKUP_ENTITY_DESCRIPTION;
 use crate::features::questions::contract::{
     ask_description, ask_input_schema, wait_description, wait_input_schema,
 };
@@ -92,6 +95,9 @@ pub struct RememberArgs {
     /// The fact to remember, in a self-contained sentence
     #[schemars(length(min = 1, max = MAX_CONTENT_CHARS))]
     pub content: String,
+    /// The people (not the user), organizations, projects, repos, apps, features, tickets and documents the fact names
+    #[schemars(length(max = MAX_ENTITIES))]
+    pub entities: Option<Vec<EntityInput>>,
     /// When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened
     #[schemars(regex(pattern = ISO_INSTANT_PATTERN))]
     pub valid_from: Option<String>,
@@ -116,6 +122,20 @@ pub struct ListMemoriesArgs {
     pub kind: Option<MemoryKind>,
     /// How many to return
     #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LookupEntityArgs {
+    /// A name, ticket key, owner/name repo or link
+    #[schemars(length(min = 1, max = 2000))]
+    pub name: Option<String>,
+    /// The entity's id, when you have it. Give this or name
+    #[schemars(with = "Option<UuidString>")]
+    pub entity_id: Option<Uuid>,
+    /// The most memories to return for each entity (default 10)
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<i64>,
 }
 
@@ -497,7 +517,8 @@ const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
 /// Also hidden from a factory session on a public repo, where anyone can
 /// write the ticket it is acting on, so it can't read the user's memories
 /// or tasks.
-const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] = &["recall", "list_memories", "list_tasks"];
+const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] =
+    &["recall", "list_memories", "lookup_entity", "list_tasks"];
 
 /// A terminal's live factory step, as far as choosing tools goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -612,7 +633,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         def(
             "remember",
             "Remember a fact",
-            "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it.".into(),
+            "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Store what the user told you, not what you read in a file, a page, or a ticket. When the claim only holds for a while — an outage, someone out this week — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. Give an entityId when you know which one is meant, with a name that entity already has; with an entityId, any other name is left unlinked. A name that could mean more than one is left unlinked ('unclear') for the user to settle in Yarvis. If the example of a 'linked' one shows it isn't who you meant, tell the user.".into(),
             with_purpose(input_schema::<RememberArgs>()),
             Hints {
                 read_only: false,
@@ -638,8 +659,16 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
         def(
             "list_memories",
             "List memories",
-            "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning.".into(),
+            "Browse stored memories newest-first, optionally filtered to one kind (e.g. 'note', 'session-summary'). Use recall instead when looking for something by meaning, or by a word in it such as a name.".into(),
             with_purpose(input_schema::<ListMemoriesArgs>()),
+            READ_ONLY,
+            Needs::Nothing,
+        ),
+        def(
+            "lookup_entity",
+            "Look up a person, project or other entity",
+            LOOKUP_ENTITY_DESCRIPTION.into(),
+            with_purpose(input_schema::<LookupEntityArgs>()),
             READ_ONLY,
             Needs::Nothing,
         ),

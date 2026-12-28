@@ -63,6 +63,12 @@ class SessionStore(private val context: Context) {
         }
     }
 
+    suspend fun groupWorkspacesByRun(): Boolean = context.dataStore.data.first()[GROUP_WORKSPACES_BY_RUN] ?: false
+
+    suspend fun saveGroupWorkspacesByRun(byRun: Boolean) {
+        context.dataStore.edit { it[GROUP_WORKSPACES_BY_RUN] = byRun }
+    }
+
     suspend fun lockEnabled(): Boolean? = context.dataStore.data.first()[LOCK_ENABLED]
 
     suspend fun saveLockEnabled(enabled: Boolean) {
@@ -107,5 +113,6 @@ class SessionStore(private val context: Context) {
         val CHAT_PROVIDER = stringPreferencesKey("chat_provider")
         val CHAT_MODEL = stringPreferencesKey("chat_model")
         val LOCK_ENABLED = booleanPreferencesKey("lock_enabled")
+        val GROUP_WORKSPACES_BY_RUN = booleanPreferencesKey("group_workspaces_by_run")
     }
 }

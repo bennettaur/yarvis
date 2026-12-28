@@ -1,62 +1,63 @@
 /**
- * AI Elements' message parts (https://elements.ai-sdk.dev). Replies render
+ * A turn in the thread, built on shadcn/ui's Message and Bubble
+ * (https://ui.shadcn.com/docs/ai-elements/radix/message). Replies render
  * through the app's own `Markdown` rather than Streamdown, because `Markdown`
  * is what turns PR and `yarvis://` links into in-app navigation and refuses to
- * load remote images. The branch and attachment parts are left out: a thread
- * here has neither.
+ * load remote images.
  */
-import { type ComponentProps, type HTMLAttributes, memo } from "react";
+import { type ComponentProps, createContext, type HTMLAttributes, memo, useContext } from "react";
 import { cn } from "../../lib/cn";
 import Markdown from "../Markdown";
+import { Bubble, BubbleContent } from "../ui/bubble";
 import { Button } from "../ui/button";
+import {
+  MessageContent as MessageBody,
+  MessageFooter,
+  MessageHeader,
+  Message as MessageRoot,
+} from "../ui/message";
 
 export type MessageRole = "user" | "assistant";
+
+const MessageFromContext = createContext<MessageRole>("assistant");
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: MessageRole;
 };
 
-export const Message = ({ className, from, ...props }: MessageProps) => (
-  <div
-    className={cn(
-      "group flex w-full max-w-[95%] flex-col gap-2",
-      from === "user" ? "is-user ml-auto items-end" : "is-assistant",
-      className,
-    )}
-    {...props}
-  />
+export const Message = ({ className, from, children, ...props }: MessageProps) => (
+  <MessageFromContext.Provider value={from}>
+    <MessageRoot
+      align={from === "user" ? "end" : "start"}
+      className={cn("group", from === "user" ? "is-user" : "is-assistant", className)}
+      {...props}
+    >
+      <MessageBody>{children}</MessageBody>
+    </MessageRoot>
+  </MessageFromContext.Provider>
 );
 
-/** Who wrote the turn, shown above it. Not an upstream part; every thread here labels its turns. */
+/** Who wrote the turn, shown above it. */
 export const MessageLabel = ({ className, ...props }: HTMLAttributes<HTMLDivElement>) => (
-  <div
-    className={cn("text-xs tracking-wide text-muted-foreground uppercase", className)}
-    {...props}
-  />
+  <MessageHeader className={cn("font-normal tracking-wide uppercase", className)} {...props} />
 );
 
 export type MessageContentProps = HTMLAttributes<HTMLDivElement>;
 
-export const MessageContent = ({ children, className, ...props }: MessageContentProps) => (
-  <div
-    className={cn(
-      "flex w-fit max-w-full min-w-0 flex-col gap-2 overflow-hidden text-sm",
-      "group-[.is-user]:ml-auto group-[.is-user]:rounded-lg group-[.is-user]:bg-secondary group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
-      "group-[.is-assistant]:w-full group-[.is-assistant]:text-foreground",
-      className,
-    )}
-    {...props}
-  >
-    {children}
-  </div>
-);
+/** The user's words in a filled bubble; a reply as bare text across the thread. */
+export const MessageContent = ({ children, ...props }: MessageContentProps) => {
+  const fromUser = useContext(MessageFromContext) === "user";
+  return (
+    <Bubble align={fromUser ? "end" : "start"} variant={fromUser ? "muted" : "ghost"} {...props}>
+      <BubbleContent className="flex flex-col gap-2">{children}</BubbleContent>
+    </Bubble>
+  );
+};
 
 export type MessageActionsProps = ComponentProps<"div">;
 
-export const MessageActions = ({ className, children, ...props }: MessageActionsProps) => (
-  <div className={cn("flex items-center gap-1", className)} {...props}>
-    {children}
-  </div>
+export const MessageActions = ({ className, ...props }: MessageActionsProps) => (
+  <MessageFooter className={cn("gap-1", className)} {...props} />
 );
 
 export type MessageActionProps = ComponentProps<typeof Button> & {

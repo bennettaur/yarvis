@@ -15,6 +15,25 @@ private func client(_ body: String) -> (YarvisClient, String) {
     return (YarvisClient(baseURL: base, token: "tok", session: session), id)
 }
 
+@Suite struct AttentionWaitingTests {
+    @Test func countsPendingItemsByThePageTheyOpen() {
+        func opening(_ type: String?, _ seq: Int64) -> AttentionItem {
+            var item = item("\(seq)", seq: seq)
+            item.navTarget = type.map { .object(["type": .string($0)]) }
+            return item
+        }
+        let items = [opening("heads-down", 1), opening("heads-down", 2), opening("verification-report", 3),
+                     opening("workspace", 4), opening(nil, 5)]
+        #expect(attentionWaitingByPage(items) == ["heads-down": 2, "reflect": 1])
+        #expect(attentionWaitingByPage([opening("chat", 1)]) == [:])
+    }
+
+    @Test func theDotSaysHowManyWait() {
+        #expect(attentionWaitingHint(1) == "1 item needs your attention")
+        #expect(attentionWaitingHint(2) == "2 items need your attention")
+    }
+}
+
 @Suite struct AttentionFilterTests {
     @Test func aMissingOrUnknownCategoryCountsAsGeneral() throws {
         let decoded = try JSONDecoder().decode(AttentionItem.self, from: json("""
@@ -187,22 +206,48 @@ private func client(_ body: String) -> (YarvisClient, String) {
 @Suite struct WipTests {
     @Test func decodesTheInProgressList() async throws {
         let (c, id) = client("""
-        [{"id":"pr:1","source":"pr","title":"Fix it","subtitle":"a/b#1",
-          "navTarget":{"type":"pr","owner":"a","repo":"b","number":1}},
+        {"items":[
+         {"id":"pr:1","source":"pr","title":"Fix it","subtitle":"a/b#1",
+          "navTarget":{"type":"pr","owner":"a","repo":"b","number":1},
+          "related":[{"id":"ws:1","source":"workspace","title":"Fix it","subtitle":null,
+                      "navTarget":{"type":"workspace","workspaceId":"w"}}]},
          {"id":"issue:2","source":"issue","title":"Bug","subtitle":null,
           "navTarget":{"type":"issue","provider":"github","sourceKey":"a/b","externalId":"2"}},
-         {"id":"x","source":"something-new","title":"New","subtitle":null,"navTarget":null}]
+         {"id":"x","source":"something-new","title":"New","subtitle":null,"navTarget":null}],
+         "unavailable":["JIRA"]}
         """)
-        let list = try await c.wip()
+        let read = try await c.wipOverview()
+        let list = read.items
         #expect(list.map(\.sourceLabel) == ["PR", "Issue", "Something-New"])
-        #expect(list[1].subtitle == nil)
+        #expect(list[0].related?.map(\.id) == ["ws:1"])
+        #expect(list[1].subtitle == nil && list[1].related == nil)
         #expect(list[2].sourceHint == nil)
-        let (req, _) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.url?.path == "/api/sidecar/api/wip")
+        #expect(read.unavailable == ["JIRA"])
         #expect(prRef(navTarget: list[0].navTarget) == .github(owner: "a", repo: "b", number: 1))
         let issue = try #require(issueSeed(navTarget: list[1].navTarget, title: list[1].title))
         #expect(issue.provider == .github && issue.sourceKey == "a/b" && issue.externalId == "2")
         #expect(issue.url == "https://github.com/a/b/issues/2" && issue.title == "Bug")
+
+        _ = try await c.wipOverview(refresh: true)
+        let urls = StubProtocol.recorded(id).map { $0.0.url }
+        #expect(urls.map { $0?.path } == ["/api/sidecar/api/wip/overview", "/api/sidecar/api/wip/overview"])
+        #expect(urls.map { $0?.query } == [nil, "refresh=true"])
+    }
+
+    @Test func theTasksPageLeavesTasksOutButKeepsTheWorkLinkedToThem() {
+        let workspace = WipItem(id: "ws", source: "workspace", title: "W")
+        let task = WipItem(id: "task", source: "task", title: "T", related: [workspace])
+        let bare = WipItem(id: "bare", source: "task", title: "Alone")
+        let pr = WipItem(id: "pr", source: "pr", title: "P", related: [task, workspace])
+        let shown = wipWithoutTasks([task, bare, pr])
+        #expect(shown.map(\.id) == ["ws", "pr"])
+        #expect(shown[1].related?.map(\.id) == ["ws"])
+    }
+
+    @Test func saysWhatTheListIsMissing() {
+        #expect(wipGaps(unavailable: [], error: nil) == [])
+        #expect(wipGaps(unavailable: ["GitHub", "JIRA"], error: "timed out")
+            == ["Couldn't read GitHub, JIRA.", "Couldn't load the list: timed out"])
     }
 
     @Test func opensAzurePrsAndTrackerIssues() {

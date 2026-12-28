@@ -56,11 +56,14 @@ struct FactoryLinesCard: View {
     @State private var model: FactoryLinesModel
     let core: CoreSettings?
     let repos: [Repo]
+    /// An import may have changed the repos' playbooks and protected paths.
+    let onImported: () async -> Void
 
-    init(client: YarvisClient, core: CoreSettings?, repos: [Repo]) {
+    init(client: YarvisClient, core: CoreSettings?, repos: [Repo], onImported: @escaping () async -> Void) {
         _model = State(initialValue: FactoryLinesModel(client: client))
         self.core = core
         self.repos = repos
+        self.onImported = onImported
     }
 
     var body: some View {
@@ -106,6 +109,11 @@ struct FactoryLinesCard: View {
             Button("Save warning") { Task { await model.saveWarning() } }.disabled(model.busy)
         }
         SettingsHint("Across every line. The Factory page shows the count in amber past it. Leave it empty for no warning.")
+        Divider()
+        FactoryConfigFileSection(client: model.client, hasUnsavedLines: model.form.hasEdits) {
+            await model.load()
+            await onImported()
+        }
     }
 }
 

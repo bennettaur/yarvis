@@ -1,4 +1,5 @@
-//! Freeform memories in Postgres, found by pgvector similarity.
+//! Freeform memories in Postgres, found by pgvector similarity and, for
+//! recall, by the words in them.
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use yarvis_db::Timestamp;
 
 use super::debug::{DebugScope, memory_debug, preview};
 use super::embedder::{Embedder, EmbedderIdentity};
+use super::entities::{self, copy_mentions, delete_memory};
 use super::ranking::{MemoryScoreInput, score_memory};
 use super::validity::{Validity, validity_at};
 use super::{MemoryError, MemoryKind, utf16_len};
@@ -32,13 +34,18 @@ pub struct MemoryRecord {
     pub confirm_count: i32,
     /// Whether the claim holds now, or at the `as_of` a search asked about.
     pub validity: Validity,
-    /// Search only: what results are ordered by, similarity scaled by
-    /// strength and validity.
+    /// Search only: what results are ordered by, similarity and word match
+    /// scaled by strength and validity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     /// Search only: cosine similarity to the query, 0–1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub similarity: Option<f64>,
+    /// Search only: share of the query's words the memory holds, 0–1, with
+    /// rare words counting for more. Unset when it holds none, or when the
+    /// search didn't look for words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_match: Option<f64>,
     /// Search only: how much weight the memory keeps after going unconfirmed
     /// (`ranking.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +82,8 @@ struct SearchRow {
     #[sqlx(flatten)]
     row: MemoryRow,
     distance: Option<f64>,
+    #[sqlx(default)]
+    word_match: Option<f64>,
 }
 
 impl MemoryRow {
@@ -97,6 +106,7 @@ impl MemoryRow {
             validity: validity_at(self.valid_from, self.valid_until, valid_at),
             score: None,
             similarity: None,
+            word_match: None,
             strength: None,
         })
     }
@@ -120,9 +130,11 @@ pub struct MemoryListOptions {
     pub offset: Option<i64>,
     /// Include memories the user has since corrected.
     pub include_superseded: bool,
+    /// Only memories that name this entity.
+    pub about: Option<Uuid>,
 }
 
-/// Narrowing for a semantic search.
+/// How a search picks memories, and which it leaves out.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySearchOptions {
     pub kinds: Vec<MemoryKind>,
@@ -142,6 +154,11 @@ pub struct MemorySearchOptions {
     /// a search for a rare kind can come back short. Only for kinds small
     /// enough to scan.
     pub exact: bool,
+    /// Also find memories by the query's words, and rank those higher. For
+    /// recall. Off by default, because decision precedents and replacement
+    /// checks compare similarities with fixed thresholds and need the nearest
+    /// memories only.
+    pub match_words: bool,
 }
 
 /// What a write records beyond the text itself.
@@ -211,6 +228,14 @@ macro_rules! embedded_text_sql {
     () => {
         "CASE WHEN jsonb_typeof(metadata->'searchText') = 'string' \
          THEN metadata->>'searchText' ELSE content END"
+    };
+}
+
+/// A memory's words, in SQL. It must stay the same as the expression in
+/// `memories_words_idx`, or Postgres can't use the index.
+macro_rules! indexed_words_sql {
+    () => {
+        "to_tsvector('simple', translate(left(content, 100000), '/<', '  '))"
     };
 }
 
@@ -369,20 +394,7 @@ impl MemoryStore {
             // serve the bare operator.
             .push(if options.exact { ") + 0" } else { ")" })
             .push(" AS distance FROM memories WHERE true");
-        if !options.kinds.is_empty() {
-            sql.push(" AND kind = ANY(")
-                .push_bind(kind_strings(&options.kinds))
-                .push(")");
-        }
-        if let Some(as_of) = options.as_of {
-            sql.push(" AND valid_from <= ")
-                .push_bind(as_of)
-                .push(" AND (valid_until IS NULL OR valid_until > ")
-                .push_bind(as_of)
-                .push(")");
-        } else if !options.include_superseded {
-            sql.push(" AND superseded_at IS NULL");
-        }
+        Self::push_search_conditions(&mut sql, options);
         // The alias is the same expression, so each row's distance is
         // computed once and the index can still serve the order. The limit
         // is a literal rather than a parameter: under a generic plan the
@@ -394,7 +406,19 @@ impl MemoryStore {
                 .min(MAX_CANDIDATES),
         );
         sql.push(format_args!(" ORDER BY distance LIMIT {candidates}"));
-        let rows: Vec<SearchRow> = sql.build_query_as().fetch_all(&self.pool).await?;
+        let mut rows: Vec<SearchRow> = sql.build_query_as().fetch_all(&self.pool).await?;
+        if options.match_words {
+            let near: Vec<Uuid> = rows.iter().map(|r| r.row.id).collect();
+            for found in self
+                .word_matches(&query_vector, query, &near, candidates, options)
+                .await?
+            {
+                match rows.iter_mut().find(|r| r.row.id == found.row.id) {
+                    Some(row) => row.word_match = found.word_match,
+                    None => rows.push(found),
+                }
+            }
+        }
 
         let now = self.now();
         let valid_at = options.as_of.unwrap_or(now);
@@ -404,6 +428,7 @@ impl MemoryStore {
                 let input = MemoryScoreInput {
                     kind: MemoryKind::parse(&r.row.kind).unwrap_or_default(),
                     similarity: similarity_from(r.distance),
+                    word_match: r.word_match.unwrap_or(0.0),
                     valid_from: r.row.valid_from,
                     valid_until: r.row.valid_until,
                     confirmed_at: r.row.confirmed_at,
@@ -413,11 +438,13 @@ impl MemoryStore {
                 let mut record = r.row.into_record(valid_at)?;
                 record.score = Some(scored.score);
                 record.similarity = Some(scored.similarity);
+                record.word_match = r.word_match;
                 record.strength = Some(scored.strength);
                 Ok(record)
             })
             .collect::<Result<Vec<_>, MemoryError>>()?;
-        // Stable, so equal scores keep the distance order.
+        // Stable, so equal scores keep the nearest memories first, then those
+        // found only by their words.
         results.sort_by(|a, b| b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)));
         results.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         memory_debug(DebugScope::Memory, || {
@@ -433,6 +460,94 @@ impl MemoryStore {
             )
         });
         Ok(results)
+    }
+
+    /// The conditions the vector and word halves of a search share.
+    fn push_search_conditions(sql: &mut QueryBuilder<Postgres>, options: &MemorySearchOptions) {
+        if !options.kinds.is_empty() {
+            sql.push(" AND kind = ANY(")
+                .push_bind(kind_strings(&options.kinds))
+                .push(")");
+        }
+        if let Some(as_of) = options.as_of {
+            sql.push(" AND valid_from <= ")
+                .push_bind(as_of)
+                .push(" AND (valid_until IS NULL OR valid_until > ")
+                .push_bind(as_of)
+                .push(")");
+        } else if !options.include_superseded {
+            sql.push(" AND superseded_at IS NULL");
+        }
+    }
+
+    /// The `near` memories that hold any of the query's words, then the others
+    /// that match best, up to `limit` plus the size of `near` in all. A word
+    /// weighs more the fewer memories hold it, so in "what did Sam deploy" the
+    /// name counts for more than "deploy". A word no memory holds weighs as
+    /// much as one held once, so matching only the rest isn't a full match.
+    async fn word_matches(
+        &self,
+        query_vector: &[f32],
+        query: &str,
+        near: &[Uuid],
+        limit: i64,
+        options: &MemorySearchOptions,
+    ) -> Result<Vec<SearchRow>, MemoryError> {
+        // words: the query's words, each as a full-text query.
+        // hits: which memories hold each word.
+        // weights: ln(1 + memories searched / memories holding the word).
+        // matches: each memory's share of the total weight.
+        //
+        // The 'english' configuration is used only to drop words such as
+        // "what" and "the". It keeps the pieces of "I'm" and "didn't", so
+        // those are listed, except "won", "haven" and "shan", which are words
+        // or names of their own. The words themselves are matched as written.
+        let mut sql = QueryBuilder::<Postgres>::new(
+            "WITH words AS MATERIALIZED (\
+             SELECT word, quote_literal(word)::tsquery AS query \
+             FROM unnest(tsvector_to_array(to_tsvector('simple', ",
+        );
+        // Slashes and `<` become spaces here as they do in the index. Postgres
+        // rejects text holding a NUL.
+        sql.push_bind(query.replace(['/', '<', '\0'], " "))
+            .push(concat!(
+                "))) AS word WHERE to_tsvector('english', word) <> '' \
+             AND word <> ALL ('{d,ll,m,re,ve,ain,aren,couldn,didn,doesn,hadn,\
+             hasn,isn,mightn,mustn,needn,shouldn,wasn,weren,wouldn}')), \
+             hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories ON ",
+                indexed_words_sql!(),
+                " @@ query WHERE true",
+            ));
+        Self::push_search_conditions(&mut sql, options);
+        sql.push(
+            "), weights AS MATERIALIZED (\
+             SELECT word, ln(1 + (SELECT count(*) FROM memories WHERE true",
+        );
+        Self::push_search_conditions(&mut sql, options);
+        sql.push(
+            ")::float8 / greatest(count(id), 1)) AS weight \
+             FROM words LEFT JOIN hits USING (word) GROUP BY word), \
+             matches AS (SELECT id, sum(weight) / (SELECT sum(weight) FROM weights) AS word_match \
+             FROM hits JOIN weights USING (word) GROUP BY id) ",
+        );
+        // A missing embedding counts as unrelated here, so a memory only this
+        // query finds is ranked by its words alone.
+        let limit = limit.saturating_add(near.len() as i64);
+        sql.push(concat!(
+            "SELECT ",
+            record_columns!(),
+            ", coalesce(embedding <=> "
+        ))
+        .push_bind(super::vector::VectorRef(query_vector))
+        .push(
+            ", 'NaN'::float8) AS distance, word_match \
+             FROM matches JOIN memories USING (id) ORDER BY id = ANY(",
+        )
+        .push_bind(near)
+        .push(format_args!(
+            ") DESC, word_match DESC, distance LIMIT {limit}"
+        ));
+        Ok(sql.build_query_as().fetch_all(&self.pool).await?)
     }
 
     /// The WHERE list and count share, so a page's total matches its rows.
@@ -457,6 +572,47 @@ impl MemoryStore {
         if !options.include_superseded {
             sql.push(" AND superseded_at IS NULL");
         }
+        if let Some(entity) = options.about {
+            sql.push(" AND id IN (SELECT memory_id FROM memory_entities WHERE entity_id = ")
+                .push_bind(entity)
+                .push(")");
+        }
+    }
+
+    /// Current memories with one of `names` (or keys) left unclear, and ones
+    /// that hold it in their text, newest first. The text ones skip memories
+    /// linked to one of `entities`, and those where the name is linked to
+    /// another entity.
+    pub async fn unlinked_with_names(
+        &self,
+        names: &[String],
+        entities: &[Uuid],
+        limit: i64,
+    ) -> Result<Vec<MemoryRecord>, MemoryError> {
+        let rows: Vec<MemoryRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            record_columns!(),
+            " FROM memories WHERE superseded_at IS NULL AND id IN (\
+             SELECT memory_id FROM memory_entities WHERE entity_id IS NULL \
+             AND (lower(name) = ANY(ARRAY(SELECT lower(n) FROM unnest($1::text[]) AS n)) \
+             OR lower(key) = ANY(ARRAY(SELECT lower(n) FROM unnest($1::text[]) AS n))) \
+             UNION SELECT id FROM memories WHERE ",
+            indexed_words_sql!(),
+            " @@ ANY(ARRAY(SELECT phraseto_tsquery('simple', translate(n, '/<', '  ')) \
+             FROM unnest($1::text[]) AS n)) \
+             AND NOT EXISTS (SELECT FROM memory_entities e \
+             WHERE e.memory_id = memories.id AND (e.entity_id = ANY($2) \
+             OR (e.entity_id IS NOT NULL AND lower(e.name) IN \
+             (SELECT lower(n) FROM unnest($1::text[]) AS n))))) \
+             ORDER BY created_at DESC LIMIT $3"
+        ))
+        .bind(names)
+        .bind(entities)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        let now = self.now();
+        rows.into_iter().map(|r| r.into_record(now)).collect()
     }
 
     /// Newest first.
@@ -539,7 +695,8 @@ impl MemoryStore {
 
     /// Replaces a memory's claim with a corrected one: the new text is stored
     /// as its own memory and the old row is marked superseded and pointed at
-    /// it. `None` for a missing memory, or one already corrected.
+    /// it. The new one names the same entities until it is given its own.
+    /// `None` for a missing memory, or one already corrected.
     pub async fn supersede(
         &self,
         embedder: &Embedder,
@@ -554,6 +711,9 @@ impl MemoryStore {
             .await?;
         let now = self.now();
         let mut tx = self.pool.begin().await?;
+        // An entity this memory names must not be deleted while the name is
+        // being copied.
+        entities::lock(&mut tx).await?;
         // Locked, so two corrections of one memory racing (parallel tool
         // calls, or two instances sharing the database) can't both pass the
         // check and leave two live replacements.
@@ -604,6 +764,7 @@ impl MemoryStore {
         ))
         .execute(&mut *tx)
         .await?;
+        copy_mentions(&mut tx, id, replacement.id).await?;
         tx.commit().await?;
         memory_debug(DebugScope::Memory, || {
             format!("supersede id={id} → {}", replacement.id)
@@ -659,11 +820,10 @@ impl MemoryStore {
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool, MemoryError> {
-        let result = sqlx::query("DELETE FROM memories WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
+        let mut tx = self.pool.begin().await?;
+        let deleted = delete_memory(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(deleted)
     }
 
     /// The active embedder and whether any stored memories were made by
@@ -766,10 +926,11 @@ fn object_or_empty(value: Option<Value>) -> Map<String, Value> {
     }
 }
 
-/// Cosine similarity from pgvector's distance. A row with no embedding has
-/// no distance, which counts as 0, so it gets a similarity of 1. A zero vector
-/// (the hash embedder's, for text with no ASCII words) gives a NaN distance,
-/// which would otherwise sort above every match.
+/// Cosine similarity from pgvector's distance. A row the vector search returns
+/// with no embedding has no distance, which counts as 0, so it gets a
+/// similarity of 1. A NaN distance gets 0, since it would otherwise sort above
+/// every match. It comes from a zero vector (the hash embedder's, for text with
+/// no ASCII words), or from `word_matches` for a row with no embedding.
 fn similarity_from(distance: Option<f64>) -> f64 {
     match distance {
         None => 1.0,

@@ -10,21 +10,25 @@ import dev.yarvis.android.api.HeadsDownConversation
 import dev.yarvis.android.api.HeadsDownMessage
 import dev.yarvis.android.api.HeadsDownPass
 import dev.yarvis.android.api.HeadsDownQuestion
-import dev.yarvis.android.api.HeadsDownRoutine
 import dev.yarvis.android.api.HeadsDownRoutines
 import dev.yarvis.android.api.HeadsDownStatus
+import dev.yarvis.android.api.McpToolsApi
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
+import dev.yarvis.android.ui.tools.PromptTool
+import dev.yarvis.android.ui.tools.PromptTools
+import dev.yarvis.android.ui.tools.ToolRisk
 import java.time.LocalTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -41,7 +45,6 @@ import kotlinx.coroutines.launch
 enum class HeadsDownTab(val label: String) {
     Overview("Overview"),
     Conversation("Conversation"),
-    Routines("Routines"),
     History("History"),
     Settings("Settings"),
 }
@@ -60,8 +63,8 @@ data class HeadsDownPage(
     val tab: HeadsDownTab = HeadsDownTab.Overview,
     val status: HeadsDownStatus? = null,
     val questions: List<HeadsDownQuestion> = emptyList(),
-    /** The tools whose approvals can't offer to allow them. One that hasn't been read yet isn't here. */
-    val alwaysAsking: Set<SeenTool> = emptySet(),
+    /** The tools the approvals are about, as their servers list them now. */
+    val promptTools: Map<SeenTool, PromptTool> = emptyMap(),
     val streams: List<WorkStream>? = null,
     val passes: List<HeadsDownPass>? = null,
     val messages: List<HeadsDownMessage> = emptyList(),
@@ -73,6 +76,9 @@ data class HeadsDownPage(
     val conversation: HeadsDownConversation? = null,
     val conversationError: String? = null,
     val transcripts: Map<String, PassTranscript> = emptyMap(),
+    /** Loaded once the user opens it. */
+    val scorecard: Scorecard? = null,
+    val scorecardError: String? = null,
     /** The user's workspaces, by lowercase id. */
     val workspaceNames: Map<String, String> = emptyMap(),
     val refreshing: Boolean = false,
@@ -87,9 +93,11 @@ data class HeadsDownPage(
     val startStopTime: LocalTime? = null,
     /** The commit the user is being asked to mark safe to ship. */
     val headToMark: HeadToMark? = null,
-    /** The Add routine form while it is open. */
-    val routineForm: RoutineForm? = null,
-)
+) {
+    /** The tools whose approvals can't offer to allow them. One that hasn't been read yet isn't here. */
+    val alwaysAsking: Set<SeenTool>
+        get() = promptTools.filter { (seen, prompt) -> prompt.loaded && alwaysAsks(seen, prompt.tool) }.keys
+}
 
 /** [stream]'s PR's head commit, read when the user asked to mark it safe to ship. */
 data class HeadToMark(val stream: WorkStream, val ship: WorkStreamShip, val sha: String)
@@ -100,8 +108,6 @@ object ActionKey {
     const val ALLOW_TOOL = "allow-tool"
     const val MESSAGE = "message"
     const val REPLY = "reply"
-    const val ROUTINES = "routines"
-    const val ROUTINE_FORM = "routine-form"
 
     fun question(id: String) = "question:$id"
     fun stream(id: String) = "stream:$id"
@@ -111,18 +117,22 @@ object ActionKey {
 
 /**
  * The Heads down page: the run and its controls, what it waits on the user
- * for, its work streams, passes and routines. The page's stream says when to
+ * for, its work streams and its passes. The page's stream says when to
  * read the lists again and carries the pass in flight.
  */
 class HeadsDownViewModel(
     private val api: HeadsDownApi,
+    private val tools: McpToolsApi,
     private val attention: AttentionRepository,
     /** True once the user taps Sign out. The page stays up until the server answers, but must not act. */
     private val signingOut: StateFlow<Boolean>,
+    private val writes: CoroutineScope,
     private val workspaces: suspend () -> List<WorkspaceSummary>,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownPage())
     val state: StateFlow<HeadsDownPage> = _state.asStateFlow()
+
+    private val promptTools = PromptTools(tools, viewModelScope, writes)
 
     private val _live = MutableStateFlow<LivePass?>(null)
 
@@ -137,14 +147,23 @@ class HeadsDownViewModel(
     /** The bell's items, which carry held merges and merge alerts. */
     val attentionState = attention.state
 
-    private var loading: Job? = null
-    private var loadAgain = false
+    private val lists = RepeatingRead(viewModelScope, ::loadLists)
+
+    // Each apart from the lists, so a stuck one doesn't hold back new questions.
+    private val workspaceNames = RepeatingRead(viewModelScope) {
+        load(workspaces) { list -> copy(workspaceNames = list.associate { it.id.lowercase() to it.name }) }
+    }
+    private val autoApprovals = RepeatingRead(viewModelScope) { load(api::headsDownAutoApprovals) { copy(autoApprovals = it) } }
+    private val reviewStream = RepeatingRead(viewModelScope) { load(api::reviewStream) { copy(reviewStream = it) } }
+    private val routines = RepeatingRead(viewModelScope, ::loadRoutines)
+    private val conversation = RepeatingRead(viewModelScope, ::loadConversation)
 
     /** Questions answered here. A list read before the answer landed must not offer them again. */
     private val settled = mutableSetOf<String>()
 
-    /** Counts the routine lists that came back from an action, so a read that began earlier doesn't replace one. */
-    private var routinesVersion = 0
+    init {
+        viewModelScope.launch { promptTools.state.collect { shown -> _state.update { it.copy(promptTools = shown) } } }
+    }
 
     /**
      * Follows the page's stream until cancelled, or until the sign-in ends. The
@@ -175,34 +194,24 @@ class HeadsDownViewModel(
         }
     }
 
-    /** Reads the lists again. One read runs at a time, so an older answer can't land after a newer one. */
+    /** Reads the lists again. */
     fun refresh() {
-        if (loading?.isActive == true) {
-            loadAgain = true
-            return
-        }
-        loading = viewModelScope.launch {
-            do {
-                loadAgain = false
-                loadAll()
-            } while (loadAgain)
-        }
+        lists.request()
+        workspaceNames.request()
+        autoApprovals.request()
+        reviewStream.request()
+        routines.request()
+        if (_state.value.tab == HeadsDownTab.Conversation) conversation.request()
     }
 
-    private suspend fun loadAll() = coroutineScope {
-        val scope = this
-        val passAtStart = _live.value?.passId
-        val routinesAtStart = routinesVersion
-        _state.update { it.copy(refreshing = true) }
+    private suspend fun loadRoutines() {
+        val error = load(api::headsDownRoutines) { copy(routines = it) }
+        _state.update { it.copy(routinesError = error) }
+    }
 
-        launch { load(workspaces) { list -> copy(workspaceNames = list.associate { it.id.lowercase() to it.name }) } }
-        launch { load(api::headsDownAutoApprovals) { copy(autoApprovals = it) } }
-        launch { load(api::reviewStream) { copy(reviewStream = it) } }
-        launch {
-            val error = load(api::headsDownRoutines) { if (routinesVersion == routinesAtStart) copy(routines = it) else this }
-            _state.update { it.copy(routinesError = error) }
-        }
-        if (_state.value.tab == HeadsDownTab.Conversation) launch { loadConversation() }
+    private suspend fun loadLists() = coroutineScope {
+        val passAtStart = _live.value?.passId
+        _state.update { it.copy(refreshing = true) }
 
         val statusRead = async { load(api::headsDownStatus) { copy(status = it) } }
         val passesRead = async { load(api::headsDownPasses) { copy(passes = it) } }
@@ -211,8 +220,7 @@ class HeadsDownViewModel(
             passesRead,
             async {
                 load(api::headsDownQuestions) { list -> copy(questions = list.filter { it.id !in settled }) }
-                    // Apart from this read, so a slow rating doesn't hold up the page.
-                    .also { scope.launch { loadToolRatings() } }
+                    .also { promptTools.show(_state.value.questions.mapNotNull(::questionMcpTool).toSet()) }
             },
             async { load(api::workStreams) { copy(streams = it) } },
             async { load(api::headsDownMessages) { copy(messages = it) } },
@@ -225,17 +233,6 @@ class HeadsDownViewModel(
         val passes = page.passes.takeIf { passesRead.await() == null }
         // Only a pass that was live before the read: one that started since isn't in these lists yet.
         _live.update { if (it != null && it.passId == passAtStart && passIsOver(it.passId, status, passes)) null else it }
-    }
-
-    /** A tool that can't be read keeps its last answer. The server still asks for a high-risk one whatever is allowed. */
-    private suspend fun loadToolRatings() = coroutineScope {
-        for (tool in _state.value.questions.mapNotNull(::allowableTool).toSet()) {
-            launch {
-                load({ api.mcpTool(tool.id) }) { listed ->
-                    copy(alwaysAsking = if (alwaysAsks(tool, listed)) alwaysAsking + tool else alwaysAsking - tool)
-                }
-            }
-        }
     }
 
     private suspend fun loadConversation() {
@@ -275,6 +272,14 @@ class HeadsDownViewModel(
             } catch (e: Exception) {
                 if (current !is PassTranscript.Loaded) show(PassTranscript.Failed(e.message ?: "Couldn't load it"))
             }
+        }
+    }
+
+    /** Reads the weekly scorecard each time it is opened. */
+    fun loadScorecard() {
+        viewModelScope.launch {
+            val error = load(api::headsDownScorecard) { copy(scorecard = it) }
+            _state.update { it.copy(scorecardError = error?.let { why -> "Couldn't load the weekly scorecard: $why" }) }
         }
     }
 
@@ -329,7 +334,7 @@ class HeadsDownViewModel(
      * user was asked about is allowed. The card is gone by the second step, so
      * its failure shows over the page.
      */
-    fun allowTool(question: HeadsDownQuestion) {
+    fun allowTool(question: HeadsDownQuestion, inChatToo: Boolean = false) {
         val tool = allowableTool(question) ?: return
         act(ActionKey.question(question.id)) {
             clearError(ActionKey.ALLOW_TOOL)
@@ -337,7 +342,7 @@ class HeadsDownViewModel(
             settle(question)
             if (signingOut.value) return@act
             val why = try {
-                if (api.allowHeadsDownTool(tool)) return@act
+                if (tools.allowTool(tool, chat = inChatToo, headsDown = true)) return@act
                 "it or its suggested risk changed after this prompt was shown, or the server removed it."
             } catch (e: CancellationException) {
                 throw e
@@ -347,6 +352,14 @@ class HeadsDownViewModel(
             val error = "The call was approved, but ${tool.id} still asks each time: $why"
             _state.update { it.copy(actionErrors = it.actionErrors + (ActionKey.ALLOW_TOOL to error)) }
         }
+    }
+
+    fun setToolRisk(question: HeadsDownQuestion, risk: ToolRisk) {
+        questionMcpTool(question)?.let { promptTools.setRisk(it, risk) }
+    }
+
+    fun setToolTrust(question: HeadsDownQuestion, trusted: Boolean) {
+        questionMcpTool(question)?.let { promptTools.setTrusted(it, trusted) }
     }
 
     fun dismiss(question: HeadsDownQuestion) = act(ActionKey.question(question.id)) {
@@ -409,35 +422,6 @@ class HeadsDownViewModel(
     private fun dropSentDraft(key: String, sent: String) =
         _state.update { if (it.drafts[key].orEmpty() == sent) it.copy(drafts = it.drafts - key) else it }
 
-    // ---- routines ----
-
-    fun toggleRoutine(routine: HeadsDownRoutine) =
-        changeRoutines { api.setHeadsDownRoutineEnabled(routine.name, !routine.enabled) }
-
-    fun deleteRoutine(routine: HeadsDownRoutine) = changeRoutines { api.deleteHeadsDownRoutine(routine.name) }
-
-    fun reloadRoutines() = changeRoutines { api.reloadHeadsDownRoutines() }
-
-    /** Null closes the form. */
-    fun setRoutineForm(form: RoutineForm?) = _state.update {
-        it.copy(routineForm = form, actionErrors = if (form == null) it.actionErrors - ActionKey.ROUTINE_FORM else it.actionErrors)
-    }
-
-    fun saveRoutine() {
-        val form = _state.value.routineForm?.takeIf { it.ready } ?: return
-        changeRoutines(ActionKey.ROUTINE_FORM) {
-            api.createHeadsDownRoutine(form.toRoutine()).also {
-                _state.update { if (it.routineForm == form) it.copy(routineForm = null) else it }
-            }
-        }
-    }
-
-    private fun changeRoutines(key: String = ActionKey.ROUTINES, change: suspend () -> HeadsDownRoutines) = act(key) {
-        val routines = change()
-        routinesVersion++
-        _state.update { it.copy(routines = routines, routinesError = null) }
-    }
-
     /**
      * Runs one action at a time per control, so a double tap can't act twice.
      * It does nothing once the user signs out.
@@ -446,7 +430,7 @@ class HeadsDownViewModel(
     private fun act(key: String, action: suspend () -> Unit) {
         if (signingOut.value || key in _state.value.busy) return
         _state.update { it.copy(busy = it.busy + key, actionErrors = it.actionErrors - key) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
             } catch (e: CancellationException) {

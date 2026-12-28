@@ -152,7 +152,7 @@ private fun ModelPicker(draft: HeadsDownConfig, state: HeadsDownSettingsState, e
 
 /** [items] gets a function that closes the menu. */
 @Composable
-private fun Dropdown(description: String, label: String, items: @Composable (close: () -> Unit) -> Unit) {
+internal fun Dropdown(description: String, label: String, items: @Composable (close: () -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { open = true }, modifier = Modifier.semantics { contentDescription = "$description: $label" }) { Text(label) }

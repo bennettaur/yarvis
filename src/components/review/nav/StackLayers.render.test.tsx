@@ -94,24 +94,35 @@ describe("pickedByDefault", () => {
   });
 });
 
+/** Holds the ticks the way ReviewNav does, so a click changes what renders. */
+function Harness(props: {
+  refs: PrRef[];
+  held: string[];
+  adding: boolean;
+  onAdd: (refs: PrRef[]) => Promise<void>;
+}) {
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
+  return createElement(StackLayers, {
+    refs: props.refs,
+    heldRefKeys: new Set(props.held),
+    adding: props.adding,
+    overrides,
+    onToggle: (key, picked) => setOverrides((prev) => new Map(prev).set(key, picked)),
+    onAdd: props.onAdd,
+  });
+}
+
+/**
+ * Joins the picker's load of the same stack and shows when it fails. The picker
+ * sees the failure in the same render, and any lookup it went on to start would
+ * begin in that render's effects, before the probe's text is read.
+ */
+function FailureProbe() {
+  const { error } = usePrStack(ref(70));
+  return createElement("p", { id: "probe" }, error ?? "");
+}
+
 describe("StackLayers", () => {
-  /** Holds the ticks the way ReviewNav does, so a click changes what renders. */
-  function Harness(props: {
-    refs: PrRef[];
-    held: string[];
-    adding: boolean;
-    onAdd: (refs: PrRef[]) => Promise<void>;
-  }) {
-    const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
-    return createElement(StackLayers, {
-      refs: props.refs,
-      heldRefKeys: new Set(props.held),
-      adding: props.adding,
-      overrides,
-      onToggle: (key, picked) => setOverrides((prev) => new Map(prev).set(key, picked)),
-      onAdd: props.onAdd,
-    });
-  }
   const mount = async (
     refs: PrRef[],
     held: string[],
@@ -151,13 +162,6 @@ describe("StackLayers", () => {
 
   it("stops looking stacks up once a lookup fails", async () => {
     const asked = serveStacks({ 70: "fail", 71: stackOf([entry(70), entry(71), entry(72)]) });
-    // Joins the picker's load of the same stack and shows when it fails. The
-    // picker sees the failure in the same render, and any lookup it went on to
-    // start would begin in that render's effects, before the probe's text is read.
-    function FailureProbe() {
-      const { error } = usePrStack(ref(70));
-      return createElement("p", { id: "probe" }, error ?? "");
-    }
     const mounted = await mountForInteraction(
       createElement(
         "div",

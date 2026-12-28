@@ -1,12 +1,21 @@
 package dev.yarvis.android.api
 
+import dev.yarvis.android.data.CodePromptState
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -307,6 +316,21 @@ class YarvisClientTest {
     }
 
     @Test
+    fun `rating a tool and trusting its server ask for a code when one is due`() = runTest {
+        repeat(2) {
+            server.enqueue(json(403, """{"error":"reauth_required"}"""))
+            server.enqueue(json(200, """{"verifiedAt":1}"""))
+            server.enqueue(json(200, """{"updated":["mcp:slack:send"]}"""))
+            codes.add("123456")
+        }
+        client.rateTool(SeenTool("mcp:slack:send", "h1"), suggestedRisk = "write", risk = "read")
+        client.trustMcpServer(McpServer("s1", "Slack", endpointHash = "e1"), trusted = true)
+
+        assertEquals(2, prompts)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
     fun `a mistyped code asks again`() = runTest {
         server.enqueue(json(403, """{"error":"reauth_required"}"""))
         server.enqueue(json(403, """{"error":"wrong code"}"""))
@@ -490,5 +514,35 @@ class YarvisClientTest {
         server.enqueue(json(200, "[]"))
         client.permissions("ws 1/claude")
         assertEquals("/api/sidecar/api/attention/permissions?sessionKey=ws%201%2Fclaude", server.next().target)
+    }
+
+    @Test
+    fun `an answer waiting for a code is dropped when its scope ends, whatever is typed after`() = runBlocking {
+        server.enqueue(json(403, """{"error":"reauth_required"}"""))
+        val prompt = CodePromptState()
+        val client = YarvisClient(server.url("/"), "tok-123", testHttp, codePrompt = prompt)
+        val answer = launch { client.answerApproval("ap1", approve = true) }
+        prompt.asking.first { it }
+
+        answer.cancelAndJoin()
+        prompt.submit("123456")
+
+        assertFalse(prompt.asking.value)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `answers are decoded off the caller's thread`() = runBlocking {
+        var decodedOn: Thread? = null
+        val recording = object : DeserializationStrategy<String> by String.serializer() {
+            override fun deserialize(decoder: Decoder): String {
+                decodedOn = Thread.currentThread()
+                return decoder.decodeString()
+            }
+        }
+        server.enqueue(json(200, "\"hi\""))
+
+        assertEquals("hi", Rest(server.url("/"), testHttp, null).get("api/x", recording))
+        assertNotEquals(Thread.currentThread(), decodedOn)
     }
 }

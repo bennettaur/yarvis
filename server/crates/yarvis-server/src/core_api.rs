@@ -28,6 +28,7 @@ use crate::auth::fresh::Fresh;
 use crate::auth::{Admin, Authed, Read, Scope, Terminal};
 use crate::error::ApiError;
 use crate::factory_lines::{self, FactoryLine};
+use crate::features::code_mode;
 use crate::features::factory::containers::launch;
 use crate::features::factory::lines::check_repos_registered;
 use crate::harness::AgentHarness;
@@ -71,6 +72,7 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_color_theme", Scope::Admin),
     ("set_terminal_font_size", Scope::Admin),
     ("set_channel_messaging", Scope::Admin),
+    ("set_code_mode", Scope::Admin),
     ("set_factory_lines", Scope::Admin),
     ("set_factory_in_flight_warning", Scope::Admin),
     ("set_factory_github_app_client_id", Scope::Admin),
@@ -143,6 +145,14 @@ async fn handle(
         check_repos_registered(state.db.pool()?, &lines)
             .await
             .map_err(failed)?;
+    }
+    // Checked before the switch goes on, so Settings says what is missing
+    // rather than the assistant finding out in a chat.
+    if command == "set_code_mode" {
+        let Enabled { enabled } = parse(args.clone())?;
+        if enabled {
+            code_mode::check_ready().await.map_err(failed)?;
+        }
     }
     tokio::task::spawn_blocking(move || run(&state, &command, args))
         .await
@@ -531,6 +541,11 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_channel_messaging" => {
             let Enabled { enabled } = parse(args)?;
             settings.set_channel_messaging(enabled).map_err(failed)?;
+            value(view())
+        }
+        "set_code_mode" => {
+            let Enabled { enabled } = parse(args)?;
+            settings.set_code_mode(enabled).map_err(failed)?;
             value(view())
         }
         "set_disk_thresholds" => {

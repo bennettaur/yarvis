@@ -361,6 +361,30 @@ mod memory {
         }
 
         #[tokio::test]
+        async fn offers_the_closest_memory_however_many_others_share_its_words() {
+            let (app, old) = with_old("on").await;
+            answer(&app, "m1");
+            // Old enough that its strength is at the floor.
+            sqlx::query(
+                "UPDATE memories SET confirmed_at = now() - interval '40 years' WHERE id = $1",
+            )
+            .bind(old)
+            .execute(app.api.db())
+            .await
+            .unwrap();
+            // As many as the check reads, holding every word but far in meaning.
+            for _ in 0..6 {
+                let far = MemoryWrite {
+                    search_text: Some("Acme".into()),
+                    ..MemoryWrite::default()
+                };
+                store(&app).add(&Embedder::Hash, NEW, far).await.unwrap();
+            }
+            let (_, replaced) = remember(&app, NEW, MemoryWrite::default()).await;
+            assert_eq!(replaced, Some(old));
+        }
+
+        #[tokio::test]
         async fn on_adds_the_memory_as_usual_when_unsure_or_when_the_model_fails() {
             for reply in [Some("_none"), None] {
                 let (app, _) = with_old("on").await;
@@ -512,13 +536,29 @@ mod memory {
             answer(&app, "m1");
             let deps = crate::tool_families::deps(&app.api, "s");
             let family = yarvis_server::features::memory::tools::tools(&deps);
+            sqlx::query(
+                "INSERT INTO memory_entities (memory_id, type, name) \
+                 VALUES ($1, 'organization', 'Acme')",
+            )
+            .bind(old)
+            .execute(app.api.db())
+            .await
+            .unwrap();
             let out = crate::tool_families::call(
                 &family,
                 "remember",
-                json!({ "content": NEW, "kind": "fact" }),
+                json!({ "content": NEW, "kind": "fact", "entities": [] }),
             )
             .await;
             assert_eq!(out["supersededId"], old.to_string());
+            // It keeps what the replaced memory named when it lists nothing.
+            let names: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM memory_entities WHERE memory_id::text = $1")
+                    .bind(out["id"].as_str())
+                    .fetch_all(app.api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(names, ["Acme"]);
             assert_eq!(current(&app).await, [NEW]);
         }
     }
@@ -568,11 +608,17 @@ mod memory {
             answer(&app, "save");
             let model = ScriptedModel::new(vec![
                 Step::text("Nothing much."),
-                Step::text(&format!("fact: {NEW}")),
+                Step::text(&format!("fact: {NEW}\norganization: payments team")),
             ]);
             say(&app, model, MESSAGE, None).await;
             let record = recorded(&app, SAVE).await;
             assert_eq!(record["acted"], true);
+            let named: Vec<(String, String)> =
+                sqlx::query_as("SELECT type, name FROM memory_entities")
+                    .fetch_all(app.api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(named, [("organization".into(), "payments team".into())]);
             assert_eq!(record["subject"], MESSAGE);
             assert_eq!(record["detail"], NEW);
             assert_eq!(record["outcome"], "not-saved");

@@ -193,6 +193,22 @@ describe("DecisionModelSection", () => {
     expect(JSON.parse(saved?.body ?? "{}")).toEqual({ pickSpecialists: true });
   });
 
+  it("turns on the web page check on its own", async () => {
+    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED };
+    const mounted = await mountForInteraction(createElement(DecisionModelSection));
+    unmount = mounted.unmount;
+    const box = () =>
+      [...mounted.host.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("Check web pages the assistant reads"))
+        ?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    await waitFor(() => box()?.disabled === false, "the saved model to load");
+    box()?.click();
+    await waitFor(() => calls.some((c) => c.method === "PATCH"), "the save");
+    const saved = calls.find((c) => c.method === "PATCH");
+    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ checkWebPages: true });
+    await waitFor(() => box()?.checked === true, "the saved switch");
+  });
+
   it("offers the playground only once a model is chosen", async () => {
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;

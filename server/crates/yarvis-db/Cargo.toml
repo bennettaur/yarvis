@@ -16,7 +16,7 @@ rand = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"] }
 # Runtime queries only, so builds need no database.
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "derive", "json", "chrono", "uuid"] }
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["time"] }
 tracing = "0.1"

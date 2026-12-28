@@ -235,6 +235,23 @@ private func repo(_ id: String) -> Repo {
         #expect(!form.needsReload && form.drafts.map(\.line.id) == ["a"] && form.unreadableMessage != nil)
     }
 
+    @Test func knowsWhetherAReloadWouldLoseAnEdit() throws {
+        var form = FactoryLinesForm()
+        #expect(!form.hasEdits)
+        form.adopt(try settings("[\(Self.fullLine),\(Self.otherLine)]"))
+        #expect(!form.hasEdits)
+        let loaded = form
+        form.drafts[1].line.name = "Mine"
+        #expect(form.hasEdits)
+        form.drafts[1].line.name = loaded.drafts[1].line.name
+        #expect(!form.hasEdits)
+        form.drafts.append(.new(after: form.drafts))
+        #expect(form.hasEdits)
+        form = loaded
+        form.drafts.removeLast()
+        #expect(form.hasEdits)
+    }
+
     @Test func aSavedLineKeepsItsRow() throws {
         let before = FactoryLineDraft.drafts(try lines("[\(Self.otherLine)]"))
         let after = FactoryLineDraft.drafts(try lines("[\(Self.fullLine),\(Self.otherLine)]"), previous: before)
@@ -327,17 +344,17 @@ private func repo(_ id: String) -> Repo {
             == .object(["verificationChecks": .array([.string("summary")])]))
     }
 
-    @Test func takingARepoOffTheAppTurnsSignedApprovalOffFirst() {
+    @Test func takingARepoOffTheAppTurnsSignedApprovalOff() throws {
         var saved = repo("r1")
         saved.requireSignedApproval = true
         var d = ReposRules.Draft(saved)
         d.githubIdentity = "user"
-        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl)
-            == .init(required: false, beforeRepoUpdate: true))
+        #expect(try ReposRules.update(d, latest: saved).get().json
+            == .object(["githubIdentity": .string("user"), "requireSignedApproval": .bool(false)]))
         saved.requireSignedApproval = false
         d = ReposRules.Draft(saved)
         d.githubIdentity = "user"
-        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl) == nil)
+        #expect(try ReposRules.update(d, latest: saved).get().json == .object(["githubIdentity": .string("user")]))
     }
 
     @Test func containerSetupShowsOnlyForARepoThatBuildsOnLinux() {

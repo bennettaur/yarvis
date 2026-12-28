@@ -24,6 +24,10 @@ bottom. When one kind can't be loaded, the page says so and shows the rest.
 **New** adds a job, a routine or a watch. Only the assistant schedules chat
 tasks: ask it in a chat. A watch added here is checked every hour for 7 days.
 
+In the Android app the page is under **More → Automations**. It reads the lists
+again every 30 seconds while it is open, and the scheduled jobs every 5 while one
+runs. A watch's comments are with its work stream on the **Heads down** tab.
+
 ## Scheduled jobs
 
 Each job is a cron schedule, a prompt, and the agent that answers it. Every run
@@ -157,8 +161,7 @@ it may read. With nothing chosen it digests nothing. There are two choices:
   workspace gets a directory of its own, so it isn't covered until you tick it.
 - **All Yarvis workspaces, including new ones.** Off by default. It covers
   every workspace under your current workspaces folder, archived ones
-  included, and every one you create later, without asking again. The Mac app
-  doesn't show this choice yet, and saving there keeps it.
+  included, and every one you create later, without asking again.
 
 All Yarvis workspaces covers sessions started inside a workspace's folder. It
 leaves out these, because their sessions mostly follow text you didn't write,

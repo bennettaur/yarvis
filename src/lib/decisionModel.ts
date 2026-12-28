@@ -30,6 +30,8 @@ export interface DecisionModelConfig {
   decideMemory: DecisionMode;
   /** Ask it about each place a report's malicious-intent check looked at, and record the answer. */
   reviewTriage: TrialMode;
+  /** Let it flag a web page the assistant fetched as malicious or a prompt injection. */
+  checkWebPages: boolean;
 }
 
 export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
@@ -41,6 +43,7 @@ export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
   triageAttention: "off",
   decideMemory: "off",
   reviewTriage: "off",
+  checkWebPages: false,
 };
 
 export async function getDecisionModelConfig(): Promise<DecisionModelConfig> {

@@ -1,5 +1,8 @@
 package dev.yarvis.android.ui.voice
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import dev.yarvis.android.FakeChatApi
 import dev.yarvis.android.FakePrefs
 import dev.yarvis.android.MainDispatcherRule
@@ -9,9 +12,8 @@ import dev.yarvis.android.api.ChatMessageMetadata
 import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatTurns
 import dev.yarvis.android.ui.chat.ChatThreadViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
+import dev.yarvis.android.testWrites
+import dev.yarvis.android.ui.headsdown.FakeHeadsDownApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -45,7 +47,7 @@ class ChatVoiceViewModelTest {
     // Lazy, since a view model needs the rule's main dispatcher.
     private val turns = ChatTurns(chat, scope)
     private val signingOut = MutableStateFlow(false)
-    private val thread by lazy { ChatThreadViewModel(chat, FakePrefs(), turns, "s1") }
+    private val thread by lazy { ChatThreadViewModel(chat, FakeHeadsDownApi(), FakePrefs(), turns, testWrites(), "s1") }
     private val voice by lazy {
         val devices = VoiceDevices({ true }, microphone, speaker, FakeFocus())
         ChatVoiceViewModel(api, devices, thread, app, signingOut).session.also { it.setVisible(true) }

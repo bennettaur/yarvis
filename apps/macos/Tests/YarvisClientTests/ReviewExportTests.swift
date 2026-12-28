@@ -70,8 +70,129 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it."))
         #expect(md.contains("- **[high] Race** (`a.ts`) (No line given)\n  > d\n"))
         #expect(md.contains("- **[low] Old**\n  > d"))
-        #expect(md.contains("- **Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
+        #expect(md.contains("- **[low] Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
         #expect(report.check("quality")?.findings.map(\.commentDetail) == ["d\n\nSuggested fix: Close it.", "d", "d"])
+    }
+
+    private func split(_ report: VerificationReport, at heading: String) throws -> (before: String, after: String) {
+        let parts = verificationReportMarkdown(input(report: report), nonce: "n").components(separatedBy: "## \(heading)\n")
+        try #require(parts.count == 2)
+        return (parts[0], parts[1])
+    }
+
+    @Test func listsWhatTheSecondOpinionDisprovedUnderItsOwnHeadingAndOnlyThere() throws {
+        let opinion = FindingOpinion(verdict: "disagree", reason: "Guarded above", path: "a.py", line: 9)
+        func gone(_ title: String) -> VerificationFinding {
+            VerificationFinding(title: title, detail: "d", severity: "medium", path: "a.py", line: 4, secondOpinion: opinion,
+                                folded: true)
+        }
+        let report = VerificationReport(
+            claims: VerificationClaims(items: [], gaps: [gone("Gap gone")]),
+            risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [], concerns: [
+                VerificationConcern(title: "Risk gone", detail: "d", secondOpinion: opinion, severity: "medium", folded: true),
+                VerificationConcern(title: "Risk kept", detail: "d", severity: "low"),
+            ]),
+            bugs: VerificationCheck(status: "issues", findings: [gone("Bug gone")]))
+        let (before, after) = try split(report, at: "Disproved by the second opinion")
+        for title in ["Bug gone", "Risk gone", "Gap gone"] {
+            #expect(!before.contains(title))
+            #expect(after.components(separatedBy: title).count == 2)
+        }
+        #expect(after.contains("  > Second opinion disagrees (`a.py:9`): Guarded above"))
+        #expect(before.contains("## Bugs\n\nNone left: see \"Disproved by the second opinion\"."))
+        #expect(before.contains("Risk kept"))
+    }
+
+    @Test func listsWhatTheReviewerRejectedAndSaysSoOnOneInView() throws {
+        let answer = RejectedBefore.Answer(runId: "r", section: "bugs", kind: "finding", itemKey: "k",
+                                           item: FeedbackItem(title: "Null read", detail: "d"))
+        func finding(_ title: String, _ rejected: RejectedBefore, folded: Bool? = nil) -> VerificationFinding {
+            VerificationFinding(title: title, detail: "d", severity: "low", path: "a.py", line: 4, folded: folded,
+                                rejectedBefore: rejected)
+        }
+        let report = VerificationReport(
+            security: VerificationCheck(status: "issues", findings: [
+                finding("Open hole", RejectedBefore(reason: "Never null", answers: [answer])),
+                finding("Other", RejectedBefore(reason: nil, answers: [])),
+            ]),
+            bugs: VerificationCheck(status: "issues", findings: [
+                finding("Null read", RejectedBefore(reason: "Never null", answers: [answer], folds: true), folded: true),
+            ]))
+        let (before, after) = try split(report, at: "You rejected this before")
+        #expect(before.contains("None left: see \"You rejected this before\"."))
+        #expect(before.contains("Open hole") && !before.contains("Null read"))
+        #expect(before.contains("  > You rejected this before: Never null"))
+        #expect(before.contains("> You rejected one like this before\n"))
+        #expect(after.contains("Null read") && after.contains("  > Your reason: Never null"))
+        #expect(!(before + after).contains("Disproved by the second opinion"))
+    }
+
+    @Test func namesBothHeadingsWhenACheckHasNothingLeft() {
+        func folded(_ change: (inout VerificationFinding) -> Void) -> VerificationFinding {
+            var f = VerificationFinding(title: "t", detail: "d", severity: "medium")
+            f.folded = true
+            change(&f)
+            return f
+        }
+        let report = VerificationReport(bugs: VerificationCheck(status: "issues", findings: [
+            folded { $0.secondOpinion = FindingOpinion(verdict: "disagree", reason: "no") },
+            folded { $0.rejectedBefore = RejectedBefore(reason: "Single thread", answers: [], folds: true) },
+        ]))
+        #expect(verificationReportMarkdown(input(report: report), nonce: "n")
+            .contains("None left: see \"Disproved by the second opinion\" and \"You rejected this before\"."))
+    }
+
+    @Test func saysHowWellEachClaimIsBackedAndWhatThePRDoesntMention() {
+        var claim = VerificationClaim(claim: "Backs off", source: "title", status: "verified", evidence: "It doubles the wait.",
+                                      path: "up.ts", line: 20, support: "tested", test: .init(path: "up.test.ts", line: 8))
+        claim.behaviours = [SeenBehaviour(behaviour: "Waits longer each time", path: "up.ts", line: 21)]
+        var claims = VerificationClaims(items: [claim], gaps: [], unclaimed: [
+            SeenBehaviour(behaviour: "Deletes the draft", path: "up.ts", line: 30),
+            SeenBehaviour(behaviour: "Logs each try", path: "up.ts", minor: true),
+        ], blindNotes: ["Not read: a.ts"])
+        func md() -> String { verificationReportMarkdown(input(report: VerificationReport(claims: claims)), nonce: "n") }
+        #expect(md().contains("## Claim ledger\n\n- **[verified, tested] Backs off** (from title) (`up.ts:20`)\n  > It doubles the wait.\n  > Test: (`up.test.ts:8`)\n  > Covers: Waits longer each time (`up.ts:21`)"))
+        #expect(md().contains("### Not in the description\n\n- **Deletes the draft** (`up.ts:30`)\n- **[minor] Logs each try** (`up.ts`)\n\n- Not read: a.ts"))
+        claims.claimsNotMatched = 1
+        claims.items[0].proof = ClaimProof(outcome: "not-proved", reason: "Passes without it.", current: true)
+        #expect(md().contains("### No listed claim covers this\n"))
+        #expect(md().contains("Not proved: Passes without it."))
+        claims = VerificationClaims(items: [], gaps: [])
+        #expect(md().contains("## Claims\n"))
+    }
+
+    @Test func carriesThemeProofTheScoreBeforeTestsAndWhatEachMitigationLimits() {
+        func theme(_ title: String, _ risk: String, why: String = "", proofs: [VerificationProof]? = [],
+                   missing: String = "") -> ChangeTheme {
+            ChangeTheme(title: title, description: "What \(title) does.", risk: risk, cohesion: "core", question: "",
+                        files: [.init(path: "a.ts")], riskWhy: why, proofs: proofs, unmitigated: missing)
+        }
+        let change = VerificationChange(kind: "logic", title: "Retry", reach: "core", evidence: "proven", sensitive: false, count: 1,
+                                        check: "It stops", path: "up.ts", line: 3, band: 4,
+                                        proof: VerificationProof(text: "Gives up", path: "up.test.ts", line: 20), fix: "Add a cap test")
+        let report = VerificationReport(
+            mustRead: [VerificationMustRead(path: "up.ts", reason: "Does it stop?", why: "It would retry forever.")],
+            changeMap: VerificationChangeMap(intent: "i", themes: [
+                theme("Retry", "high", why: "It hangs.", proofs: [VerificationProof(text: "Stops at three", path: "up.test.ts", line: 9)],
+                      missing: "A timeout."),
+                theme("Docs", "none"), theme("Wiring", "low", why: "Off by default."), theme("Old", "low", proofs: nil),
+            ], unmapped: []),
+            risk: VerificationRisk(
+                level: "high", clientImpact: "", mitigations: [
+                    VerificationMitigation(text: "Rate limit", addresses: "Retry", path: "lim.ts", line: 2),
+                ], concerns: [],
+                impact: VerificationImpact(band: 4, highestChangeBand: 4, load: 1, raisedByVolume: 0, counts: ["logic": 1],
+                                           changes: [change], potentialBand: 5)))
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        for text in ["It would retry forever.", "Stops at three (`up.test.ts:9`)", "A timeout.", "Gives up (`up.test.ts:20`)",
+                     "Add a cap test", "Rate limit (limits: Retry) (`lim.ts:2`)", "5/5"] {
+            #expect(md.contains(text), "\(text)")
+        }
+        #expect(md.contains("  > Risk: It hangs.\n  > Proof it's handled:\n  > - Stops at three (`up.test.ts:9`)\n  > Not covered: A timeout."))
+        #expect(md.contains("- **Docs** (core, no risk)\n  > What Docs does.\n  > Files:"))
+        #expect(md.contains("  > Proof: Gives up (`up.test.ts:20`)\n  > To prove it: Add a cap test"))
+        // Only Wiring: Docs has no risk to prove, and Old is from before themes carried proof.
+        #expect(md.lowercased().components(separatedBy: "none found").count == 2)
     }
 
     @Test func wrapsAPathHoldingBackticksInALongerRun() {
@@ -108,10 +229,36 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("- **[high] Untested**\n  > d\n  > Coding session disagrees: b is generated"))
     }
 
+    @Test func saysWhichCommitAReusedResultIsFrom() {
+        var kept = ChecklistRun(id: "a", status: "succeeded", live: false, headSha: "0123456789", current: true, startedAt: "")
+        kept.reusedFrom = "0123456789"
+        #expect(verificationReportMarkdown(input(items: [item("Risk", result: kept)]), nonce: "n")
+            .contains("| Risk | current head, reused from 0123456 |"))
+    }
+
     @Test func fencesTheFlowLongerThanAnyBacktickRun() {
         var report = VerificationReport()
         report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "flowchart LR\n a[\"````\"]")
         #expect(verificationReportMarkdown(input(report: report), nonce: "n").contains("`````mermaid\nflowchart LR"))
+    }
+
+    @Test func saysWhenAnOlderReportsDiagramWasTooLargeToKeep() {
+        var report = VerificationReport()
+        report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "", tooLarge: true)
+        #expect(verificationReportMarkdown(input(report: report), nonce: "n").contains("The diagram was too large and was dropped."))
+    }
+
+    @Test func writesAFlowsGraphAsMermaid() {
+        var report = VerificationReport()
+        let nodes = [
+            PrGraphNode(id: "route", kind: "endpoint"),
+            PrGraphNode(id: "store", kind: "table", file: "src/store.ts"),
+            PrGraphNode(id: "cache", kind: "table", file: "src/cache.ts", changed: false),
+        ]
+        report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "", graph: PrGuideGraph(nodes: nodes, edges: []))
+        let markdown = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(markdown.contains("```mermaid\nflowchart LR\n  n0[\"route · endpoint\"]"))
+        #expect(markdown.contains("their file is missing or cut short: `store`."))
     }
 
     @Test func listsCIEntriesAndSaysWhenThereAreNone() {
@@ -210,7 +357,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         {
           "tests": { "status": "issues", "findings": [
             { "title": "Untested", "detail": "d", "severity": "high", "path": "a.ts", "line": 2,
-              "secondOpinion": { "verdict": "disagree", "reason": "b.ts covers it", "path": "b.ts", "line": 9, "sameModel": true } }
+              "secondOpinion": { "verdict": "disagree", "reason": "b.ts covers it", "path": "b.ts", "line": 9, "quote": "if ok:", "sameModel": true } }
           ] },
           "secondOpinion": {
             "status": "issues", "findings": [{ "title": "Two tabs race", "detail": "d", "severity": "medium" }],
@@ -220,7 +367,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         }
         """#.utf8))
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
-        #expect(md.contains("- **[high] Untested** (`a.ts:2`)\n  > d\n  > Second opinion disagrees (same model as this check) (`b.ts:9`): b.ts covers it"))
+        #expect(md.contains("- **[high] Untested** (`a.ts:2`)\n  > d\n  > Second opinion disagrees (same model as this check) (`b.ts:9`): b.ts covers it `if ok:`"))
         #expect(md.contains("## Second opinion\n\n- **[medium] Two tabs race**\n  > d\n\nRan on sonnet with the claude harness."))
         #expect(md.contains("Same model as Test quality, so it may share their blind spots."))
         #expect(resultVerdict(section: "secondOpinion", report: report)
@@ -256,16 +403,12 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
     @Test func saysWhyACheckWasntNeededInsteadOfThatItPassed() throws {
         let report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
         {
-          "malice": { "status": "pass", "findings": [], "notNeeded": "Not needed: no tripwire." },
           "rollout": { "status": "pass", "findings": [], "notNeeded": "Not needed: no migration." }
         }
         """#.utf8))
-        for section in ["malice", "rollout"] {
-            #expect(resultVerdict(section: section, report: report) == ReportChip("Not needed", .muted))
-        }
+        #expect(resultVerdict(section: "rollout", report: report) == ReportChip("Not needed", .muted))
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
         #expect(md.contains("## Rollout\n\nNot needed: no migration."))
-        #expect(md.contains("Not needed: no tripwire."))
     }
 
     @Test func includesRiskTripwiresAndTheApproach() {

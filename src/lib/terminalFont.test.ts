@@ -15,6 +15,7 @@ mock.module("@tauri-apps/api/core", () => ({
 
 const {
   DEFAULT_TERMINAL_FONT_SIZE,
+  fontSizeToFit,
   getTerminalFontSize,
   loadTerminalFontSize,
   MAX_TERMINAL_FONT_SIZE,
@@ -66,6 +67,16 @@ describe("terminal font size", () => {
     setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
     await settle();
     saved.length = 0;
+  });
+
+  it("scales text so the columns fill the width, up to the user's size", () => {
+    // happy-dom has no canvas, so a cell counts as 0.6 of the font size.
+    expect(fontSizeToFit(600, 100)).toBe(10);
+    expect(fontSizeToFit(605, 100)).toBe(10);
+    expect(fontSizeToFit(5000, 100)).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    expect(fontSizeToFit(100, 100)).toBe(6);
+    setTerminalFontSize(12);
+    expect(fontSizeToFit(5000, 100)).toBe(12);
   });
 
   it("steps by one and resets to the default", () => {

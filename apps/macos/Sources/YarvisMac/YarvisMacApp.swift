@@ -91,8 +91,9 @@ struct MainView: View {
             // and the selection highlight reach them too.
             List(selection: Binding($app.section)) {
                 SwiftUI.Section {
+                    let waiting = attentionWaitingByPage(app.attention?.items ?? [])
                     ForEach(Section.top, id: \.self) { page in
-                        Label(page.title, systemImage: page.symbol)
+                        SidebarRow(page: page, waiting: waiting[page.rawValue] ?? 0)
                     }
                 }
                 SwiftUI.Section {
@@ -140,13 +141,14 @@ struct MainView: View {
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
         case .prs: if let prs = app.prs { PrsView(model: prs) }
         case .review: if let review = app.review { ReviewView(model: review) }
+        case .reflect: if let reflect = app.reflect { ReflectView(model: reflect) }
         case .issues: if let issues = app.issues { IssuesView(model: issues) }
         case .memory: if let memory = app.memory { MemoryView(model: memory) }
         case .calendar: if let calendar = app.calendar { CalendarView(model: calendar) }
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
         case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
         case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
-        case .jobs: if let jobs = app.jobs { JobsView(model: jobs) }
+        case .jobs: if let automations = app.automations { AutomationsView(model: automations) }
         case .dashboard: if let client = app.client { DashboardView(client: client) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
@@ -168,6 +170,29 @@ struct MainView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
     }
+}
+
+/// A page in the sidebar, with a dot while something waiting opens there.
+private struct SidebarRow: View {
+    let page: Section
+    let waiting: Int
+
+    var body: some View {
+        if waiting > 0 {
+            HStack {
+                label
+                Spacer()
+                Circle().fill(.orange).frame(width: 7, height: 7)
+            }
+            .help(attentionWaitingHint(waiting))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(page.title): \(attentionWaitingHint(waiting))")
+        } else {
+            label
+        }
+    }
+
+    private var label: some View { Label(page.title, systemImage: page.symbol) }
 }
 
 /// The toolbar bell: how many things are waiting, and the panel that lists them.

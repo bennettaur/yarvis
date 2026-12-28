@@ -106,6 +106,13 @@ afterEach(() => {
   opened.length = 0;
 });
 
+/** The summary of a range whose start the setter it hands out moves. */
+function RangeHost({ onSetter }: { onSetter: (set: (from: string) => void) => void }) {
+  const [from, setFrom] = useState(sha("a"));
+  onSetter(setFrom);
+  return createElement(RereviewSummary, { ctx, since: { ...since, fromHeadSha: from } });
+}
+
 describe("grouping the comments", () => {
   it("puts the open ones first, worst first, then disagreements, then the addressed", () => {
     const groups = groupComments(review.comments);
@@ -601,12 +608,13 @@ describe("RereviewSummary", () => {
       },
     });
     let moveTo: (from: string) => void = () => {};
-    function Host() {
-      const [from, setFrom] = useState(sha("a"));
-      moveTo = setFrom;
-      return createElement(RereviewSummary, { ctx, since: { ...since, fromHeadSha: from } });
-    }
-    const mounted = await mountForInteraction(createElement(Host));
+    const mounted = await mountForInteraction(
+      createElement(RangeHost, {
+        onSetter: (set) => {
+          moveTo = set;
+        },
+      }),
+    );
     unmount = mounted.unmount;
     [...mounted.host.querySelectorAll("button")]
       .find((b) => b.textContent === "What's changed")

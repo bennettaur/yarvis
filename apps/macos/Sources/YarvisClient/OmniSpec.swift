@@ -3,9 +3,8 @@ import Foundation
 // The Omni builder's layout is a json-render spec: `{ root, elements }`, where
 // each element is `{ type, props, children }` and children name other
 // elements by key. The model edits it with RFC 6902 patch lines. These follow
-// `@json-render/core` 0.21 (`applySpecPatch`, `createMixedStreamParser`,
-// `buildUserPrompt`), which the web's OmniView uses, so a layout built on one
-// client renders the same on the other.
+// `@json-render/core` 0.24 (`applySpecPatch`, `createMixedStreamParser`,
+// `buildUserPrompt`), the version the web's OmniView uses.
 
 /// One element of a spec, read from its JSON.
 public struct OmniElement: Equatable, Sendable {
@@ -88,8 +87,7 @@ extension JSONValue {
 /// spec's `state`. `$item`, `$index` and `$bindItem` only mean something
 /// inside `repeat`, and `$computed` needs functions the web registers none
 /// of, so like json-render outside those they resolve to nothing. `$cond`
-/// needs json-render's condition language, which this app doesn't have, so
-/// it resolves to nothing too.
+/// picks `$then` or `$else` with `omniCondition`.
 public func omniResolveProp(_ value: JSONValue, state: JSONValue) -> JSONValue? {
     switch value {
     case .array(let items):
@@ -100,12 +98,114 @@ public func omniResolveProp(_ value: JSONValue, state: JSONValue) -> JSONValue? 
             return nil
         }
         if let path = o["$bindState"]?.stringValue { return state.value(at: path) }
-        if o["$cond"] != nil, o["$then"] != nil, o["$else"] != nil { return nil }
+        if let cond = o["$cond"], let then = o["$then"], let otherwise = o["$else"] {
+            guard let holds = omniCondition(cond, state: state) else { return nil }
+            return omniResolveProp(holds ? then : otherwise, state: state)
+        }
         if o["$computed"]?.stringValue != nil { return nil }
         if let template = o["$template"]?.stringValue { return .string(omniFillTemplate(template, state: state)) }
         return .object(o.compactMapValues { omniResolveProp($0, state: state) })
     default:
         return value
+    }
+}
+
+/// Whether a condition holds, as json-render's `evaluateVisibility` decides
+/// it: a boolean, a list or `$and` where all must hold, `$or`, or one test of
+/// a `$state`, `$value`, `$item` or `$index`. Nil for a condition json-render
+/// throws on.
+func omniCondition(_ condition: JSONValue, state: JSONValue) -> Bool? {
+    switch condition {
+    case .bool(let b):
+        return b
+    case .array(let all):
+        return omniAll(all) { omniTest($0, state: state) }
+    case .object(let o):
+        if let and = o["$and"] {
+            guard case .array(let all) = and else { return nil }
+            return omniAll(all) { omniCondition($0, state: state) }
+        }
+        if let or = o["$or"] {
+            guard case .array(let any) = or else { return nil }
+            for child in any {
+                guard let holds = omniCondition(child, state: state) else { return nil }
+                if holds { return true }
+            }
+            return false
+        }
+        return omniTest(condition, state: state)
+    default:
+        return nil
+    }
+}
+
+private func omniAll(_ conditions: [JSONValue], _ holds: (JSONValue) -> Bool?) -> Bool? {
+    for condition in conditions {
+        guard let result = holds(condition) else { return nil }
+        if !result { return false }
+    }
+    return true
+}
+
+private func omniTest(_ condition: JSONValue, state: JSONValue) -> Bool? {
+    guard case .object(let o) = condition else { return nil }
+    let value: JSONValue?
+    if o["$index"] != nil || o["$item"] != nil {
+        value = nil
+    } else if let operand = o["$value"] {
+        value = omniResolveProp(operand, state: state)
+    } else if let path = o["$state"] {
+        guard let path = path.stringValue else { return nil }
+        value = state.value(at: path)
+    } else {
+        // json-render reads a missing path as the whole state.
+        value = state
+    }
+
+    func compare(_ operand: JSONValue, _ holds: (Double, Double) -> Bool) -> Bool {
+        guard case .number(let a) = value, case .number(let b) = omniOperand(operand, state: state) else { return false }
+        return holds(a, b)
+    }
+    let result: Bool
+    if let operand = o["eq"] {
+        result = omniStrictlyEqual(value, omniOperand(operand, state: state))
+    } else if let operand = o["neq"] {
+        result = !omniStrictlyEqual(value, omniOperand(operand, state: state))
+    } else if let operand = o["gt"] {
+        result = compare(operand, >)
+    } else if let operand = o["gte"] {
+        result = compare(operand, >=)
+    } else if let operand = o["lt"] {
+        result = compare(operand, <)
+    } else if let operand = o["lte"] {
+        result = compare(operand, <=)
+    } else {
+        result = isTruthy(value)
+    }
+    return o["not"] == .bool(true) ? !result : result
+}
+
+/// The right-hand side of a comparison: an expression is resolved, anything else is taken as it is.
+private func omniOperand(_ operand: JSONValue, state: JSONValue) -> JSONValue? {
+    guard case .object = operand else { return operand }
+    return omniResolveProp(operand, state: state)
+}
+
+/// JavaScript's `===`, except that arrays and objects never match: it
+/// compares those by reference.
+private func omniStrictlyEqual(_ a: JSONValue?, _ b: JSONValue?) -> Bool {
+    if let a, a.isContainer { return false }
+    return a == b
+}
+
+/// JavaScript's `Boolean(value)`.
+private func isTruthy(_ value: JSONValue?) -> Bool {
+    switch value {
+    case nil, .null: return false
+    case .bool(let b): return b
+    case .number(let n): return n != 0 && !n.isNaN
+    case .string(let s): return !s.isEmpty
+    case .array, .object: return true
     }
 }
 
@@ -234,11 +334,10 @@ private extension JSONValue {
 // MARK: Patches
 
 public enum OmniPatchError: Error, Equatable {
-    /// The path runs through a string, number, boolean or null.
+    /// The value being patched isn't an object or array.
     case notAContainer(String)
     /// An array segment that isn't `-` or an index at most one past the end.
-    /// json-render pads the array up to any index; the stricter bound keeps
-    /// one patch line from filling memory with nulls.
+    /// The bound keeps one patch line from filling memory with nulls.
     case badIndex(String)
     case testFailed(String)
 }
@@ -254,19 +353,10 @@ private func isIndex(_ segment: String) -> Bool {
     !segment.isEmpty && segment.allSatisfy(\.isASCII) && segment.allSatisfy(\.isNumber)
 }
 
-/// The slot a `replace`, or a parent made on the way, writes: an existing
-/// one, or the next one, which appends.
-private func writeIndex(_ segment: String, count: Int, path: String) throws -> Int {
-    if segment == "-" { return count }
+/// The slot a patch writes in an array: an existing one, or the next one, which appends.
+private func arrayIndex(_ segment: String, count: Int, path: String) throws -> Int {
     guard isIndex(segment), let i = Int(segment), i <= count else { throw OmniPatchError.badIndex(path) }
     return i
-}
-
-/// Where an `add` splices in. An index past the end appends, as JavaScript's `splice` does.
-private func insertIndex(_ segment: String, count: Int, path: String) throws -> Int {
-    if segment == "-" { return count }
-    guard isIndex(segment) else { throw OmniPatchError.badIndex(path) }
-    return min(Int(segment) ?? count, count)
 }
 
 private extension JSONValue {
@@ -290,8 +380,9 @@ private extension JSONValue {
         }
     }
 
-    /// Writes `value` at the path, making the missing containers on the way:
-    /// an array when the next segment is an index or `-`, else an object.
+    /// Writes `value` at the path, making the containers on the way where
+    /// there is none (a missing value, a null or a scalar): an array when the
+    /// next segment is an index or `-`, else an object.
     /// `insert` is `add` on an array (splice in); otherwise the slot is replaced.
     mutating func put(_ segments: ArraySlice<String>, _ value: JSONValue, insert: Bool, path: String) throws {
         guard let segment = segments.first else { return }
@@ -299,12 +390,8 @@ private extension JSONValue {
         if rest.isEmpty {
             switch self {
             case .array(var a):
-                if insert {
-                    a.insert(value, at: try insertIndex(segment, count: a.count, path: path))
-                } else {
-                    let i = try writeIndex(segment, count: a.count, path: path)
-                    if i == a.count { a.append(value) } else { a[i] = value }
-                }
+                let i = segment == "-" ? a.count : try arrayIndex(segment, count: a.count, path: path)
+                if insert || i == a.count { a.insert(value, at: i) } else { a[i] = value }
                 self = .array(a)
             case .object(var o):
                 o[segment] = value
@@ -318,29 +405,18 @@ private extension JSONValue {
         let fresh: JSONValue = isIndex(next) || next == "-" ? .array([]) : .object([:])
         switch self {
         case .array(var a):
-            let i = try writeIndex(segment, count: a.count, path: path)
-            var child = try i < a.count ? a[i].containerOr(fresh, path: path) : fresh
+            let i = try arrayIndex(segment, count: a.count, path: path)
+            var child = i < a.count && a[i].isContainer ? a[i] : fresh
             try child.put(rest, value, insert: insert, path: path)
             if i == a.count { a.append(child) } else { a[i] = child }
             self = .array(a)
         case .object(var o):
-            var child = try o[segment]?.containerOr(fresh, path: path) ?? fresh
+            var child = o[segment].flatMap { $0.isContainer ? $0 : nil } ?? fresh
             try child.put(rest, value, insert: insert, path: path)
             o[segment] = child
             self = .object(o)
         default:
             throw OmniPatchError.notAContainer(path)
-        }
-    }
-
-    /// A parent on a patch's path: a string, number or boolean in the way is
-    /// replaced, as json-render does. A null throws, since json-render fails
-    /// on one (`typeof null` is "object", so it tries to write into it).
-    func containerOr(_ fresh: JSONValue, path: String) throws -> JSONValue {
-        switch self {
-        case .array, .object: return self
-        case .null: throw OmniPatchError.notAContainer(path)
-        default: return fresh
         }
     }
 
@@ -421,8 +497,8 @@ public func parseOmniPatchLine(_ line: String) -> JSONValue? {
 
 /// Splits the model's output into prose and patch lines, as json-render's
 /// `createMixedStreamParser`: patches inside a ```` ```spec ```` fence, or a
-/// bare patch line outside one. Prose comes back a line at a time without
-/// its line break.
+/// bare patch line outside one. Prose comes back a line at a time with its
+/// line break, blank lines included.
 public struct OmniStreamParser: Sendable {
     public enum Piece: Equatable, Sendable {
         case text(String)
@@ -440,16 +516,16 @@ public struct OmniStreamParser: Sendable {
         // `split(separator: "\n")` would never match.
         var lines = buffer.components(separatedBy: "\n")
         buffer = lines.removeLast()
-        return lines.compactMap { process($0) }
+        return lines.compactMap { process($0, lineBreak: "\n") }
     }
 
     public mutating func flush() -> [Piece] {
         defer { buffer = "" }
-        guard !buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        return process(buffer).map { [$0] } ?? []
+        guard !buffer.isEmpty else { return [] }
+        return process(buffer, lineBreak: "").map { [$0] } ?? []
     }
 
-    private mutating func process(_ line: String) -> Piece? {
+    private mutating func process(_ line: String, lineBreak: String) -> Piece? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if !inFence, trimmed.hasPrefix("```spec") {
             inFence = true
@@ -459,9 +535,8 @@ public struct OmniStreamParser: Sendable {
             inFence = false
             return nil
         }
-        if trimmed.isEmpty { return nil }
         if let patch = parseOmniPatchLine(trimmed) { return .patch(patch) }
-        return inFence ? nil : .text(line)
+        return inFence ? nil : .text(line + lineBreak)
     }
 }
 

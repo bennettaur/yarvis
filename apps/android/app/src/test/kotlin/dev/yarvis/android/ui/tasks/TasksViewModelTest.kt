@@ -1,11 +1,14 @@
 package dev.yarvis.android.ui.tasks
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.NewTask
 import dev.yarvis.android.api.TaskOwner
 import dev.yarvis.android.api.TaskScope
+import dev.yarvis.android.testWrites
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -29,7 +32,9 @@ class TasksViewModelTest {
         )
     }
 
-    private fun viewModel() = TasksViewModel(api, today = { "2026-11-27" })
+    private val writes = testWrites()
+
+    private fun viewModel() = TasksViewModel(api, writes, today = { "2026-11-27" })
 
     @Test
     fun `it starts on the user's own tasks and asks for no one else's`() = runTest {
@@ -249,5 +254,52 @@ class TasksViewModelTest {
         advanceUntilIdle()
         assertTrue("delete:y" in api.calls)
         assertNull(vm.state.value.pendingDelete)
+    }
+
+    @Test
+    fun `a change and an add finish after the page is left`() = runTest {
+        val change = CompletableDeferred<Unit>()
+        api.changeGate = change
+        api.createGate = change
+        val vm = viewModel()
+        vm.toggleDone(mine)
+        vm.setNewTitle("Plan")
+        vm.add()
+
+        vm.viewModelScope.cancel()
+        change.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("complete:m", "create:${NewTask("Plan", TaskScope.Daily, "2026-11-27")}"), api.calls)
+    }
+
+    @Test
+    fun `a change still waiting when the user signs out is never sent`() = runTest {
+        val change = CompletableDeferred<Unit>()
+        api.changeGate = change
+        val vm = viewModel()
+        vm.toggleDone(mine)
+
+        writes.cancel()
+        change.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), api.calls)
+    }
+
+    @Test
+    fun `a changed task leaves the list while the reload is still running`() = runTest {
+        val vm = viewModel()
+        vm.refresh()
+        advanceUntilIdle()
+        val reload = CompletableDeferred<Unit>()
+        api.openGates[TaskOwner.User] = reload
+
+        vm.toggleDone(mine)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.refreshing)
+        assertEquals(emptyList<String>(), vm.state.value.open?.map { it.id })
+        reload.complete(Unit)
     }
 }

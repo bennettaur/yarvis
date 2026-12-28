@@ -190,6 +190,29 @@ public struct FactoryPrReview: Codable, Sendable, Equatable, Identifiable {
     /// App-written reason a person must look, such as a change to CI config.
     public var appFlag: String?
     public var error: String?
+    /// What the change does that nothing asks for.
+    public var uncovered: [SeenBehaviour]?
+    /// What the change does that something asks for, with what that is.
+    public var covered: [SeenBehaviour]?
+    /// The app's words on what it couldn't check about those lists.
+    public var ledgerNotes: [String]?
+    /// The app's words on comments the change made that disagree with its code.
+    public var commentsNote: String?
+    /// What the review's model calls cost, in dollars.
+    public var costUsd: Double?
+}
+
+/// One thing a PR's code does, as readers who weren't told what it is for saw it.
+public struct SeenBehaviour: Codable, Sendable, Equatable, Hashable {
+    public var behaviour: String
+    public var path: String
+    public var line: Int?
+    /// Too small to hold the PR up.
+    public var minor: Bool?
+    /// Numbers of the ticket's criteria that ask for it, in a factory review.
+    public var criteria: [Int]?
+    /// The words of the ticket or the user that ask for it.
+    public var quote: String?
 }
 
 /// One pull request's worth of a run's work.

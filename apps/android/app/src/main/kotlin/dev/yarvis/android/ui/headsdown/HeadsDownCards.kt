@@ -24,6 +24,7 @@ import dev.yarvis.android.api.HeadsDownAnswer
 import dev.yarvis.android.api.HeadsDownQuestion
 import dev.yarvis.android.ui.Amber
 import dev.yarvis.android.ui.tasks.Chip
+import dev.yarvis.android.ui.tools.PromptToolTags
 import dev.yarvis.android.ui.workspaces.openUrl
 
 /**
@@ -48,6 +49,11 @@ internal fun QuestionCard(
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CardContent(content, links)
+            if (review == null) {
+                questionMcpTool(question)?.let { page.promptTools[it] }?.let { prompt ->
+                    PromptToolTags(prompt, armed, { viewModel.setToolRisk(question, it) }, { viewModel.setToolTrust(question, it) })
+                }
+            }
             when {
                 review != null -> MergeReviewActions(question, review, draft, onDraft, enabled, content.canApprove, viewModel)
                 question.kind == "approval" -> ApprovalActions(question, canAlwaysAllow(question, page.alwaysAsking), draft, onDraft, enabled, viewModel)
@@ -124,6 +130,9 @@ private fun ApprovalActions(
             OutlinedButton(enabled = enabled, onClick = { viewModel.allowTool(question) }) {
                 Text("Always allow this tool in heads-down mode")
             }
+            OutlinedButton(enabled = enabled, onClick = { viewModel.allowTool(question, inChatToo = true) }) {
+                Text("Always allow in heads-down mode and chat")
+            }
         }
         Button(enabled = enabled, onClick = { viewModel.answer(question, HeadsDownAnswer(choice = "approve")) }) { Text("Approve this call") }
     }
@@ -174,7 +183,7 @@ private fun PrFeedbackView(pr: PrFeedback) {
     }
 }
 
-/** A merge a pass made. It doesn't wait on the user; this makes sure they notice it. */
+/** A merge a pass made, or an instruction it sent that mentions merging. It doesn't wait on the user; this makes sure they notice it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MergeAlertCard(
@@ -190,7 +199,7 @@ internal fun MergeAlertCard(
     val context = LocalContext.current
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CardLabel("Heads down is merging a PR")
+            CardLabel(merge.heading)
             Text(merge.label, style = MaterialTheme.typography.titleMedium)
             merge.title?.takeIf { it.isNotEmpty() }?.let { Text("PR title: $it", style = MaterialTheme.typography.bodyMedium) }
             Chip(

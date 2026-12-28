@@ -338,3 +338,18 @@ public func issueSeed(navTarget: JSONValue?, title: String) -> IssueSummary? {
                         displayId: "#\(externalId)", title: title,
                         url: provider == .github ? "https://github.com/\(sourceKey)/issues/\(externalId)" : "")
 }
+
+/// How many pending items open each page, by the page's sidebar id, for the
+/// sidebar's dots. A page with none is left out. As the web's `waitingByTab`:
+/// opening the page settles nothing, so only the item going takes a dot away.
+public func attentionWaitingByPage(_ items: [AttentionItem]) -> [String: Int] {
+    let pages = ["heads-down": "heads-down", "verification-report": "reflect"]
+    return items.reduce(into: [:]) { counts, item in
+        if let type = item.navTarget?["type"]?.stringValue, let page = pages[type] { counts[page, default: 0] += 1 }
+    }
+}
+
+/// What a dot says aloud, worded as the web's `waitingHint`.
+public func attentionWaitingHint(_ count: Int) -> String {
+    count == 1 ? "1 item needs your attention" : "\(count) items need your attention"
+}

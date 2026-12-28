@@ -22,7 +22,6 @@ struct ReviewPrBarView: View {
                 Chip(text: status.label, color: Self.color(status))
                     .accessibilityLabel("Status: \(status.label)")
                 Spacer()
-                tabButton("Guided review", .guide)
                 tabButton("Story", .story)
                 tabButton("Ask Claude", .claude)
                 if let linked = bar.linkedWorkspace {
@@ -73,6 +72,7 @@ struct ReviewPrBarView: View {
 
     private var moreMenu: some View {
         Menu {
+            Button("Guided review") { workspace.openTab(ReviewTabSpec(kind: .guide, prId: pr.prId)) }
             Button("Update checkout") { bar.refreshCheckout() }
                 .disabled(bar.refreshing || pr.pr.status != "ready")
             Button("Mark reviewed here") { bar.markReviewedHere() }

@@ -386,6 +386,7 @@ mod decision_model {
             "triageAttention": "off",
             "decideMemory": "off",
             "reviewTriage": "off",
+            "checkWebPages": false,
         })
     }
 
@@ -414,6 +415,14 @@ mod decision_model {
         )
         .await;
         assert_eq!(patch(&env, r#"{"model":null}"#).await.1, off("trial"));
+    }
+
+    #[tokio::test]
+    async fn saves_the_web_page_check() {
+        let env = env().await;
+        patch(&env, r#"{"checkWebPages":true}"#).await;
+        let saved = env.api.get("/api/decision-model").await.1;
+        assert_eq!(saved["checkWebPages"], true);
     }
 
     #[tokio::test]

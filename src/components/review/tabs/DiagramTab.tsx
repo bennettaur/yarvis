@@ -74,8 +74,8 @@ export default function DiagramTab({ ctx }: { ctx: TabContext }) {
         {!latest && (
           <p className="text-sm text-zinc-400">
             No diagram yet. Run <b>Flow diagram</b> from the verification checklist: an agent finds
-            the flow the change sits in, follows it up to what starts it and down to where it ends,
-            and draws it as a flowchart with the changed steps marked.
+            the flow the change sits in, and follows it up to what starts it and down to where it
+            ends. Yarvis draws its steps and marks the ones on lines the pull request changes.
           </p>
         )}
 

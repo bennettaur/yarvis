@@ -152,20 +152,21 @@ async function checkNow() {
 
 let change: (fn: (l: TabLayout) => TabLayout) => void = () => {};
 
+function Harness() {
+  const [layout, setLayout] = useState(() => openTab(openTab(emptyLayout(), claude), session));
+  change = setLayout;
+  return createElement(ReviewTabGroups, {
+    layout,
+    onChange: setLayout,
+    contextFor: (prId) => (prId === "removed" ? null : ctx),
+    ownerOf: () => null,
+    showOwner: false,
+    empty: null,
+  });
+}
+
 /** Mounts the tab strip with the session tab showing beside another tab. */
 async function mountTabs() {
-  function Harness() {
-    const [layout, setLayout] = useState(() => openTab(openTab(emptyLayout(), claude), session));
-    change = setLayout;
-    return createElement(ReviewTabGroups, {
-      layout,
-      onChange: setLayout,
-      contextFor: (prId) => (prId === "removed" ? null : ctx),
-      ownerOf: () => null,
-      showOwner: false,
-      empty: null,
-    });
-  }
   mounted = await mountForInteraction(createElement(Harness));
   return mounted.host;
 }

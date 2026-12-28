@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ShapingApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +27,11 @@ data class PlanReviewState(
  * It keeps the plan as it was when it opened, and accepting is refused if the
  * session has changed it since. Only the user loads a newer one.
  */
-class PlanReviewViewModel(private val api: ShapingApi, private val runId: String) : ViewModel() {
+class PlanReviewViewModel(
+    private val api: ShapingApi,
+    private val runId: String,
+    private val writes: CoroutineScope,
+) : ViewModel() {
     private val _state = MutableStateFlow(PlanReviewState())
     val state: StateFlow<PlanReviewState> = _state.asStateFlow()
 
@@ -49,7 +54,7 @@ class PlanReviewViewModel(private val api: ShapingApi, private val runId: String
 
     fun accept() {
         val plan = _state.value.draft?.toAccept() ?: return
-        whileIdle {
+        whileIdle(writes) {
             try {
                 api.acceptShapingPlan(runId, plan)
                 _state.update { it.copy(accepted = true) }
@@ -65,10 +70,10 @@ class PlanReviewViewModel(private val api: ShapingApi, private val runId: String
 
     fun dismissActionError() = _state.update { it.copy(actionError = null) }
 
-    private fun whileIdle(action: suspend () -> Unit) {
+    private fun whileIdle(scope: CoroutineScope = viewModelScope, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        scope.launch {
             try {
                 action()
             } finally {

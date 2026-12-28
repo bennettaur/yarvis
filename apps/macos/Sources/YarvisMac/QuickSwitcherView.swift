@@ -39,8 +39,8 @@ final class QuickSwitchModel {
     }
 
     private func load(_ client: YarvisClient) async {
-        async let workspaceRead = result { try await client.workspaceList(badges: false) }
-        async let reviewRead = result { try await client.reviewWorkspaces() }
+        async let workspaceRead = asyncResult { try await client.workspaceList(badges: false) }
+        async let reviewRead = asyncResult { try await client.reviewWorkspaces() }
         let (workspaces, reviews) = await (workspaceRead, reviewRead)
         state.finishLoading(workspaces: workspaces, reviews: reviews)
         app.keepQuickSwitchLists(workspaces: try? workspaces.get(), reviews: try? reviews.get(), from: client)
@@ -108,10 +108,6 @@ final class QuickSwitchModel {
         }
         return true
     }
-}
-
-private func result<T: Sendable>(_ read: @Sendable () async throws -> T) async -> Result<T, Error> {
-    do { return .success(try await read()) } catch { return .failure(error) }
 }
 
 /// The view holding `window`'s keyboard focus. A text field being edited lends

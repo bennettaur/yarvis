@@ -5,8 +5,11 @@ import dev.yarvis.android.api.FactoryConfig
 import dev.yarvis.android.api.FactoryFeedSkip
 import dev.yarvis.android.api.FactoryFeeder
 import dev.yarvis.android.api.FactorySettings
+import dev.yarvis.android.api.FactoryTiming
 import dev.yarvis.android.api.NewFactoryRun
 import dev.yarvis.android.api.NewShapingRun
+import dev.yarvis.android.api.SlowStay
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -36,13 +39,13 @@ class FactoryViewModelTest {
     private val shaping = FakeShapingApi().apply { runs = listOf(shapingRun()) }
     private val workspaces = FakeWorkspacesApi().apply { repos = listOf(repo("r1")) }
 
-    private fun loaded() = FactoryViewModel(api, shaping, workspaces).also { it.refresh() }
+    private fun loaded() = FactoryViewModel(api, shaping, workspaces, testWrites()).also { it.refresh() }
 
     private val FactoryViewModel.now get() = state.value
 
     @Test
     fun `it loads every part, and the skips only when a line has a feeder`() = runTest {
-        val vm = FactoryViewModel(api, shaping, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces, testWrites())
         assertTrue(vm.now.loading)
         vm.refresh()
 
@@ -93,7 +96,7 @@ class FactoryViewModelTest {
 
     @Test
     fun `it re-reads runs and requests every ten seconds until the page is left`() = runTest {
-        val vm = FactoryViewModel(api, shaping, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces, testWrites())
         vm.resume()
         advanceTimeBy(20_001)
         assertEquals(3, api.reads.count { it == "runs" })
@@ -107,7 +110,7 @@ class FactoryViewModelTest {
 
     @Test
     fun `the timer waits for a slow answer rather than starting over`() = runTest {
-        val vm = FactoryViewModel(api, shaping, workspaces)
+        val vm = FactoryViewModel(api, shaping, workspaces, testWrites())
         val gate = CompletableDeferred<Unit>()
         api.gates["runs"] = gate
         vm.resume()
@@ -269,5 +272,45 @@ class FactoryViewModelTest {
         api.runs = listOf(run("1"), run("2"), run("1", status = "merged"))
 
         assertEquals(listOf("1" to "merged", "2" to "building"), loaded().now.runs?.map { it.id to it.status })
+    }
+
+    @Test
+    fun `working through the requests stays on one through a re-read, and ends with the whole list`() = runTest {
+        api.requests = listOf(request("a"), request("b"), request("c"))
+        val vm = loaded()
+        vm.startWalk()
+        assertEquals(listOf("a"), vm.now.shownRequests.map { it.id })
+
+        vm.skipRequest()
+        api.requests = listOf(request("new"), request("a"), request("b"), request("c"))
+        vm.refresh()
+        assertEquals(listOf("b"), vm.now.shownRequests.map { it.id })
+
+        api.requests = listOf(request("a"), request("c"))
+        vm.refresh()
+        assertEquals(listOf("c"), vm.now.shownRequests.map { it.id })
+
+        vm.skipRequest()
+        assertNull(vm.now.walk)
+        assertEquals(listOf("a", "c"), vm.now.shownRequests.map { it.id })
+    }
+
+    @Test
+    fun `showing all ends the walk`() = runTest {
+        api.requests = listOf(request("a"), request("b"))
+        val vm = loaded()
+        vm.startWalk()
+        vm.endWalk()
+        assertEquals(2, vm.now.shownRequests.size)
+    }
+
+    @Test
+    fun `stage times that can't be read keep the last ones`() = runTest {
+        api.timing = FactoryTiming(slow = listOf(SlowStay("f1", stage = "build", since = "2026-12-13T10:00:00Z", longestSeconds = 60.0)))
+        val vm = loaded()
+        api.failures["timing"] = IOException("offline")
+        vm.refresh()
+        assertEquals("f1", vm.now.timing.slow.single().runId)
+        assertEquals(listOf("Couldn't load stage times: offline"), vm.now.loadErrorLines)
     }
 }

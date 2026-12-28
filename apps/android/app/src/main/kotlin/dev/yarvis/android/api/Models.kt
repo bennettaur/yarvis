@@ -133,6 +133,8 @@ data class ChatEvent(
     val reason: String? = null,
     val id: String? = null,
     val toolId: String? = null,
+    /** The definition of the MCP tool an approval is for. */
+    val contentHash: String? = null,
     val name: String? = null,
     val server: String? = null,
     val args: JsonElement? = null,

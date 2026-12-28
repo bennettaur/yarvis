@@ -997,6 +997,17 @@ describe("HeadsDownPanel", () => {
     await waitFor(() => !option().disabled, "arming again");
   });
 
+  it("holds the risk control with the rest of the card", async () => {
+    const host = await mount(300);
+    const risk = () =>
+      host.querySelector<HTMLSelectElement>('select[aria-label="Risk of post_message"]');
+    await waitFor(() => risk() !== null, "the tool's tags");
+    expect(risk()?.disabled).toBe(true);
+    expect(buttonNamed(host, "Confirm").disabled).toBe(true);
+    await waitFor(() => risk()?.disabled === false, "arming");
+    expect(buttonNamed(host, "Confirm").disabled).toBe(false);
+  });
+
   it("holds every stream's buttons when one card's comment box opens or closes", async () => {
     streamsAnswer = [STREAM, OTHER_STREAM];
     const host = await mount(300);
@@ -1243,7 +1254,7 @@ describe("HeadsDownPanel pausing", () => {
 
   it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
     streamsAnswer = [{ ...STREAM, ship: SHIP }];
-    let host = await mount();
+    const host = await mount();
     await waitForText(host, "Mark safe to ship");
     const mark = buttonNamed(host, "Mark safe to ship");
     expect(mark.parentElement?.textContent).toContain("acme/api#12");
@@ -1265,6 +1276,12 @@ describe("HeadsDownPanel pausing", () => {
       "the confirm button to arm",
       AUTO_OPEN_ARMING_MS + 5_000,
     );
+    streamsAnswer = [
+      {
+        ...STREAM,
+        ship: { ...SHIP, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
+      },
+    ];
     confirm.click();
     await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
     expect(writes).toEqual([
@@ -1276,20 +1293,14 @@ describe("HeadsDownPanel pausing", () => {
     ]);
     await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
 
-    for (const unmount of mounted.splice(0)) unmount();
-    clearResourceCache();
-    streamsAnswer = [
-      {
-        ...STREAM,
-        ship: { ...SHIP, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
-      },
-    ];
-    host = await mount();
-    await waitForText(host, "Safe to ship at abc1234");
-    expect(host.textContent).toContain("Safe to ship at abc1234");
-    expect(host.textContent).not.toContain("Mark safe to ship");
+    const shows = (text: string) => host.textContent?.includes(text) ?? false;
+    await waitFor(() => shows("Safe to ship at abc1234"), "the list to reload with the mark");
+    expect(shows("Mark safe to ship")).toBe(false);
+
+    streamsAnswer = [{ ...STREAM, ship: SHIP }];
     buttonNamed(host, "Unmark").click();
     await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
+    await waitFor(() => shows("Mark safe to ship"), "the list to reload without the mark");
   });
 
   it("closes the confirm step when the PR moved, and reads the head again on the next press", async () => {

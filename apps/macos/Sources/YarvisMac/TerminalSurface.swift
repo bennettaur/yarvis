@@ -8,13 +8,12 @@ import YarvisClient
 /// A tab put on a terminal surface by its owner, such as a workspace's agent
 /// session. It leads the strip until the user drags it elsewhere. The owner
 /// decides what closing it does.
-struct PinnedTerminalTab: Equatable, Identifiable {
+struct PinnedTerminalTab: Equatable {
     /// Stable within the surface, such as `agent`.
     let key: String
     var title: String
     /// The PTY id, such as `ws-claude:<workspaceId>`.
     let sessionId: String
-    var id: String { key }
 }
 
 /// A set of terminal tabs with split panes. The Terminal page has one
@@ -189,8 +188,7 @@ final class TerminalSurfaceModel {
         guard !stopped, pinnedAttach[id] != .checking else { return }
         pinnedAttach[id] = .checking
         Task {
-            let running: Result<Bool, Error>
-            do { running = .success(try await client.ptyExists(id)) } catch { running = .failure(error) }
+            let running = await asyncResult { [client] in try await client.ptyExists(id) }
             // The tab may have gone while the check ran.
             guard !stopped, pinnedAttach[id] == .checking, self.pinned.contains(where: { $0.sessionId == id }) else { return }
             switch running {
@@ -423,15 +421,7 @@ final class TerminalSurfaceModel {
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let responder = event.window?.firstResponder as? TerminalView,
               let controller = controllers.values.first(where: { $0.view === responder }) else { return false }
-        let flags = event.modifierFlags
-        var modifiers: TerminalKeyModifiers = []
-        if flags.contains(.shift) { modifiers.insert(.shift) }
-        if flags.contains(.control) { modifiers.insert(.control) }
-        if flags.contains(.option) { modifiers.insert(.option) }
-        if flags.contains(.command) { modifiers.insert(.command) }
-        guard let action = terminalKeyAction(keyCode: event.keyCode, modifiers: modifiers,
-                                             characters: event.charactersIgnoringModifiers,
-                                             pinnedActive: activePinned != nil) else { return false }
+        guard let action = terminalKeyAction(for: event, pinnedActive: activePinned != nil) else { return false }
         switch action {
         case .send(let text): controller.sendRaw(text)
         case .newTab: newTab()
@@ -442,6 +432,17 @@ final class TerminalSurfaceModel {
         }
         return true
     }
+}
+
+func terminalKeyAction(for event: NSEvent, pinnedActive: Bool) -> TerminalKeyAction? {
+    let flags = event.modifierFlags
+    var modifiers: TerminalKeyModifiers = []
+    if flags.contains(.shift) { modifiers.insert(.shift) }
+    if flags.contains(.control) { modifiers.insert(.control) }
+    if flags.contains(.option) { modifiers.insert(.option) }
+    if flags.contains(.command) { modifiers.insert(.command) }
+    return terminalKeyAction(keyCode: event.keyCode, modifiers: modifiers,
+                             characters: event.charactersIgnoringModifiers, pinnedActive: pinnedActive)
 }
 
 // MARK: - Views

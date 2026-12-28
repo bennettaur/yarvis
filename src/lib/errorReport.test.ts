@@ -141,6 +141,13 @@ describe("redactSecrets on a huge text with no spaces", () => {
     expect(out).not.toContain(jwt);
   });
 
+  // Long enough that the engine gives up on a repeated group.
+  it("removes a named secret after a name with very many parts", () => {
+    expect(redactSecrets(`${"a_".repeat(3_000_000)} token=abc123def456`)).not.toContain(
+      "abc123def456",
+    );
+  });
+
   it.each([
     ["a URL password", "://me:s3cretpw@host", "s3cretpw"],
     ["a named secret", "-api_key=abc123def456", "abc123def456"],

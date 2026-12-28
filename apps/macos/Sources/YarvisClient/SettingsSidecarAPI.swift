@@ -86,6 +86,44 @@ public struct CustomProviderModel: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// One way the app uses a model, tested on its own.
+public struct ModelCheckResult: Decodable, Sendable, Equatable, Identifiable {
+    /// `chat`, `decision` or `transcription`.
+    public var check: String
+    public var ok: Bool
+    public var latencyMs: Double
+    /// What a passed check answered: the transcript for `transcription`.
+    public var reply: String?
+    public var error: String?
+    public var detail: String?
+
+    public var id: String { check }
+}
+
+/// Whether a custom provider answered with its model list.
+public struct ConnectionTestResult: Decodable, Sendable, Equatable {
+    public var ok: Bool
+    public var latencyMs: Double
+    /// What the proxy lists. Only on a test that passed.
+    public var models: [String]?
+    public var error: String?
+    public var detail: String?
+
+    public var line: String {
+        guard ok else { return error ?? "The connection test failed." }
+        let count = models?.count ?? 0
+        return "Connected in \(Int(latencyMs.rounded())) ms · the proxy lists \(count) \(count == 1 ? "model" : "models")"
+    }
+
+    /// Names the configured models the proxy doesn't list, usually a typo in the id.
+    public func missingLine(_ configured: [CustomProviderModel]) -> String? {
+        guard ok, let models else { return nil }
+        let missing = configured.map(\.id).filter { !models.contains($0) }
+        guard !missing.isEmpty else { return nil }
+        return "The proxy doesn't list \(missing.joined(separator: ", ")). Check the model id, or test the model to see whether it answers anyway."
+    }
+}
+
 public struct CustomProviderInput: Sendable, Equatable {
     public var name: String
     public var baseUrl: String
@@ -219,11 +257,13 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var decideMemory: DecisionMode
     /// Never `.on`: the server refuses it.
     public var reviewTriage: DecisionMode
+    public var checkWebPages: Bool
 
     public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
                 triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off,
-                reviewTriage: DecisionMode = .off) {
+                reviewTriage: DecisionMode = .off,
+                checkWebPages: Bool = false) {
         self.model = model
         self.autoApproveTools = autoApproveTools
         self.autoApproveHeadsDown = autoApproveHeadsDown
@@ -232,6 +272,7 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
         self.triageAttention = triageAttention
         self.decideMemory = decideMemory
         self.reviewTriage = reviewTriage
+        self.checkWebPages = checkWebPages
     }
 }
 
@@ -245,6 +286,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case triageAttention(DecisionMode)
     case decideMemory(DecisionMode)
     case reviewTriage(DecisionMode)
+    case checkWebPages(Bool)
 
     var json: JSONValue {
         switch self {
@@ -257,6 +299,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
         case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
         case .reviewTriage(let mode): return .object(["reviewTriage": .string(mode.rawValue)])
+        case .checkWebPages(let on): return .object(["checkWebPages": .bool(on)])
         }
     }
 
@@ -272,6 +315,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .triageAttention(let mode): c.triageAttention = mode
         case .decideMemory(let mode): c.decideMemory = mode
         case .reviewTriage(let mode): c.reviewTriage = mode
+        case .checkWebPages(let on): c.checkWebPages = on
         }
         return c
     }
@@ -406,20 +450,6 @@ public struct GithubDeviceFlowStatus: Codable, Sendable, Equatable {
 
 // MARK: MCP
 
-/// What a tool's registry row says about it (`GET /api/mcp/tools`).
-public struct RegistryTool: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    /// `builtin` or `mcp`.
-    public var source: String
-    public var serverId: String?
-    public var name: String
-    public var description: String
-    /// `always`, `search` or `disabled`.
-    public var policy: String
-    /// `ask` or `auto`.
-    public var approval: String
-}
-
 /// Where an outside MCP client connects to Yarvis, and with what token.
 public struct McpEndpoint: Codable, Sendable, Equatable {
     public var url: String
@@ -494,6 +524,7 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    public var decisionChecks: [DecisionCheck]
     /// Nil when adding a repo, since only a saved one has the field.
     public var protectedPaths: [String]?
     public var envTemplate: String?
@@ -501,6 +532,8 @@ public struct RepoInput: Sendable, Equatable {
     public var envTtlMinutes: Int?
     /// Nil when adding a repo, like `protectedPaths`.
     public var factory: RepoFactoryInput?
+    /// Nil keeps the setting: changing it needs a fresh check.
+    public var requireSignedApproval: Bool?
     /// JSON keys an update leaves out, since the user didn't change them. The
     /// server keeps a field that isn't sent.
     var unchanged: Set<String> = []
@@ -518,6 +551,7 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "decisionChecks": .array(decisionChecks.map(\.json)),
             "envTemplate": optionalString(envTemplate),
             "envPath": optionalString(envPath),
             "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,
@@ -529,6 +563,7 @@ public struct RepoInput: Sendable, Equatable {
             o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
             o["containerBuilds"] = .bool(factory.containerBuilds)
         }
+        if let requireSignedApproval { o["requireSignedApproval"] = .bool(requireSignedApproval) }
         return o
     }
 }
@@ -697,6 +732,26 @@ extension YarvisClient {
         try await send("DELETE", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"))
     }
 
+    /// Asks the proxy for its model list with the saved URL and credentials. A
+    /// failed test is a result with the provider's own message, not a thrown error.
+    public func testCustomProvider(id: String) async throws -> ConnectionTestResult {
+        let path = Self.sidecar("/api/custom-providers/\(encodePathSegment(id))/test")
+        return try Self.decode(ConnectionTestResult.self, await send("POST", path))
+    }
+
+    /// The checks run one after another: up to a minute each for chat and
+    /// speech to text, and 20 seconds for a decision.
+    static let modelTestTimeout: TimeInterval = 4 * 60
+
+    /// Runs the chat, decision and transcription checks that fit the model's
+    /// tags. A failed check is a result with the provider's own message, not a thrown error.
+    public func testCustomProviderModel(id: String, model: String) async throws -> [ModelCheckResult] {
+        struct Answer: Decodable { var checks: [ModelCheckResult] }
+        let path = Self.sidecar("/api/custom-providers/\(encodePathSegment(id))/test-model")
+        let data = try await send("POST", path, body: .object(["model": .string(model)]), timeout: Self.modelTestTimeout)
+        return try Self.decode(Answer.self, data).checks
+    }
+
     // MARK: Decision model
 
     public func decisionModelConfig() async throws -> DecisionModelConfig {
@@ -769,19 +824,6 @@ extension YarvisClient {
         try await send("POST", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))/oauth/disconnect"))
     }
 
-    public func agentTools() async throws -> [RegistryTool] {
-        try await get([RegistryTool].self, Self.sidecar("/api/mcp/tools"))
-    }
-
-    /// Sets a tool's policy, its approval, or both; nil leaves a field as it is.
-    public func setToolSettings(id: String, policy: String? = nil, approval: String? = nil) async throws -> RegistryTool {
-        var body: [String: JSONValue] = [:]
-        if let policy { body["policy"] = .string(policy) }
-        if let approval { body["approval"] = .string(approval) }
-        return try Self.decode(RegistryTool.self, await send("PATCH", Self.sidecar("/api/mcp/tools/\(encodePathSegment(id))"),
-                                                             body: .object(body)))
-    }
-
     public func mcpEndpoint() async throws -> McpEndpoint {
         try await get(McpEndpoint.self, Self.sidecar("/api/mcp-endpoint/connection"))
     }
@@ -792,8 +834,10 @@ extension YarvisClient {
         try await send("POST", Self.sidecar("/api/repos"), body: input.json)
     }
 
-    public func updateRepo(id: String, _ input: RepoInput) async throws {
-        try await send("PATCH", Self.sidecar("/api/repos/\(encodePathSegment(id))"), body: input.json)
+    /// Saves all of `input` or none of it, and returns the repo as stored.
+    func updateRepo(id: String, _ input: RepoInput) async throws -> Repo {
+        try Self.decode(Repo.self, await send("PATCH", Self.sidecar("/api/repos/\(encodePathSegment(id))"),
+                                              body: input.json))
     }
 
     public func deleteRepo(id: String) async throws {
