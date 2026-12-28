@@ -304,8 +304,9 @@ public func themeTarget(_ theme: ChangeTheme) -> ItemTarget {
         item: FeedbackItem(title: theme.title, detail: themePostText(theme), rating: theme.risk, path: first?.path,
                            line: first.map { $0.lines?.start ?? 1 }),
         lines: first?.lines,
-        // Worth posting only when there is something to ask or add.
-        canPost: !theme.question.isEmpty || theme.unmitigated?.isEmpty == false,
+        // Worth posting only when there is something to ask or add. The page shows
+        // what's not covered only for a theme with a risk.
+        canPost: !theme.question.isEmpty || (theme.risk != "none" && theme.unmitigated?.isEmpty == false),
         risk: theme.risk != "none", ratings: FeedbackRating.allCases)
 }
 
