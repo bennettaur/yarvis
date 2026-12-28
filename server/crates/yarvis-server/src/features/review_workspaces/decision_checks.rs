@@ -220,7 +220,12 @@ async fn start_route(
     Path((id, pr_id)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let (id, pr_id) = pr_ids(&id, &pr_id)?;
-    let (run_id, existing) = start(&state, id, pr_id).await.map_err(fail)?;
+    // Its own task: a request dropped part way must not leave a row nothing is running.
+    let (run_id, existing) = tokio::spawn(async move { start(&state, id, pr_id).await })
+        .await
+        .map_err(ReviewWorkspaceError::internal)
+        .flatten()
+        .map_err(fail)?;
     let status = if existing {
         StatusCode::OK
     } else {

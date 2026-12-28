@@ -327,17 +327,17 @@ private func repo(_ id: String) -> Repo {
             == .object(["verificationChecks": .array([.string("summary")])]))
     }
 
-    @Test func takingARepoOffTheAppTurnsSignedApprovalOffFirst() {
+    @Test func takingARepoOffTheAppTurnsSignedApprovalOff() throws {
         var saved = repo("r1")
         saved.requireSignedApproval = true
         var d = ReposRules.Draft(saved)
         d.githubIdentity = "user"
-        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl)
-            == .init(required: false, beforeRepoUpdate: true))
+        #expect(try ReposRules.update(d, latest: saved).get().json
+            == .object(["githubIdentity": .string("user"), "requireSignedApproval": .bool(false)]))
         saved.requireSignedApproval = false
         d = ReposRules.Draft(saved)
         d.githubIdentity = "user"
-        #expect(ReposRules.signingChange(d, saved: saved, cloneUrl: saved.cloneUrl) == nil)
+        #expect(try ReposRules.update(d, latest: saved).get().json == .object(["githubIdentity": .string("user")]))
     }
 
     @Test func containerSetupShowsOnlyForARepoThatBuildsOnLinux() {

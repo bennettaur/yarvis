@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use yarvis_server::AppState;
+use yarvis_server::features::review_workspaces::fake_agents::write_agent_answers;
 use yarvis_server::features::review_workspaces::kickoff::KickoffDeps;
 use yarvis_server::features::review_workspaces::replay::{
     ReplayPlan, ReplayPr, add_replay_pr, compare_replays, plan_replay, remove_replay_pr,
@@ -14,7 +15,9 @@ use yarvis_server::features::review_workspaces::verification::{
 };
 
 use super::common::{cli_config, new_schema, server_command};
-use super::review_workspaces_verification::{Verify, context_dirs, detail};
+use super::review_workspaces_verification::{
+    Verify, at, context_dirs, detail, report_with_second_opinion,
+};
 
 const PR: &str = "gh:o/r/1";
 
@@ -167,10 +170,14 @@ fn refusal<T>(result: ReviewResult<T>) -> String {
 
 #[tokio::test]
 async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_nowhere_else() {
+    // Risk is one of the checks given CI results and review comments.
     let v = Verify::with_second_opinion(None).await;
-    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Tests, ReportSection::RepoVerify]);
+    let mut report = report_with_second_opinion();
+    report["risk"]["concerns"] = json!([at("b is never read", 2)]);
+    write_agent_answers(v.fake_file("").as_path(), &report).unwrap();
+    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Risk, ReportSection::RepoVerify]);
     v.reads_everything();
-    let (ws, pr, head) = v.verified_then_pushed(&["tests"]).await;
+    let (ws, pr, head) = v.verified_then_pushed(&["risk"]).await;
     let thread = |body: &str, at: &str| {
         json!({
             "id": body, "path": "src/a.ts", "line": 1, "side": "RIGHT", "isResolved": true,
@@ -197,7 +204,7 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
     assert_eq!(plan.prs.len(), 1);
     assert_eq!(
         plan.prs[0].sections,
-        [ReportSection::Tests, ReportSection::SecondOpinion]
+        [ReportSection::Risk, ReportSection::SecondOpinion]
     );
     assert!(plan.prs[0].estimated_cost_usd > 0.0);
     assert_eq!(v.runs().await.len(), runs_before, "planning starts nothing");
@@ -245,10 +252,10 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
     let compared = v.compare("before", "after").await;
     let side = &compared["prs"][0]["sides"][0];
     assert_eq!(
-        side["report"]["tests"]["findings"][0]["secondOpinion"]["verdict"], "disagree",
+        side["report"]["risk"]["concerns"][0]["secondOpinion"]["verdict"], "disagree",
         "{side}"
     );
-    assert_eq!(side["report"]["tests"]["findings"][0]["folded"], true);
+    assert_eq!(side["report"]["risk"]["concerns"][0]["folded"], true);
     assert!(compared["prs"][0]["sides"][1].is_null());
 
     // Done under this label, and still to do under another.

@@ -14,16 +14,23 @@ use super::answer::{Behaviour, MAX_BEHAVIOURS, ReaderAnswer, SeenBehaviour};
 use super::citations::Citations;
 use super::material::{VerificationInput, build_verification_material};
 use super::report::{answer_schema, list};
-use crate::features::agent_runs::service::{OutputSpec, PartOwn, RunPart, spotlight};
+use super::run::unread_follow_up;
+use crate::features::agent_runs::service::{
+    FollowUp, OutputSpec, PartOwn, Recheck, RunActivity, RunPart, spotlight,
+};
 use crate::features::review_workspaces::agent_context::plural;
-use crate::features::review_workspaces::blind_copy::{COPY, blind_sources, copy_files};
+use crate::features::review_workspaces::blind_copy::{
+    COPY, blind_sources, copy_files, is_code_like,
+};
 use crate::features::review_workspaces::coverage::{Where, unread_items};
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchSource, ReadingGroup, WriteOptions, write_patch_files,
 };
-use yarvis_agent_cli::stream_json::FileRead;
 
 pub const READER: &str = "yarvis-review:behaviour-reader";
+
+/// Where a reader's second list goes in its answer.
+const REST_KEY: &str = "rest";
 
 /// Most file names one note gives.
 const MAX_NAMED: usize = 3;
@@ -122,11 +129,25 @@ impl BlindSide {
         let total = self.groups.len();
         (1..=total).map(move |i| RunPart {
             description: format!("what the code does, group {i} of {total}"),
-            agent: READER.into(),
+            agent: Some(READER.into()),
             prompt: format!("{}\nGROUP={i}", self.task),
             fallback: Some(json!({ "behaviours": [] })),
             own: Some(self.reader_place()),
         })
+    }
+
+    /// Asks a reader that skipped some of its patches for just those. Counts
+    /// the readers from 0.
+    pub fn follow_up(&self) -> FollowUp {
+        unread_follow_up(
+            READER,
+            &self.task,
+            self.groups.clone(),
+            self.index.clone(),
+            self.checkout(),
+            self.context(),
+            Some(self.reader_place()),
+        )
     }
 
     /// The behaviours in the readers' `answers`.
@@ -134,10 +155,15 @@ impl BlindSide {
         let mut behaviours: Vec<SeenBehaviour> = Vec::new();
         let mut unplaced = Vec::new();
         let mut left_out = 0;
+        let mut may_have_more = false;
         for answer in answers {
-            let given = list(answer, "behaviours");
-            left_out += given.len().saturating_sub(MAX_BEHAVIOURS);
-            for item in given.iter().take(MAX_BEHAVIOURS) {
+            let lists = [list(answer, "behaviours"), list(answer, REST_KEY)];
+            let last = if answer[REST_KEY].is_array() { 1 } else { 0 };
+            may_have_more |= lists[last].len() >= MAX_BEHAVIOURS;
+            for given in lists {
+                left_out += given.len().saturating_sub(MAX_BEHAVIOURS);
+            }
+            for item in lists.iter().flat_map(|l| l.iter().take(MAX_BEHAVIOURS)) {
                 let Ok(given) = serde_json::from_value::<Behaviour>(item.clone()) else {
                     continue;
                 };
@@ -164,37 +190,103 @@ impl BlindSide {
                 .map(|(behaviour, i)| (format!("B{i}"), behaviour))
                 .collect(),
             left_out,
+            may_have_more,
             unplaced,
         }
     }
 
     /// What the blind readers couldn't read blind, or never read.
-    pub fn blind_notes(&self, reads: &[FileRead]) -> Vec<String> {
+    pub fn blind_notes(&self, activity: &RunActivity) -> Vec<String> {
+        self.comments_note()
+            .into_iter()
+            .chain(self.unread_note(activity))
+            .collect()
+    }
+
+    /// Which files the blind readers saw with their comments.
+    pub fn comments_note(&self) -> Option<String> {
+        let not_blanked = self.not_blanked.lock().expect("not blanked lock").clone();
+        let not_blanked: Vec<String> = not_blanked.into_iter().collect();
+        (!not_blanked.is_empty()).then(|| {
+            format!(
+                "Comments couldn't be removed for the blind reader from {}.",
+                named(&not_blanked)
+            )
+        })
+    }
+
+    /// Which changed code the blind readers were never given, or only in part.
+    pub fn not_given_notes(&self) -> Vec<String> {
+        let paths = |wanted: fn(&PatchIndexEntry) -> bool| -> Vec<String> {
+            let entries = self.index.iter().filter(|e| wanted(e));
+            entries.map(|e| e.path.clone()).collect()
+        };
+        let skipped = paths(|e| {
+            e.skim.as_deref().is_some_and(|kind| kind != "lockfile") && is_code_like(&e.path)
+        });
+        let in_part = paths(|e| e.skim.is_none() && (e.truncated || e.long_lines > 0));
+        let mut notes = Vec::new();
+        if !skipped.is_empty() {
+            notes.push(format!(
+                "The blind reader wasn't given {}: vendored, built or minified.",
+                named(&skipped)
+            ));
+        }
+        if !in_part.is_empty() {
+            notes.push(format!(
+                "The blind reader saw only part of {}: too long.",
+                named(&in_part)
+            ));
+        }
+        notes
+    }
+
+    /// Which patches the blind readers never read to the end. Another agent of
+    /// the same run may have read them, which doesn't count.
+    pub fn unread_note(&self, activity: &RunActivity) -> Option<String> {
+        let by_reader = |id: &String| activity.subagents.get(id).is_some_and(|a| a == READER);
+        let reads: Vec<_> = activity
+            .answered_reads
+            .iter()
+            .filter(|read| read.subagent_id.as_ref().is_some_and(by_reader))
+            .cloned()
+            .collect();
         let (checkout, context) = (self.checkout(), self.context());
         let at = Where {
             cwd: &checkout,
             context_dir: &context,
         };
         let given: Vec<GroupItem> = self.groups.iter().flat_map(|g| g.items.clone()).collect();
-        let unread: BTreeSet<String> = unread_items(&given, &self.index, reads, at)
+        let unread: BTreeSet<String> = unread_items(&given, &self.index, &reads, at)
             .into_iter()
             .map(|item| item.path)
             .collect();
-        let not_blanked = self.not_blanked.lock().expect("not blanked lock").clone();
-        [
-            (
-                "Comments couldn't be removed for the blind reader from",
-                not_blanked.into_iter().collect(),
-            ),
-            (
-                "The blind reader didn't finish reading",
-                unread.into_iter().collect::<Vec<_>>(),
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, paths)| !paths.is_empty())
-        .map(|(what, paths)| format!("{what} {}.", named(&paths)))
-        .collect()
+        let unread: Vec<String> = unread.into_iter().collect();
+        (!unread.is_empty())
+            .then(|| format!("The blind reader didn't finish reading {}.", named(&unread)))
+    }
+}
+
+/// Asks a reader whose list is full for the rest, once. Its second list is kept
+/// beside the first, under [`REST_KEY`].
+pub fn ask_for_the_rest() -> Recheck {
+    Recheck {
+        ask: Arc::new(|answer: &Value| {
+            let given = list(answer, "behaviours");
+            (given.len() >= MAX_BEHAVIOURS).then(|| {
+                format!(
+                    "You already gave the {} below, as many as one answer holds. List only \
+                     what they leave out this time, in the same shape. An empty list is a normal \
+                     answer.\n\n{}",
+                    plural(given.len(), "behaviour"),
+                    fenced("behaviours", given.iter().cloned())
+                )
+            })
+        }),
+        settle: Arc::new(|mut first: Value, second: Value| {
+            first[REST_KEY] = second["behaviours"].clone();
+            first
+        }),
     }
 }
 
@@ -203,7 +295,9 @@ pub struct Seen {
     /// Each behaviour under its id.
     pub behaviours: Vec<(String, SeenBehaviour)>,
     /// Behaviours past the most one answer may list.
-    left_out: usize,
+    pub left_out: usize,
+    /// A reader's last list was full, so there may be behaviours it had no room for.
+    pub may_have_more: bool,
     /// Behaviours in a file nobody has.
     pub unplaced: Vec<String>,
 }

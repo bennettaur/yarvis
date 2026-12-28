@@ -48,7 +48,7 @@ their own. While one of them holds a chord, it never reaches Yarvis.
 | Cmd+F | Find on page |
 | Cmd+G / Cmd+Shift+G | Next / previous match, while Find is open |
 
-Review, Alarms, Automations, Sessions, Dashboard and Settings have no number. Click them, or
+Review, Reflect, Alarms, Automations, Sessions, Dashboard and Settings have no number. Click them, or
 cycle to them with Cmd+Shift+].
 
 **Find on page** tints every match and picks out the current one. Enter and

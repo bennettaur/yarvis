@@ -638,8 +638,10 @@ export interface ChecklistRun {
   live: boolean;
   /** The commit it ran against. */
   headSha: string | null;
-  /** True when that is the PR's head now. */
+  /** True when that is the PR's head now, or nothing it read has changed since. */
   current: boolean;
+  /** The commit it ran against, when nothing it read has changed since. */
+  reusedFrom?: string;
   error: string | null;
   costUsd: number | null;
   startedAt: string;
@@ -681,6 +683,8 @@ export interface VerificationChecklist {
   prevention?: PreventionSuggestion[];
   /** What looking for those cost at this head, over every run. */
   preventionCostUsd?: number | null;
+  /** Set when a session on those would run on an agent whose tools Yarvis can't limit. */
+  preventionUnlimitedTools?: true;
   /** Set while the second opinion waits for the checks, or runs. */
   secondOpinionPending?: true;
   /** The newest run of the shown claims' tests. Its results are on the claims. */
@@ -699,12 +703,31 @@ export interface PreventionSuggestion {
   /** Problems on the repo's other PRs that the reviewer agreed with. */
   pastCases: { pr: PrRef; title: string; path: string | null; line: number | null }[];
   falseAlarms: { path: string; line: number }[];
+  /** The reviewer sent it to a session. */
+  started: boolean;
+  /** The session's workspace, until it is deleted. */
+  workspaceId: string | null;
 }
 
 /** Dismisses a suggestion for the whole repo: one like it isn't made again. */
 export async function dismissPreventionSuggestion(id: string): Promise<void> {
   const res = await sidecarFetch(`/api/prevention-suggestions/${id}/dismiss`, { method: "POST" });
   await ensureOk(res, "dismiss the suggestion");
+}
+
+/** Opens a workspace on the PR's repo for the ticked suggestions. */
+export async function startPreventionSession(
+  workspaceId: string,
+  prId: string,
+  suggestionIds: string[],
+): Promise<void> {
+  const url = `/api/review-workspaces/${workspaceId}/prs/${prId}/prevention/start`;
+  const res = await sidecarFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suggestionIds }),
+  });
+  await ensureOk(res, "start a session");
 }
 
 export interface ClaimProofRun {
@@ -857,13 +880,15 @@ export function changedUpstack(
 export interface StartedCheck {
   section: ReportSection;
   runId: string;
-  /** True when a run writing this section was already going, and nothing new started. */
+  /** True when nothing new started: a run was already going, or the last result was reused. */
   existing: boolean;
+  /** Its last result is shown again, since nothing it read has changed. */
+  reused?: boolean;
 }
 
 /**
  * Starts a run for each of `sections`; a section with a run already going
- * joins it. `failed` names the sections whose run couldn't start; it throws
+ * joins it, and one whose last result still holds keeps it. `failed` names the sections whose run couldn't start; it throws
  * only when none started or joined a run.
  */
 export async function startVerification(
@@ -876,12 +901,15 @@ export async function startVerification(
   override: RunChoice = {},
   /** The harness every section started runs with, over the setting. */
   harness?: string,
+  /** Run even where nothing a section read has changed. Unset, true for one section on its own. */
+  fresh?: boolean,
 ): Promise<{ runs: StartedCheck[]; failed: { section: ReportSection; error: string }[] }> {
   const res = await sidecarFetch(path(workspaceId, prId), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       sections,
+      ...(fresh !== undefined && { fresh }),
       ...(namedTickets.length > 0 && { namedTickets }),
       ...((override.model || override.effort) && { override }),
       ...(harness && { harness }),

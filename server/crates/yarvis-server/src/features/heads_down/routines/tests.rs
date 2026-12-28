@@ -383,7 +383,6 @@ async fn loads_the_shipped_routines_when_the_user_has_none() {
             ("message-people", false),
             ("offer-help", false),
             ("review-prep", false),
-            ("review-reflection", false),
             ("slack-watcher", false),
         ]
     );

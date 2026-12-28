@@ -19,15 +19,16 @@ const item = (id: string, navTarget: AttentionNavTarget | null): AttentionItem =
 });
 
 describe("waitingByTab", () => {
-  it("counts the items that open Heads down, and no others", () => {
+  it("counts the items that open Heads down or Reflect, and no others", () => {
     expect(
       waitingByTab([
         item("a", { type: "heads-down" }),
         item("b", { type: "heads-down" }),
         item("c", { type: "chat" }),
         item("d", null),
+        item("e", { type: "verification-report", reportId: "r1" }),
       ]),
-    ).toEqual({ "heads-down": 2 });
+    ).toEqual({ "heads-down": 2, reflect: 1 });
   });
 
   it("leaves a page with nothing waiting out", () => {

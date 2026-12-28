@@ -136,6 +136,14 @@ export interface PrFinding {
   detail: string;
 }
 
+/** Something a PR's code does, from an agent that hasn't seen its ticket. */
+export interface SeenBehaviour {
+  behaviour: string;
+  path: string;
+  line?: number;
+  minor?: boolean;
+}
+
 /** One attempt by the PR reviewer at reviewing a run's PR. */
 export interface PrReview {
   id: string;
@@ -161,6 +169,17 @@ export interface PrReview {
   diffTruncated: boolean | null;
   /** App-written reason a person must look, e.g. a change to CI config. */
   appFlag: string | null;
+  /** What the change does that nobody asked for. Any that isn't minor is a
+   *  finding too. Missing or null on a review from before this was checked. */
+  uncovered?: SeenBehaviour[] | null;
+  /** The rest of what it does, each with the criteria it belongs to, or the
+   *  user's sentence that asks for it. */
+  covered?: (SeenBehaviour & { criteria: number[]; quote: string | null })[] | null;
+  /** App-written notes on what that check left out. */
+  ledgerNotes?: string[] | null;
+  /** App-written: the files whose comments that check couldn't leave out. */
+  commentsNote?: string | null;
+  costUsd?: number | null;
   error: string | null;
   createdAt: string;
   finishedAt: string | null;

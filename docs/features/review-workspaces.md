@@ -225,7 +225,7 @@ with a leading `/head/` (for example `/head/app`).
 
 ### Guided review
 
-**Guided review** in the PR bar opens the
+**Guided review** in the PR bar's **⋯** opens the
 [guided review](pr-review.md#take-a-guided-review) as a tab: the tour down
 the side and the current step beside it. Next, Back, a step, a flagged finding
 or a covered file each open that place in a diff tab, and moving past a step
@@ -236,8 +236,7 @@ the current step.
 ### Story
 
 **Story** in the PR bar walks you through the PR one theme at a time, the
-work that matters most first. The guided review orders the reading by how the code calls itself;
-the story orders it by what the change is for. The chapters come from the
+work that matters most first. The chapters come from the
 verification report's [change map](#verification-report): core themes first,
 then supporting ones, then outliers, the riskiest first within each, and a
 last chapter for any changed file no theme names. If the PR has no change
@@ -280,7 +279,7 @@ The page says each thing once, worst first, so what you must answer is all in
 one place. From the top:
 
 1. **The verdict**, why it isn't ready, what CI says, which commit the checks
-   ran at, and one sentence on what the PR is for:
+   ran at or were reused from, and one sentence on what the PR is for:
    - **Changes needed** when CI fails, a scanner raised a high alert, a claim
      is missing or contradicted, or a check found something high.
    - **Ready** when CI passed, the default checks have run on this commit, and
@@ -365,7 +364,8 @@ the PR's current head. Those are the checks picked for the repo under
 every check but the flow diagram, the second opinion, which starts by itself
 after them, and the repo's own checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
 what that result cost, whether that result is from an older head, and whether
-its last run failed or was cancelled. A failed or cancelled run leaves the
+its last run failed or was cancelled. **Run picked** leaves out a check that
+[has nothing new to read](#kept-results). A failed or cancelled run leaves the
 check's last good result in place. While checks run, the tab checks on them
 every few seconds, and **Cancel** on a running check's row stops it. A check
 another Yarvis instance is running says so, and can't be started twice. If
@@ -672,10 +672,9 @@ what you did with the item (posted it to the PR, on its own or with **Request
 changes**, added it to the workspace, asked about it). Yarvis also keeps when
 you first had each check's results on screen, the flow diagram's on its own tab,
 so an item you left alone can be told from one you never saw. It doesn't keep
-that for mutation testing. The [review
-reflection](heads-down.md) reads all of it each week to see which checks are
-noise and which find what you would have flagged. Removing the PR or archiving
-the workspace keeps it, since it is about the checks rather than the PR.
+that for mutation testing. [Reflect](reflect.md)'s reports count it to show which
+checks are noise and which find what you would have flagged. Removing the PR or
+archiving the workspace keeps it, since it is about the checks rather than the PR.
 
 **A rejection holds when the checks run again.** A low or medium finding, piece
 of unfinished work or risk concern you rejected goes under **You rejected this
@@ -801,12 +800,33 @@ hook, Makefile, mise or similar config file runs, and has to be the same
 before the PR. The false alarms are the ones the agent
 found, so there can be more.
 
+To act on some, tick them and press **Start a session** at the end of the
+report. It opens one [workspace](workspaces.md) for all of them on the PR's own
+repo, cut from its default branch, and the line then links to it. The repo has
+to be in Settings. For each check, the session is told to:
+
+- show that it catches the past cases and the finding here, or say a case is
+  unproven when that would mean running an unmerged PR's code
+- list what it flags in the whole repo
+- time the command it joins before and after
+- drop it, and say why, if it misses a case, is noisy or is slow
+
+The session gets what the report showed you about each suggestion, without the
+reasons you typed. It is told not to quote a finding or name its PR in code or
+pull requests. A Claude Code session has a shell but no web or MCP tools. Yarvis
+can't limit another agent's tools, and says so beside the button when that is
+your default. If the workspace can't be made, your ticks come back. Once a
+session has started on a suggestion, one like it isn't shown or suggested again
+in the repo. If Yarvis stopped partway through a start, the line says **Session
+started** with no link, and you can dismiss it after 10 minutes.
+
 Findings that may be a security problem are left out unless Yarvis can tell that
 the repo is private, since a check for a hole points at the hole. That is every
 security and malicious-intent finding, and any other that its check didn't say
 is no security problem. Past cases follow the same rule, so one from a report
 made before the checks answered that is left out too, as is one whose report
-can't be read any more.
+can't be read any more. Starting a session on one checks again that the repo is
+private.
 
 ### Comparing a change to the checks
 
@@ -850,8 +870,8 @@ answer, or only part of one.
 A replay runs the repo's default checks at the commit the first report read,
 against the same base. It doesn't run the PR's code, so repo verification is
 left out. The [second opinion](#second-opinion) runs too when it is on. A replay
-never posts, and never shows in the PR's report, your feedback or the weekly
-reflection. The set, its runs and the comparison stay in your Yarvis database.
+never posts, and never shows in the PR's report, your feedback or a
+[Reflect](reflect.md) report. The set, its runs and the comparison stay in your Yarvis database.
 
 Models, the repo's default checks, its playbook and the second opinion are read
 from your settings on each run, so leave them alone between the two runs unless
@@ -873,6 +893,34 @@ What the checks are told is kept when you add the PR, so both runs get the same:
   files the first report counted is refused.
 - The PR has to still be in a review workspace when you add it. Yarvis knows
   about reverts it has recorded, not about later fixes, so pick those yourself.
+
+### Kept results
+
+When a PR moves to a new commit, by a rebase or a merge of its base branch for
+example, a check whose input is the same doesn't run again. Its last result counts for
+the new commit, and its row says **reused from** and the commit it ran on. The same goes
+for **Run picked**, review prep, the queue and the assistant. The page says how many
+picked checks weren't run, and **Run anyway**, there or on a check's row, runs them.
+
+A result is kept only when all of these are as they were:
+
+- The PR's diff, title and description, and the tickets the check was given. Ticking a
+  box in the description counts only for the claims and risk checks.
+- The CI results, for the risk and playbook checks, and the review comments, for those two,
+  the claims and the simpler approach. The other checks aren't given these.
+- Every file its agents opened in the checkout, and everything their searches would find
+  there. The check runs again if a file it looked for now exists, or if Yarvis can't tell
+  what a search would find. It also runs again if it looked where the checkout has files
+  git doesn't track, such as installed dependencies, or if a submodule changed.
+- The check's model, effort, harness (its program and environment too) and instructions.
+
+A check whose last run failed, was cancelled or left something out runs again, and so does
+one whose checkout was refreshed while it ran. On a harness with environment variables,
+checks run once more after Yarvis's server restarts. Repo
+verification always does, since it runs commands, and so does any check on an OpenCode or
+Pi harness once the PR's files have changed, since those don't say what they searched for.
+The [second opinion](#second-opinion) is kept when every result it judged was. A claim's
+test proof isn't: it is for one commit.
 
 ### Second opinion
 
@@ -1518,16 +1566,18 @@ branch, refresh, open on GitHub or Azure DevOps, and copy link. Once you have
 approved the PR, **Approve** is replaced by a **✓ Approved** label in both
 places. It comes back if the author asks you to review again. It also has:
 
-- **Guided review**, **Story** and **Ask Claude**, which open those tabs (see
-  [Guided review](#guided-review), [Story](#story) and [Ask Claude](#ask-claude)).
+- **Story** and **Ask Claude**, which open those tabs (see [Story](#story)
+  and [Ask Claude](#ask-claude)).
 - **Workspace session**, when the PR is connected to a workspace, which opens
   that workspace's agent session (see [Workspace session](#workspace-session)).
-- **⋯**, with **Update checkout**, which fetches the PR's latest commits,
-  **Mark reviewed here**, which records the checkout's commit as where you
-  last reviewed (see [Since last review](#since-last-review)),
+- **⋯**, with **Guided review**, which opens that tab (see
+  [Guided review](#guided-review)), **Update checkout**, which fetches the
+  PR's latest commits, **Mark reviewed here**, which records the checkout's
+  commit as where you last reviewed (see [Since last review](#since-last-review)),
   **Remove from workspace**, which takes the PR and its checkout out, and
   **Mutation testing**, which opens that tab (see
-  [Mutation testing](#mutation-testing)).
+  [Mutation testing](#mutation-testing)). An archived workspace has only
+  **Guided review** there.
 
 **Merge** and auto-merge are pinned to the commit you reviewed, the one the
 checkout is on. If someone has pushed since, GitHub refuses the merge; update
@@ -1601,8 +1651,7 @@ PR, it:
      are left out of a small PR; normal and big PRs get them with the repo's
      default checks.
    - A **big** PR (500 changed lines or more, or 10 files or more) gets the
-     repo's default checks plus the flow diagram, and its Story walkthrough
-     is written at the same time, so both are ready when you open it.
+     repo's default checks plus the flow diagram.
    - Anything between gets the repo's default checks.
 
    Lockfiles, test snapshots, migration metadata and other generated files

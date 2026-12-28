@@ -31,9 +31,9 @@ pub const ATTEMPTS_PER_ROUND: i64 = 2;
 /// An attempt whose agent run never got registered (the server died in
 /// between) counts as failed after this long.
 const START_GRACE: chrono::Duration = chrono::Duration::minutes(2);
-/// The PR review reads GitHub, fetches twice (up to 2 minutes each), exports
-/// and diffs before its run registers, so it gets longer than that.
-const PR_START_GRACE: chrono::Duration = chrono::Duration::minutes(6);
+/// The PR review fetches (up to 8 minutes), exports (up to 4) and copies the
+/// export for its blind readers before its run registers.
+const PR_START_GRACE: chrono::Duration = chrono::Duration::minutes(15);
 /// The final check fetches (up to 8 minutes) and exports (up to 4) before its
 /// run registers.
 const INTEGRATION_START_GRACE: chrono::Duration = chrono::Duration::minutes(15);
@@ -166,7 +166,10 @@ pub async fn ended_run(
     timeout: std::time::Duration,
 ) -> sqlx::Result<Option<EndedRun>> {
     let age = chrono::Utc::now() - attempt.created_at.0;
-    let stale = chrono::Duration::from_std(timeout).unwrap_or_default() + STALE_GRACE;
+    // The attempt is made before its run starts, and the run's limit counts from there.
+    let stale = review.start_grace()
+        + chrono::Duration::from_std(timeout).unwrap_or_default()
+        + STALE_GRACE;
     let Some(agent_run) = attempt.agent_run_id else {
         let never_started = age > review.start_grace();
         return Ok(never_started.then(|| EndedRun::failed("the run never started")));

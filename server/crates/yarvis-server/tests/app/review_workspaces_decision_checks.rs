@@ -367,6 +367,39 @@ async fn a_second_start_joins_the_run_and_a_cancelled_one_keeps_the_last_answers
 }
 
 #[tokio::test]
+async fn a_start_whose_request_is_dropped_still_runs() {
+    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    checks.says("no");
+    let db = checks.env.api.db();
+    // Holds the run's insert back, but not reads.
+    let mut hold = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE agent_runs IN EXCLUSIVE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let insert_waits = until("the insert to wait", async || {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+             WHERE d.datname = current_database() AND NOT l.granted
+               AND l.relation = 'agent_runs'::regclass)",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        waits.then_some(())
+    });
+    tokio::select! {
+        started = checks.call("POST", "decision-checks") => panic!("not held back: {started:?}"),
+        () = insert_waits => {}
+    }
+    hold.commit().await.unwrap();
+    until("the run to succeed", async || {
+        (checks.read().await["run"]["status"] == "succeeded").then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn needs_a_decision_model_and_at_least_one_check() {
     let checks = Checks::new("ollama", no_debug_code(&[])).await;
     checks.model.save_decision(json!({ "model": null })).await;

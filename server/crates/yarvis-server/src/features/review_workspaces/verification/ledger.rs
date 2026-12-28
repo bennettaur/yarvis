@@ -79,11 +79,16 @@ impl Ledger {
         })
     }
 
+    /// The folders the server wrote for its processes, the copied checkout aside.
+    pub fn given(&self) -> [String; 2] {
+        [self.claims.clone(), self.blind.context()]
+    }
+
     /// The lister, then a blind reader per reading group.
     pub fn parts(&self) -> Vec<RunPart> {
         let lister = RunPart {
             description: "what the PR says".into(),
-            agent: LISTER.into(),
+            agent: Some(LISTER.into()),
             prompt: format!("REVIEW_CONTEXT={}", self.claims),
             fallback: None,
             own: Some(PartOwn {

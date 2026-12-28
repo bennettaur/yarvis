@@ -195,7 +195,7 @@ async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
     .await
     .unwrap();
     // The baseline's table count. Update it when a migration adds a table.
-    assert_eq!(tables, 91);
+    assert_eq!(tables, 92);
     let triggers: Vec<String> = sqlx::query_scalar(
         "SELECT t.tgname::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \

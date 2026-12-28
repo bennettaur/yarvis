@@ -89,6 +89,7 @@ mock.module("../lib/reviewWorkspaces/verification", () => ({
   verificationEvidence: through(verification, "verificationEvidence"),
   verificationUpstack: through(verification, "verificationUpstack"),
   dismissPreventionSuggestion: through(verification, "dismissPreventionSuggestion"),
+  startPreventionSession: through(verification, "startPreventionSession"),
 }));
 
 mock.module("../lib/reviewWorkspaces/feedback", () => ({

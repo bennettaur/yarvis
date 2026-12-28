@@ -50,7 +50,6 @@ use crate::features::pr::models::VerificationRunConfig;
 use crate::features::pr::tickets::LinkedTickets;
 use crate::features::pr::types::{PrDetail, PrRef};
 
-pub(super) use results::{Known, known_answers};
 pub use results::{ReplayComparison, compare_replays};
 
 /// The folder under `.review` replays check out in. No workspace has this id.
@@ -399,7 +398,7 @@ fn setup_of(
         .verify_playbook
         .as_ref()
         .filter(|_| sections.contains(&ReportSection::PlaybookVerify))
-        .map(|text| format!("{:x}", Sha256::digest(text)));
+        .map(|text| crate::features::hex(&Sha256::digest(text)));
     json!({
         "sections": sections,
         "secondOpinion": settings.second_opinion.enabled,

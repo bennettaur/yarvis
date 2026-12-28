@@ -34,6 +34,7 @@ import {
   findingCommentBody,
   MAX_NAMED_TICKETS,
   type ReportSection,
+  startPreventionSession,
   startVerification,
   type VerificationReport,
   wrongProof,
@@ -318,6 +319,14 @@ function ChecklistRow({
             older head ({shortSha(result.headSha)})
           </span>
         )}
+        {result?.reusedFrom && (
+          <span
+            title="Nothing this check read has changed since that commit"
+            className="text-[11px] text-zinc-500"
+          >
+            reused from {shortSha(result.reusedFrom)}
+          </span>
+        )}
         {cost !== null && <span className="text-[11px] text-zinc-500">{usd(cost)}</span>}
         {!latest && <span className="text-xs text-zinc-500">Not run</span>}
       </span>
@@ -363,7 +372,7 @@ function ChecklistRow({
             disabled={!canRun || starting}
             className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
-            {latest ? "Re-run" : "Run"}
+            {result?.reusedFrom ? "Run anyway" : latest ? "Re-run" : "Run"}
           </button>
         )
       )}
@@ -578,6 +587,9 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   }, [polling, refresh]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // Picked checks that kept their last result at this head, to offer running them anyway.
+  const [kept, setKept] = useState<{ headSha?: string | null; sections: ReportSection[] }>();
+  const reused = kept?.headSha === checklist.data?.headSha ? (kept?.sections ?? []) : [];
   // Empty means each check runs on its own model and effort from Settings.
   const [runChoice, setRunChoice] = useState<RunChoice>({});
   // Empty means the harness set in Settings.
@@ -670,10 +682,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     [items],
   );
 
-  const run = async (sections: ReportSection[]) => {
+  const run = async (sections: ReportSection[], fresh: boolean) => {
     if (sections.length === 0) return;
     setStarting(true);
     setActionError(null);
+    setKept(undefined);
     try {
       const { runs, failed } = await startVerification(
         workspaceId,
@@ -682,7 +695,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         namedTickets,
         runChoice,
         runHarness || undefined,
+        fresh,
       );
+      setKept({
+        headSha: checklist.data?.headSha,
+        sections: runs.filter((r) => r.reused).map((r) => r.section),
+      });
       // Untick only what started, so a check that failed to start stays picked
       // for another try. With nothing left ticked by hand, go back to the
       // suggestions, which follow the PR to its next head.
@@ -868,7 +886,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         </select>
         <button
           type="button"
-          onClick={() => void run(picked)}
+          onClick={() => void run(picked, false)}
           disabled={starting || notReady || picked.length === 0}
           title={
             notReady
@@ -882,6 +900,20 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           {starting ? "Starting…" : `Run picked (${picked.length})`}
         </button>
       </div>
+      {reused.length > 0 && (
+        <p role="status" className="text-xs text-zinc-400">
+          {plural(reused.length, "check", "checks")} not run: nothing{" "}
+          {reused.length === 1 ? "it" : "they"} read has changed.{" "}
+          <button
+            type="button"
+            onClick={() => void run(reused, true)}
+            disabled={starting || notReady}
+            className="text-sky-400 hover:text-sky-300 disabled:opacity-50"
+          >
+            Run anyway
+          </button>
+        </p>
+      )}
       <p className="text-xs text-zinc-500">
         Each check is an agent that reads every changed file's diff. Run the ones you want; each
         runs on its own, and the page shows each check's newest result. Beside them is what CI, code
@@ -920,7 +952,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
                   pending={secondOpinionPending && item.section === "secondOpinion"}
                   picked={picked.includes(item.section)}
                   onToggle={() => toggle(item.section)}
-                  onRun={() => void run([item.section])}
+                  onRun={() => void run([item.section], true)}
                   onCancel={async (runId) => {
                     await cancelAgentRun(runId);
                     await refresh();
@@ -1008,6 +1040,15 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               onDismissPrevention={async (id) => {
                 await dismissPreventionSuggestion(id);
                 await refresh();
+              }}
+              preventionUnlimitedTools={checklist.data?.preventionUnlimitedTools}
+              onStartPrevention={async (ids) => {
+                try {
+                  await startPreventionSession(workspaceId, pr.id, ids);
+                } finally {
+                  // A refusal can mean another window started or dismissed one.
+                  await refresh();
+                }
               }}
               tools={
                 checklist.data && (
