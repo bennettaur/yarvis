@@ -210,7 +210,12 @@ terminal:
 ```bash
 uv tool install pydantic-monty-runtime==1.7.0
 MONTY_BIN=~/.local/bin/monty cargo test --manifest-path server/Cargo.toml -p yarvis-code-mode -- --include-ignored
+MONTY_BIN=~/.local/bin/monty cargo test --manifest-path server/Cargo.toml -p yarvis-server --lib -- --ignored seatbelt_run_code
 ```
+
+CI's `Code mode sandbox (macOS)` job runs the first command's sandbox tests. The
+second runs a program through the server's own `run_code` tool, and nothing in CI
+does, so run it after changing `features/code_mode.rs`.
 
 The worker's version and the `monty-pool` and `monty-types` versions have to
 match. To change it, change `MONTY_VERSION`, both crates, the version CI

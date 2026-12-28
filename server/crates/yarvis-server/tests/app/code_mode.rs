@@ -42,6 +42,7 @@ async fn only_a_typed_turn_is_offered_run_code_and_only_once_it_is_on() {
 
     api.state.settings.set_code_mode(true).unwrap();
     assert!(offered(&api, None).await);
+    assert!(offered(&api, Some(MessageSource::Telegram)).await);
     for source in [
         MessageSource::Voice,
         MessageSource::Browser,
@@ -61,12 +62,17 @@ async fn the_switch_stays_off_when_the_server_cant_run_a_program() {
     let (status, body) = api.core("set_code_mode", json!({ "enabled": true })).await;
     let (_, settings) = api.core("get_settings", json!({})).await;
     let ready = check_ready().await.is_ok();
+    assert!(!ready || cfg!(target_os = "macos"));
     assert_eq!(status == StatusCode::OK, ready);
     if ready {
         assert_eq!(settings["codeMode"], json!(true));
     } else {
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(!body["error"].as_str().unwrap().is_empty());
+        let why = body["error"].as_str().unwrap();
+        assert!(!why.is_empty());
+        if !cfg!(target_os = "macos") {
+            assert!(why.contains("only on macOS"), "{why}");
+        }
         assert_eq!(settings["codeMode"], Value::Null);
     }
 

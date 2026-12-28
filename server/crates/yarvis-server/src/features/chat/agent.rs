@@ -1322,6 +1322,7 @@ mod tests {
         let telegram = TurnPolicy::for_source(Some(MessageSource::Telegram));
         assert!(telegram.started_remotely && !telegram.unattended);
         assert!(!telegram.at_the_app());
+        assert!(telegram.typed_by_user());
         assert!(!TurnPolicy::for_source(Some(MessageSource::ScheduledTask)).at_the_app());
     }
 

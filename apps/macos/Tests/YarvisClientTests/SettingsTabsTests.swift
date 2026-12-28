@@ -44,7 +44,9 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         let r = try sent(id)
         #expect(r.path == "/api/core/set_code_mode" && r.body == .object(["enabled": .bool(true)]))
         let (refused, _) = client(400, #"{"error":"Monty isn't installed"}"#)
-        await #expect(throws: YarvisError.self) { try await refused.setCodeMode(true) }
+        await #expect(throws: YarvisError.http(status: 400, error: "Monty isn't installed", detail: nil)) {
+            try await refused.setCodeMode(true)
+        }
     }
 
     @Test func switchesTheSecretBackend() async throws {

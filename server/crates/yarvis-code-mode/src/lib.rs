@@ -40,8 +40,13 @@ use launcher::Launcher;
 const MAX_MEMORY: usize = 256 * 1024 * 1024;
 /// Time the program itself runs. Waiting for a tool or an approval is not counted.
 const MAX_RUN_TIME: Duration = Duration::from_secs(30);
-/// Kills a worker that doesn't stop itself at [`MAX_RUN_TIME`].
+/// Kills a worker that runs this long without pausing or ending, in case it
+/// doesn't stop itself at [`MAX_RUN_TIME`].
 const WORKER_TIMEOUT: Duration = Duration::from_secs(35);
+/// Ends a program that keeps calling tools, whose waiting [`MAX_RUN_TIME`]
+/// doesn't count. Monty pauses for each call and again for its answer, so this
+/// is at most 500 calls. Other things pause it too, so the model is told 400.
+const MAX_PAUSES: usize = 1000;
 /// Printed text, the result and an error's text each go into the conversation,
 /// so none can fill it. The same size as a sandboxed test run's output.
 const MAX_OUTPUT_BYTES: usize = 64_000;
@@ -95,7 +100,8 @@ pub enum Ending {
 pub struct Run {
     pub ending: Ending,
     pub printed: String,
-    /// The name of every tool called, in order, so a second try needn't repeat one.
+    /// The name of every call the program made, in order. Some may not have run,
+    /// if the program failed or was refused first.
     pub calls: Vec<String>,
 }
 
@@ -107,6 +113,10 @@ pub enum RunError {
     WrongVersion(String),
     #[error("{0}")]
     Worker(String),
+    /// Holds what the worker or its pool said. A worker that was taken over
+    /// could write anything there, so it is for a log and never the model.
+    #[error("the Monty worker failed")]
+    Crashed(String),
     #[error("the turn was stopped")]
     Stopped,
 }
@@ -131,7 +141,7 @@ pub async fn run<'a>(
 }
 
 /// [`run`] without the version check. Only a [`Launcher`] can start a worker, so
-/// none runs outside the sandbox.
+/// none runs outside the sandbox, except in tests.
 async fn run_with<'a>(
     launcher: &Launcher,
     code: &str,
@@ -185,7 +195,8 @@ fn repl(functions: &[Function]) -> ReplConfig {
         limits: Some(
             ResourceLimits::default()
                 .max_memory(MAX_MEMORY)
-                .max_feed_duration(MAX_RUN_TIME),
+                .max_feed_duration(MAX_RUN_TIME)
+                .max_suspensions(MAX_PAUSES),
         ),
         type_check: true,
         type_check_stubs: Some(stubs),
@@ -202,7 +213,7 @@ fn repl(functions: &[Function]) -> ReplConfig {
     }
 }
 
-/// The calls a program has made and not yet been given an answer to.
+/// A program's calls: those still to be answered, and the names of all of them.
 struct Calls<'a, 'b, A> {
     answer: &'b A,
     cancel: CancellationToken,
@@ -213,7 +224,7 @@ struct Calls<'a, 'b, A> {
 }
 
 impl<'a, A: Fn(Call) -> BoxFuture<'a, CallOutcome>> Calls<'a, '_, A> {
-    fn start(&mut self, id: u32, name: String, arguments: Value) {
+    fn queue(&mut self, id: u32, name: String, arguments: Value) {
         self.names.push(name.clone());
         let outcome = (self.answer)(Call {
             name,
@@ -223,7 +234,8 @@ impl<'a, A: Fn(Call) -> BoxFuture<'a, CallOutcome>> Calls<'a, '_, A> {
         });
         let cancel = self.cancel.clone();
         self.running.push(Box::pin(async move {
-            // A call starts when the program first waits, which may be never.
+            // Nothing polls this until the program waits or ends. If it failed
+            // or was stopped by then, the call must not run at all.
             if cancel.is_cancelled() {
                 return (id, CallOutcome::Failed("the program was stopped".into()));
             }
@@ -285,6 +297,8 @@ async fn drive<'a, A: Fn(Call) -> BoxFuture<'a, CallOutcome>>(
 ) -> Result<Ending, RunError> {
     let sink = printed.clone();
     let mut on_print = on_print_sync(move |_, text| push_capped(&mut lock(&sink), text));
+    // An event with an `object_id` is about an attribute of a host object. A
+    // program is given none, so only a plain name can be a tool.
     let known = |name: &str| functions.iter().any(|f| f.name == name);
 
     let mut turn = checkout
@@ -318,7 +332,7 @@ async fn drive<'a, A: Fn(Call) -> BoxFuture<'a, CallOutcome>>(
                 } else {
                     match arguments(&args) {
                         Ok(arguments) => {
-                            calls.start(call_id, function_name, arguments);
+                            calls.queue(call_id, function_name, arguments);
                             ResumeValue::Future
                         }
                         Err(why) => ResumeValue::Error(MontyException::new(
@@ -411,7 +425,7 @@ fn ended_by(error: PoolError) -> Result<Ending, RunError> {
 }
 
 fn worker_error(error: PoolError) -> RunError {
-    RunError::Worker(format!("the Monty worker failed: {error}"))
+    RunError::Crashed(capped(&error.to_string()))
 }
 
 fn lock(text: &Mutex<String>) -> MutexGuard<'_, String> {

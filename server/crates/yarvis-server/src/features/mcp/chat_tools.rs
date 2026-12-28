@@ -829,7 +829,8 @@ fn build_toolset(
     });
 
     // Last, so a program can only reach tools that already have their approval
-    // wrapper on.
+    // wrapper on. It gets the tools offered at the first step: one loaded later
+    // in the turn isn't callable until the next message.
     if options.code_mode {
         let active = active_tools(0).unwrap_or_default();
         if let Some(tool) = run_code_tool(&tools, &active) {

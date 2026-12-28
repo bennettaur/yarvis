@@ -21,19 +21,32 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Denies everything but starting `program` and reading it and the system
 /// libraries: no network, no other file, no other process.
+///
+/// Of the system's values it may read only the hardware ones, such as the
+/// number of processors. `kern.procargs2` holds other processes' arguments and
+/// environment, which can include keys.
+///
+/// `(deny default)` leaves some things allowed, such as asking about a process
+/// or whether a path exists, so those are denied by name.
 fn profile(program: &str) -> String {
     format!(
         r#"(version 1)
 (deny default)
+(deny process-info*)
+(allow process-info* (target self))
+(deny iokit*)
+(deny nvram*)
+(deny darwin-notification-post)
+(deny file-test-existence)
 (allow process-exec (literal "{program}"))
-(allow file-read*
+(allow file-read* file-test-existence
   (literal "{program}")
   (literal "/")
   (subpath "/usr/lib")
   (subpath "/System/Library")
   (literal "/dev/null")
   (literal "/dev/urandom"))
-(allow sysctl-read)
+(allow sysctl-read (sysctl-name-prefix "hw."))
 "#
     )
 }
@@ -70,9 +83,11 @@ impl Launcher {
             .mode(0o700)
             .open(&script)
             .and_then(|mut file| {
+                // The pool hands a worker the server's own stderr. `subprocess`
+                // is how it starts one, and that one must not write to the log.
                 write!(
                     file,
-                    "#!/bin/sh\nexec {SANDBOX_EXEC} -f '{profile_arg}' '{program}' \"$@\"\n"
+                    "#!/bin/sh\n[ \"$1\" = subprocess ] && exec 2>/dev/null\nexec {SANDBOX_EXEC} -f '{profile_arg}' '{program}' \"$@\"\n"
                 )
             })
             .map_err(failed)?;
@@ -145,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[ignore = "needs macOS"]
     fn says_when_monty_isnt_installed() {
         let missing = Path::new("/nowhere/monty");
         assert!(matches!(
@@ -160,6 +175,7 @@ mod tests {
 #[cfg(test)]
 mod seatbelt_tests {
     use std::net::TcpListener;
+    use std::process::Stdio;
 
     use super::*;
 
@@ -230,6 +246,71 @@ mod seatbelt_tests {
         let held = sandboxed(bash, &args).await;
         assert_eq!(String::from_utf8_lossy(&held.stdout), "started\n");
         assert!(!made.exists());
+    }
+
+    /// Prints whether it can reach the process it is given: find a marker in its
+    /// environment (`kern.procargs2`), signal it, look it up and list processes
+    /// (`proc_info`). Then whether it can make shared memory, ask a system
+    /// service, which `getpwuid` does through a Mach lookup, and tell a file
+    /// that exists from one that doesn't.
+    const REACH_OUT: &str = r#"
+my ($pid, $marker) = @ARGV;
+sub show { print "$_[0]: ", ($_[1] ? "yes" : "no"), "\n" }
+my ($mib, $len, $found) = (pack("i3", 1, 49, $pid), pack("Q", 1 << 20), "\0" x (1 << 20));
+show("environment", syscall(202, $mib, 3, $found, $len, 0, 0) == 0 && index($found, $marker) >= 0);
+show("signal", kill(0, $pid));
+my $info = "\0" x 136;
+show("process info", syscall(336, 2, $pid + 0, 3, 0, $info, 136) == 136);
+show("process list", syscall(336, 1, 1, 0, 0, $found, 1 << 20) > 0);
+my $name = "/yarvis-$$";
+show("shared memory", syscall(266, $name, 0x202, 0600) >= 0);
+syscall(267, $name);
+show("system service", defined getpwuid(0));
+sub why { $! = 0; stat($_[0]); $! + 0 }
+show("whether a file exists", why("/private/etc/hosts") != why("/private/etc/no-such-file"));
+"#;
+
+    #[tokio::test]
+    #[ignore = "needs macOS and Monty 1.7.0 at MONTY_BIN"]
+    async fn a_program_in_the_sandbox_cant_reach_another_process() {
+        let marker = format!("made-up-marker-{}", std::process::id());
+        // Waits for a request that never comes. macOS hides the environment of
+        // its own programs, so one of those wouldn't do.
+        let mut other = Command::new(crate::worker_tests::monty())
+            .arg("subprocess")
+            .env_clear()
+            .env("YARVIS_TEST_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = other.id().unwrap().to_string();
+        let perl = Path::new("/usr/bin/perl");
+        let args = ["-e", REACH_OUT, &pid, &marker];
+
+        let free = Command::new(perl).args(args).output().await.unwrap();
+        let free = String::from_utf8_lossy(&free.stdout).into_owned();
+        assert_eq!(free.matches(": yes\n").count(), 7, "{free}");
+        let held = sandboxed(perl, &args).await;
+        let stdout = String::from_utf8_lossy(&held.stdout);
+        assert_eq!(stdout, free.replace(": yes", ": no"), "{held:?}");
+        // A process that had ended would read as out of reach.
+        assert!(other.try_wait().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs macOS and Monty 1.7.0 at MONTY_BIN"]
+    async fn a_program_in_the_sandbox_cant_read_the_macs_hardware_id() {
+        let ioreg = Path::new("/usr/sbin/ioreg");
+        let args = ["-d2", "-c", "IOPlatformExpertDevice"];
+        // Compared without printing the output, which holds the serial number.
+        let has_id = |output: &std::process::Output| {
+            String::from_utf8_lossy(&output.stdout).contains("IOPlatformUUID")
+        };
+        let free = Command::new(ioreg).args(args).output().await.unwrap();
+        assert!(has_id(&free));
+        assert!(!has_id(&sandboxed(ioreg, &args).await));
     }
 
     #[tokio::test]

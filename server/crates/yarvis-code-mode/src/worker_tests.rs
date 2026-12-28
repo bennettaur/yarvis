@@ -3,6 +3,8 @@
 //! uses the sandbox, which can't be applied inside another Seatbelt sandbox.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -40,8 +42,20 @@ fn functions() -> Vec<Function> {
         ),
         function("refuse", json!({ "type": "object" })),
         function("fail", json!({ "type": "object" })),
+        function("reject", json!({ "type": "object" })),
         function("hang", json!({ "type": "object" })),
     ]
+}
+
+/// A call that ends only once cancelled, and sets `finished` if it is then
+/// given the time to end by itself.
+fn hang(call: Call, finished: Arc<AtomicBool>) -> BoxFuture<'static, CallOutcome> {
+    Box::pin(async move {
+        call.cancel.cancelled().await;
+        tokio::task::yield_now().await;
+        finished.store(true, Ordering::Relaxed);
+        CallOutcome::Failed("stopped".into())
+    })
 }
 
 fn answer(call: Call) -> BoxFuture<'static, CallOutcome> {
@@ -55,10 +69,8 @@ fn answer(call: Call) -> BoxFuture<'static, CallOutcome> {
             }
             "refuse" => CallOutcome::Denied(json!({ "denied": true })),
             "fail" => CallOutcome::Failed("no luck".into()),
-            _ => {
-                call.cancel.cancelled().await;
-                CallOutcome::Failed("stopped".into())
-            }
+            "reject" => CallOutcome::InvalidInput("bad scope".into()),
+            other => panic!("no answer for {other}"),
         }
     })
 }
@@ -112,6 +124,14 @@ r")
     .await;
     assert_eq!(caught.ending, Ending::Finished(json!("no luck")));
 
+    let rejected = ran("try:
+    r = await reject()
+except ValueError as e:
+    r = str(e)
+r")
+    .await;
+    assert_eq!(rejected.ending, Ending::Finished(json!("bad scope")));
+
     let refused = ran("try:
     await refuse()
 except BaseException:
@@ -132,8 +152,38 @@ async fn a_refusal_counts_even_when_the_program_never_awaits_the_call() {
 #[tokio::test]
 #[ignore = "needs Monty 1.7.0 at MONTY_BIN"]
 async fn a_refusal_stops_calls_that_are_still_waiting() {
-    let run = ran("import asyncio\nawait asyncio.gather(hang(), refuse())").await;
+    let finished = Arc::new(AtomicBool::new(false));
+    let run = run_with(
+        &unsandboxed(),
+        "import asyncio\nawait asyncio.gather(hang(), refuse())",
+        &functions(),
+        &CancellationToken::new(),
+        |call| match call.name.as_str() {
+            "hang" => hang(call, finished.clone()),
+            _ => answer(call),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(run.ending, Ending::Denied(json!({ "denied": true })));
+    assert!(finished.load(Ordering::Relaxed));
+}
+
+/// Waiting for a call isn't running time, so only the limit on pauses ends this.
+#[tokio::test]
+#[ignore = "needs Monty 1.7.0 at MONTY_BIN"]
+async fn a_program_may_make_hundreds_of_calls_but_not_go_on_for_ever() {
+    let many = ran("import asyncio
+len(await asyncio.gather(*[add(a=n, b=1) for n in range(450)]))")
+    .await;
+    assert_eq!(many.ending, Ending::Finished(json!(450)));
+
+    let endless = ran("while True:\n    await add(a=1, b=1)").await;
+    assert!(
+        matches!(&endless.ending, Ending::Raised(why) if why.contains("limit 1000")),
+        "{:?}",
+        endless.ending
+    );
 }
 
 #[tokio::test]
@@ -177,24 +227,35 @@ async fn a_small_result_that_grows_as_json_is_refused() {
 #[tokio::test]
 #[ignore = "needs Monty 1.7.0 at MONTY_BIN"]
 async fn a_program_that_never_ends_is_stopped() {
+    let started = Instant::now();
     let run = ran("while True:\n    pass").await;
     assert!(matches!(run.ending, Ending::Raised(_)), "{run:?}");
+    // Monty stops itself, before its worker would be killed.
+    let took = started.elapsed();
+    assert!(took >= MAX_RUN_TIME && took < WORKER_TIMEOUT, "{took:?}");
 }
 
 #[tokio::test]
 #[ignore = "needs Monty 1.7.0 at MONTY_BIN"]
 async fn stopping_the_turn_stops_the_program_and_its_calls() {
     let cancel = CancellationToken::new();
+    let finished = Arc::new(AtomicBool::new(false));
     let result = run_with(
         &unsandboxed(),
         "await hang()",
         &functions(),
         &cancel,
         |call| {
-            cancel.cancel();
-            answer(call)
+            let hang = hang(call, finished.clone());
+            let turn = cancel.clone();
+            Box::pin(async move {
+                // The call is already running when the turn is stopped.
+                turn.cancel();
+                hang.await
+            })
         },
     )
     .await;
     assert!(matches!(result, Err(RunError::Stopped)));
+    assert!(finished.load(Ordering::Relaxed));
 }

@@ -711,13 +711,15 @@ on:
 
 A program can only read, and only your own data: tasks, todos, projects, work
 streams, alarms, scheduled tasks and activity counts. A tool you disabled, or
-one that isn't loaded in the chat, isn't available to it. Each program runs in a
-process of its own that macOS keeps away from your files and the network, with
-at most 256 MB of memory and 30 seconds of running time. It can return and print
-up to 64,000 bytes each. If a call inside it isn't allowed, the whole program
-stops.
+one that wasn't loaded when you sent the message, isn't available to it. Work
+stream and alarm tools are loaded on demand, so they often aren't. Each program
+runs in a process of its own that macOS keeps away from your files and the
+network, with at most 256 MB of memory and 30 seconds of running time. It can
+return and print up to 64,000 bytes each and make about 400 calls, of which four
+run at once. If a call inside it isn't allowed, the whole program stops.
 
-Only messages you type can use it. Spoken, side panel and meeting messages,
+Only messages you type, in the app or on Telegram, can use it. Spoken, side
+panel and meeting messages,
 scheduled tasks and heads-down mode can't. The assistant still has its normal
 tools beside it. In the chat, a program shows as one `run_code` call: click it
 to see the code, how often it called each tool and what came back. Long ones are

@@ -439,7 +439,8 @@ jobs:
 
   # Real programs in a real Monty worker, inside the macOS sandbox. The other
   # server jobs run on Linux, where these tests are ignored. Mac runners are
-  # scarce, so this runs only when the crate or a locked dependency changes.
+  # scarce, so on a pull request or a push this runs only when the crate, a
+  # locked dependency or this file changes. Nightly and manual runs include it.
   code-mode-sandbox:
     name: Code mode sandbox (macOS)
     needs: changes

@@ -35,7 +35,7 @@ const MAX_DEPTH: usize = 100;
 pub(crate) fn to_json(value: ObjectRef<'_>) -> Result<Value, String> {
     let mut room = MAX_OUTPUT_BYTES;
     let json = convert(value, 0, &mut room)?;
-    // `convert` counts no escapes, so the exact size is checked here.
+    // `convert` only estimates the size, so the exact one is checked here.
     if json.to_string().len() > MAX_OUTPUT_BYTES {
         return Err(too_big());
     }
