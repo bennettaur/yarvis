@@ -372,10 +372,11 @@ Native:
   Security keys (list, export and revoke) are in `SecurityKeys.swift`, with
   the rules for which web address a key can be added or used on. So is
   `saveRepo`, which saves an open repo with its signed-approval setting in one
-  `PATCH …/repos/{id}` and asks for a code if the server wants one. The repo form's built-in decision
-  checks come from `GET …/repos/builtin-decision-checks`. The app is
+  `PATCH …/repos/{id}` and asks for a code if the server wants one. The app is
   signed ad hoc, so it can't have the associated domain native passkeys need:
   adding a key and signing an approval happen in the default browser.
+  The repo form's built-in decision checks come from
+  `GET …/repos/builtin-decision-checks`.
   Browsing history (in Assistant) uses `/api/browser-history` through
   `BrowserHistoryAPI.swift`.
   The server uses a saved secret from its next call, so a secret change
