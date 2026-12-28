@@ -73,13 +73,18 @@ async fn asks_the_user_before_writing_a_routine_it_proposes() {
 }
 
 #[tokio::test]
-async fn files_tickets_without_asking() {
+async fn files_only_jira_tickets_without_asking() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
-    assert_eq!(
-        decide(&api, &run, "jira_create_issue", json!({ "summary": "x" })).await,
-        Run
-    );
+    // The pass's prompt and the docs name the same three.
+    for (tool, decision) in [
+        ("jira_create_issue", Run),
+        ("create_repo_issue", Ask),
+        ("azure_boards_create_work_item", Ask),
+    ] {
+        let decided = decide(&api, &run, tool, json!({ "title": "x" })).await;
+        assert_eq!(decided, decision, "{tool}");
+    }
 }
 
 mod review_prep {

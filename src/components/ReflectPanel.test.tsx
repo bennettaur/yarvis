@@ -61,6 +61,9 @@ const detail = (id: string): VerificationReportDetail => ({
   reasons: [
     { check: "Bugs", pr: "acme/web#7", title: "Token is written", reason: "It's a test token" },
   ],
+  missed: [{ pr: "acme/web#7", path: "src/z.ts", line: 40, comment: "Round this up" }],
+  commentsUnread: unread,
+  accountsUnread: unread.length > 3 ? ["GitHub"] : [],
   suggestions: {
     state: "done",
     error: null,
@@ -74,6 +77,7 @@ let reports: ReportEntry[] = [];
 let opened: string[] = [];
 let schedules: string[] = [];
 let makeFails = false;
+let unread: string[] = [];
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -104,6 +108,10 @@ beforeEach(() => {
         );
         return json({ ok: true });
       }
+      if (rest.endsWith("/comments")) {
+        unread = [];
+        return json({ ok: true });
+      }
       return json(detail(rest.slice(1)));
     },
   });
@@ -116,6 +124,7 @@ afterEach(() => {
   opened = [];
   schedules = [];
   makeFails = false;
+  unread = [];
 });
 
 afterAll(resetSidecarApi);
@@ -177,12 +186,13 @@ describe("ReflectPanel", () => {
     reports = [entry("new", "2026-03-09T13:00:00Z")];
     const { host, shows } = await mountPage();
     await shows("agreed with 9 of 12 (75%), 2 too harsh, 1 too lenient");
-    expect(host.textContent).toContain("Impact: agreed with 3 of 3Reasons");
+    expect(host.textContent).toContain("Impact: agreed with 3 of 3Your comments");
     expect(host.textContent).not.toContain("Claims");
     expect(host.textContent).toContain("Raised nothing: Performance.");
     expect(host.textContent).toContain("Didn't finish on some commit: Security.");
-    expect(host.querySelector("details")?.open).toBe(false);
-    expect(host.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
+    const folds = [...host.querySelectorAll("details")];
+    expect(folds.map((d) => d.open)).toEqual([false, false]);
+    expect(folds[1]?.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
     const heads = [...host.querySelectorAll("th")].map((th) => th.textContent);
     expect(heads).toEqual(["Check", "Real", "Rejected", "Ignored"]);
   });
@@ -212,6 +222,40 @@ describe("ReflectPanel", () => {
     button("Make one now")?.click();
     await waitFor(() => !!host.querySelector('[role="alert"]'), "the reason");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Nothing decided yet");
+  });
+
+  it("folds the user's comments where the report showed nothing", async () => {
+    reports = [entry("new", "2026-03-09T13:00:00Z")];
+    const { host, shows } = await mountPage();
+    await shows("Your comments where the report showed nothing (1)");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.includes("Round this up"),
+    );
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toContain("acme/web#7src/z.ts:40");
+    expect(host.textContent).not.toContain("Couldn't read");
+  });
+
+  it("names the PRs whose comments it couldn't read, and reads them again", async () => {
+    reports = [entry("new", "2026-03-09T13:00:00Z")];
+    unread = ["acme/web#8"];
+    const { host, button, shows } = await mountPage();
+    await shows("Couldn't read all your comments on acme/web#8.");
+    expect(host.textContent).not.toContain("Couldn't sign in");
+    button("Try again")?.click();
+    await waitFor(() => !host.textContent?.includes("Couldn't read"), "the comments to be read");
+  });
+
+  it("folds a long list of PRs it couldn't read and says once that sign-in failed", async () => {
+    reports = [entry("new", "2026-03-09T13:00:00Z")];
+    unread = ["acme/web#1", "acme/web#2", "acme/web#3", "acme/web#4"];
+    const { host, shows } = await mountPage();
+    await shows("Couldn't read all your comments on 4 PRs");
+    expect(host.textContent?.split("Couldn't sign in to GitHub.")).toHaveLength(2);
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.includes("acme/web#4"),
+    );
+    expect(fold?.open).toBe(false);
   });
 
   it("saves how often to make one", async () => {

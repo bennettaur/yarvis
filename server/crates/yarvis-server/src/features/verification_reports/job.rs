@@ -11,6 +11,7 @@ use crate::features::agent_runs::service::RunDeps;
 use crate::features::github::github_client;
 use crate::features::jobs::schedule::every_hours;
 use crate::features::jobs::scheduler::{JobContext, JobDefinition, JobLane, JobResult};
+use crate::features::review_workspaces::rereview::run::DefaultRereviewDeps;
 
 pub fn reflect_report_job() -> JobDefinition {
     JobDefinition {
@@ -30,7 +31,11 @@ async fn run(ctx: JobContext) -> Result<JobResult, String> {
     let empty = (ctx.cursor.as_ref())
         .and_then(|cursor| serde_json::from_value(cursor.get("empty")?.clone()).ok());
     let now = ctx.now.with_timezone(&Local);
-    let due = make_due_report(&ctx.state, &now, github.as_ref(), empty, RunDeps::default()).await?;
+    let provider = DefaultRereviewDeps {
+        state: ctx.state.clone(),
+    };
+    let deps = RunDeps::default();
+    let due = make_due_report(&ctx.state, &now, github.as_ref(), empty, &provider, deps).await?;
     Ok(match due {
         DueReport::Made(_) => JobResult {
             detail: Some("made a report".into()),

@@ -18,6 +18,7 @@ use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
 use super::numbers::{MIN_ANSWERS, Outcome, ReportNumbers};
+use super::redact::redact;
 use crate::AppState;
 use crate::features::agent_runs::service::{
     ClaudeRunHandle, ClaudeRunOptions, OutputSpec, RunDeps, spotlight, start_claude_run,
@@ -42,7 +43,10 @@ const TASK: &str = "Yarvis runs a set of checks on pull requests before the user
 The data below is what those checks raised over a period, and what the user did about each problem: \
 \"real\" means the user agreed or acted on it, \"rejected\" that they said it was wrong or not worth \
 raising, \"ignored\" that they saw it and did nothing, \"notOpened\" and \"unknown\" say nothing about \
-its quality. It also has how often they agreed with the checks' judgements, and the reasons they wrote.
+its quality. It also has how often they agreed with the checks' judgements, the reasons they wrote, \
+and the comments they left on code where no problem was shown. Such a comment may be a problem the \
+checks missed, or only a question or a matter of taste. \
+In those, [link], [person] and [file] stand for what was taken out.
 
 Suggest changes to Yarvis's checks, to what they are told to look for, or to how their results are \
 shown, that would raise fewer unwanted problems, miss less, or give the user less to read. Look for \
@@ -107,10 +111,22 @@ fn material(numbers: &ReportNumbers) -> Value {
             })
         })
         .collect();
+    let comments: Vec<Value> = (numbers.missed.iter().enumerate())
+        .map(|(i, m)| (i, m, redact(&m.comment).text))
+        .filter(|(_, _, text)| !text.is_empty())
+        .map(|(i, m, text)| {
+            json!({
+                "id": format!("m{i}"),
+                "comment": text,
+                "pr": pr_number(&m.pr),
+            })
+        })
+        .collect();
     json!({
         "problems": problems,
         "judgements": judgements,
         "reasons": reasons,
+        "commentsWithNoProblemShown": comments,
         "checksThatRaisedNothing": numbers.silent_checks,
     })
 }
@@ -123,7 +139,13 @@ fn prompt(numbers: &ReportNumbers) -> String {
 /// The ids [`material`] gave the model.
 fn sent_ids(numbers: &ReportNumbers) -> HashSet<String> {
     let material = material(numbers);
-    ["problems", "judgements", "reasons"]
+    let lists = [
+        "problems",
+        "judgements",
+        "reasons",
+        "commentsWithNoProblemShown",
+    ];
+    lists
         .into_iter()
         .filter_map(|list| material[list].as_array())
         .flatten()
@@ -139,6 +161,7 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
     let mut prs = BTreeSet::new();
     let mut judgements = Vec::new();
     let mut reasons = 0;
+    let mut comments = 0;
     for id in ids.iter().collect::<BTreeSet<_>>() {
         if !sent.contains(id) {
             return None;
@@ -173,6 +196,10 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
                 numbers.reasons.get(index)?;
                 reasons += 1;
             }
+            "m" => {
+                prs.insert(numbers.missed.get(index)?.pr.as_str());
+                comments += 1;
+            }
             _ => return None,
         }
     }
@@ -183,6 +210,10 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
             format!("{check}: {}", counts.join(", "))
         })
         .collect();
+    if comments > 0 {
+        let s = if comments == 1 { "" } else { "s" };
+        parts.push(format!("{comments} comment{s} where nothing was shown"));
+    }
     if !prs.is_empty() {
         let s = if prs.len() == 1 { "" } else { "s" };
         parts.push(format!("on {} PR{s}", prs.len()));
@@ -261,6 +292,36 @@ fn identifiers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !PUBLIC_NAMES.contains(&squashed(word).as_str()))
 }
 
+/// The names a file's path gives away.
+fn names_in_path(path: &str) -> Vec<String> {
+    let (folders, file) = path.rsplit_once('/').unwrap_or(("", path));
+    // "billing_ledger" is as telling by itself, but "index" or "src" is only a
+    // word.
+    let stem = file.split('.').next().unwrap_or(file);
+    let telling = folders.split('/').chain([stem]);
+    [path, file]
+        .into_iter()
+        .chain(telling.filter(|n| parts(n).len() > 1))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names in one of the user's comments. Its fenced code gives none: the
+/// model never sees it, and its words would hold back too much.
+fn names_in_comment(comment: &str) -> Vec<String> {
+    let redacted = redact(comment);
+    let mut names: Vec<String> = identifiers(&redacted.text).map(str::to_string).collect();
+    let hyphenated = redacted
+        .text
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|word| word.contains('-') && parts(word).len() > 1);
+    names.extend(hyphenated.map(str::to_string));
+    names.extend(redacted.places.iter().flat_map(|p| names_in_path(p)));
+    let people = redacted.people.iter().flat_map(|p| p.split(['@', '/']));
+    names.extend(people.map(str::to_string));
+    names
+}
+
 /// The names from the period's PRs that a suggestion may not hold, squashed.
 /// Yarvis's own are public.
 fn private_names(numbers: &ReportNumbers) -> HashSet<String> {
@@ -285,13 +346,11 @@ fn private_names(numbers: &ReportNumbers) -> HashSet<String> {
 
         let items: Vec<_> = numbers.items.iter().filter(|i| i.pr == pr.label).collect();
         for path in items.iter().filter_map(|i| i.path.as_deref()) {
-            let (folders, file) = path.rsplit_once('/').unwrap_or(("", path));
-            names.extend([path.to_string(), file.to_string()]);
-            // "billing_ledger" is as telling by itself, but "index" or "src"
-            // is only a word.
-            let stem = file.split('.').next().unwrap_or(file);
-            let telling = folders.split('/').chain([stem]);
-            names.extend(telling.filter(|n| parts(n).len() > 1).map(str::to_string));
+            names.extend(names_in_path(path));
+        }
+        for missed in numbers.missed.iter().filter(|m| m.pr == pr.label) {
+            names.extend(names_in_path(&missed.path));
+            names.extend(names_in_comment(&missed.comment));
         }
         let reasons = numbers.reasons.iter().filter(|r| r.pr == pr.label);
         let written = reasons.flat_map(|r| [r.title.as_str(), r.reason.as_str()]);
@@ -621,6 +680,7 @@ pub async fn get_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<Repor
 
 #[cfg(test)]
 mod tests {
+    use super::super::missed::MissedComment;
     use super::super::numbers::{Agreement, CheckTally, ReportItem, ReportPr, WrittenReason};
     use super::*;
 
@@ -682,6 +742,14 @@ mod tests {
                 title: "Retry drops the last item".into(),
                 reason: "The queue already retries".into(),
             }],
+            missed: vec![MissedComment {
+                pr: "acme/billing-api#7".into(),
+                path: "app/TaxTable.rb".into(),
+                line: Some(9),
+                comment: "round_half_even is wrong for refunds".into(),
+            }],
+            comments_unread: Vec::new(),
+            accounts_unread: Vec::new(),
         }
     }
 
@@ -716,7 +784,8 @@ mod tests {
         let options = options(Uuid::nil(), &numbers(), "/tmp".into());
         assert_eq!(options.policy.tools, Some(Vec::new()));
         assert!(options.prompt.contains("Retry drops the last item"));
-        for name in ["acme", "billing", "LedgerSync"] {
+        assert!(options.prompt.contains("is wrong for refunds"));
+        for name in ["acme", "billing", "LedgerSync", "TaxTable"] {
             assert!(!options.prompt.contains(name), "{name}");
         }
     }
@@ -731,8 +800,13 @@ mod tests {
                  1 reason you wrote"
             )
         );
+        assert_eq!(
+            text(&["m0"]).as_deref(),
+            Some("1 comment where nothing was shown; on 1 PR")
+        );
         for unknown in [
-            &[] as &[&str],
+            &["m1"] as &[&str],
+            &[],
             &["p0", "p9"],
             &["x1"],
             &["é"],
@@ -759,6 +833,8 @@ mod tests {
             "Skip retries in LedgerSync.",
             "Skip retries in ledger_sync.",
             "Skip retries in the ledger sync.",
+            "Check the tax table.",
+            "Check RoundHalfEven.",
         ] {
             assert!(!is_kept(&numbers(), change), "{change}");
         }
@@ -803,6 +879,41 @@ mod tests {
             &numbers,
             "Read GitHub's timeout on all PRs, and the ledger and FileDiff."
         ));
+    }
+
+    #[test]
+    fn a_comments_link_login_repo_and_path_reach_neither_the_model_nor_a_suggestion() {
+        let mut numbers = numbers();
+        numbers.missed[0].comment = "@octo-cat see https://tracker.example/PayDesk/12, \
+            tax-engine rounds this in lib/pay_run.rb"
+            .into();
+        let prompt = prompt(&numbers);
+        for name in ["octo-cat", "tracker.example", "PayDesk", "pay_run"] {
+            assert!(!prompt.contains(name), "{name}");
+        }
+        for change in [
+            "Ask octo-cat.",
+            "Know what PayDesk does.",
+            "Read tracker.example.",
+            "Skip rounding in the tax engine.",
+            "Skip rounding in PayRun.",
+        ] {
+            assert!(!is_kept(&numbers, change), "{change}");
+        }
+    }
+
+    #[test]
+    fn a_comments_code_block_is_left_out_and_holds_nothing_back() {
+        let mut numbers = numbers();
+        numbers.missed[0].comment = "Try this\n```ts\nerrorHandling(ledgerSync)\n```".into();
+        assert!(!prompt(&numbers).contains("errorHandling"));
+        assert!(is_kept(&numbers, "Look for missing error handling."));
+        numbers.missed[0].comment = "```ts\nerrorHandling()\n```".into();
+        assert_eq!(
+            evidence_text(&numbers, &ids(&["m0"])),
+            None,
+            "nothing was sent"
+        );
     }
 
     #[test]

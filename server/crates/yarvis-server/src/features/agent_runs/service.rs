@@ -10,7 +10,7 @@
 //! checks the options, records the run, and turns its output into an outcome.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ use yarvis_agent_cli::process::{
 };
 use yarvis_agent_cli::sandboxed_cli::{SANDBOX_EXEC, SandboxOptions, sandbox_profile};
 use yarvis_agent_cli::stream_json::{
-    ClaudeStreamResult, FileRead, ProcessParser, StreamJsonParser,
+    ClaudeStreamResult, FileRead, FileSearch, ProcessParser, StreamJsonParser,
 };
 use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus, SubagentPhase};
 use yarvis_llm::error::redact_secrets;
@@ -77,6 +77,8 @@ pub struct RunActivity {
     /// The Read calls of a fan-out run's processes whose answers were kept. What
     /// a process read before it failed says nothing about the answers in hand.
     pub answered_reads: Vec<FileRead>,
+    /// What else its processes looked at, those that failed included.
+    pub searches: BTreeSet<FileSearch>,
     /// Each delegation's subagent type, by the delegation id a read carries.
     pub subagents: HashMap<String, String>,
 }
@@ -841,6 +843,7 @@ pub async fn start_claude_run(
         let activity = RunActivity {
             answered_reads: reads.clone(),
             reads,
+            searches: parser.searches(),
             subagents: parser.subagents(),
         };
         let outcome = match ending_outcome(
@@ -948,6 +951,7 @@ struct FanOut {
     prepare: Prepare,
     reads: Mutex<Vec<FileRead>>,
     answered_reads: Mutex<Vec<FileRead>>,
+    searches: Mutex<BTreeSet<FileSearch>>,
     subagents: Mutex<HashMap<String, String>>,
     costs: Mutex<Vec<f64>>,
 }
@@ -1099,6 +1103,7 @@ impl FanOut {
             Self::lock(&self.answered_reads).extend(reads.iter().cloned());
         }
         Self::lock(&self.reads).extend(reads);
+        Self::lock(&self.searches).extend(parser.searches());
         if let Some(cost) = cost {
             Self::lock(&self.costs).push(cost);
         }
@@ -1418,6 +1423,7 @@ pub async fn start_claude_fan_out_run(
         prepare,
         reads: Mutex::default(),
         answered_reads: Mutex::default(),
+        searches: Mutex::default(),
         subagents: Mutex::default(),
         costs: Mutex::default(),
     });
@@ -1545,6 +1551,7 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
     let activity = RunActivity {
         reads: FanOut::lock(&fan_out.reads).clone(),
         answered_reads: FanOut::lock(&fan_out.answered_reads).clone(),
+        searches: FanOut::lock(&fan_out.searches).clone(),
         subagents: FanOut::lock(&fan_out.subagents).clone(),
     };
     answer_outcome(

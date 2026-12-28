@@ -897,6 +897,82 @@ describe("VerificationTab", () => {
     expect(startedSections[0]).not.toContain("summary");
   });
 
+  it("says which commit a kept result is from, and runs the check anyway from its row", async () => {
+    let fresh: boolean | undefined;
+    stubReviewApi({
+      startVerification: async (_ws, _pr, _sections, _tickets, _override, _harness, anyway) => {
+        fresh = anyway;
+        return { runs: [{ section: "risk", runId: "r9", existing: false }], failed: [] };
+      },
+    });
+    const kept = run({ headSha: older, reusedFrom: older });
+    const host = await mount(checklist({ items: { risk: { latest: kept, result: kept } } }));
+    const riskRow = textOf(row(host, "Risk").innerHTML);
+    expect(riskRow).toContain("reused from ggggggg");
+    expect(riskRow).not.toContain("older head");
+    button(row(host, "Risk"), "Run anyway")?.click();
+    await waitFor(() => fresh !== undefined, "the start");
+    expect(fresh).toBe(true);
+  });
+
+  it("says which picked checks weren't run and offers to run them anyway", async () => {
+    const sent: { sections: readonly ReportSection[]; fresh?: boolean }[] = [];
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections, _tickets, _override, _harness, fresh) => {
+        sent.push({ sections, fresh });
+        const reused = (section: ReportSection) => !fresh && section !== "bugs";
+        return {
+          runs: sections.map((section) => ({
+            section,
+            runId: "r",
+            existing: reused(section),
+            ...(reused(section) && { reused: true }),
+          })),
+          failed: [],
+        };
+      },
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    const kept = (sent[0]?.sections ?? []).filter((s) => s !== "bugs");
+    expect(textOf(host.innerHTML)).toContain(
+      `${kept.length} checks not run: nothing they read has changed.`,
+    );
+    button(host, "Run anyway")?.click();
+    await waitFor(() => sent.length === 2, "the second start");
+    expect(sent[0]?.fresh).toBe(false);
+    expect(sent[1]).toEqual({ sections: kept, fresh: true });
+    await waitFor(() => !textOf(host.innerHTML).includes("not run: nothing"), "the note to go");
+  });
+
+  it("drops the note on kept checks once the PR moves to another commit", async () => {
+    stubReviewApi({
+      startVerification: async (_ws, _pr, sections) => ({
+        runs: sections.map((section) => ({ section, runId: "r", existing: true, reused: true })),
+        failed: [],
+      }),
+    });
+    const host = await mount(checklist());
+    const picked = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Run picked"),
+    );
+    picked?.click();
+    await waitFor(() => button(host, "Run anyway") !== undefined, "the note");
+    reread = { ...checklist(), headSha: "e".repeat(40) };
+    invalidate(verificationKey(pr.id));
+    await waitFor(() => button(host, "Run anyway") === undefined, "the note to go");
+  });
+
+  it("reads the drafts again once a result holds at the PR's commit", () => {
+    const at = (current: boolean) =>
+      draftsKey(pr.id, HEAD, checklist({ items: { risk: { result: run({ current }) } } }));
+    expect(at(true)).not.toBe(at(false));
+  });
+
   it("runs one check from its row and shows it running once the checklist is read again", async () => {
     reread = checklist({
       items: {

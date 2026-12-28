@@ -2,8 +2,10 @@
 //! problems, which were noise, and how often the user agreed.
 
 pub mod job;
+pub mod missed;
 pub mod numbers;
 pub mod period;
+mod redact;
 pub mod routes;
 pub mod service;
 pub mod session;

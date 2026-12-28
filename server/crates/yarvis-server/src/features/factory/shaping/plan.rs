@@ -177,7 +177,7 @@ impl Files {
     fn hash(&self) -> Option<String> {
         // As JSON, so text can't move from one file to the other unnoticed.
         let both = json!([self.doc()?, self.draft.content, self.draft.problem]);
-        Some(format!("{:x}", Sha256::digest(both.to_string())))
+        Some(crate::features::hex(&Sha256::digest(both.to_string())))
     }
 
     fn draft(&self) -> Result<PlanDraft, String> {

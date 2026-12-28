@@ -51,7 +51,9 @@ use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT, repo_path,
 };
-use crate::features::review_workspaces::checklist::{report_at_head, report_made_at};
+use crate::features::review_workspaces::checklist::{
+    heads_sharing_results, report_at_head, report_made_at,
+};
 use crate::features::review_workspaces::outcomes::{Known, known_answers};
 use crate::features::review_workspaces::routes_support::fail;
 use crate::features::review_workspaces::service::{
@@ -543,16 +545,16 @@ async fn is_private(state: &AppState, db: &PgPool, pr: &ReviewWorkspacePr) -> sq
     Ok(matches!(repo_privacy(state, &repo).await, Ok(Some(true))))
 }
 
-/// The findings a run at this head has already been asked about, so a check
-/// run again doesn't pay for the same question twice.
-async fn already_asked(db: &PgPool, target_key: &str) -> sqlx::Result<Vec<Finding>> {
+/// The findings a run at any of these heads has already been asked about, so a
+/// check run again doesn't pay for the same question twice.
+async fn already_asked(db: &PgPool, ref_key: &str, heads: &[String]) -> sqlx::Result<Vec<Finding>> {
     let asked: Vec<(Value,)> = sqlx::query_as(
         "SELECT meta->'findings' FROM agent_runs \
-         WHERE kind = $1 AND target_key = $2 AND status IN ('running', 'succeeded') \
+         WHERE kind = $1 AND target_key = ANY($2) AND status IN ('running', 'succeeded') \
            AND meta ? 'findings'",
     )
     .bind(PREVENTION_RUN_KIND)
-    .bind(target_key)
+    .bind(target_keys(ref_key, heads))
     .fetch_all(db)
     .await?;
     Ok(asked
@@ -560,6 +562,11 @@ async fn already_asked(db: &PgPool, target_key: &str) -> sqlx::Result<Vec<Findin
         .filter_map(|(findings,)| serde_json::from_value::<Vec<Finding>>(findings).ok())
         .flatten()
         .collect())
+}
+
+fn target_keys(ref_key: &str, heads: &[String]) -> Vec<String> {
+    let key = |head: &String| target_key_for(ref_key, head);
+    heads.iter().map(key).collect()
 }
 
 /// The new findings at a head and the past cases like them.
@@ -572,6 +579,16 @@ struct Gathered {
 impl Gathered {
     fn may_describe_a_hole(&self) -> bool {
         self.findings.iter().any(|r| r.security) || self.past.iter().any(|(_, s)| *s)
+    }
+
+    fn has_enough_past_prs(&self) -> bool {
+        distinct_prs(self.past.iter().map(|(j, _)| &j.pr)) >= MIN_PAST_PRS
+    }
+
+    /// Whether what to ask about depends on the repo being private. Without
+    /// enough past cases there is nothing to ask either way.
+    fn depends_on_privacy(&self) -> bool {
+        self.may_describe_a_hole() && self.has_enough_past_prs()
     }
 
     /// What to ask about, or `None` when past cases on too few PRs could back a suggestion.
@@ -610,7 +627,8 @@ impl Gathered {
 async fn gather(db: &PgPool, pr: &ReviewWorkspacePr, head_sha: &str) -> sqlx::Result<Gathered> {
     let report = report_at_head(db, pr).await?;
     let mut findings = report.as_ref().map(preventable_in).unwrap_or_default();
-    let asked = already_asked(db, &target_key_for(&pr.ref_key, head_sha)).await?;
+    let heads = heads_sharing_results(db, &pr.ref_key, head_sha).await?;
+    let asked = already_asked(db, &pr.ref_key, &heads).await?;
     findings.retain(|r| !asked.iter().any(|a| a.is(&r.finding)));
     let mut past = Vec::new();
     if findings.is_empty() {
@@ -663,7 +681,7 @@ impl PreventionRun {
         };
         // Asked before the lock, so starting a check never waits on the provider.
         let exposing = self.exposing(db, &pr).await?;
-        let private = (found.may_describe_a_hole() || !exposing.is_empty())
+        let private = (found.depends_on_privacy() || !exposing.is_empty())
             && is_private(&self.state, db, &pr).await?;
         if private {
             sqlx::query(
@@ -789,7 +807,8 @@ impl PreventionRun {
         let Some(report) = report_at_head(db, pr).await? else {
             return Ok(Vec::new());
         };
-        let kept = kept_at_head(db, &self.ref_key, &self.head_sha, &report).await?;
+        let heads = heads_sharing_results(db, &self.ref_key, &self.head_sha).await?;
+        let kept = kept_at_heads(db, &self.ref_key, &heads, &report).await?;
         let hidden = kept.into_iter().filter(|(_, exposes)| *exposes);
         Ok(hidden.map(|(suggestion, _)| suggestion.id).collect())
     }
@@ -867,7 +886,8 @@ async fn already_suggested(
 ) -> sqlx::Result<Vec<String>> {
     let mut seen = answered_in_repo(db, &pr.ref_key).await?;
     if let Some(report) = report_at_head(db, pr).await? {
-        let shown = suggestions_at_head(db, &pr.ref_key, head_sha, &report).await?;
+        let heads = heads_sharing_results(db, &pr.ref_key, head_sha).await?;
+        let shown = suggestions_at_heads(db, &pr.ref_key, &heads, &report).await?;
         seen.extend(shown.into_iter().map(|s| s.change));
     }
     Ok(seen)
@@ -947,24 +967,24 @@ fn as_reported_now<'a>(saved: &[Finding], current: &'a [Reported]) -> Vec<&'a Re
     at.into_iter().map(|i| &current[i]).collect()
 }
 
-/// The suggestions made at the PR's head, but the dismissed ones, for findings
+/// The suggestions made at `heads`, but the dismissed ones, for findings
 /// `report` still has. Each with whether one of those may now describe a hole,
 /// though the repo wasn't known to be private.
-async fn kept_at_head(
+async fn kept_at_heads(
     db: &PgPool,
     ref_key: &str,
-    head_sha: &str,
+    heads: &[String],
     report: &Report,
 ) -> sqlx::Result<Vec<(PreventionSuggestion, bool)>> {
     let kept: Vec<PreventionSuggestion> = sqlx::query_as(
         "SELECT id, kind, change, findings, joined_check, past_cases, false_alarms, created_at, \
                 status = 'started' AS started, workspace_id, security_evidence \
          FROM prevention_suggestions \
-         WHERE ref_key = $1 AND head_sha = $2 AND status <> 'dismissed' \
+         WHERE ref_key = $1 AND head_sha = ANY($2) AND status <> 'dismissed' \
          ORDER BY created_at DESC, id",
     )
     .bind(ref_key)
-    .bind(head_sha)
+    .bind(heads)
     .fetch_all(db)
     .await?;
     let current = preventable_in(report);
@@ -981,15 +1001,15 @@ async fn kept_at_head(
     Ok(matched)
 }
 
-/// The suggestions to show at the PR's head: each idea once, and none like one
+/// The suggestions made at `heads` to show: each idea once, and none like one
 /// answered in the repo.
-pub async fn suggestions_at_head(
+pub async fn suggestions_at_heads(
     db: &PgPool,
     ref_key: &str,
-    head_sha: &str,
+    heads: &[String],
     report: &Report,
 ) -> sqlx::Result<Vec<PreventionSuggestion>> {
-    let mut shown: Vec<PreventionSuggestion> = kept_at_head(db, ref_key, head_sha, report)
+    let mut shown: Vec<PreventionSuggestion> = kept_at_heads(db, ref_key, heads, report)
         .await?
         .into_iter()
         .filter_map(|(suggestion, exposes)| (!exposes).then_some(suggestion))
@@ -1007,14 +1027,20 @@ pub async fn suggestions_at_head(
     Ok(shown)
 }
 
-/// What looking for suggestions at the PR's head cost, over every run, those
-/// that suggested nothing included.
-pub async fn cost_at_head(db: &PgPool, ref_key: &str, head_sha: &str) -> sqlx::Result<Option<f64>> {
-    sqlx::query_scalar("SELECT sum(cost_usd) FROM agent_runs WHERE kind = $1 AND target_key = $2")
-        .bind(PREVENTION_RUN_KIND)
-        .bind(target_key_for(ref_key, head_sha))
-        .fetch_one(db)
-        .await
+/// What looking for suggestions at `heads` cost, over every run, those that
+/// suggested nothing included.
+pub async fn cost_at_heads(
+    db: &PgPool,
+    ref_key: &str,
+    heads: &[String],
+) -> sqlx::Result<Option<f64>> {
+    sqlx::query_scalar(
+        "SELECT sum(cost_usd) FROM agent_runs WHERE kind = $1 AND target_key = ANY($2)",
+    )
+    .bind(PREVENTION_RUN_KIND)
+    .bind(target_keys(ref_key, heads))
+    .fetch_one(db)
+    .await
 }
 
 /// `/api/sidecar/api/prevention-suggestions`.
@@ -1076,6 +1102,39 @@ mod tests {
             repo: "web".into(),
             number,
         }
+    }
+
+    fn gathered(security: bool, past_prs: &[i64]) -> Gathered {
+        let judged = |number| Judged {
+            pr: pr(number),
+            known: Known {
+                title: "Reads the clock directly".into(),
+                path: Some("src/b.ts".into()),
+                line: Some(3),
+                agreed: true,
+                sections: Vec::new(),
+                updated_at: Timestamp(chrono::Utc::now()),
+                run_id: None,
+                head_sha: String::new(),
+            },
+            heads: Vec::new(),
+        };
+        Gathered {
+            findings: vec![Reported {
+                finding: finding("Reads the clock"),
+                security,
+                folded: false,
+            }],
+            past: past_prs.iter().map(|n| (judged(*n), false)).collect(),
+        }
+    }
+
+    #[test]
+    fn asks_whether_the_repo_is_private_only_when_the_answer_matters() {
+        assert!(gathered(true, &[1, 2, 3]).depends_on_privacy());
+        assert!(!gathered(true, &[]).depends_on_privacy());
+        assert!(!gathered(true, &[1, 1, 1]).depends_on_privacy());
+        assert!(!gathered(false, &[1, 2, 3]).depends_on_privacy());
     }
 
     /// Two past cases on PR 1, one on PR 2 and one that may be a hole on PR 3.
@@ -1335,6 +1394,8 @@ mod tests {
                 agreed,
                 sections: vec!["bugs".into()],
                 updated_at: Timestamp(at),
+                run_id: None,
+                head_sha: head.into(),
             },
             heads: vec![(pr(number).key(), head.into())],
         }

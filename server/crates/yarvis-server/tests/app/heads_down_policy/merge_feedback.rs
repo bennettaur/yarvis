@@ -11,6 +11,8 @@ use yarvis_server::features::heads_down::policy::is_merge_instruction;
 use yarvis_server::features::heads_down::service::pause_run;
 use yarvis_server::features::pr::resolve_conflicts::SendInstruction;
 use yarvis_server::features::pr::types::PrRef;
+use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+use yarvis_server::features::work_streams::types::{PrProvider, ShipStage, WorkStreamShip};
 
 use super::*;
 use crate::common::features::clone_path;
@@ -741,6 +743,80 @@ mod merging_with_open_feedback {
             .request("s2", "send_workspace_instruction", steer("fix CI"))
             .await;
         assert!(approved(&api, "s2").await);
+    }
+
+    #[tokio::test]
+    async fn asks_rather_than_handing_feedback_over_when_the_call_would_ask_anyway() {
+        let mut handed_over = Vec::new();
+        let instruct = |workspace_id: Uuid, text: &str| json!({ "workspaceId": workspace_id, "instruction": text });
+        for case in ["deploys", "merged", "factory", "not pushed"] {
+            let api = Api::new().await;
+            let db = api.db();
+            // The PR is in this workspace, which the pass is pushing.
+            let workspace_id = pushed_workspace(db).await;
+            let pr = WorkStreamLinkRef::Pr {
+                provider: PrProvider::Github,
+                url: "https://github.com/acme/billing/pull/12".into(),
+            };
+            let args = match case {
+                "deploys" => instruct(workspace_id, "Ship PR #12 to production"),
+                "merged" => {
+                    let ship = initial_ship(ShipPr {
+                        repo: "acme/billing".into(),
+                        number: 11,
+                        url: "https://github.com/acme/billing/pull/11".into(),
+                    });
+                    let stream = create_stream(
+                        db,
+                        CreateStreamInput {
+                            ship: Some(WorkStreamShip {
+                                stage: ShipStage::Deploy,
+                                ..ship
+                            }),
+                            ..CreateStreamInput::new("Ship acme/billing#11")
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let link = WorkStreamLinkRef::Workspace {
+                        workspace_id: workspace_id.to_string(),
+                    };
+                    link_to_stream(db, stream.id, LinkToStreamInput::new(link))
+                        .await
+                        .unwrap();
+                    instruct(workspace_id, "ship it")
+                }
+                "factory" => {
+                    stream_linking(db, pr, WorkStreamLinkSource::Factory).await;
+                    instruct(workspace_id, "land acme/billing#12")
+                }
+                _ => {
+                    let other = workspace_with_pr(db, "api", "acme", None, Some(5)).await;
+                    instruct(other, "land acme/billing#12")
+                }
+            };
+            let run = run(db, None).await;
+            let sent = Sent::default();
+            let hooks = Hooks::new(
+                &api,
+                &run,
+                holding(with_feedback(&api), Some(sender(&sent))),
+            );
+            hooks
+                .request("s1", "send_workspace_instruction", args)
+                .await;
+            assert!(!approved(&api, "s1").await, "{case}");
+            if !sent.lock().unwrap().is_empty() {
+                handed_over.push(case);
+                continue;
+            }
+            assert_eq!(
+                count(db, "SELECT count(*) FROM heads_down_questions").await,
+                1,
+                "{case}"
+            );
+        }
+        assert_eq!(handed_over, Vec::<&str>::new());
     }
 
     #[tokio::test]

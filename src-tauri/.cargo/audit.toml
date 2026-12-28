@@ -6,4 +6,11 @@
 #
 # This suppresses noise only: with no `deny` set, cargo audit fails on
 # vulnerabilities and merely warns on informational advisories like this one.
-ignore = ["RUSTSEC-2024-0429"]
+#
+# RUSTSEC-2026-0724 lets another program on the same Linux machine cut the app
+# off from D-Bus, with a message whose header zbus 5 can't read. It exposes no
+# data. The fix is only in zbus 6.9, and Tauri's notification, opener and
+# single-instance plugins need zbus 5. Drop this once zbus 5 gets the fix
+# (z-galaxy/zbus#2264) or the plugins move to zbus 6
+# (tauri-apps/plugins-workspace#3716).
+ignore = ["RUSTSEC-2024-0429", "RUSTSEC-2026-0724"]

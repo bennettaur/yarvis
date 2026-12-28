@@ -549,6 +549,24 @@ impl Unlocked {
 mod tests {
     use super::*;
 
+    /// Made with argon2 0.5, hkdf 0.12, sha2 0.10 and chacha20poly1305 0.10.
+    /// A dependency update that can't open it would lock existing vaults.
+    #[test]
+    fn a_vault_written_by_an_older_version_still_opens() {
+        let stored = r#"{"version":1,"vault_id":"bmtWQk0fO_bFqe5iNgmNRA","wrappers":[{"id":"passphrase","label":"Vault passphrase","kind":{"type":"passphrase","kdf_salt":"RkkuB7mxwiYEhlgVJkPHYw","memory_kib":65536,"passes":3},"hkdf_salt":"Z2uMRgoVNZODPyAnv9uglJiF4JhMqX0XAkNLKOsYQjg","nonce":"0dr2jctisBrCleYTVxx63Jkvy6_b0wuv","wrapped_key":"3YlBpdYfiNG-P_V9aqnA9JQHuiD-ZERXhP8fIyg6yW3oQ39yyLs_1fetyNqbqCVh"},{"id":"recovery","label":"Recovery key","kind":{"type":"recovery"},"hkdf_salt":"suLtJXi5ETJp_FdaOd8r8lngne2bSUxje3S9p2Yki5U","nonce":"GsMD52j4_mRZXQR2ZY_f1nezrfbPt6Sy","wrapped_key":"EeAdjwJBfPFD3w7-mbcc0OtDXM5whi1IIZO7eSb9Q87hFlETmQ289JOsh46hIclQ"}],"secrets":{"nonce":"23ICYnz54qh8HW6HB15cwnqTUBb_auTm","ciphertext":"LJZt_s3nhJQkIGgwBecaNzJk6wTL0shdxZH_3Xpy0kfZraeDbLsVSBSdvJEQt4-2WZQraZnzwdiIsQB2r9W-BVqhXvfcEGj430xZL9dCkopEbY3Edz-BA8iKDqQsKzXzC_Q3"}}"#;
+        let recovery = RecoveryKey::parse("KvID47XTl8vsVrYNoMNbG-bFN-h8x6E6wsexrtX2azY").unwrap();
+        let file: VaultFile = serde_json::from_str(stored).unwrap();
+        for opened in [
+            file.clone().unlock_with_passphrase(PASSPHRASE),
+            file.unlock_with_recovery(&recovery),
+        ] {
+            assert_eq!(
+                opened.unwrap().secrets.get("anthropic_api_key").unwrap(),
+                b"sk-test-not-real"
+            );
+        }
+    }
+
     const PASSPHRASE: &str = "a vault passphrase";
 
     fn sample_secrets() -> Secrets {

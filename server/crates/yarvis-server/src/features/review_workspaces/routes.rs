@@ -554,6 +554,9 @@ struct StartVerificationBody {
     choice: Option<RunChoice>,
     /// The harness every section this starts runs with, over the settings.
     harness: Option<String>,
+    /// Run even where nothing a section read has changed since its last result. When absent,
+    /// true for one section, since that is its own Run again button.
+    fresh: Option<bool>,
 }
 
 fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
@@ -589,7 +592,9 @@ fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
     {
         return Err(ApiError::bad_request("invalid harness id"));
     }
+    let one_section = body.sections.as_ref().is_some_and(|s| s.len() == 1);
     Ok(StartVerificationOptions {
+        fresh: body.fresh.unwrap_or(one_section),
         sections: body.sections,
         named_tickets,
         choice: body.choice.unwrap_or_default(),
@@ -599,7 +604,7 @@ fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
 }
 
 /// 202 when some section started a run, 200 when every one joined a run
-/// already going.
+/// already going or its last result still holds.
 async fn start_verification_route(
     AxumState(state): AxumState<AppState>,
     Path((id, pr_id)): Path<(String, String)>,

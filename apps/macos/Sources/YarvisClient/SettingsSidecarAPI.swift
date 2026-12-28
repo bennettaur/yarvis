@@ -485,6 +485,8 @@ public struct RepoInput: Sendable, Equatable {
     public var envTtlMinutes: Int?
     /// Nil when adding a repo, like `protectedPaths`.
     public var factory: RepoFactoryInput?
+    /// Nil keeps the setting: changing it needs a fresh check.
+    public var requireSignedApproval: Bool?
     /// JSON keys an update leaves out, since the user didn't change them. The
     /// server keeps a field that isn't sent.
     var unchanged: Set<String> = []
@@ -513,6 +515,7 @@ public struct RepoInput: Sendable, Equatable {
             o["minBuilderIsolation"] = optionalString(factory.minBuilderIsolation)
             o["containerBuilds"] = .bool(factory.containerBuilds)
         }
+        if let requireSignedApproval { o["requireSignedApproval"] = .bool(requireSignedApproval) }
         return o
     }
 }
@@ -776,8 +779,10 @@ extension YarvisClient {
         try await send("POST", Self.sidecar("/api/repos"), body: input.json)
     }
 
-    public func updateRepo(id: String, _ input: RepoInput) async throws {
-        try await send("PATCH", Self.sidecar("/api/repos/\(encodePathSegment(id))"), body: input.json)
+    /// Saves all of `input` or none of it, and returns the repo as stored.
+    func updateRepo(id: String, _ input: RepoInput) async throws -> Repo {
+        try Self.decode(Repo.self, await send("PATCH", Self.sidecar("/api/repos/\(encodePathSegment(id))"),
+                                              body: input.json))
     }
 
     public func deleteRepo(id: String) async throws {

@@ -20,6 +20,7 @@ pub mod prevention;
 pub mod report;
 #[cfg(test)]
 mod report_tests;
+pub mod reuse;
 pub mod run;
 pub mod second_opinion;
 

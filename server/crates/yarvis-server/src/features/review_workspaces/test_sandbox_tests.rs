@@ -121,6 +121,14 @@ impl Fixture {
 }
 
 #[test]
+fn holds_no_more_than_its_limit_of_a_long_output() {
+    let mut tail = Tail::default();
+    tail.push(&vec![b'x'; 2 * HELD_OUTPUT_BYTES]);
+    assert_eq!(tail.0.len(), HELD_OUTPUT_BYTES);
+    assert_eq!(tail.text().len(), MAX_OUTPUT_BYTES);
+}
+
+#[test]
 fn the_profile_denies_by_default_and_opens_only_what_tests_need() {
     let f = Fixture::new();
     let paths = SandboxPaths {
@@ -627,6 +635,26 @@ mod a_sandbox_session {
             .output
             .trim()
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_key_the_kept_output_starts_inside_is_still_redacted() {
+        let f = Fixture::new();
+        let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        // Sized so the kept output starts inside the key's third line.
+        let printed = format!(
+            "-----BEGIN PRIVATE KEY-----\n{line}\n{line}\n{line}\n{line}\n-----END PRIVATE KEY-----\n{}",
+            "x\n".repeat(MAX_OUTPUT_BYTES / 2 - 60)
+        );
+        std::fs::write(f.cwd.join("printed.txt"), printed).unwrap();
+        let session = open(&f).await;
+        let in_session = output(&session, f.command(&["/bin/cat", "printed.txt"])).await;
+        let on_its_own = f.run(&["/bin/cat", "printed.txt"]).await.output;
+        for kept in [in_session, on_its_own] {
+            assert!(kept.contains(line));
+            let redacted = yarvis_llm::error::redact_secrets(&kept);
+            assert!(redacted.starts_with("[redacted-token]\nx\n"));
+        }
     }
 
     #[tokio::test]

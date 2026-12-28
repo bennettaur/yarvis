@@ -43,8 +43,8 @@ use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
-pub(crate) use env::session_token;
 use env::{harness_token, session_env, shared_cargo_target_dir, ssh_auth_sock};
+pub(crate) use env::{hmac_sha256_hex, session_token};
 pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,

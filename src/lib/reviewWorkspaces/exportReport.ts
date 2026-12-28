@@ -180,7 +180,7 @@ function runState(item: ChecklistItem): string {
     !result
       ? "not run"
       : result.current
-        ? "current head"
+        ? `current head${result.reusedFrom ? `, reused from ${shortSha(result.reusedFrom)}` : ""}`
         : `older head ${shortSha(result.headSha)}`,
   ];
   if (rerun?.status === "running") parts.push("re-running");

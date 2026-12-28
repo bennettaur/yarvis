@@ -8,6 +8,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::github::GithubClient;
 
+use super::missed::add_missed_comments;
 use super::numbers::{MIN_ANSWERS, ReportNumbers, gather_numbers};
 use super::period::{Period, ReportDays, ReportSchedule, last_finished_period, period_up_to};
 use super::suggestions::{
@@ -21,6 +22,7 @@ use crate::features::attention::raise::{
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::jobs::github_review_sync::sync_reviews_since;
+use crate::features::review_workspaces::rereview::run::RereviewDeps;
 use crate::settings::{SectionError, SectionUpdate};
 
 const SETTINGS_KEY: &str = "verificationReports";
@@ -109,6 +111,40 @@ async fn get_numbers(db: &PgPool, id: Uuid) -> sqlx::Result<Option<ReportNumbers
     Ok(numbers.map(|Json(numbers)| numbers))
 }
 
+/// Reads the comments a report couldn't, and adds them to it. The rest of the
+/// report stays as it was made. False when there is no such report.
+pub async fn read_comments_again(
+    db: &PgPool,
+    id: Uuid,
+    provider: &dyn RereviewDeps,
+) -> sqlx::Result<bool> {
+    let report: Option<(Timestamp, Timestamp, Json<ReportNumbers>)> = sqlx::query_as(
+        "SELECT period_start, period_end, numbers FROM verification_reports WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let Some((start, end, Json(mut numbers))) = report else {
+        return Ok(false);
+    };
+    let period = Period {
+        start: start.0,
+        end: end.0,
+    };
+    let (_, mut prs) = gather_numbers(db, period).await?;
+    prs.retain(|p| numbers.comments_unread.contains(&p.label));
+    let is_read_now = |label: &String| prs.iter().any(|p| p.label == *label);
+    numbers.comments_unread.retain(|label| !is_read_now(label));
+    numbers.accounts_unread.clear();
+    add_missed_comments(&mut numbers, &prs, provider).await;
+    sqlx::query("UPDATE verification_reports SET numbers = $2 WHERE id = $1")
+        .bind(id)
+        .bind(Json(&numbers))
+        .execute(db)
+        .await?;
+    Ok(true)
+}
+
 /// Asks for a report's suggestions again, after a run that failed. The inner
 /// error is why it can't, for the user.
 pub async fn retry_suggestions(
@@ -149,13 +185,15 @@ async fn make_report(
     db: &PgPool,
     period: Period,
     days: Option<ReportDays>,
+    provider: &dyn RereviewDeps,
 ) -> Result<Option<(Uuid, ReportNumbers)>, String> {
-    let numbers = gather_numbers(db, period)
+    let (mut numbers, prs) = gather_numbers(db, period)
         .await
         .map_err(|e| e.to_string())?;
     if numbers.prs.is_empty() {
         return Ok(None);
     }
+    add_missed_comments(&mut numbers, &prs, provider).await;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO verification_reports \
            (period_start, period_end, start_date, end_date, numbers) \
@@ -177,11 +215,12 @@ async fn make_report(
 pub async fn make_report_now(
     state: &AppState,
     now: DateTime<Utc>,
+    provider: &dyn RereviewDeps,
     deps: RunDeps,
 ) -> Result<Option<Uuid>, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let period = period_up_to(get_settings(state).await?.schedule, now);
-    let Some((id, numbers)) = make_report(db, period, None).await? else {
+    let Some((id, numbers)) = make_report(db, period, None, provider).await? else {
         return Ok(None);
     };
     suggest(state, id, &numbers, deps).await;
@@ -206,6 +245,7 @@ pub async fn make_due_report<Tz: TimeZone>(
     now: &DateTime<Tz>,
     github: Option<&GithubClient>,
     empty: Option<ReportDays>,
+    provider: &dyn RereviewDeps,
     deps: RunDeps,
 ) -> Result<DueReport, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
@@ -232,7 +272,7 @@ pub async fn make_due_report<Tz: TimeZone>(
     if let Some(github) = github {
         sync_reviews_since(db, github, period.start, now.with_timezone(&Utc)).await?;
     }
-    let Some((id, numbers)) = make_report(db, period, Some(days)).await? else {
+    let Some((id, numbers)) = make_report(db, period, Some(days), provider).await? else {
         return Ok(DueReport::Empty(days));
     };
     let announced = announce_waiting(db).await;
