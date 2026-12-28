@@ -313,21 +313,27 @@ Native:
     Copying is by whole line. Draft comments from the verification report
     sit under their lines in a diff as one closed row, which opens to
     Accept, Edit and Drop (Undo once accepted); the Draft comments bar
-    above posts the accepted ones. A markdown file's diff has Diff and Preview,
+    above posts the accepted ones. A draft shows the raw text it posts
+    with, where the web renders its markdown. A markdown file's diff has Diff and Preview,
     which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
     TypeScript-aware answers, hover info or peek previews.
   - Ctrl-Tab and Cmd-Option-Left/Right step through tabs, Cmd-W closes
     the review tab rather than the window, Cmd-\ moves a tab to the
-    other side, and Option-J/K step through changed files. The tab
-    layout is saved per workspace and server.
+    other side, and Option-J/K step through changed files. Option-N/P
+    step through draft comments, or the report's items on the
+    Verification tab, and outline the one they reach. Option-A, X and R
+    accept, drop and reword an outlined draft, Option-V marks a file viewed
+    and opens the next, and Option-O goes to the Decision. The tab layout is
+    saved per workspace and server.
   - The verification Flow diagram is drawn natively. One from an older
     report is drawn by Mermaid in a web view that loads nothing remote,
     holds no token, runs only its own two scripts and opens no links.
     Mermaid is there in a `make-app.sh` build made after `bun install` at
     the repo root; otherwise the tab shows the Mermaid source.
-  - Not as on the web: images in descriptions and comments show as
+  - Not as on the web: report items have no Agree, Reject or Change rating
+    buttons, so Option-A, X and R do nothing on them. Images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph and
     the verification Flow diagram have no image export. Merge and Enable auto-merge ask first, naming the
     commit they're pinned to (merging past branch rules also names each

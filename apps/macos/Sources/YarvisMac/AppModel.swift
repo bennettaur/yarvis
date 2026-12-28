@@ -355,6 +355,7 @@ final class AppModel {
         terminals = nil
         workspaces = nil
         review = nil
+        ReviewDraftEdits.shared.byId = [:]
         issues = nil
         prs = nil
         mergeQueue = nil

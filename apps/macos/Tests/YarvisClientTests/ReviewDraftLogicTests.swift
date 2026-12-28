@@ -44,37 +44,105 @@ private let draftJSON = #"""
         #expect(draftLines([draft("a", line: 9), draft("b", line: 2), draft("c", line: 9)]) == [2, 9])
     }
 
-    @Test func anAcceptCountsOnlyOnTheDraftShown() {
+    @Test func aDraftIsAsShownUntilItsPlaceCommitOrTextChanges() {
         let shown = draft("a")
-        #expect(answeredAsShown(shown, draft("a", status: "accepted"), .accept()))
-        for moved in [draft("a", path: "src/b.ts"), draft("a", line: 5), draft("a", headSha: "other")] {
-            #expect(!answeredAsShown(shown, moved, .accept()))
-            #expect(!answeredAsShown(shown, moved, .accept(body: "mine")))
-            #expect(answeredAsShown(shown, moved, .drop))
+        #expect(draft("a", label: "Risk", status: "accepted").isAsShown(shown))
+        for changed in [draft("a", path: "src/b.ts"), draft("a", line: 5), draft("a", headSha: "other"),
+                        draft("a", edited: "other text")] {
+            #expect(!changed.isAsShown(shown))
         }
-        let reworded = draft("a", edited: "other text")
-        #expect(!answeredAsShown(shown, reworded, .accept()))
-        #expect(answeredAsShown(shown, reworded, .accept(body: "other text")))
     }
 
-    @Test func postingNeedsTheSameDraftsAsShown() {
-        let shown = [draft("a"), draft("b", line: 9)]
-        #expect(postsAsShown(shown, [draft("b", line: 9), draft("a")]))
-        #expect(!postsAsShown(shown, [draft("a")]))
-        #expect(!postsAsShown(shown, shown + [draft("c")]))
-        #expect(!postsAsShown(shown, [draft("a", edited: "new"), draft("b", line: 9)]))
-        #expect(!postsAsShown(shown, [draft("a", line: 5), draft("b", line: 9)]))
-        #expect(!postsAsShown(shown, [draft("a", path: "src/b.ts"), draft("b", line: 9)]))
-        #expect(!postsAsShown(shown, [draft("a", headSha: "other"), draft("b", line: 9)]))
-    }
-
-    @Test func anOpenEditOrAnUnseenAcceptHoldsThePost() {
+    @Test func anOpenEditHoldsThePost() {
         let accepted = [draft("a"), draft("b", line: 1234)]
-        #expect(draftPostBlock(accepted, edits: ["b": "text"], unseen: [])
+        #expect(draftPostBlock(accepted, edits: ["b": DraftEdit(refKey: "p", draft: accepted[1])])
             == "Save or cancel the edit on src/a.ts:1234 first.")
-        #expect(draftPostBlock(accepted, edits: [:], unseen: ["b"])
-            == "The draft on src/a.ts:1234 may have changed before it was accepted. Undo it and read it again first.")
-        #expect(draftPostBlock(accepted, edits: ["c": "text"], unseen: ["d"]) == nil)
+        #expect(draftPostBlock(accepted, edits: ["c": DraftEdit(refKey: "p", draft: draft("c"))]) == nil)
+    }
+
+    @Test func anEditStartsFromTheTextThatWouldPost() {
+        #expect(DraftEdit(refKey: "p", draft: draft("a", edited: "mine")).text == "mine")
+    }
+
+    @Test func savingAnEditKeepsWhatWasTypedSince() {
+        var edit = DraftEdit(refKey: "p", draft: draft("a"))
+        edit.text = "sent"
+        let saved = draft("a", edited: "sent")
+        #expect(edit.afterSaving("sent", saved: saved) == nil)
+        edit.text = "sent and more"
+        let rest = edit.afterSaving("sent", saved: saved)
+        #expect(rest?.text == "sent and more")
+        #expect(rest?.shown == saved)
+    }
+
+    @Test func anEditWithNoCardLeftIsHomeless() {
+        let ids = ["open", "accepted", "dropped", "posted", "stale", "old", "gone"]
+        var edits = Dictionary(uniqueKeysWithValues: ids.map { ($0, DraftEdit(refKey: "p", draft: draft($0))) })
+        edits["elsewhere"] = DraftEdit(refKey: "other", draft: draft("elsewhere"))
+        let homeless = homelessEdits(edits, drafts: [
+            draft("open"), draft("accepted", status: "accepted"), draft("dropped", status: "dropped"),
+            draft("posted", status: "posted"), draft("stale", stale: true), draft("old", headSha: "other"),
+        ], refKey: "p", headSha: head)
+        #expect(homeless.map(\.shown.id) == ["dropped", "gone", "old", "posted", "stale"])
+    }
+
+    @Test func aFailedPostSaysWhenTheCommentsMayBeUp() {
+        for error in [YarvisError.badResponse, .http(status: 504, error: "gateway timeout", detail: nil)] {
+            #expect(draftPostFailure(error).hasPrefix("The comments may have been posted."))
+        }
+        #expect(draftPostFailure(URLError(.timedOut)).hasPrefix("The comments may have been posted."))
+        let refused = YarvisError.http(status: 409, error: "The drafts changed.", detail: nil)
+        #expect(draftPostFailure(refused) == refused.localizedDescription)
+    }
+
+    @Test func aFindingPostedAsADraftIsKnownByItsKey() {
+        func check(_ findings: [VerificationFinding]) -> VerificationCheck { .init(status: "fail", findings: findings) }
+        func finding(_ title: String, line: Int? = 3, severity: String = "high") -> VerificationFinding {
+            VerificationFinding(title: title, detail: "d", severity: severity, path: "src/a.ts", line: line)
+        }
+        var folded = finding("Folded")
+        folded.folded = true
+        var foldedLater = finding("Folded later")
+        foldedLater.folded = true
+        var foldedGap = finding("Half done", line: 2)
+        foldedGap.folded = true
+        var foldedConcern = VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 2)
+        foldedConcern.folded = true
+        let report = VerificationReport(
+            claims: VerificationClaims(
+                items: [VerificationClaim(claim: "Clears it", source: "s", status: "missing", evidence: "", path: "src/a.ts", line: 1)],
+                gaps: [foldedGap, finding("Half done")]),
+            risk: VerificationRisk(level: "low", clientImpact: "", mitigations: [],
+                                   concerns: [foldedConcern, VerificationConcern(title: "Slow", detail: "d", path: "src/a.ts", line: 9)]),
+            tests: check([finding("No  Test"), finding("no test", line: 8),
+                          finding("Low", severity: "low"), finding("Low", line: 9),
+                          finding("No line", line: nil), finding("No line", line: 10),
+                          folded, finding("Folded", line: 11), foldedLater]))
+        let comments = draftComments(report: report, evidence: nil, currentSections: [])
+        func posted(_ key: String, status: String = "posted") -> [String] {
+            var d = draft("d", headSha: "older", status: status)
+            d.sourceKey = key
+            let ids = postedAsDraft(comments, drafts: [d])
+            return comments.filter { ids.contains($0.id) }.map(\.title)
+        }
+        var elsewhere = draft("d", status: "posted")
+        elsewhere.source = "other"
+        elsewhere.sourceKey = "tests:src/a.ts:no test"
+        #expect(postedAsDraft(comments, drafts: [elsewhere]).isEmpty)
+        // Only the first of two findings sharing a key had a draft.
+        #expect(posted("tests:src/a.ts:no test") == ["No  Test"])
+        #expect(posted("claim:src/a.ts:clears it") == ["Clears it"])
+        #expect(posted("gap:src/a.ts:half done") == ["Half done"])
+        #expect(posted("risk:src/a.ts:slow") == ["Slow"])
+        #expect(posted("tests:src/b.ts:no test").isEmpty)
+        // The low one had the draft, and it isn't offered here.
+        #expect(posted("tests:src/a.ts:low").isEmpty)
+        // One with no line has no draft, so the next has the key.
+        #expect(comments.filter { $0.draftKey == "tests:src/a.ts:no line" }.map(\.id) == ["tests:src/a.ts:10:No line"])
+        #expect(comments.filter { $0.draftKey == "tests:src/a.ts:folded" }.map(\.id) == ["tests:src/a.ts:11:Folded"])
+        // Posted before it folded, so it still counts.
+        #expect(posted("tests:src/a.ts:folded later") == ["Folded later"])
+        #expect(posted("tests:src/a.ts:no test", status: "accepted").isEmpty)
     }
 
     @Test func theBarCountsEveryFileAndListsStaleOnes() {
@@ -120,24 +188,38 @@ private let draftJSON = #"""
 }
 
 @Suite struct ReviewDraftRequestTests {
+    /// `draft("d1", edited: "mine")` as the server compares it.
+    private let shownJSON = JSONValue.object([
+        "id": .string("d1"), "path": .string("src/a.ts"), "line": .number(4), "headSha": .string(head),
+        "text": .string("mine"),
+    ])
+
+    @Test func aRefusalReadsAsTheServersSentence() async throws {
+        let (c, _) = client(409, #"{"error":"This draft changed since it was shown."}"#)
+        await #expect(throws: YarvisError.http(status: 409, error: "This draft changed since it was shown.", detail: nil)) {
+            try await c.answerReviewDraft(workspaceId: "w", prId: "p", draft: draft("d1"), .accept())
+        }
+    }
+
     @Test func listsDrafts() async throws {
         let (c, id) = client(200, #"{"headSha":"h","drafts":[\#(draftJSON)]}"#)
         let list = try await c.reviewDrafts(workspaceId: "w", prId: "p")
         #expect(list.headSha == "h")
         #expect(list.drafts.first?.text == "mine")
+        #expect(list.drafts.first?.sourceKey == "k")
         #expect(try last(id).path == "/api/sidecar/api/review-workspaces/w/prs/p/drafts")
     }
 
-    @Test func answersCarryTheActionAndOnlyAnEditedBody() async throws {
+    @Test func anAcceptCarriesTheDraftShownAndOnlyAnEditedBody() async throws {
         let cases: [(DraftAnswer, JSONValue)] = [
-            (.accept(), .object(["action": .string("accept")])),
-            (.accept(body: "new"), .object(["action": .string("accept"), "body": .string("new")])),
+            (.accept(), .object(["action": .string("accept"), "shown": shownJSON])),
+            (.accept(body: "new"), .object(["action": .string("accept"), "body": .string("new"), "shown": shownJSON])),
             (.drop, .object(["action": .string("drop")])),
             (.reopen, .object(["action": .string("reopen")])),
         ]
         for (answer, expected) in cases {
             let (c, id) = client(200, draftJSON)
-            _ = try await c.answerReviewDraft(workspaceId: "w", prId: "p", draftId: "d1", answer)
+            _ = try await c.answerReviewDraft(workspaceId: "w", prId: "p", draft: draft("d1", edited: "mine"), answer)
             let sent = try last(id)
             #expect(sent.method == "PATCH")
             #expect(sent.path == "/api/sidecar/api/review-workspaces/w/prs/p/drafts/d1")
@@ -147,155 +229,25 @@ private let draftJSON = #"""
 
     @Test func postingSendsWhatWasSeenAndLeavesOutABlankSummary() async throws {
         let (c, id) = client(201, #"{"posted":2}"#)
-        let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", summary: " \n", seen: SeenCommits(headSha: sha))
+        let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", shown: [draft("d1", edited: "mine")],
+                                                  summary: " \n", seen: SeenCommits(headSha: sha))
         #expect(result == PostedDrafts(posted: 2, error: nil))
         let sent = try last(id)
         #expect(sent.method == "POST")
         #expect(sent.path == "/api/sidecar/api/review-workspaces/w/prs/p/drafts/post")
-        #expect(sent.body == .object(["headSha": .string(sha)]))
+        #expect(sent.body == .object(["headSha": .string(sha), "shown": .array([shownJSON])]))
         #expect(StubProtocol.recorded(id).last?.0.timeoutInterval == YarvisClient.postDraftsTimeout)
-        _ = try await c.postReviewDrafts(workspaceId: "w", prId: "p", summary: "Hi", seen: SeenCommits())
-        #expect(try last(id).body == .object(["summary": .string("Hi")]))
+        _ = try await c.postReviewDrafts(workspaceId: "w", prId: "p", shown: [], summary: "Hi", seen: SeenCommits())
+        #expect(try last(id).body == .object(["summary": .string("Hi"), "shown": .array([])]))
     }
 
     @Test func aPartialPostSaysHowManyWentUp() async throws {
         let (c, _) = client(502, #"{"posted":1,"error":"Azure said no"}"#)
-        let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", summary: "", seen: SeenCommits())
+        let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", shown: [], summary: "", seen: SeenCommits())
         #expect(result == PostedDrafts(posted: 1, error: "Azure said no"))
         let (broken, _) = client(502, #"{"error":"bad gateway"}"#)
         await #expect(throws: YarvisError.http(status: 502, error: "bad gateway", detail: nil)) {
-            try await broken.postReviewDrafts(workspaceId: "w", prId: "p", summary: "", seen: SeenCommits())
+            try await broken.postReviewDrafts(workspaceId: "w", prId: "p", shown: [], summary: "", seen: SeenCommits())
         }
-    }
-}
-
-/// A server holding `drafts`, whose answers and posts reply as given.
-private func flowClient(list: (Int, [ReviewDraft]) = (200, []), accept: ReviewDraft? = nil,
-                        reopen: (Int, ReviewDraft)? = nil, post: (Int, String) = (201, #"{"posted":1}"#)) throws
-    -> (YarvisClient, String) {
-    let encoder = JSONEncoder()
-    let listed = try encoder.encode(ReviewDrafts(headSha: head, drafts: list.1))
-    let accepted = try encoder.encode(accept)
-    let reopened = try encoder.encode(reopen?.1)
-    let (listStatus, reopenStatus) = (list.0, reopen?.0 ?? 500)
-    let (session, id) = StubProtocol.session { req, body in
-        switch req.httpMethod {
-        case "GET": (listStatus, listed)
-        case "POST": (post.0, json(post.1))
-        default: bodyJSON(body)?["action"] == .string("reopen") ? (reopenStatus, reopened) : (200, accepted)
-        }
-    }
-    return (YarvisClient(baseURL: base, token: "tok", session: session), id)
-}
-
-private func methods(_ id: String) -> [String?] { StubProtocol.recorded(id).map { $0.0.httpMethod } }
-
-@Suite struct ReviewDraftFlowTests {
-    private let shown = draft("a")
-
-    private func accept(_ client: YarvisClient, _ answer: DraftAnswer = .accept()) async throws -> DraftAnswerOutcome {
-        try await client.answerShownDraft(workspaceId: "w", prId: "p", shown: shown, answer)
-    }
-
-    private func post(_ client: YarvisClient) async throws -> DraftPostOutcome {
-        try await client.postShownDrafts(workspaceId: "w", prId: "p", shown: [draft("a", status: "accepted")],
-                                         summary: "", seen: SeenCommits(headSha: sha))
-    }
-
-    @Test func anAcceptOnTheDraftShownStands() async throws {
-        let saved = draft("a", status: "accepted")
-        let (c, id) = try flowClient(accept: saved)
-        #expect(try await accept(c) == .saved(saved))
-        #expect(methods(id) == ["PATCH"])
-    }
-
-    @Test func anAcceptOnAChangedDraftIsReopened() async throws {
-        let reopened = draft("a", line: 9)
-        let (c, id) = try flowClient(accept: draft("a", line: 9, status: "accepted"), reopen: (200, reopened))
-        #expect(try await accept(c) == .reopened(reopened))
-        #expect(methods(id) == ["PATCH", "PATCH"])
-        #expect(try last(id).body == .object(["action": .string("reopen")]))
-    }
-
-    @Test func aFailedReopenSaysTheAcceptStands() async throws {
-        let saved = draft("a", line: 9, status: "accepted")
-        let (c, _) = try flowClient(accept: saved)
-        guard case .undoFailed(let left, _) = try await accept(c) else {
-            Issue.record("expected undoFailed")
-            return
-        }
-        #expect(left == saved)
-    }
-
-    @Test func theReviewersOwnTextAndADropStandOnARewordedDraft() async throws {
-        let edited = draft("a", edited: "mine", status: "accepted", outcome: "edited")
-        let (c, id) = try flowClient(accept: edited)
-        #expect(try await accept(c, .accept(body: "mine")) == .saved(edited))
-        let dropped = draft("a", line: 9, status: "dropped")
-        let (d, dropId) = try flowClient(accept: dropped)
-        #expect(try await accept(d, .drop) == .saved(dropped))
-        #expect(methods(id) == ["PATCH"])
-        #expect(methods(dropId) == ["PATCH"])
-    }
-
-    @Test func aLostAnswerIsUnconfirmedButARefusalIsNot() async throws {
-        // No draft in the answer, so it can't be read.
-        let (c, _) = try flowClient(list: (200, [draft("a", status: "accepted")]), post: (201, "oops"))
-        guard case .unconfirmed = try await accept(c), case .unconfirmed = try await post(c) else {
-            Issue.record("expected unconfirmed")
-            return
-        }
-        await #expect(throws: YarvisError.badResponse) { try await accept(c, .drop) }
-        let (gateway, _) = client(504, #"{"error":"gateway timeout"}"#)
-        #expect(try await accept(gateway) == .unconfirmed(error: "gateway timeout"))
-        let (failing, _) = try flowClient(list: (200, [draft("a", status: "accepted")]), post: (500, #"{"error":"db"}"#))
-        #expect(try await post(failing) == .unconfirmed(error: "db"))
-        let (refusing, _) = client(409, #"{"error":"draft already posted"}"#)
-        await #expect(throws: YarvisError.http(status: 409, error: "draft already posted", detail: nil)) {
-            try await accept(refusing)
-        }
-    }
-
-    @Test func anUnseenAcceptHoldsThePostUntilAnsweredAgain() {
-        let d = draft("a", status: "accepted")
-        for outcome in [DraftAnswerOutcome.undoFailed(d, error: "x"), .unconfirmed(error: "x")] {
-            let unseen = unseenAccepts([], id: "a", after: outcome)
-            #expect(draftPostBlock([d], edits: [:], unseen: unseen) != nil)
-            for answer in [DraftAnswerOutcome.saved(d), .reopened(d)] {
-                #expect(unseenAccepts(unseen, id: "b", after: answer) == ["a"])
-                #expect(unseenAccepts(unseen, id: "a", after: answer).isEmpty)
-            }
-        }
-    }
-
-    @Test func postingReadsTheDraftsThenSendsTheCommitsSeen() async throws {
-        let (c, id) = try flowClient(list: (200, [draft("a", status: "accepted"), draft("b")]))
-        #expect(try await post(c) == .posted(PostedDrafts(posted: 1, error: nil)))
-        #expect(methods(id) == ["GET", "POST"])
-        #expect(try last(id).body == .object(["headSha": .string(sha)]))
-    }
-
-    @Test func nothingPostsWhenTheAcceptedDraftsChanged() async throws {
-        for now in [[draft("a", line: 9, status: "accepted")], [draft("a")],
-                    [draft("a", status: "accepted"), draft("b", status: "accepted")]] {
-            let (c, id) = try flowClient(list: (200, now))
-            #expect(try await post(c) == .changed(ReviewDrafts(headSha: head, drafts: now)))
-            #expect(methods(id) == ["GET"])
-        }
-    }
-
-    @Test func nothingPostsWhenTheDraftsCannotBeRead() async throws {
-        let (c, id) = try flowClient(list: (500, []))
-        guard case .readFailed = try await post(c) else {
-            Issue.record("expected readFailed")
-            return
-        }
-        #expect(!methods(id).contains("POST"))
-    }
-
-    @Test func aPartialPostKeepsItsError() async throws {
-        let (c, _) = try flowClient(list: (200, [draft("a", status: "accepted")]),
-                                    post: (502, #"{"posted":1,"error":"Azure said no"}"#))
-        #expect(try await post(c) == .posted(PostedDrafts(posted: 1, error: "Azure said no")))
     }
 }

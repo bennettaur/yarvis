@@ -152,7 +152,7 @@ struct ReviewReportView: View {
     private func changeMapSection(_ map: VerificationChangeMap) -> some View {
         section("Change map", "changeMap") {
             if !map.intent.isEmpty { Text(map.intent).font(.callout).textSelection(.enabled) }
-            ForEach(Array(map.themes.enumerated()), id: \.offset) { _, t in
+            ForEach(Array(map.themes.enumerated()), id: \.offset) { i, t in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Chip(text: t.cohesion.capitalized, color: t.cohesion == "outlier" ? .orange : t.cohesion == "core" ? .blue : .secondary)
@@ -170,6 +170,7 @@ struct ReviewReportView: View {
                     }
                 }
                 .textSelection(.enabled)
+                .reviewFinding(ctx, "theme:\(i)")
             }
             if !map.unmapped.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -194,7 +195,7 @@ struct ReviewReportView: View {
             }
             ForEach(claims.ticketNotes ?? [], id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
             if claims.items.isEmpty { Text("No claims.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(Array(claims.items.enumerated()), id: \.offset) { _, c in
+            ForEach(Array(claims.items.enumerated()), id: \.offset) { i, c in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Chip(text: claimStatusLabels[c.status] ?? c.status, color: claimColor(c.status))
@@ -213,6 +214,7 @@ struct ReviewReportView: View {
                     }
                 }
                 .textSelection(.enabled)
+                .reviewFinding(ctx, "claim:\(i)")
             }
             if !claims.gaps.isEmpty {
                 ReviewCheckFindings(ctx: ctx, label: "Unfinished work", section: "claims", findings: claims.gaps)
@@ -237,7 +239,7 @@ struct ReviewReportView: View {
                 Text("Mitigations").font(.caption).foregroundStyle(.secondary)
                 ForEach(risk.mitigations, id: \.self) { Text("• \($0)").font(.caption).textSelection(.enabled) }
             }
-            ForEach(Array(risk.concerns.enumerated()), id: \.offset) { _, c in
+            ForEach(Array(risk.concerns.enumerated()), id: \.offset) { i, c in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.title).font(.callout.weight(.medium))
                     location(c.path, c.line)
@@ -250,6 +252,7 @@ struct ReviewReportView: View {
                                       severity: nil, path: c.path, line: c.line)
                 }
                 .textSelection(.enabled)
+                .reviewFinding(ctx, "concern:\(i)")
             }
         }
     }
@@ -385,7 +388,7 @@ private struct ReviewCheckFindings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if section == "claims" { Text(label).font(.caption).foregroundStyle(.secondary) }
-            ForEach(Array(findings.enumerated()), id: \.offset) { _, f in
+            ForEach(Array(findings.enumerated()), id: \.offset) { i, f in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Chip(text: f.severity, color: f.severity == "high" ? .red : f.severity == "medium" ? .orange : .secondary)
@@ -410,6 +413,7 @@ private struct ReviewCheckFindings: View {
                                       severity: f.severity, path: f.path, line: f.line)
                 }
                 .textSelection(.enabled)
+                .reviewFinding(ctx, "\(section):\(i)")
             }
         }
     }
