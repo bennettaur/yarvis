@@ -1300,6 +1300,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_moved_lockfile_is_judged_when_a_pattern_names_its_old_path() {
+        let model = Scripted {
+            replies: vec![Says(Yes)],
+            prompts: Mutex::default(),
+        };
+        let mut moved = source("web/yarn.lock", HEADER.into());
+        moved.old_path = Some("yarn.lock".into());
+        let named = DecisionCheck {
+            paths: vec!["yarn.lock".into()],
+            ..check("Locks")
+        };
+        let cancel = CancellationToken::new();
+        let results = judge(&model, &[named], &[moved], REQUEST_BYTES, &cancel).await;
+        assert_eq!(results[0].files, [file("web/yarn.lock", Status::Failed)]);
+    }
+
+    #[tokio::test]
+    async fn a_file_still_rate_limited_after_the_retries_is_set_aside() {
+        let limited = || (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response();
+        let (judge, calls) = ollama(Duration::ZERO, limited).await;
+        let reply = judge.ask("i", "p", &CancellationToken::new()).await;
+        assert!(matches!(reply, Err(AskError::Busy(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn an_answer_outside_the_choices_still_shows_the_model_is_there() {
+        let (judge, _) = ollama(Duration::ZERO, || chat_reply("maybe")).await;
+        let reply = judge.ask("i", "p", &CancellationToken::new()).await;
+        assert!(matches!(reply, Err(AskError::Malformed(_))));
+    }
+
+    #[tokio::test]
     async fn a_file_that_crashes_the_models_server_is_set_aside_not_waited_on() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let judge = ollama_judge(format!("http://{}", listener.local_addr().unwrap()));
@@ -1368,17 +1401,21 @@ mod tests {
         Judge::new(ctx, selection)
     }
 
-    /// An Ollama server that answers no, `delay` after it is asked, and the
-    /// judge that asks it.
-    async fn slow_ollama(delay: Duration) -> (Judge, Arc<AtomicUsize>) {
+    fn chat_reply(answer: &str) -> Response {
+        let content = json!({ "reason": "r", "answer": answer }).to_string();
+        Json(json!({ "message": { "content": content } })).into_response()
+    }
+
+    /// An Ollama server that gives `reply`, `delay` after it is asked, and the
+    /// judge that asks it. Also counts the calls.
+    async fn ollama(delay: Duration, reply: fn() -> Response) -> (Judge, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let answer = move || {
             counter.fetch_add(1, Ordering::SeqCst);
             async move {
                 tokio::time::sleep(delay).await;
-                let content = json!({ "reason": "r", "answer": "no" }).to_string();
-                Json(json!({ "message": { "content": content } }))
+                reply()
             }
         };
         let app = Router::new().route("/api/chat", axum::routing::post(answer));
@@ -1398,7 +1435,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_answer_far_slower_than_auto_modes_limit_still_counts() {
-        let (model, calls) = slow_ollama(CALL_TIMEOUT - Duration::from_secs(10)).await;
+        let delay = CALL_TIMEOUT - Duration::from_secs(10);
+        let (model, calls) = ollama(delay, || chat_reply("no")).await;
         let cancel = CancellationToken::new();
         let (checks, sources) = ([check("Logs")], [source("f", HEADER.into())]);
         let clock = async {
@@ -1418,7 +1456,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn cancelling_ends_a_first_call_and_a_second_try_at_once() {
         for cancel_at in [1, 2] {
-            let (model, calls) = slow_ollama(CALL_TIMEOUT * 100).await;
+            let (model, calls) = ollama(CALL_TIMEOUT * 100, || chat_reply("no")).await;
             let cancel = CancellationToken::new();
             let (checks, sources) = ([check("Logs")], [source("f", HEADER.into())]);
             let clock = async {

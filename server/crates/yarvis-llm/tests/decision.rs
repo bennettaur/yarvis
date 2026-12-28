@@ -811,6 +811,8 @@ async fn a_decision_past_its_deadline_is_a_timeout_not_a_cancellation() {
         ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("decision model"), "{error}");
+    // What a caller that sets no timeout gets.
+    let message = "the decision model gave no answer within 20s";
+    assert!(error.to_string().contains(message), "{error}");
     assert!(!caller.is_cancelled());
 }
