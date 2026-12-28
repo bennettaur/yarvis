@@ -153,9 +153,13 @@ Native:
   (`GET …/prs/{prId}/drafts`) again when the tab shows, on ↻, and when the
   head or a verification result changes (`draftsKey`), answers one with `PATCH …/drafts/{id}`, and posts
   the accepted ones with `POST …/drafts/post`, whose 502 still says how
-  many went up. An accept that lands on a draft that changed since it was
-  shown is reopened, and posting reads the drafts first and stops if the
-  accepted ones changed. The Verification tab's decision checks are
+  many went up. An accept and a post send the drafts as they were `shown`,
+  and the server refuses them with a 409 if they changed; the drafts are then
+  read again. Edits in progress are in `ReviewDraftEdits`, by draft id, so
+  they last until the app quits. A posted draft's `sourceKey` is how Request
+  changes leaves out its finding (`postedAsDraft`). The shortcuts for drafts
+  and findings go through `ReviewItems`: a view marked `.reviewItem` is a stop,
+  and hands over the buttons a key may press. The Verification tab's decision checks are
   `GET` and `POST …/prs/{prId}/decision-checks`, read again every few seconds
   while a run is going and cancelled through `POST /api/agent-runs/{id}/cancel`
   (`DecisionChecks.swift`). The verification Flow diagram and the guide's

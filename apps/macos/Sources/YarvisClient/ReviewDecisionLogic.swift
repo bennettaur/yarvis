@@ -152,6 +152,8 @@ public struct DraftComment: Sendable, Equatable, Identifiable {
     public var line: Int?
     /// Ticked at first: the ones a reviewer would almost always raise.
     public var pickedByDefault: Bool
+    /// Names the draft comment made from the same report item, if it can have one.
+    public var draftKey: String?
 
     public var isOnLine: Bool { path != nil && line != nil }
 }
@@ -165,7 +167,7 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
     var drafts: [DraftComment] = []
     var ids = Set<String>()
     func add(section: String, source: String, title: String, detail: String, severity: String,
-             path: String? = nil, line: Int? = nil, pickedByDefault: Bool) {
+             path: String? = nil, line: Int? = nil, pickedByDefault: Bool, draftKind: String? = nil) {
         let located = currentSections.contains(section) && path?.isEmpty == false && (line ?? 0) != 0
         let base = "\(section):\(path ?? ""):\(line.map(String.init) ?? ""):\(title)"
         var id = base
@@ -180,7 +182,8 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
             id: id, source: source, title: title,
             body: findingCommentBody(title: title, detail: detail, severity: severity, section: source),
             severity: severity, path: located ? path : nil, line: located ? line : nil,
-            pickedByDefault: pickedByDefault))
+            pickedByDefault: pickedByDefault,
+            draftKey: draftKind.flatMap { kind in path.map { verificationDraftKey(kind: kind, path: $0, title: title) } }))
     }
 
     if let report {
@@ -189,7 +192,8 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
         where c.status != "verified" && c.status != "unverifiable" && c.coveredBy == nil {
             let severity = c.status == "partial" ? "medium" : "high"
             add(section: "claims", source: "Claims: \(c.status)", title: c.claim, detail: c.evidence,
-                severity: severity, path: c.path, line: c.line, pickedByDefault: severity == "high")
+                severity: severity, path: c.path, line: c.line, pickedByDefault: severity == "high",
+                draftKind: "claim")
         }
         for t in report.changeMap?.themes ?? [] {
             guard t.cohesion == "outlier", !t.question.isEmpty, let first = t.files.first else { continue }
@@ -198,17 +202,18 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
         }
         for g in report.claims?.gaps ?? [] where g.severity != "low" {
             add(section: "claims", source: "Unfinished work", title: g.title, detail: g.commentDetail, severity: g.severity,
-                path: g.path, line: g.line, pickedByDefault: g.severity == "high")
+                path: g.path, line: g.line, pickedByDefault: g.severity == "high", draftKind: "gap")
         }
         for key in VerificationSections.checks {
             for f in report.check(key)?.findings ?? [] where f.severity != "low" {
                 add(section: key, source: verificationCheckLabels[key] ?? key, title: f.title, detail: f.commentDetail,
-                    severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high")
+                    severity: f.severity, path: f.path, line: f.line, pickedByDefault: f.severity == "high",
+                    draftKind: key)
             }
         }
         for c in report.risk?.concerns ?? [] {
             add(section: "risk", source: "Risk", title: c.title, detail: c.detail, severity: "medium",
-                path: c.path, line: c.line, pickedByDefault: false)
+                path: c.path, line: c.line, pickedByDefault: false, draftKind: "risk")
         }
     }
 

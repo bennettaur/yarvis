@@ -233,6 +233,20 @@ final class ReviewPrModel {
         load(\.drafts, force: force) { try await $0.reviewDrafts(workspaceId: ws, prId: id) }
     }
 
+    /// The drafts for a caller that isn't showing them: those already read, if
+    /// nothing changed since, or a new read.
+    func currentDrafts() async throws -> [ReviewDraft] {
+        let key = draftsKey(headSha: pr.headSha, checklist: checklist.value)
+        if let read = drafts.value, key == draftsReadFor { return read.drafts }
+        let latest = try await client.reviewDrafts(workspaceId: workspaceId, prId: prId)
+        draftsReadFor = key
+        drafts.generation += 1
+        drafts.value = latest
+        drafts.loading = false
+        drafts.error = nil
+        return latest.drafts
+    }
+
     /// Shows an answer at once, then reads the list again: a read already
     /// running may have started before the answer was saved.
     func draftAnswered(_ draft: ReviewDraft) {

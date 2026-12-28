@@ -141,10 +141,9 @@ private struct ReviewChangedFileDiff: View {
                 .disabled(pr.viewed == nil)
             if let next {
                 Button(isViewed ? "Next unviewed →" : "Viewed, next →") {
-                    if !isViewed { pr.setViewed(path, true) }
-                    context.openTab(.diff(prId: pr.prId, path: next))
+                    context.workspace.viewedAndNext(prId: pr.prId, path: path)
                 }
-                .help("Mark viewed and open \(next)")
+                .help("Mark viewed and open \(next) (⌥V)")
             }
         }
         .controlSize(.small)

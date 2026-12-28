@@ -22,6 +22,7 @@ struct ReviewDecisionPanel: View {
 
     var body: some View {
         let drafts = draftComments(report: report, evidence: evidence, currentSections: currentSections)
+        let postedAsDraft = postedAsDraft(drafts, drafts: pr.drafts.value?.drafts ?? [])
         let postedIds = model.postedIds(head: pr.pr.headSha ?? "")
         let busy = model.deciding
         VStack(alignment: .leading, spacing: 8) {
@@ -44,7 +45,7 @@ struct ReviewDecisionPanel: View {
             case .approve?:
                 ReviewApproveForm(assessment: assessment, busy: busy) { model.approve($0, pr: pr) { mode = nil } }
             case .requestChanges?:
-                ReviewRequestChangesForm(drafts: drafts, posted: postedIds, busy: busy) {
+                ReviewRequestChangesForm(drafts: drafts, posted: postedIds, postedAsDraft: postedAsDraft, busy: busy) {
                     model.requestChanges($0, summary: $1, pr: pr) { mode = nil }
                 }
             case .reviewDeeper?: whereToLookList
@@ -55,6 +56,8 @@ struct ReviewDecisionPanel: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+        .reviewItem(.decision(pr.prId), in: context.workspace.items,
+                    tab: ReviewTabSpec(kind: .verification, prId: pr.prId).id)
     }
 
     private var suggestionColor: Color {
@@ -150,7 +153,10 @@ struct GrowingTextEditor: View {
 
 private struct ReviewRequestChangesForm: View {
     let drafts: [DraftComment]
+    /// Posted by an earlier try, so a retry doesn't repeat them.
     let posted: Set<String>
+    /// Posted from the diff as draft comments, so they aren't part of this review.
+    let postedAsDraft: Set<String>
     let busy: Bool
     let submit: ([DraftComment], String) -> Void
     @State private var ticks: [String: Bool] = [:]
@@ -158,7 +164,7 @@ private struct ReviewRequestChangesForm: View {
     @State private var typedSummary: String?
 
     var body: some View {
-        let isPicked = { (d: DraftComment) in ticks[d.id] ?? d.pickedByDefault }
+        let isPicked = { (d: DraftComment) in !postedAsDraft.contains(d.id) && (ticks[d.id] ?? d.pickedByDefault) }
         let chosen = drafts.filter(isPicked).map { d -> DraftComment in
             var d = d
             d.body = edits[d.id] ?? d.body
@@ -171,11 +177,12 @@ private struct ReviewRequestChangesForm: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(drafts) { d in
+                let isPosted = posted.contains(d.id) || postedAsDraft.contains(d.id)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Toggle("", isOn: Binding(get: { isPicked(d) }, set: { ticks[d.id] = $0 }))
                             .labelsHidden()
-                            .disabled(posted.contains(d.id))
+                            .disabled(isPosted)
                             .accessibilityLabel("Include \(d.title)")
                         Text(d.severity.uppercased()).font(.caption2).foregroundStyle(.secondary)
                         Text(d.title).font(.callout)
@@ -185,9 +192,9 @@ private struct ReviewRequestChangesForm: View {
                         } else {
                             Text("in the summary").font(.caption).foregroundStyle(.secondary)
                         }
-                        if posted.contains(d.id) { Text("posted").font(.caption).foregroundStyle(.green) }
+                        if isPosted { Text("posted").font(.caption).foregroundStyle(.green) }
                     }
-                    if isPicked(d) && !posted.contains(d.id) {
+                    if isPicked(d) && !isPosted {
                         GrowingTextEditor(
                             text: Binding(get: { edits[d.id] ?? d.body }, set: { edits[d.id] = $0 }),
                             font: .caption.monospaced(), minHeight: 60, label: "Comment on \(d.title)")
