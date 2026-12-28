@@ -1,9 +1,9 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Assistant: the turn budget, the complexity tiers, offloaded
-/// tasks, Yarvis's suggestions, the delegation specialists, the background
-/// jobs, keeping the Mac awake and the recorded browsing history.
+/// Settings → Assistant: the turn budget, code mode, the complexity tiers, offloaded
+/// tasks, Yarvis's suggestions, the delegation specialists, the session
+/// digest, keeping the Mac awake and the recorded browsing history.
 struct SettingsAssistantTab: View {
     let client: YarvisClient
     @State private var specialistsCreated = 0
@@ -11,6 +11,8 @@ struct SettingsAssistantTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             ChatBudgetSection(client: client)
+            Divider()
+            CodeModeSection(client: client)
             Divider()
             ComplexityModelSection(client: client)
             Divider()
@@ -128,6 +130,39 @@ private struct ChatBudgetSection: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Matches `CodeModeSection.tsx`.
+private struct CodeModeSection: View {
+    let client: YarvisClient
+    /// Nil until the setting has loaded.
+    @State private var enabled: Bool?
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionHeader(title: "Code mode")
+            ErrorLine(text: error)
+            Toggle("Let the assistant run short programs (experimental)",
+                   isOn: Binding(get: { enabled == true }, set: { on in Task { await save(on) } }))
+                .toggleStyle(.checkbox)
+                .disabled(enabled == nil || saving)
+            Text(.init("In a chat you type, the assistant can write a small Python program that reads your tasks, todos, projects and similar lists, and get back only the answer. The program runs in a sandbox with no files and no network. It works only when the server runs on a Mac, and it needs Monty 1.7.0. To install it, run `uv tool install pydantic-monty-runtime==1.7.0` on that Mac."))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task {
+            do { enabled = try await client.coreSettings().codeMode == true } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func save(_ on: Bool) async {
+        saving = true
+        defer { saving = false }
+        error = nil
+        do { enabled = try await client.setCodeMode(on).codeMode == true } catch { self.error = error.localizedDescription }
     }
 }
 

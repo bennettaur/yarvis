@@ -149,6 +149,8 @@ with sqlx before the features start.
   `yarvis-agent-cli`: model providers and outbound fetches, the GitHub, Azure
   DevOps and JIRA clients, hardened git, and the headless Claude Code,
   OpenCode and Pi runs.
+- `server/crates/yarvis-code-mode`: runs the assistant's programs (`run_code`)
+  in a sandboxed Monty worker.
 - Modules inside it, each owned by one area:
   - `config`: the server config file and command-line flags.
   - `store`: server state (the account, devices, events, approvals) in the

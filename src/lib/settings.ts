@@ -78,6 +78,8 @@ export interface Settings {
   /** Experimental: whether the assistant may message workspace sessions over a
    *  Claude Code channel and read their replies; null means off. */
   channelMessaging: boolean | null;
+  /** Experimental: whether the assistant may run programs it writes; null means off. */
+  codeMode: boolean | null;
   /** Free space, in GB, below which the attention bell warns; null means the
    *  default, 0 turns the warning off. */
   diskWarningFreeGb: number | null;
@@ -319,6 +321,10 @@ export const setAllowedSlashCommands = (commands: string[]) =>
  * needed. */
 export const setChannelMessaging = (enabled: boolean) =>
   core<Settings>("set_channel_messaging", { enabled });
+
+/** Turns code mode on or off, from the next chat turn. Turning it on is refused, with the reason,
+ * where the server can't run Monty. */
+export const setCodeMode = (enabled: boolean) => core<Settings>("set_code_mode", { enabled });
 
 /** Sets the free-space thresholds in GB; `null` clears one back to its default.
  * Rejects a critical threshold above the warning one. Read on each launch and

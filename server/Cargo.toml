@@ -8,11 +8,13 @@ members = [
     "crates/yarvis-forge",
     "crates/yarvis-agent-cli",
     "crates/yarvis-bridge",
+    "crates/yarvis-code-mode",
 ]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+# The oldest Rust that Monty builds with.
+rust-version = "1.98"
 
 [profile.release]
 strip = true

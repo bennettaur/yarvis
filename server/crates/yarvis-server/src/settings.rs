@@ -120,6 +120,10 @@ pub struct Settings {
     /// channel. Experimental, so unset means off. Kept
     /// here for the same reason as `allowed_slash_commands`.
     pub channel_messaging: Option<bool>,
+    /// Whether the assistant may run programs it writes (`run_code`).
+    /// Experimental, so unset means off. Kept here for the same reason as
+    /// `allowed_slash_commands`.
+    pub code_mode: Option<bool>,
     /// Free space, in GB, below which the attention bell warns; see
     /// [`crate::disk`]. Zero turns the warning off.
     pub disk_warning_free_gb: Option<u64>,
@@ -594,6 +598,11 @@ impl SettingsStore {
         self.update(|s| s.channel_messaging = enabled.then_some(true))
     }
 
+    /// Turns code mode on, or clears it back to the default (off).
+    pub fn set_code_mode(&self, enabled: bool) -> Result<(), String> {
+        self.update(|s| s.code_mode = enabled.then_some(true))
+    }
+
     /// Stores the free-space thresholds, in GB; `None` clears one back to its
     /// default. See [`disk::validate_thresholds`] for what is refused.
     pub fn set_disk_thresholds(
@@ -977,6 +986,7 @@ const SERVER_FIELDS: &[&str] = &[
     "attentionAnimation",
     "allowedSlashCommands",
     "channelMessaging",
+    "codeMode",
     "diskWarningFreeGb",
     "diskCriticalFreeGb",
     "sharedCargoTargetDir",
@@ -1445,6 +1455,7 @@ mod tests {
             "attentionAnimation",
             "allowedSlashCommands",
             "channelMessaging",
+            "codeMode",
             "factoryLines",
             "factoryInFlightWarning",
             "configuredSecretBackend",
@@ -1765,6 +1776,10 @@ mod tests {
         assert_eq!(store.snapshot().channel_messaging, Some(true));
         store.set_channel_messaging(false).unwrap();
         assert_eq!(store.snapshot().channel_messaging, None);
+        store.set_code_mode(true).unwrap();
+        assert_eq!(store.snapshot().code_mode, Some(true));
+        store.set_code_mode(false).unwrap();
+        assert_eq!(store.snapshot().code_mode, None);
 
         store
             .set_text_field(TextField::ColorTheme, Some("palenight".into()))

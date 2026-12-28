@@ -23,6 +23,7 @@ mod channel;
 mod chat;
 mod claude_tasks;
 mod clipboard;
+mod code_mode;
 mod core;
 mod custom_providers;
 mod digest;

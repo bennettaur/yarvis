@@ -732,6 +732,40 @@ Loaded on demand:
 The full list, with each tool's policy, is in **Settings → Tools & MCP → Tool
 Manager**.
 
+### Code mode (experimental)
+
+Some questions take many tool calls, such as "which of my projects have no open
+task?". With code mode on, the assistant can answer one with a single short
+Python program that calls its tools, instead of a call for each step. Only what
+the program returns goes into the chat, so long lists don't fill it.
+
+It is off by default, and works only when the server runs on a Mac. To turn it
+on:
+
+1. On that Mac, run `uv tool install pydantic-monty-runtime==1.7.0`. This
+   installs [Monty](https://github.com/pydantic/monty), the small Python that
+   runs the programs. Yarvis needs exactly this version. It looks for `monty` in
+   `~/.local/bin`, where `uv` puts it, then on the server's `PATH`.
+2. Tick **Let the assistant run short programs** in **Settings → Assistant →
+   Code mode**. If Monty is missing or is another version, the switch stays off
+   and says so.
+
+A program can only read, and only your own data: tasks, todos, projects, work
+streams, alarms, scheduled tasks and activity counts. A tool you disabled, or
+one that wasn't loaded when you sent the message, isn't available to it. Work
+stream and alarm tools are loaded on demand, so they often aren't. Each program
+runs in a process of its own that macOS keeps away from your files and the
+network, with at most 256 MB of memory and 30 seconds of running time. It can
+return and print up to 64,000 bytes each and make about 400 calls, of which four
+run at once. If a call inside it isn't allowed, the whole program stops.
+
+Only messages you type, in the app or on Telegram, can use it. Spoken, side
+panel and meeting messages,
+scheduled tasks and heads-down mode can't. The assistant still has its normal
+tools beside it. In the chat, a program shows as one `run_code` call: click it
+to see the code, how often it called each tool and what came back. Long ones are
+cut short there.
+
 ### Reading web pages
 
 Paste a link and ask the assistant to read, summarize or answer questions
