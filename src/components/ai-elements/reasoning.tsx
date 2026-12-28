@@ -1,26 +1,32 @@
 /**
- * AI Elements' reasoning disclosure (https://elements.ai-sdk.dev). Open while
- * the reasoning streams in, then folds itself a second after it stops, once.
+ * The model's reasoning as one line that opens, built on shadcn/ui's Trace
+ * (https://ui.shadcn.com/docs/ai-elements/radix/reasoning). Open while the
+ * reasoning streams in, then folds itself a second after it stops, once.
  * The text shows as written rather than as markdown: it is the model thinking
  * aloud, and half-finished markdown mid-stream renders worse than plain text.
  */
-import { BrainIcon, ChevronDownIcon } from "lucide-react";
+import { BrainIcon } from "lucide-react";
 import {
   type ComponentProps,
   createContext,
   memo,
-  type ReactNode,
   useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { cn } from "../../lib/cn";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "../ui/trace";
 
 type ReasoningContextValue = {
   isStreaming: boolean;
-  isOpen: boolean;
   duration: number | undefined;
 };
 
@@ -32,7 +38,10 @@ function useReasoning(): ReasoningContextValue {
   return context;
 }
 
-export type ReasoningProps = Omit<ComponentProps<typeof Collapsible>, "open" | "onOpenChange"> & {
+export type ReasoningProps = Omit<
+  ComponentProps<typeof TraceCollapsible>,
+  "open" | "onOpenChange"
+> & {
   isStreaming?: boolean;
 };
 
@@ -69,54 +78,51 @@ export const Reasoning = memo(
     }, [isStreaming, isOpen, opensWhileStreaming, hasAutoClosed]);
 
     return (
-      <ReasoningContext.Provider value={{ isStreaming, isOpen, duration }}>
-        <Collapsible className={className} onOpenChange={setIsOpen} open={isOpen} {...props}>
-          {children}
-        </Collapsible>
+      <ReasoningContext.Provider value={{ isStreaming, duration }}>
+        <Trace className={className}>
+          <TraceCollapsible onOpenChange={setIsOpen} open={isOpen} {...props}>
+            {children}
+          </TraceCollapsible>
+        </Trace>
       </ReasoningContext.Provider>
     );
   },
 );
 
-export type ReasoningTriggerProps = Omit<ComponentProps<typeof CollapsibleTrigger>, "children">;
+export type ReasoningTriggerProps = Omit<
+  ComponentProps<typeof TraceCollapsibleTrigger>,
+  "children"
+>;
 
 /** A reloaded turn has no timing, so it gets a label that doesn't claim one. */
-const thinkingMessage = (isStreaming: boolean, duration?: number): ReactNode => {
-  if (isStreaming) return <span className="animate-pulse">Thinking…</span>;
-  if (duration === undefined) return <span>Thought about it</span>;
-  return <span>Thought for {duration === 1 ? "1 second" : `${duration} seconds`}</span>;
+const thinkingMessage = (isStreaming: boolean, duration?: number): string => {
+  if (isStreaming) return "Thinking…";
+  if (duration === undefined) return "Thought about it";
+  return `Thought for ${duration === 1 ? "1 second" : `${duration} seconds`}`;
 };
 
-export const ReasoningTrigger = memo(({ className, ...props }: ReasoningTriggerProps) => {
-  const { isStreaming, isOpen, duration } = useReasoning();
+export const ReasoningTrigger = memo((props: ReasoningTriggerProps) => {
+  const { isStreaming, duration } = useReasoning();
   return (
-    <CollapsibleTrigger
-      className={cn(
-        "flex w-full items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground",
-        className,
-      )}
-      {...props}
-    >
-      <BrainIcon className="size-3.5" />
-      {thinkingMessage(isStreaming, duration)}
-      <ChevronDownIcon
-        className={cn("size-3.5 transition-transform", isOpen ? "rotate-180" : "rotate-0")}
-      />
-    </CollapsibleTrigger>
+    <TraceCollapsibleTrigger {...props}>
+      <TraceLine status={isStreaming ? "running" : undefined}>
+        <TraceIcon>
+          <BrainIcon />
+        </TraceIcon>
+        <TraceTitle>{thinkingMessage(isStreaming, duration)}</TraceTitle>
+      </TraceLine>
+    </TraceCollapsibleTrigger>
   );
 });
 
-export type ReasoningContentProps = ComponentProps<typeof CollapsibleContent> & {
+export type ReasoningContentProps = ComponentProps<typeof TraceCollapsibleContent> & {
   children: string;
 };
 
-export const ReasoningContent = memo(({ className, children, ...props }: ReasoningContentProps) => (
-  <CollapsibleContent
-    className={cn("mt-2 border-l-2 border-border pl-3 text-xs text-muted-foreground", className)}
-    {...props}
-  >
+export const ReasoningContent = memo(({ children, ...props }: ReasoningContentProps) => (
+  <TraceCollapsibleContent {...props}>
     <pre className="max-h-64 overflow-auto font-sans whitespace-pre-wrap">{children}</pre>
-  </CollapsibleContent>
+  </TraceCollapsibleContent>
 ));
 
 Reasoning.displayName = "Reasoning";

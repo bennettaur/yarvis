@@ -157,9 +157,9 @@ pub fn merge_key(repo: &str, number: i64) -> String {
 pub(super) fn key_of(merge: &MergeAnnouncement) -> String {
     match merge.number {
         None => format!(
-            "workspace:{}:{:x}",
+            "workspace:{}:{}",
             merge.workspace_id.as_deref().unwrap_or_default(),
-            Sha256::digest(&merge.why)
+            crate::features::hex(&Sha256::digest(&merge.why))
         ),
         Some(number) => merge_key(&merge.repo, number),
     }

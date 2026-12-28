@@ -579,6 +579,7 @@ impl Judge {
                 schema: &schema,
                 system_one: Some(system_one),
                 ollama_max_tokens: None,
+                max_retries: None,
                 cancel: cancel.clone(),
             },
         )
