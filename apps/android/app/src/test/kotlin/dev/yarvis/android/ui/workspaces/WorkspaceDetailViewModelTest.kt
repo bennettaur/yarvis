@@ -6,7 +6,9 @@ import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.ArchiveRequest
 import dev.yarvis.android.api.ProvisionEvent
 import dev.yarvis.android.api.PtyIds
+import dev.yarvis.android.testWrites
 import java.io.IOException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -24,7 +26,7 @@ class WorkspaceDetailViewModelTest {
 
     private val api = FakeWorkspacesApi()
 
-    private fun viewModel() = WorkspaceDetailViewModel(api, api, "w1")
+    private fun viewModel() = WorkspaceDetailViewModel(api, api, "w1", testWrites())
 
     @Test
     fun `with no agent running it offers a start, and the start opens the agent`() = runTest {
@@ -50,7 +52,7 @@ class WorkspaceDetailViewModelTest {
             harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),
             defaultHarness = "claude",
         )
-        val vm = WorkspaceDetailViewModel(api, api, "w1", initialHarness = "pi")
+        val vm = WorkspaceDetailViewModel(api, api, "w1", testWrites(), initialHarness = "pi")
         advanceUntilIdle()
         assertEquals("pi", vm.state.value.pickedHarness)
 
@@ -320,5 +322,19 @@ class WorkspaceDetailViewModelTest {
         assertTrue(log.length <= 64 * 1024)
         assertTrue(log.startsWith("x"))
         assertTrue(log.endsWith("last\n"))
+    }
+
+    @Test
+    fun `signing out starts no provision`() = runTest {
+        api.details += detail()
+        val writes = testWrites()
+        val vm = WorkspaceDetailViewModel(api, api, "w1", writes)
+        advanceUntilIdle()
+        writes.cancel()
+        vm.provision()
+        advanceUntilIdle()
+
+        assertTrue(api.calls.none { it.startsWith("provision") })
+        assertFalse(vm.state.value.provisioning)
     }
 }

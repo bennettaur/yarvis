@@ -357,4 +357,78 @@ class TerminalViewModelTest {
 
         assertTrue(api.last.closed)
     }
+
+    private val teammate = "ws-teammate:0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70/4242/3"
+
+    @Test
+    fun `a teammate's terminal shows the server's size and never sends one`() = runTest {
+        val vm = viewModel(teammate, cwd = null)
+        val sink = RecordingSink()
+        vm.attachSink(sink)
+        vm.onViewport(80, 24)
+        val conn = api.last
+
+        conn.emit(PtyUpdate.Size(100, 30, null))
+        conn.emit(PtyUpdate.Reset)
+        conn.emit(PtyUpdate.Output("hi".toByteArray()))
+        vm.onViewport(100, 30)
+        vm.onTap()
+
+        assertEquals(listOf("reset", "100x30", "reset", "hi"), sink.calls)
+        assertEquals(TerminalStatus.Live, vm.state.value.status)
+        assertTrue(conn.resizes.isEmpty())
+        assertEquals(0, conn.focusCount)
+
+        val rotated = RecordingSink()
+        vm.attachSink(rotated)
+        assertEquals(listOf("reset", "100x30", "hi"), rotated.calls)
+    }
+
+    @Test
+    fun `a teammate gets nothing until its terminal is tapped`() = runTest {
+        val vm = viewModel(teammate, cwd = null)
+        vm.onViewport(80, 24)
+        vm.onInput("\u001b[A")
+        vm.onBinary("x")
+        assertTrue(api.last.sent.isEmpty())
+
+        // The key bar is only ever the user's own tap.
+        vm.press(ExtraKey.Tab)
+        vm.onTap()
+        vm.onInput("y")
+        assertEquals(listOf("\t", "y"), api.last.sent)
+    }
+
+    @Test
+    fun `a teammate reconnects without asking whether a shell runs, and never starts one`() = runTest {
+        val vm = viewModel(teammate, cwd = null)
+        vm.onViewport(80, 24)
+        assertEquals(null, api.last.mayReconnect)
+        api.last.emit(PtyUpdate.Reconnecting)
+        assertEquals(TerminalStatus.Reconnecting, vm.state.value.status)
+
+        vm.onAppStopped()
+        advanceTimeBy(GRACE + 1)
+        vm.onAppStarted()
+        assertEquals(2, api.connections.size)
+        assertTrue(api.existsAsked.isEmpty())
+
+        api.last.emit(PtyUpdate.Exit(null))
+        api.last.end()
+        assertFalse(vm.state.value.canStartNewShell)
+        vm.startNewShell()
+        assertEquals(2, api.connections.size)
+    }
+
+    @Test
+    fun `a refused teammate shows the server's reason and isn't tried again`() = runTest {
+        val vm = viewModel(teammate, cwd = null)
+        vm.onViewport(80, 24)
+        api.last.emit(PtyUpdate.Error("that teammate has gone"))
+        api.last.emit(PtyUpdate.Refused(4400))
+        api.last.end()
+
+        assertEquals(TerminalStatus.Failed("that teammate has gone"), vm.state.value.status)
+        assertEquals(1, api.connections.size)
+    }
 }

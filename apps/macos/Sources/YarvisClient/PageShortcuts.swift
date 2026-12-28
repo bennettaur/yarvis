@@ -66,6 +66,12 @@ public let macShortcutGroups: [ShortcutGroup] = [
         ShortcutRow("⌘W", "Close the tab"),
         ShortcutRow("⌘\\", "Move the tab to the other side"),
         ShortcutRow("⌥J", "Next changed file (⌥K for the previous one)"),
+        ShortcutRow("⌥N", "Next finding or draft (⌥P for the previous one)"),
+        ShortcutRow("⌥A", "Accept the draft"),
+        ShortcutRow("⌥X", "Drop the draft"),
+        ShortcutRow("⌥R", "Reword the draft"),
+        ShortcutRow("⌥V", "Mark the file viewed and open the next one"),
+        ShortcutRow("⌥O", "Open the Decision"),
         ShortcutRow("⌘F", "Find in the diff or file tab"),
     ]),
     ShortcutGroup(title: "Chat and approvals", shortcuts: [

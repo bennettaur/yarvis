@@ -42,6 +42,9 @@ final class WorkspacesModel {
     var showArchived = UserDefaults.standard.bool(forKey: "workspaces.showArchived") {
         didSet { UserDefaults.standard.set(showArchived, forKey: "workspaces.showArchived") }
     }
+    var groupBy = UserDefaults.standard.string(forKey: "workspaces.groupBy").flatMap(WorkspaceGrouping.init) ?? .repo {
+        didSet { UserDefaults.standard.set(groupBy.rawValue, forKey: "workspaces.groupBy") }
+    }
     /// The open new-workspace form, shown in place of the selected workspace.
     var newWorkspace: NewWorkspaceModel?
     private(set) var detail: WorkspaceDetailModel?
@@ -171,8 +174,19 @@ final class WorkspacesModel {
 
     var archivedCount: Int { workspaces.filter(\.isArchived).count }
 
+    private var shownWorkspaces: [WorkspaceSummary] {
+        showArchived ? workspaces : workspaces.filter { !$0.isArchived }
+    }
+
+    /// Whether there is a run to group by.
+    var canGroupByRun: Bool { shownWorkspaces.contains { $0.factoryRun != nil } }
+
     var shownGroups: [WorkspaceGroup] {
-        groupWorkspaces(showArchived ? workspaces : workspaces.filter { !$0.isArchived })
+        groupBy == .run ? groupWorkspacesByRun(shownWorkspaces, all: workspaces) : groupWorkspaces(shownWorkspaces)
+    }
+
+    func openFactoryRun(_ run: WorkspaceFactoryRun) {
+        app.openFactory(runId: run.id)
     }
 
     /// Reads the list. A background poll that fails keeps the last list and

@@ -191,6 +191,9 @@ public struct PlanDraft: Sendable, Equatable {
     /// The line picked, or the first that still fits the repos kept.
     public var effectiveLineId: String { lines.contains { $0.id == lineId } ? lineId : lines.first?.id ?? "" }
 
+    /// Whether the user changed anything since it was loaded.
+    public var isEdited: Bool { self != PlanDraft(review) }
+
     public var canAccept: Bool { review.hash != nil && !repos.isEmpty }
 
     /// Takes the user's edit of a repo. One since dropped stays dropped.

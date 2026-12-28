@@ -39,7 +39,8 @@ Factory. It does eight things:
   repos, branches, PRs, tasks and issues, creating one (repos, a
   picked or typed existing branch per repo, a linked task) with its
   provisioning log streamed in, and archiving. From a workspace you start,
-  open or stop its agent session and open its shells.
+  open or stop its agent session, open its shells, and open the terminals of its
+  agent team's teammates, one at a time.
 - **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
@@ -61,10 +62,11 @@ Factory. It does eight things:
 - **Artifacts**: the documents and diagrams the assistant wrote, as in the web's
   Memory → Artifacts. Open one to read it, delete one, or tick several and
   delete them together. Deleting always asks first. An open artifact follows the
-  assistant's changes. Diagrams can be panned and zoomed, but not saved as an
-  image, and are drawn without Excalidraw's sketchy lines and hatching. The web
-  cuts off what sticks out of a frame, and the app shows it. A diagram with an
-  extreme number of dashes has some lines drawn solid.
+  assistant's changes, and **Open beside chat** shows it over a chat instead.
+  Diagrams can be panned and zoomed, but not saved as an image, and are drawn
+  without Excalidraw's sketchy lines and hatching. The web cuts off what sticks
+  out of a frame, and the app shows it. A diagram with an extreme number of
+  dashes has some lines drawn solid.
 - **Factory**: the software factory, with the web's labels and rules. Queue a
   GitHub issue or a description, answer what it's waiting on you for, pause it,
   and see the board, with each line's runs listed under their stage. A run's
@@ -164,6 +166,10 @@ devices list, so you can revoke it there.
   Keystore and stored in DataStore. A 401 from any request signs the app out.
   When an answer gets `403 reauth_required`, the app asks for a code, calls
   `/api/auth/reverify`, and retries once.
+- Pages send the user's changes and answers in the sign-in's own scope
+  (`SignedInSession.writes`), so one that has started finishes after its page is
+  left. If it fails by then, nothing on screen says so. Tapping Sign out ends
+  that scope, so nothing is sent after it, even an answer waiting for a code.
 - Workspaces go through the server's `/api/workspaces` routes. The agent
   starts with the core's `pty_start_claude`, as on the web. The app doesn't
   start an agent just because a workspace was opened, so looking at one on a
@@ -179,8 +185,6 @@ devices list, so you can revoke it there.
   if it changed or is gone. Approving a PR also needs the commit on the card to
   still be the one the factory ships. Accepting a plan sends the hash of the
   plan on screen, and the server refuses it if the session has changed the plan.
-  Tapping Sign out ends whatever a factory page is doing (`stopOnSignOut`), so
-  no answer is sent after it.
 - Heads-down mode goes through `/api/heads-down` and `/api/work-streams`. The
   page's SSE stream at `/api/heads-down/stream` carries the pass in flight and
   says when to reload the lists. It doesn't replay what was missed, so the app
@@ -194,8 +198,10 @@ devices list, so you can revoke it there.
   screen. Its content is model-written and may quote the web, so it never
   reaches a WebView: markdown renders as a reply does, and
   `ui/artifacts/Diagram.kt` keeps only the properties the web keeps, which
-  `DiagramView.kt` draws on a Compose canvas. Web links open in the browser. An
-  untrusted artifact's `yarvis://` links do nothing.
+  `DiagramView.kt` draws on a Compose canvas. Web links open in the browser, and
+  one from an untrusted artifact shows its full address and asks first.
+  `yarvis://artifact/` links open the artifact and `yarvis://tab/` links open the
+  page, if the app has it. An untrusted artifact's do nothing.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each
@@ -206,6 +212,9 @@ devices list, so you can revoke it there.
   A row of extra keys gives Esc, Tab, Shift-Tab, Ctrl, the arrows and Ctrl-C.
   Opening, tapping or typing in a terminal takes over the PTY's size, so the
   shell draws for the phone rather than for another client's window.
+  A teammate's terminal (`ws-teammate:`) is the exception: tmux decides its size,
+  so the page scales its text to the size the server sends, and the app never
+  resizes it, or sends any input until the terminal is tapped.
   `assets/terminal/README.md` says how to update the vendored xterm.js.
 - Markdown is rendered with
   [multiplatform-markdown-renderer](https://github.com/mikepenz/multiplatform-markdown-renderer).

@@ -228,6 +228,12 @@ public struct FactoryLinesForm: Sendable, Equatable {
             ? nil : FactoryLinesSaveError.unreadable(opened.unreadable.count).localizedDescription
     }
 
+    /// Whether a reload or an import would throw away something edited here.
+    public var hasEdits: Bool {
+        let asOpened = try? FactoryLineDraft.drafts(opened).map { try $0.json() }
+        return (try? drafts.map { try $0.json() }) != asOpened
+    }
+
     /// Shows the server's lines. A line already here keeps its row, so a login
     /// lookup still under way finds it.
     public mutating func adopt(_ settings: CoreSettings) {
@@ -257,7 +263,10 @@ extension YarvisClient {
     /// Saves the lines, unless this app can't read one or the saved ones
     /// aren't those `opened` holds any more.
     public func setFactoryLines(_ drafts: [FactoryLineDraft], opened: FactoryLineList) async throws -> CoreSettings {
-        let lines = try drafts.map { try $0.json() }
+        try await saveFactoryLines(drafts.map { try $0.json() }, opened: opened)
+    }
+
+    func saveFactoryLines(_ lines: [JSONValue], opened: FactoryLineList) async throws -> CoreSettings {
         let current = try await coreSettings().factoryLines ?? FactoryLineList()
         guard current.unreadable.isEmpty else { throw FactoryLinesSaveError.unreadable(current.unreadable.count) }
         guard current == opened else { throw FactoryLinesSaveError.changedElsewhere }

@@ -89,6 +89,22 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                           "Speech to text: transcription failed (404)"])
     }
 
+    @Test func testsAProvidersConnection() async throws {
+        let (c, id) = client(200, #"{"ok":true,"latencyMs":42,"models":["a"]}"#)
+        let result = try await c.testCustomProvider(id: "p1")
+        let r = try sent(id)
+        #expect(r.method == "POST" && r.path == "/api/sidecar/api/custom-providers/p1/test")
+        #expect(result.line == "Connected in 42 ms · the proxy lists 1 model")
+        let configured = ["a", "b", "c"].map { CustomProviderModel(id: $0, capabilities: ["chat"]) }
+        #expect(result.missingLine(configured)?.hasPrefix("The proxy doesn't list b, c.") == true)
+        #expect(result.missingLine([configured[0]]) == nil)
+
+        let (refused, _) = client(200, #"{"ok":false,"latencyMs":3,"error":"401 Unauthorized","detail":"bad key"}"#)
+        let failure = try await refused.testCustomProvider(id: "p1")
+        #expect(failure.line == "401 Unauthorized" && failure.detail == "bad key")
+        #expect(failure.missingLine(configured) == nil)
+    }
+
     @Test func clearingAnIntegrationSettingSendsNull() async throws {
         let (c, id) = client(200, "{}")
         _ = try await c.setIntegrationSetting("set_jira_email", nil)
@@ -242,13 +258,13 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
                                                  "options": .array([.object(["value": .string("a")])])]))
     }
 
-    @Test func setsOnlyTheToolFieldGiven() async throws {
-        let (c, id) = client(200, #"{"id":"mcp:s:t","source":"mcp","serverId":"s","name":"t","description":"","policy":"always","approval":"auto"}"#)
-        let tool = try await c.setToolSettings(id: "mcp:s:t", approval: "auto")
-        #expect(tool.approval == "auto")
+    @Test func setsAToolsPolicyOnly() async throws {
+        let (c, id) = client(200, #"{"id":"mcp:s/1:t","policy":"search","approval":"auto"}"#)
+        #expect(try await c.setToolPolicy(id: "mcp:s/1:t", "search") == "search")
         let (req, body) = try #require(StubProtocol.recorded(id).first)
-        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s:t") == true)
-        #expect(bodyJSON(body) == .object(["approval": .string("auto")]))
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.absoluteString.hasSuffix("/api/sidecar/api/mcp/tools/mcp:s%2F1:t") == true)
+        #expect(bodyJSON(body) == .object(["policy": .string("search")]))
     }
 
     @Test func createsAnMcpServer() async throws {
@@ -472,17 +488,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
 }
 
 @Suite struct ToolsRulesTests {
-    private func tool(_ id: String, _ source: String, server: String? = nil, approval: String = "ask") -> RegistryTool {
-        RegistryTool(id: id, source: source, serverId: server, name: id, description: "", policy: "always", approval: approval)
-    }
-
     @Test func groupsBuiltinsThenEachServer() {
-        let groups = ToolsRules.groups([tool("a", "mcp", server: "s2"), tool("b", "builtin"), tool("c", "mcp", server: "s1", approval: "auto"),
-                                        tool("d", "mcp", server: "s2", approval: "auto")],
-                                       servers: [McpServer(id: "s2", name: "Linear")])
+        let linear = McpServer(id: "s2", name: "Linear", trusted: true)
+        let groups = ToolsRules.groups([RegistryTool(id: "a", serverId: "s2", name: "a", headsDown: true, confirmedRisk: .read),
+                                        RegistryTool(id: "b", source: "builtin", name: "b", approval: "auto"),
+                                        RegistryTool(id: "c", serverId: "s1", name: "c", approval: "auto"),
+                                        RegistryTool(id: "d", serverId: "s2", name: "d", approval: "auto")],
+                                       servers: [linear])
         #expect(groups.map(\.title) == ["Built-in", "Linear", "Unknown server"])
-        #expect(groups[1].autoCount == 1 && !groups[1].allAuto)
-        #expect(groups[2].allAuto && groups[2].isMcp && !groups[0].isMcp)
+        #expect(groups[0].allowances.isEmpty && !groups[0].isMcp && groups[2].isMcp)
+        #expect(groups[1].allowances == ["1 allowed in chat", "1 allowed in heads-down", "1 run as confirmed read"])
+        #expect(groups[1].server == linear && groups[2].server == nil)
         #expect(ToolsRules.groups([], servers: []).isEmpty)
     }
 
@@ -866,17 +882,9 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     @Test func aBusyJobIsAnOutcomeNotAnError() async throws {
         let (c, _) = client(409, #"{"ran":false,"status":"busy","detail":"already running"}"#)
         let result = try await c.runJob("digest")
-        #expect(result.outcome(job: "digest") == "digest: busy — already running")
+        #expect(result.outcome(job: "digest") == "digest: busy, already running")
         let (failing, _) = client(500, #"{"error":"boom"}"#)
         await #expect(throws: YarvisError.self) { try await failing.runJob("digest") }
-    }
-
-    @Test func jobSchedulesReadAsOnTheWeb() throws {
-        let interval = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"a","description":"","schedule":{"kind":"interval","everyMs":7200000},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":false}"#))
-        #expect(interval.scheduleLine == "every 2h")
-        let daily = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"b","description":"","schedule":{"kind":"daily","hour":3},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":true}"#))
-        #expect(daily.scheduleLine == "daily around 03:00")
-        #expect(JobRunResult(ran: true, status: "ok", detail: nil).outcome(job: "b") == "b: ok")
     }
 
     @Test func specialistLabels() throws {

@@ -73,7 +73,7 @@ struct ReflectView: View {
             .labelsHidden()
             .disabled(model.schedule == nil)
             makeButton
-            Button("Reflection routines in Heads down") { model.openRoutines() }
+            Button("Reflection routines in Automations") { model.openAutomations() }
                 .buttonStyle(.link)
                 .font(.caption)
         }

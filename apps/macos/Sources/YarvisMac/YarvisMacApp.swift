@@ -148,7 +148,7 @@ struct MainView: View {
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
         case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
         case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
-        case .jobs: if let jobs = app.jobs { JobsView(model: jobs) }
+        case .jobs: if let automations = app.automations { AutomationsView(model: automations) }
         case .dashboard: if let client = app.client { DashboardView(client: client) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }

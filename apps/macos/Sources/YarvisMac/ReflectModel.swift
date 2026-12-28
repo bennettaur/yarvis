@@ -191,8 +191,5 @@ final class ReflectModel {
 
     func openPr(_ target: JSONValue) { app.attention?.navigate(target) }
     func openWorkspace(_ id: String) { app.openWorkspace(id: id) }
-    func openRoutines() {
-        app.headsDown?.tab = .routines
-        app.section = .headsDown
-    }
+    func openAutomations() { app.section = .jobs }
 }

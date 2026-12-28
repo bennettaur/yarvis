@@ -1,6 +1,8 @@
 package dev.yarvis.android.api
 
-import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
@@ -85,6 +87,7 @@ class YarvisClient(
     private val streamHttp: OkHttpClient = http,
     /** For speech calls, which are slow and shouldn't hold up an approval's answer. */
     voiceHttp: OkHttpClient = http,
+    private val detectorTimeout: Duration = 10.seconds,
     private val codePrompt: CodePrompt,
 ) : ChatApi, AttentionApi, WorkspacesApi, PtyApi, TasksApi, ArtifactsApi, HeadsDownApi, VoiceApi, FactoryApi, ShapingApi {
     private val rest = Rest(baseUrl, http, token)
@@ -252,6 +255,9 @@ class YarvisClient(
         "$SIDECAR/workspaces/${encode(id)}${if (viewing) "?viewing=1" else ""}",
         WorkspaceDetail.serializer(),
     )
+
+    override suspend fun teammates(workspaceId: String): Teammates =
+        rest.get("$SIDECAR/workspaces/${encode(workspaceId)}/teammates", Teammates.serializer())
 
     override suspend fun createWorkspace(new: NewWorkspace): WorkspaceSummary {
         // The server wants a task id to be a uuid, so a blank one is a 400.
@@ -622,7 +628,7 @@ class YarvisClient(
 
     // The read timeout covers only the handshake: OkHttp lifts it once the socket is open.
     override suspend fun openTurnDetector(): TurnDetectorSocket =
-        OkHttpTurnDetectorSocket.open(baseUrl, token, streamHttp.newBuilder().readTimeout(10, TimeUnit.SECONDS).build())
+        OkHttpTurnDetectorSocket.open(baseUrl, token, streamHttp.newBuilder().readTimeout(detectorTimeout.toJavaDuration()).build())
 
     // ---- terminals ----
 
@@ -723,8 +729,8 @@ internal class Rest(private val baseUrl: HttpUrl, private val http: OkHttpClient
             if (!it.isSuccessful) throw it.toApiException()
             @Suppress("UNCHECKED_CAST")
             if (responseSerializer == Unit.serializer()) return Unit as T
-            val text = withContext(Dispatchers.IO) { it.body.string() }
-            YarvisJson.decodeFromString(responseSerializer, text)
+            // Callers are on the main thread, and a page's lists can be long.
+            withContext(Dispatchers.IO) { YarvisJson.decodeFromString(responseSerializer, it.body.string()) }
         }
     }
 

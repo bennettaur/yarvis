@@ -46,8 +46,13 @@ private const val PAGE_URL = "https://$ASSET_HOST$PAGE_PATH"
  * navigates nowhere. The PTY socket and the device token never enter it.
  */
 @SuppressLint("ViewConstructor")
-class TerminalWebView(context: Context, private val listener: TerminalPageListener, private var fontSize: Int) :
-    WebView(context), TerminalSink {
+class TerminalWebView(
+    context: Context,
+    private val listener: TerminalPageListener,
+    private var fontSize: Int,
+    /** The server decides the columns and rows, so the page scales its text to fit them instead. */
+    serverSized: Boolean = false,
+) : WebView(context), TerminalSink {
     private val batcher = OutputBatcher()
     private var ready = false
     private var flushScheduled = false
@@ -66,7 +71,7 @@ class TerminalWebView(context: Context, private val listener: TerminalPageListen
         // Compose already shrinks this view above the keyboard. A WebView that saw the
         // keyboard's inset would shrink its own viewport by it again.
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, _ -> WindowInsetsCompat.CONSUMED }
-        loadUrl("$PAGE_URL?fontSize=$fontSize")
+        loadUrl("$PAGE_URL?fontSize=$fontSize${if (serverSized) "&serverSized=1" else ""}")
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -87,6 +92,8 @@ class TerminalWebView(context: Context, private val listener: TerminalPageListen
     override fun reset() = queue { batcher.reset() }
 
     override fun write(bytes: ByteArray) = queue { batcher.write(bytes) }
+
+    override fun resize(cols: Int, rows: Int) = queue { batcher.resize(cols, rows) }
 
     /** Applied once the page is ready, if it changed since the page was loaded. */
     fun setFontSize(size: Int) {
@@ -154,6 +161,7 @@ class TerminalWebView(context: Context, private val listener: TerminalPageListen
         for (batch in batcher.drain()) {
             val script = when (batch) {
                 OutputBatch.Reset -> "yarvis.reset()"
+                is OutputBatch.Resize -> "yarvis.resize(${batch.cols}, ${batch.rows})"
                 is OutputBatch.Bytes -> "yarvis.write('${Base64.getEncoder().encodeToString(batch.bytes)}')"
             }
             evaluateJavascript(script, null)

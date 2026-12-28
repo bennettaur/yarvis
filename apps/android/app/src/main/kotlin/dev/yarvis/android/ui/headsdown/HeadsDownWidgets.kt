@@ -88,6 +88,7 @@ internal fun PassMarkdown(content: String, links: WorkspaceLinks) {
     }
     val references = remember(content) { referenceLinks(content) }
     ModelLinks(
+        untrusted = false,
         links.openArtifact,
         openInApp = { url ->
             val id = linkedWorkspace(url, links.names)

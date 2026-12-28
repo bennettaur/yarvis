@@ -235,6 +235,23 @@ private func repo(_ id: String) -> Repo {
         #expect(!form.needsReload && form.drafts.map(\.line.id) == ["a"] && form.unreadableMessage != nil)
     }
 
+    @Test func knowsWhetherAReloadWouldLoseAnEdit() throws {
+        var form = FactoryLinesForm()
+        #expect(!form.hasEdits)
+        form.adopt(try settings("[\(Self.fullLine),\(Self.otherLine)]"))
+        #expect(!form.hasEdits)
+        let loaded = form
+        form.drafts[1].line.name = "Mine"
+        #expect(form.hasEdits)
+        form.drafts[1].line.name = loaded.drafts[1].line.name
+        #expect(!form.hasEdits)
+        form.drafts.append(.new(after: form.drafts))
+        #expect(form.hasEdits)
+        form = loaded
+        form.drafts.removeLast()
+        #expect(form.hasEdits)
+    }
+
     @Test func aSavedLineKeepsItsRow() throws {
         let before = FactoryLineDraft.drafts(try lines("[\(Self.otherLine)]"))
         let after = FactoryLineDraft.drafts(try lines("[\(Self.fullLine),\(Self.otherLine)]"), previous: before)

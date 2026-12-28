@@ -72,8 +72,7 @@ fun FactoryRunScreen(
     val pageErrors = listOfNotNull(state.loadError, state.actionError)
     // An approval banner above the page moves every card when it comes or goes.
     var pageTop by remember { mutableFloatStateOf(0f) }
-    // The run's own rows sit above its cards, so any change to it may move them.
-    val armed = rememberArmed(Triple(armingKey(shown, pageErrors, inputs), detail?.run, pageTop), APPROVAL_ARMING_MS)
+    val armed = rememberArmed(runPageArmingKey(shown, pageErrors, inputs, detail?.run) to pageTop, APPROVAL_ARMING_MS)
     val entries = remember(detail) { detail?.let(::timeline).orEmpty() }
     Column(modifier.onGloballyPositioned { pageTop = it.positionInRoot().y }.fillMaxSize().imePadding()) {
         PageErrors(listOfNotNull(state.loadError), state.actionError, onDismiss = viewModel::dismissActionError)
@@ -116,7 +115,7 @@ private fun LazyListScope.runPage(
         items(steps, key = { "step:${it.id}" }) { StepRow(it, onOpenWorkspace) }
     }
 
-    item(key = "header") { RunHeader(run, state.busy, armed, viewModel, onOpenHeadsDown) }
+    item(key = "header") { RunHeader(run, ready = armed && !state.busy, viewModel, onOpenHeadsDown) }
     requests("run") { isForWholeRun(run, it.ticketId) }
     if (many) {
         for (ticket in run.tickets) {
@@ -127,7 +126,7 @@ private fun LazyListScope.runPage(
                     run.tickets,
                     ticketRequests,
                     canRetry(run, ticket),
-                    state.busy,
+                    ready = armed && !state.busy,
                     onRetry = { viewModel.retry(ticket) },
                     onOpenHeadsDown = onOpenHeadsDown,
                 )
@@ -153,7 +152,7 @@ private val RowPadding = Modifier.fillMaxWidth().padding(horizontal = 16.dp, ver
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunHeader(run: FactoryRun, busy: Boolean, armed: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
+private fun RunHeader(run: FactoryRun, ready: Boolean, viewModel: FactoryRunViewModel, onOpenHeadsDown: () -> Unit) {
     val context = LocalContext.current
     val many = hasManyTickets(run)
     val paused = isPaused(run)
@@ -185,17 +184,16 @@ private fun RunHeader(run: FactoryRun, busy: Boolean, armed: Boolean, viewModel:
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (run.status == "queued") {
-                OutlinedButton(onClick = { viewModel.move(up = true) }, enabled = !busy) { Text("Move up") }
-                OutlinedButton(onClick = { viewModel.move(up = false) }, enabled = !busy) { Text("Move down") }
+                OutlinedButton(onClick = { viewModel.move(up = true) }, enabled = ready) { Text("Move up") }
+                OutlinedButton(onClick = { viewModel.move(up = false) }, enabled = ready) { Text("Move down") }
             }
             if (canPauseOrResume(run)) {
-                OutlinedButton(onClick = viewModel::togglePaused, enabled = !busy) {
+                OutlinedButton(onClick = viewModel::togglePaused, enabled = ready) {
                     Text(if (paused) "Resume this run" else "Pause this run")
                 }
             }
             if (isLive(run)) {
-                // It slides to where "Move down" was when a queued run starts.
-                OutlinedButton(onClick = viewModel::cancel, enabled = armed && !busy) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
+                OutlinedButton(onClick = viewModel::cancel, enabled = ready) { Text("Cancel", color = MaterialTheme.colorScheme.error) }
             }
         }
         if (!many) run.error?.let { ErrorText(it) }
@@ -215,7 +213,7 @@ private fun TicketHeader(
     tickets: List<FactoryTicket>,
     open: List<FactoryRequest>,
     retryable: Boolean,
-    busy: Boolean,
+    ready: Boolean,
     onRetry: () -> Unit,
     onOpenHeadsDown: () -> Unit,
 ) {
@@ -237,7 +235,7 @@ private fun TicketHeader(
             if (ticket.shipStage != null) {
                 TextButton(onClick = onOpenHeadsDown, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Ship stream") }
             }
-            if (retryable) OutlinedButton(onClick = onRetry, enabled = !busy) { Text("Build it again") }
+            if (retryable) OutlinedButton(onClick = onRetry, enabled = ready) { Text("Build it again") }
         }
         ticket.title?.takeIf { it.isNotEmpty() }?.let { title ->
             SpokenText(ticketTitleLead(title), title)

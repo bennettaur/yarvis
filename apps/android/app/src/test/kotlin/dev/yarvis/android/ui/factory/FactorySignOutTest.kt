@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.factory
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactorySettings
@@ -8,20 +9,21 @@ import dev.yarvis.android.api.PlanRepo
 import dev.yarvis.android.api.PlanReview
 import dev.yarvis.android.api.ShapingDetail
 import dev.yarvis.android.api.ShapingDoc
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.terminal.FakePtyApi
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 
-class StopOnSignOutTest {
+class FactorySignOutTest {
     @get:Rule
     val main = MainDispatcherRule()
 
-    private val signingOut = MutableStateFlow(false)
+    private val writes = testWrites()
     private val gate = request("g", purpose = "gate", kind = "gate", options = listOf("Approve"))
     private val api = FakeFactoryApi().apply {
         runs = listOf(run(status = "queued"))
@@ -41,10 +43,7 @@ class StopOnSignOutTest {
     }
     private val workspaces = FakeWorkspacesApi().apply { repos = listOf(repo("r1")) }
 
-    private fun factory() = FactoryViewModel(api, shaping, workspaces).also {
-        it.stopOnSignOut(signingOut)
-        it.refresh()
-    }
+    private fun factory() = FactoryViewModel(api, shaping, workspaces, writes).also { it.refresh() }
 
     @Test
     fun `an answer still being checked when sign-out starts is never sent`() {
@@ -53,21 +52,15 @@ class StopOnSignOutTest {
         api.gates["requests"] = checking
         vm.answerer.answer(ShownRequest(gate), "Approve")
 
-        signingOut.value = true
+        writes.cancel()
         checking.complete(Unit)
 
         assertEquals(emptyList<String>(), api.writes)
     }
 
-    private fun runPage() = FactoryRunViewModel(api, workspaces, "f1").also {
-        it.stopOnSignOut(signingOut)
-        it.refresh()
-    }
+    private fun runPage() = FactoryRunViewModel(api, workspaces, "f1", writes).also { it.refresh() }
 
-    private fun shapingPage() = ShapingRunViewModel(shaping, FakePtyApi(), "s1").also {
-        it.stopOnSignOut(signingOut)
-        it.refresh()
-    }
+    private fun shapingPage() = ShapingRunViewModel(shaping, FakePtyApi(), "s1", writes).also { it.refresh() }
 
     // Each tap gets a page of its own: one that was cut off leaves its page busy, which would ignore the next.
     @Test
@@ -82,9 +75,9 @@ class StopOnSignOutTest {
             editDoc("# Two")
         }
         val finishing = shapingPage()
-        val plan = PlanReviewViewModel(shaping, "s1").also { it.stopOnSignOut(signingOut) }
+        val plan = PlanReviewViewModel(shaping, "s1", writes)
 
-        signingOut.value = true
+        writes.cancel()
         answering.answerer.answer(ShownRequest(gate), "Approve")
         queueing.queue()
         starting.startShaping()
@@ -106,7 +99,7 @@ class StopOnSignOutTest {
         val boardTaps = listOf<FactoryViewModel.() -> Unit>({ move(run(), up = true) }, { togglePaused() }, { saveTimeLimit() })
             .map { tap -> factory().apply { editTimeLimit("90") } to tap }
 
-        signingOut.value = signOutFirst
+        if (signOutFirst) writes.cancel()
         for ((page, tap) in runTaps) page.tap()
         for ((board, tap) in boardTaps) board.tap()
         return api.writes.map { it.substringBefore(':') }
@@ -122,7 +115,7 @@ class StopOnSignOutTest {
     @Test
     fun `the same taps are sent while signed in`() {
         val board = factory()
-        val plan = PlanReviewViewModel(shaping, "s1").also { it.stopOnSignOut(signingOut) }
+        val plan = PlanReviewViewModel(shaping, "s1", writes)
         val shapingRun = shapingPage()
 
         board.editForm { it.copy(number = "7") }
@@ -141,5 +134,18 @@ class StopOnSignOutTest {
         assertEquals(listOf("answer", "queue", "cancel"), api.writes.map { it.substringBefore(':') })
         assertEquals(listOf("start", "save", "finish"), shaping.writes.map { it.substringBefore(':') })
         assertEquals(1, shaping.accepted.size)
+    }
+
+    @Test
+    fun `an answer still being checked when the page is left is sent`() {
+        val vm = factory()
+        val checking = CompletableDeferred<Unit>()
+        api.gates["requests"] = checking
+        vm.answerer.answer(ShownRequest(gate), "Approve")
+
+        vm.viewModelScope.cancel()
+        checking.complete(Unit)
+
+        assertEquals(listOf("answer"), api.writes.map { it.substringBefore(':') })
     }
 }

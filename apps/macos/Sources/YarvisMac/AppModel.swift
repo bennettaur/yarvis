@@ -53,7 +53,7 @@ enum Section: String, Hashable, CaseIterable {
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
-        case .jobs: return "Jobs"
+        case .jobs: return "Automations"
         case .headsDown: return "Heads down"
         case .factory: return "Factory"
         case .dashboard: return "Dashboard"
@@ -124,7 +124,7 @@ final class AppModel {
     private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
-    private(set) var jobs: JobsModel?
+    private(set) var automations: AutomationsModel?
     private(set) var headsDown: HeadsDownModel?
     private(set) var factory: FactoryModel?
     private(set) var tasks: TasksModel?
@@ -207,7 +207,7 @@ final class AppModel {
         memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
-        jobs = JobsModel(client: client)
+        automations = AutomationsModel(app: self, client: client)
         headsDown = HeadsDownModel(app: self, client: client)
         factory = FactoryModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
@@ -277,7 +277,7 @@ final class AppModel {
         memory?.resync()
         calendar?.resync()
         alarms?.resync()
-        jobs?.resync()
+        automations?.resync()
         headsDown?.resync()
         factory?.resync()
         tasks?.resync()
@@ -337,7 +337,7 @@ final class AppModel {
         memory?.stop()
         calendar?.stop()
         alarms?.stop()
-        jobs?.stop()
+        automations?.stop()
         headsDown?.stop()
         factory?.stop()
         tasks?.stop()
@@ -363,6 +363,7 @@ final class AppModel {
         workspaces = nil
         review = nil
         reflect = nil
+        ReviewDraftEdits.shared.byId = [:]
         issues = nil
         prs = nil
         mergeQueue = nil
@@ -370,7 +371,7 @@ final class AppModel {
         memory = nil
         calendar = nil
         alarms = nil
-        jobs = nil
+        automations = nil
         headsDown = nil
         factory = nil
         tasks = nil

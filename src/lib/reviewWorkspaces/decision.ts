@@ -7,6 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
+import type { ReviewDraft } from "./drafts";
 import type { FeedbackItem, FeedbackKind, RejectedBefore } from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
@@ -226,9 +227,12 @@ export interface DraftComment {
   /** What it is about is out of view: disproved, or with `rejectedBefore`, rejected. */
   folded?: true;
   rejectedBefore?: RejectedBefore;
+  /** The `sourceKey` of the draft the server makes from the same item, when it makes one. */
+  draftKey?: string;
 }
 
 interface DraftInput {
+  draftKey?: string;
   section: ReportSection | "evidence";
   /** What the report item is; with `rating`, as its own buttons on the report save it. */
   kind?: FeedbackKind;
@@ -268,7 +272,7 @@ export function draftComments(
   const ids = new Set<string>();
   const add = (input: DraftInput) => {
     const { section, kind, rating, source, path, line, pickedByDefault, ...rest } = input;
-    const { folded, rejectedBefore, ...f } = rest;
+    const { folded, rejectedBefore, draftKey, ...f } = rest;
     const located =
       currentSections.has(section) && path && line && (!changedPaths || changedPaths.has(path));
     let id = `${section}:${path ?? ""}:${line ?? ""}:${f.title}`;
@@ -288,7 +292,24 @@ export function draftComments(
           about: { section, kind, item: { title: f.title, detail: f.detail, rating, path, line } },
         }),
       ...(folded && { folded, rejectedBefore }),
+      ...(draftKey && { draftKey }),
     });
+  };
+
+  // As the server's `verification_drafts` has it: a draft needs a line, and the
+  // first item with a key keeps it, a low one included. A folded item gets no
+  // new draft, but one posted before it folded has its key.
+  const keys = new Set<string>();
+  const takeDraftKey = (
+    kind: string,
+    { folded, path, line, title }: Pick<DraftInput, "folded" | "path" | "line" | "title">,
+  ) => {
+    if (!path || !line) return undefined;
+    const key = `${kind}:${path}:${title.toLowerCase().trim().split(/\s+/).join(" ")}`;
+    if (folded) return key;
+    if (keys.has(key)) return undefined;
+    keys.add(key);
+    return key;
   };
 
   if (report) {
@@ -299,6 +320,7 @@ export function draftComments(
       add({
         section: "claims",
         kind: "claim",
+        draftKey: takeDraftKey("claim", { ...c, title: c.claim }),
         rating: c.status,
         source: `${claimsLabel(c)}: ${c.status}`,
         title: c.claim,
@@ -328,9 +350,11 @@ export function draftComments(
       });
     }
     for (const g of report.claims?.gaps ?? []) {
+      const draftKey = takeDraftKey("gap", g);
       if (g.severity === "low") continue;
       add({
         ...g,
+        draftKey,
         detail: withFix(g),
         section: "claims",
         kind: "gap",
@@ -341,9 +365,11 @@ export function draftComments(
     }
     for (const key of VERIFICATION_CHECKS) {
       for (const f of report[key]?.findings ?? []) {
+        const draftKey = takeDraftKey(key, f);
         if (f.severity === "low") continue;
         add({
           ...f,
+          draftKey,
           detail: withFix(f),
           section: key,
           kind: "finding",
@@ -362,6 +388,7 @@ export function draftComments(
         detail: withFix(c),
         section: "risk",
         kind: "concern",
+        draftKey: takeDraftKey("risk", c),
         rating: c.severity,
         source: "Risk",
         severity,
@@ -383,7 +410,22 @@ export function draftComments(
       pickedByDefault: true,
     });
   }
-  return drafts;
+  return drafts.map((d) =>
+    d.folded && d.draftKey && keys.has(d.draftKey) ? { ...d, draftKey: undefined } : d,
+  );
+}
+
+/** The comments whose finding is already on the PR as a posted draft. */
+export function postedAsDraft(
+  comments: readonly DraftComment[],
+  drafts: readonly ReviewDraft[],
+): Set<string> {
+  const posted = new Set(
+    drafts
+      .filter((d) => d.source === "verification" && d.status === "posted")
+      .map((d) => d.sourceKey),
+  );
+  return new Set(comments.filter((c) => c.draftKey && posted.has(c.draftKey)).map((c) => c.id));
 }
 
 /**

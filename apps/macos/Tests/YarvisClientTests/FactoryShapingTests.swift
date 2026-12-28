@@ -139,6 +139,16 @@ private let planJSON = #"""
         #expect(PlanShown(kept, above: [nil]) != PlanShown(dropped, above: [nil]))
     }
 
+    @Test func anyChangeByTheUserCountsAsAnEdit() throws {
+        let loaded = try draft()
+        #expect(!loaded.isEdited)
+        var titled = loaded, dropped = loaded, typed = loaded
+        titled.title += "!"
+        dropped.repos.removeLast()
+        typed.repos[0].criteria += "\nmore"
+        #expect(titled.isEdited && dropped.isEdited && typed.isEdited)
+    }
+
     @Test func nothingToAcceptWithoutADocOrARepo() throws {
         var d = try draft()
         d.repos = []
