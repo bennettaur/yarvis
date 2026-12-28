@@ -244,6 +244,19 @@ extension YarvisClient {
         try await get(VerificationRunConfig.self, Self.sidecar("/api/pr-models/verification"))
     }
 
+    // MARK: Report feedback
+
+    public func verificationFeedback(workspaceId: String, prId: String) async throws -> [ReportFeedback] {
+        struct Answer: Decodable { var feedback: [ReportFeedback] }
+        return try await get(Answer.self, Self.reviewPrPath(workspaceId, prId, "/verification/feedback")).feedback
+    }
+
+    public func saveVerificationFeedback(workspaceId: String, prId: String,
+                                         _ input: FeedbackInput) async throws -> ReportFeedback {
+        let path = Self.reviewPrPath(workspaceId, prId, "/verification/feedback")
+        return try Self.decode(ReportFeedback.self, await send("PUT", path, body: input.body))
+    }
+
     // MARK: Draft comments
 
     public func reviewDrafts(workspaceId: String, prId: String) async throws -> ReviewDrafts {
@@ -547,6 +560,7 @@ extension YarvisClient {
             "question": .string(ask.question),
         ]
         if let head = ask.headSha { body["headSha"] = .string(head) }
+        if let about = ask.about { body["about"] = .string(about) }
         return try await post(PrInsight.self, Self.sidecar("/api/pr/insight"), body: .object(body))
     }
 

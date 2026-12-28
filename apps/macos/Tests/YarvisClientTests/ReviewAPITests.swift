@@ -165,10 +165,11 @@ private let workspaceJSON = #"""
         {"id":"i1","path":"a.ts","startLine":2,"endLine":3,"headSha":"\(sha)","question":"why?",
          "answer":"because","postedAt":null,"createdAt":"2026-01-01T00:00:00Z"}
         """)
-        let ask = AskAboutLines(path: "a.ts", startLine: 2, endLine: 3, selection: "x", question: "why?", headSha: sha)
+        let ask = AskAboutLines(path: "a.ts", startLine: 2, endLine: 3, selection: "x", question: "why?", headSha: sha, about: "Bugs: Leak")
         #expect(try await c.askAboutLines(gh, ask).id == "i1")
         let (req, body) = try only(id)
         #expect(path(req) == "/api/sidecar/api/pr/insight")
+        #expect(body?["about"] == .string("Bugs: Leak"))
         #expect(body?["headSha"] == .string(sha) && body?["endLine"] == .number(3))
     }
 

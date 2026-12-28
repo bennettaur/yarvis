@@ -70,8 +70,23 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("- **[high] Leak** (`a.ts:3`)\n  > d\n  > Suggested fix: Close it."))
         #expect(md.contains("- **[high] Race** (`a.ts`) (No line given)\n  > d\n"))
         #expect(md.contains("- **[low] Old**\n  > d"))
-        #expect(md.contains("- **Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
+        #expect(md.contains("- **[low] Load** (No line given)\n  > d\n  > Suggested fix: Cache it."))
         #expect(report.check("quality")?.findings.map(\.commentDetail) == ["d\n\nSuggested fix: Close it.", "d", "d"])
+    }
+
+    @Test func listsFoldedFindingsUnderWhyTheyFolded() {
+        var disproved = VerificationFinding(title: "Leak", detail: "d", severity: "high")
+        disproved.folded = true
+        disproved.secondOpinion = FindingOpinion(verdict: "disagree", reason: "It closes")
+        var rejected = VerificationFinding(title: "Race", detail: "d", severity: "low")
+        rejected.folded = true
+        rejected.rejectedBefore = RejectedBefore(reason: "Single thread", answers: [], folds: true)
+        let quality = VerificationCheck(status: "issues", findings: [disproved, rejected])
+        let md = verificationReportMarkdown(input(report: VerificationReport(quality: quality)), nonce: "n")
+        #expect(md.contains("None left: see \"Disproved by the second opinion\" and \"You rejected this before\"."))
+        #expect(md.contains("## Disproved by the second opinion"))
+        #expect(md.contains("## You rejected this before"))
+        #expect(md.contains("Single thread"))
     }
 
     @Test func wrapsAPathHoldingBackticksInALongerRun() {

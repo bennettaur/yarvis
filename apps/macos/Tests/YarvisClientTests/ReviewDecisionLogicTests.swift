@@ -178,23 +178,21 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(body == "**Ping /approve @\u{200B}bot** (verification report: Test quality, high)\n\n> @\u{200B}owner look\n> /merge")
     }
 
-    @Test func listsOutliersThenHighRiskThemesMustReadsAndHighFindingsEachFileOnce() {
-        var report = clean
-        report.changeMap?.themes = [
-            ChangeTheme(title: "Core", description: "", risk: "high", cohesion: "core", question: "",
-                        files: [.init(path: "core.ts", lines: LineRange(start: 5, end: 9))]),
-            ChangeTheme(title: "Logo", description: "", risk: "low", cohesion: "outlier", question: "",
-                        files: [.init(path: "logo.svg", lines: nil), .init(path: "core.ts", lines: nil)]),
-        ]
-        report.mustRead = [VerificationMustRead(path: "db.ts", reason: "Migrations")]
-        report.quality = VerificationCheck(status: "issues", findings: [finding("Leak", "high", path: "db.ts"),
-                                                                       finding("Race", "high", path: "q.ts", line: 7)])
-        #expect(whereToLook(report) == [
-            ReviewPlace(path: "logo.svg", line: nil, reason: "Outlier: Logo"),
-            ReviewPlace(path: "core.ts", line: nil, reason: "Outlier: Logo"),
-            ReviewPlace(path: "db.ts", line: nil, reason: "Migrations"),
-            ReviewPlace(path: "q.ts", line: 7, reason: "Code quality: Race"),
-        ])
+    @Test func draftsPutOnlyChangedFilesOnTheDiffAndMarkWhatIsOutOfView() {
+        var disproved = finding("Leak", "high", path: "a.ts")
+        disproved.folded = true
+        var rejected = finding("Race", "high", path: "a.ts", line: 9)
+        rejected.folded = true
+        rejected.rejectedBefore = RejectedBefore(reason: "No", answers: [], folds: true)
+        let report = VerificationReport(bugs: VerificationCheck(status: "issues", findings: [
+            finding("Caller breaks", "high", path: "unchanged.ts"), disproved, rejected,
+        ]))
+        let drafts = draftComments(report: report, evidence: nil, currentSections: ["bugs"], changedPaths: ["a.ts"])
+        #expect(drafts.map(\.isOnLine) == [false, true, true])
+        #expect(drafts.map(\.folded) == [false, true, true])
+        #expect(drafts.map { $0.rejectedBefore?.reason } == [nil, nil, "No"])
+        let unread = draftComments(report: report, evidence: nil, currentSections: ["bugs"])
+        #expect(unread.allSatisfy { $0.isOnLine })
     }
 
     private func draft(_ id: String, path: String? = "a.ts", line: Int? = 3) -> DraftComment {
