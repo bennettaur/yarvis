@@ -188,7 +188,7 @@ fn answer_to<'a>(
 fn fingerprint(value: &Value) -> String {
     let field = |key: &str| value.get(key).map(Value::to_string).unwrap_or_default();
     let text = [field("path"), field("line"), field("title")].join("\n");
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::features::hex(&Sha256::digest(text.as_bytes()))
 }
 
 /// The report's findings with their ids and answers, most severe first. An
