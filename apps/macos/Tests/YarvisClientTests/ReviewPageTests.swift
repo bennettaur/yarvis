@@ -641,8 +641,19 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(page(items: items(kepts)).ranAt == "Checks hold at abc1234, 2 reused from 0ld5678")
         kepts["risk"] = kept("1111111eeee")
         #expect(page(items: items(kepts)).ranAt == "Checks hold at abc1234, 3 reused from earlier commits")
-        #expect(keptText(1) == "1 check not run: nothing it read has changed.")
-        #expect(keptText(2) == "2 checks not run: nothing they read has changed.")
+    }
+
+    @Test func namesThePickedChecksThatWereNotRunUntilThePrMoves() {
+        let kept = KeptChecks(headSha: head, started: [
+            StartedCheck(section: "bugs", runId: "r1", existing: true, reused: true),
+            StartedCheck(section: "risk", runId: "r2", existing: false),
+            StartedCheck(section: "tests", runId: "r3", existing: true),
+        ])
+        #expect(kept.sections(at: head) == ["bugs"])
+        #expect(kept.sections(at: "another").isEmpty)
+        #expect(KeptChecks().sections(at: nil).isEmpty)
+        #expect(KeptChecks.text(1) == "1 check not run: nothing it read has changed.")
+        #expect(KeptChecks.text(2) == "2 checks not run: nothing they read has changed.")
     }
 }
 
@@ -704,6 +715,14 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         let shown = page(found, prevention: [suggestion("a", "worst"), started])
         #expect(preventionToSend(shown, ticked: ["a", "b", "gone"]) == ["a"])
         #expect(preventionToSend(shown, ticked: []) == [])
+        var later = suggestion("c")
+        later.findings = [.init(section: "improvements", title: "tidy")]
+        let folded = page(report {
+            $0.bugs = check(finding("minor", "low"))
+            $0.improvements = check(finding("tidy"))
+        }, prevention: [suggestion("a", "minor"), later])
+        #expect(folded.low.first?.prevention?.id == "a" && folded.followUps.first?.prevention?.id == "c")
+        #expect(preventionToSend(folded, ticked: ["a", "c"]) == ["a", "c"])
         let rejected = page(found, prevention: [suggestion("a", "worst")], isRejected: { $0.item.title == "worst" })
         #expect(preventionToSend(rejected, ticked: ["a"]) == [])
     }
@@ -757,6 +776,21 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(try !tests([provable("a", ClaimProof(outcome: "not-run", reason: "", current: true))], run: ended).isDone)
         // One from an older commit counts for nothing.
         #expect(try !tests([provable("a", ClaimProof(outcome: "proved", reason: "", current: false))], run: ended).isDone)
+    }
+
+    @Test func aRefusedStartIsSaidOnlyOfTheClaimsItWasFor() throws {
+        let failed = try tests([provable("a")], run: .init(id: "p", status: "failed", error: "no sandbox", current: true))
+        #expect(failed.failure(nil) == "no sandbox")
+        #expect(failed.failure(.init(headSha: head, claimsRunId: "r", message: "refused")) == "refused")
+        #expect(failed.failure(.init(headSha: "old", claimsRunId: "r", message: "refused")) == "no sandbox")
+        #expect(failed.failure(.init(headSha: head, claimsRunId: "older", message: "refused")) == "no sandbox")
+        #expect(try tests([provable("a")], run: ended).failure(nil) == nil)
+    }
+
+    @Test func movesInWithTheClaimsOnlyWhenSomeAreListed() throws {
+        let done = try tests([provable("a", proved)], run: ended)
+        #expect(done.isInFold(of: [claim()]) && !done.isInFold(of: []))
+        #expect(try !tests([provable("a")], run: ended).isInFold(of: [claim()]))
     }
 
     @Test func needsAClaimsResultForThisCommit() {

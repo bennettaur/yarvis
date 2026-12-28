@@ -259,13 +259,15 @@ private let workspaceJSON = #"""
         #expect(start.httpMethod == "POST" && path(start).hasSuffix("/w1/prs/p1/claim-proofs"))
         #expect(body == .object(["headSha": .string("h"), "claimsRunId": .string("claims"), "confirmRunTests": .bool(true)]))
         try await c.cancelClaimProof(workspaceId: "w1", prId: "p1")
-        #expect(path(try only(id).0).hasSuffix("/w1/prs/p1/claim-proofs/cancel"))
+        let stop = try only(id).0
+        #expect(stop.httpMethod == "POST" && path(stop).hasSuffix("/w1/prs/p1/claim-proofs/cancel"))
     }
 
     @Test func preventionSuggestionsAreDismissedAndSentToASession() async throws {
         let (c, id) = client()
         try await c.dismissPreventionSuggestion(id: "s1")
-        #expect(path(try only(id).0).hasSuffix("/api/prevention-suggestions/s1/dismiss"))
+        let dismiss = try only(id).0
+        #expect(dismiss.httpMethod == "POST" && path(dismiss).hasSuffix("/api/prevention-suggestions/s1/dismiss"))
         try await c.startPreventionSession(workspaceId: "w1", prId: "p1", suggestionIds: ["s1", "s2"])
         let (start, body) = try only(id)
         #expect(start.httpMethod == "POST" && path(start).hasSuffix("/w1/prs/p1/prevention/start"))
@@ -274,7 +276,14 @@ private let workspaceJSON = #"""
 
     @Test func theChecklistCarriesSuggestionsAndTheClaimsTests() async throws {
         let (c, _) = client(200, #"""
-        {"headSha":"h","themes":[],"items":[],"namedTickets":[],"preventionCostUsd":0.4,"preventionUnlimitedTools":true,
+        {"headSha":"h","themes":[],"namedTickets":[],
+         "items":[{"section":"claims","theme":"t","label":"Claims","description":"","latest":null,
+           "result":{"id":"c1","status":"succeeded","live":false,"headSha":"old","current":true,"error":null,"startedAt":"s",
+                     "reusedFrom":"old"}}],
+         "report":{"claims":{"tickets":[],"gaps":[],"items":[{"claim":"Retries","source":"title","status":"verified","evidence":"e",
+           "proofTest":{"name":"retries","reason":"why","slow":true,"keepsBehaviour":true},
+           "proof":{"outcome":"not-run","reason":"stopped","current":true}}]}},
+         "preventionCostUsd":0.4,"preventionUnlimitedTools":true,
          "claimProof":{"id":"r","status":"failed","error":"no sandbox","current":true},
          "prevention":[{"id":"s1","kind":"hook","change":"Block it","createdAt":"c","started":true,"workspaceId":"w9",
            "findings":[{"section":"bugs","title":"t","path":null,"line":null}],
@@ -287,6 +296,10 @@ private let workspaceJSON = #"""
         #expect(s.workspaceId == "w9" && s.started && s.kindLabel == "a hook" && s.pastCases.first?.pr.number == 7)
         #expect(list.preventionCostUsd == 0.4 && list.preventionUnlimitedTools == true)
         #expect(list.claimProof?.error == "no sandbox")
+        #expect(list.items.first?.result?.reusedFrom == "old")
+        let tests = try #require(ClaimTests(list))
+        #expect(tests.claimsRunId == "c1" && tests.unproven == 1)
+        #expect(tests.runnable.first?.proofTest == .init(name: "retries", reason: "why", slow: true, keepsBehaviour: true))
     }
 
     @Test func decisionChecksAreReadAndStartedOnThePr() async throws {

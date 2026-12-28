@@ -73,6 +73,24 @@ import Testing
         #expect(FeedbackInput(clearing: unknown) == nil)
     }
 
+    @Test func anItemIsRejectedOnlyOnTheRunItsResultIsFrom() {
+        func run(_ id: String) -> ChecklistRun {
+            ChecklistRun(id: id, status: "succeeded", live: false, current: true, startedAt: "")
+        }
+        let items = [ChecklistItem(section: "tests", theme: "t", label: "Tests", description: "", latest: run("newer"),
+                                   result: run("shown"))]
+        var target = ItemTarget(section: "tests", sectionLabel: "Tests", kind: .finding, item: FeedbackItem(title: "t", detail: ""),
+                                canPost: true)
+        func rejected(_ runId: String, _ verdict: String = "rejected") -> Bool {
+            let row = ReportFeedback(id: "f", runId: runId, section: "tests", kind: "finding",
+                                     itemKey: feedbackItemKey(.finding, target.item), verdict: verdict)
+            return isRejected(target, feedback: [row], items: items)
+        }
+        #expect(rejected("shown") && !rejected("newer") && !rejected("shown", "accepted"))
+        target.runId = "its-own"
+        #expect(rejected("its-own") && !rejected("shown"))
+    }
+
     @Test func undoClearsEveryEarlierRejectionAndItsOwnOnce() {
         let item = FeedbackItem(title: "Leak", detail: "d")
         let own = FeedbackInput(runId: "now", section: "bugs", kind: .finding, item: item, change: .clearVerdict)

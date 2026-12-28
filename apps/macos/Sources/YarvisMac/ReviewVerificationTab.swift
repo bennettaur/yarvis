@@ -23,13 +23,14 @@ final class ReviewVerificationModel: ReviewTabModel {
     private(set) var starting = false
     var startError: String?
     var rowErrors: [String: String] = [:]
-    /// Picked checks that kept their last result, and the head they were picked at.
-    private var kept: (headSha: String?, sections: [String]) = (nil, [])
+    private(set) var kept = KeptChecks()
 
     private(set) var startingClaimTests = false
     /// The run being stopped, which takes a moment to end.
     private(set) var stoppingClaimTests: String?
-    private(set) var claimTestsError: String?
+    private(set) var claimTestsFailure: ClaimTests.StartFailure?
+    /// Why a run couldn't be stopped, by its id.
+    private(set) var stopClaimTestsErrors: [String: String] = [:]
 
     /// Suggestions ticked to send to a session.
     private(set) var tickedPrevention: Set<String> = []
@@ -87,6 +88,9 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 
     func loadOnce() {
+        // What they are about may be gone, with no button left to clear them.
+        preventionError = nil
+        dismissErrors = [:]
         // Read on every visit, since Settings may have changed the harnesses since.
         run("config") { [self] in
             do {
@@ -245,15 +249,12 @@ final class ReviewVerificationModel: ReviewTabModel {
         }
     }
 
-    /// The checks of the last start that didn't run, since nothing they read has changed.
-    func keptSections(headSha: String?) -> [String] { kept.headSha == headSha ? kept.sections : [] }
-
     /// `fresh` runs a check even where nothing it read has changed.
     func start(_ sections: [String], fresh: Bool, checklist: VerificationChecklist?, pr: ReviewPrModel) {
         guard !sections.isEmpty else { return }
         starting = true
         startError = nil
-        kept = (nil, [])
+        kept = KeptChecks()
         for s in sections { rowErrors[s] = nil }
         let request = verificationRunRequest(typedTickets: tickets, savedTickets: checklist?.namedTickets ?? [],
                                              model: model, effort: effort, harness: harness)
@@ -262,7 +263,7 @@ final class ReviewVerificationModel: ReviewTabModel {
                 let started = try await client.startVerification(
                     workspaceId: workspaceId, prId: prId, sections: sections, namedTickets: request.namedTickets,
                     choice: request.choice, harness: request.harness, fresh: fresh)
-                kept = (checklist?.headSha, started.runs.filter { $0.reused == true }.map(\.section))
+                kept = KeptChecks(headSha: checklist?.headSha, started: started.runs)
                 for f in started.failed { rowErrors[f.section] = f.error }
                 picked = pickedAfterStart(picked, started: Set(started.runs.map(\.section)))
             } catch {
@@ -276,13 +277,17 @@ final class ReviewVerificationModel: ReviewTabModel {
     func startClaimTests(headSha: String, claimsRunId: String, confirmRunTests: Bool, pr: ReviewPrModel) {
         guard !startingClaimTests else { return }
         startingClaimTests = true
-        claimTestsError = nil
+        claimTestsFailure = nil
         run("claim-tests") { [self] in
             do {
                 try await client.startClaimProof(workspaceId: workspaceId, prId: prId, headSha: headSha,
                                                  claimsRunId: claimsRunId, confirmRunTests: confirmRunTests)
             } catch {
-                if !Task.isCancelled { claimTestsError = error.localizedDescription }
+                if !Task.isCancelled {
+                    claimTestsFailure = .init(headSha: headSha, claimsRunId: claimsRunId, message: error.localizedDescription)
+                }
+                // It may have been refused because what the tests need changed since it was read.
+                loadMutation()
             }
             startingClaimTests = false
             pr.loadChecklist(force: true)
@@ -291,13 +296,13 @@ final class ReviewVerificationModel: ReviewTabModel {
 
     func stopClaimTests(runId: String, pr: ReviewPrModel) {
         stoppingClaimTests = runId
-        claimTestsError = nil
+        stopClaimTestsErrors[runId] = nil
         run("stop-claim-tests") { [self] in
             do {
                 try await client.cancelClaimProof(workspaceId: workspaceId, prId: prId)
             } catch {
                 stoppingClaimTests = nil
-                if !Task.isCancelled { claimTestsError = error.localizedDescription }
+                if !Task.isCancelled { stopClaimTestsErrors[runId] = error.localizedDescription }
             }
             pr.loadChecklist(force: true)
         }
@@ -516,6 +521,8 @@ struct ReviewVerificationTab: View {
             pr.loadDetail()
             model.loadOnce()
         }
+        // Whether the claims' tests may run depends on the setup and the checkout.
+        .onChange(of: context.setupKey) { model.loadMutation() }
         .recordsViewed(context, runIds: shownVerificationRuns(checklist?.items ?? []))
         .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value), initial: true) { pr.loadDrafts() }
         .reviewPoll(context, while: anyRunning) { pr.loadChecklist(force: true) }
@@ -532,11 +539,7 @@ struct ReviewVerificationTab: View {
             items: checklist.items,
             defaultSections: checklist.defaultSections ?? VerificationSections.defaults, headSha: checklist.headSha,
             mutation: model.mutation?.run, upstack: inputs?.upstack, prevention: checklist.prevention ?? [],
-            isRejected: { t in
-                let runId = t.runId ?? items.first { $0.section == t.section }?.result?.id
-                return feedback(said, runId: runId, section: t.section, kind: t.kind, item: t.item)?.verdict
-                    == FeedbackVerdict.rejected.rawValue
-            }))
+            isRejected: { isRejected($0, feedback: said, items: items) }))
     }
 
     @ViewBuilder private func content(_ model: ReviewVerificationModel, _ checklist: VerificationChecklist, _ page: ReviewPage,
@@ -571,10 +574,10 @@ struct ReviewVerificationTab: View {
         runControls(model, checklist, picked: picked)
         sideError(model, .harnesses)
         if let error = model.startError { ReviewErrorText(error) }
-        let kept = model.keptSections(headSha: checklist.headSha)
+        let kept = model.kept.sections(at: checklist.headSha)
         if !kept.isEmpty {
             HStack(spacing: 6) {
-                Text(keptText(kept.count)).foregroundStyle(.secondary)
+                Text(KeptChecks.text(kept.count)).foregroundStyle(.secondary)
                 Button("Run anyway") { model.start(kept, fresh: true, checklist: checklist, pr: pr) }
                     .buttonStyle(.link)
                     .disabled(model.starting || !pr.pr.checkoutReady)

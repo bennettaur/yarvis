@@ -180,3 +180,10 @@ public func feedback(_ all: [ReportFeedback], runId: String?, section: String, k
     let key = feedbackItemKey(kind, item)
     return all.first { $0.runId == runId && $0.section == section && $0.itemKey == key }
 }
+
+/// Whether the reviewer rejected an item on the run whose result is shown.
+public func isRejected(_ target: ItemTarget, feedback all: [ReportFeedback], items: [ChecklistItem]) -> Bool {
+    let runId = target.runId ?? items.first { $0.section == target.section }?.result?.id
+    return feedback(all, runId: runId, section: target.section, kind: target.kind, item: target.item)?.verdict
+        == FeedbackVerdict.rejected.rawValue
+}

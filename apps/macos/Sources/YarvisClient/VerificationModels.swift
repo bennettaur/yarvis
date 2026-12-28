@@ -602,7 +602,7 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     /// this server is running it, so its events can be followed.
     public var live: Bool
     public var headSha: String?
-    /// True when `headSha` is the PR's head now.
+    /// True when `headSha` is the PR's head now, or nothing it read has changed since.
     public var current: Bool
     public var error: String?
     public var costUsd: Double?
@@ -738,6 +738,19 @@ public struct ClaimTests: Sendable, Equatable {
     public var runnable: [VerificationClaim]
     public var run: ClaimProofRun?
 
+    /// A start the server refused, and the claims it was for.
+    public struct StartFailure: Sendable, Equatable {
+        var headSha: String
+        var claimsRunId: String
+        var message: String
+
+        public init(headSha: String, claimsRunId: String, message: String) {
+            self.headSha = headSha
+            self.claimsRunId = claimsRunId
+            self.message = message
+        }
+    }
+
     /// Nil without a claims result for the PR's head.
     public init?(_ checklist: VerificationChecklist) {
         guard let head = checklist.headSha, let result = checklist.items.first(where: { $0.section == "claims" })?.result,
@@ -753,11 +766,20 @@ public struct ClaimTests: Sendable, Equatable {
         runnable.filter { $0.proof?.current != true || $0.proof?.outcome == "not-run" }.count
     }
 
+    /// Why the tests didn't run. A refused start says nothing about another commit's claims.
+    public func failure(_ start: StartFailure?) -> String? {
+        if let start, start.headSha == headSha, start.claimsRunId == claimsRunId { return start.message }
+        return run?.error
+    }
+
     /// The last run left no claim to try again.
     public var isDone: Bool {
         guard let run else { return false }
         return run.status != "running" && run.error == nil && unproven == 0
     }
+
+    /// Once done, running them again is a detail of the claims, if any are listed.
+    public func isInFold(of claims: [VerificationClaim]) -> Bool { isDone && !claims.isEmpty }
 
     public var title: String {
         let count = runnable.count

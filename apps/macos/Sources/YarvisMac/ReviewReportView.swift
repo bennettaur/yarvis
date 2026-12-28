@@ -268,8 +268,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         }
     }
 
-    /// Once every claim's test has run, running them again is a detail of the claims.
-    private var claimTestsInFold: Bool { claimTests?.isDone == true && !page.claims.isEmpty }
+    private var claimTestsInFold: Bool { claimTests?.isInFold(of: page.claims) == true }
 
     @ViewBuilder private var claimTestsPanel: some View {
         if let claimTests, !claimTests.runnable.isEmpty { ReviewClaimTests(tests: claimTests, ctx: ctx) }

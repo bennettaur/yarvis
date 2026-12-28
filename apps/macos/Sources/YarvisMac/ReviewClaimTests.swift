@@ -27,7 +27,7 @@ struct ReviewClaimTests: View {
                 } label: {
                     Text(tests.title).font(.callout)
                 }
-                if let error = model.claimTestsError ?? tests.run?.error {
+                if let error = tests.failure(model.claimTestsFailure) {
                     ReviewErrorText("The claims' tests didn't run: \(error)")
                 }
             }
@@ -44,7 +44,7 @@ struct ReviewClaimTests: View {
                 .disabled(stopping)
         }
         .font(.callout)
-        if let error = model.claimTestsError { ReviewErrorText(error) }
+        if let error = model.stopClaimTestsErrors[run.id] { ReviewErrorText(error) }
     }
 
     private func row(_ claim: VerificationClaim) -> some View {
@@ -66,7 +66,7 @@ struct ReviewClaimTests: View {
         let confirms = blocked?.needsTestConfirmation == true
         if let blocked, !confirms {
             HStack(spacing: 6) {
-                Text("Can't run them yet: \(blocked.reason).").foregroundStyle(.orange)
+                Text(verbatim: "Can't run them yet: \(blocked.reason).").foregroundStyle(.orange)
                 Button("Open setup") { ctx.context.openSetup() }.buttonStyle(.link)
             }
         } else {
@@ -76,7 +76,9 @@ struct ReviewClaimTests: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let error = model.mutationError { ReviewErrorText(error) }
+            if model.mutation == nil, let error = model.mutationError {
+                ReviewErrorText("Couldn't check whether they can run: \(error)")
+            }
             Button(model.startingClaimTests ? "Starting…" : "Run these tests") {
                 model.startClaimTests(headSha: tests.headSha, claimsRunId: tests.claimsRunId, confirmRunTests: confirms, pr: pr)
             }

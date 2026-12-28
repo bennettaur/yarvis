@@ -318,10 +318,10 @@ Native:
     can be posted to the PR or added to the connected workspace, asked
     about, and answered with "Was this right?". Approve and Request changes
     stay at the bottom of the tab. The tests that could prove a claim run from
-    a panel under the report, once you start them. A finding that keeps coming
-    back can carry a suggestion for a check that would stop it, to dismiss or
-    send to a session. A result kept from an older commit says so, with Run
-    anyway.
+    a panel above the folds, once you start them; the panel moves in with the
+    claims when they have all run. A finding that keeps coming back can carry a
+    suggestion for a check that would stop it, to dismiss or send to a session.
+    A result kept from an older commit says so, with Run anyway.
   - Diffs and files are native views, split or unified, with syntax
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
