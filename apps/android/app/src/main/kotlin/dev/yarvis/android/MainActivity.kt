@@ -505,11 +505,12 @@ private fun RouteContent(
             ChatThreadScreen(vm, voice.session, session.client)
         }
         Route.WorkspaceList -> {
-            val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client) }
+            val vm = viewModel(key = "workspaces:${session.id}") { WorkspaceListViewModel(session.client, container.workspaceListPrefs) }
             WorkspaceListScreen(
                 vm,
                 onOpen = { ws -> navigate { it.push(Route.Workspace(ws.id, ws.name)) } },
                 onNew = { navigate { it.push(Route.NewWorkspace()) } },
+                onOpenRun = { id -> navigate { it.push(Route.FactoryRun(id)) } },
             )
         }
         is Route.Workspace -> {

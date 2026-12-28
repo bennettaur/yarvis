@@ -9,11 +9,13 @@ import dev.yarvis.android.api.PtyConnection
 import dev.yarvis.android.api.PtySession
 import dev.yarvis.android.api.Repo
 import dev.yarvis.android.api.WorkspaceDetail
+import dev.yarvis.android.api.WorkspaceFactoryRun
 import dev.yarvis.android.api.WorkspaceRepoDetail
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.api.WorkspaceSummaryPr
 import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.api.WorkspacesApi
+import dev.yarvis.android.data.WorkspaceListPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -158,7 +160,24 @@ fun summary(
     repoNames: List<String> = emptyList(),
     prs: List<WorkspaceSummaryPr> = emptyList(),
     error: String? = null,
-) = WorkspaceSummary(id = id, name = name, status = status, rootPath = "/ws/$id", repoNames = repoNames, prs = prs, error = error)
+    factoryRun: WorkspaceFactoryRun? = null,
+) = WorkspaceSummary(
+    id = id,
+    name = name,
+    status = status,
+    rootPath = "/ws/$id",
+    repoNames = repoNames,
+    prs = prs,
+    error = error,
+    factoryRun = factoryRun,
+)
+
+class FakeWorkspaceListPrefs(var byRun: Boolean = false) : WorkspaceListPrefs {
+    override suspend fun groupByRun() = byRun
+    override suspend fun saveGroupByRun(byRun: Boolean) {
+        this.byRun = byRun
+    }
+}
 
 fun repo(id: String, name: String = id) = Repo(id = id, name = name, owner = "acme", repo = name)
 
