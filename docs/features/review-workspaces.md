@@ -613,8 +613,9 @@ don't run twice.
   with its reason. The finding stays as it was, and still counts in the
   suggested decision: whether the reason holds is yours to judge.
 
-A linked PR whose head has no report gets one started, one PR at a time and
-within the limit on PRs verified at once. One that needs your go-ahead, such as
+A linked PR whose head has no report gets one started if the workspace has its
+branch checked out, one PR at a time and within the limit on PRs verified at
+once. One that needs your go-ahead, such as
 a report over the budget, rings the attention bell instead of starting. Turn
 this off with **Start a report when a coding session links a pull request that
 has none** under **Settings → PR review**.

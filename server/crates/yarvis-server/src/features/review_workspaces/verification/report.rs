@@ -202,6 +202,9 @@ enum FindingList {
     Concerns,
 }
 
+/// The risk concerns' name in `alsoIn` and `coveredBy`.
+pub const CONCERNS_KEY: &str = "concerns";
+
 impl FindingList {
     fn section(self) -> ReportSection {
         match self {
@@ -216,7 +219,7 @@ impl FindingList {
         match self {
             Self::Check(section) => section.as_str(),
             Self::Gaps => "gaps",
-            Self::Concerns => "concerns",
+            Self::Concerns => CONCERNS_KEY,
         }
     }
 
