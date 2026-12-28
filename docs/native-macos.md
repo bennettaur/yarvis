@@ -155,7 +155,13 @@ Native:
   the accepted ones with `POST …/drafts/post`, whose 502 still says how
   many went up. An accept that lands on a draft that changed since it was
   shown is reopened, and posting reads the drafts first and stops if the
-  accepted ones changed. The Verification tab's decision checks are
+  accepted ones changed. What the Verification tab shows where is decided in
+  `ReviewPage.swift`, a port of the web's `reviewPage.ts` with its tests, so
+  a rule changed there is changed here. "Was this right?" and what was done
+  with an item are `GET` and `PUT …/prs/{prId}/verification/feedback`
+  (`ReviewFeedback.swift`); an item's key must match the web's
+  `JSON.stringify` byte for byte, or one app wouldn't show the other's
+  answers. The tab's decision checks are
   `GET` and `POST …/prs/{prId}/decision-checks`, read again every few seconds
   while a run is going and cancelled through `POST /api/agent-runs/{id}/cancel`
   (`DecisionChecks.swift`). The verification Flow diagram and the guide's

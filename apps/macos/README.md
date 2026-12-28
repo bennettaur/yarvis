@@ -302,6 +302,14 @@ Native:
     session per workspace), the connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
     commits.
+  - Verification is one page laid out as on the web: the verdict and why it
+    isn't ready, what needs an answer (worst first), what to read, what isn't
+    covered, then folds for the rest, with the checks and scores last. Each
+    item can be posted to the PR or added to the connected workspace, asked
+    about, and answered with "Was this right?". Approve and Request changes
+    stay at the bottom of the tab. Not there yet: running a claim's test,
+    suggestions for stopping a problem from recurring, and saying that a
+    result was reused from an older commit.
   - Diffs and files are native views, split or unified, with syntax
     highlighting. Lines wrap at the window's width, and unchanged
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
