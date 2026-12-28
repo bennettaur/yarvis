@@ -11,6 +11,9 @@ interface FactoryApi {
     /** Builds a failed or closed ticket of a run with several repos again. */
     suspend fun retryFactoryTicket(runId: String, ticketId: String)
 
+    /** Queues a new run to fix a problem with what a merged ticket delivered. */
+    suspend fun reportFactoryProblem(runId: String, ticketId: String, problem: FactoryProblem)
+
     /** Moves a queued run one place among runs of the same priority. */
     suspend fun moveFactoryRun(id: String, up: Boolean)
     suspend fun setFactoryRunPaused(id: String, paused: Boolean)
@@ -24,5 +27,6 @@ interface FactoryApi {
     suspend fun factoryConfig(): FactoryConfig
     suspend fun saveFactoryConfig(config: FactoryConfig): FactoryConfig
     suspend fun factorySettings(): FactorySettings
+    suspend fun factoryTiming(): FactoryTiming
     suspend fun factoryFeedSkips(): List<FactoryFeedSkip>
 }

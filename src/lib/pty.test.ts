@@ -7,7 +7,7 @@ import type { core as coreCall } from "./core";
 import type { PtyOutput } from "./pty";
 import { saveDeviceToken, signOut } from "./server";
 
-const { attachPty, onPtyExit, onPtyOutput, resizePty, writePty } = realPty;
+const { attachPty, onPtyExit, onPtyGrid, onPtyOutput, resizePty, writePty } = realPty;
 
 let restore: () => void;
 beforeAll(() => {
@@ -73,6 +73,90 @@ describe("the PTY socket client", () => {
     unOutput();
     unExit();
     expect(socket.readyState).toBe(3);
+  });
+
+  it("reports the server's size, and when the output starts over", async () => {
+    const seen: unknown[] = [];
+    const unGrid = onPtyGrid("ws-teammate:w/1/0", (grid) => seen.push(grid));
+    const unOutput = await onPtyOutput("ws-teammate:w/1/0", (c) => seen.push(text(c)));
+    const before = fakeSockets().length;
+    const attached = attachPty("ws-teammate:w/1/0", 80, 24);
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    const socket = fakeSockets()[before];
+    if (!socket) throw new Error("no socket");
+    socket.open();
+    const header = { mode: "snapshot", startOffset: 0, endOffset: 2, exit: null, rows: 30 };
+    socket.sendJson({ ...header, type: "attached", cols: 99 });
+    socket.sendOutput(0, "hi");
+    await attached;
+    socket.sendJson({ type: "size", cols: 120, rows: 40, owner: null });
+    socket.sendJson({ ...header, type: "resync", startOffset: 50, endOffset: 53, cols: 120 });
+    socket.sendOutput(50, "new");
+    expect(seen).toEqual([
+      { cols: 99, rows: 30, repaint: false },
+      { cols: 120, rows: 40, repaint: false },
+      { cols: 120, rows: 30, repaint: true },
+      "new",
+    ]);
+
+    seen.length = 0;
+    socket.serverClose(1006);
+    await waitFor(() => fakeSockets().length === before + 2, "the reconnect", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ ...header, type: "attached", mode: "resume", cols: 120 });
+    second?.sendJson({ ...header, type: "attached", cols: 120 });
+    expect(seen).toEqual([
+      { cols: 120, rows: 30, repaint: false },
+      { cols: 120, rows: 30, repaint: true },
+    ]);
+    unGrid();
+    unOutput();
+  });
+
+  it("tries a teammate's first attach again, unless the server refused it", async () => {
+    const unOutput = await onPtyOutput("ws-teammate:w/1/1", () => {});
+    const before = fakeSockets().length;
+    const attached = attachPty("ws-teammate:w/1/1", 80, 24);
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    fakeSockets()[before]?.serverClose(1011);
+    await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
+    second?.serverClose(4400, "bad request");
+    await expect(attached).rejects.toThrow("that teammate's terminal has closed");
+    unOutput();
+  });
+
+  it("tells a teammate's viewer when the connection is lost, back, or refused", async () => {
+    const id = "ws-teammate:w/1/2";
+    const problems: (string | null)[] = [];
+    const unOutput = await onPtyOutput(id, () => {});
+    const before = fakeSockets().length;
+    const attached = attachPty(id, 80, 24, undefined, (p) => problems.push(p));
+    await waitFor(() => fakeSockets().length === before + 1, "the socket");
+    fakeSockets()[before]?.serverClose(1011);
+    await waitFor(() => fakeSockets().length === before + 2, "another try", 3_000);
+    const second = fakeSockets()[before + 1];
+    second?.sendJson({ type: "attached", mode: "snapshot", startOffset: 0, endOffset: 2 });
+    second?.sendOutput(0, "hi");
+    expect((await attached).endOffset).toBe(2);
+    second?.sendJson({ type: "error", error: "that teammate's terminal has closed" });
+    second?.serverClose(4400, "bad request");
+    expect(problems).toEqual([
+      "Can't reach this terminal. Trying again…",
+      null,
+      "that teammate's terminal has closed",
+    ]);
+    // With no socket there is no other way to type into a teammate.
+    const commands: string[] = [];
+    stubCore({
+      core: (async (command: string) => {
+        commands.push(command);
+      }) as typeof coreCall,
+    });
+    await writePty(id, "lost");
+    expect(commands).toEqual([]);
+    unOutput();
   });
 
   it("reconnects from the last offset after a drop, at the latest size", async () => {

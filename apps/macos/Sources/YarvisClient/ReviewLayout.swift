@@ -354,16 +354,33 @@ public func reorderTabs(_ ids: [String], _ dragId: String, onto targetId: String
 /// What a key press does inside a review workspace.
 public enum ReviewShortcut: Sendable, Equatable {
     case nextTab, prevTab, closeTab, otherGroup, nextFile, prevFile
+    case item(ReviewItemShortcut)
 
     /// Ignored while typing in a text field: Cmd-W shouldn't throw away what
-    /// was written, and Option-J/K type characters there.
-    public var yieldsToTextEntry: Bool { self == .closeTab || self == .nextFile || self == .prevFile }
+    /// was written, and Option with a letter types a character there.
+    public var yieldsToTextEntry: Bool {
+        switch self {
+        case .closeTab, .nextFile, .prevFile, .item: true
+        case .nextTab, .prevTab, .otherGroup: false
+        }
+    }
+
+    /// Whether holding the key down runs it again. Of the item shortcuts only
+    /// stepping does: the rest would act on items not read yet.
+    public var repeats: Bool {
+        switch self {
+        case .item(let shortcut): shortcut == .nextItem || shortcut == .prevItem
+        default: true
+        }
+    }
 
     /// A key press, without AppKit, so the mapping is testable.
     public struct Press: Sendable {
-        /// `keyJ` and `keyK` are the physical keys, since Option turns the
+        /// `keyJ`, `keyK` and `item` are the physical keys, since Option turns the
         /// letters into symbols and other layouts put them elsewhere.
-        public enum Key: Sendable, Equatable { case tab, left, right, keyJ, keyK, character(String) }
+        public enum Key: Sendable, Equatable {
+            case tab, left, right, keyJ, keyK, item(ReviewItemShortcut), character(String)
+        }
         public var key: Key
         public var command = false
         public var control = false
@@ -389,7 +406,9 @@ public enum ReviewShortcut: Sendable, Equatable {
         case 124: return .right
         case 38: return .keyJ
         case 40: return .keyK
-        default: return .character(characters?.lowercased() ?? "")
+        default:
+            return ReviewItemShortcut(keyCode: keyCode).map(Press.Key.item)
+                ?? .character(characters?.lowercased() ?? "")
         }
     }
 
@@ -411,6 +430,7 @@ public enum ReviewShortcut: Sendable, Equatable {
         if p.option && !mod && !p.shift {
             if p.key == .keyJ { return .nextFile }
             if p.key == .keyK { return .prevFile }
+            if case .item(let shortcut) = p.key { return .item(shortcut) }
         }
         return nil
     }

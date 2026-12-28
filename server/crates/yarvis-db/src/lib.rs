@@ -24,7 +24,7 @@ use sqlx::{Connection, Executor};
 /// Every route and background job shares these, and most queries are short.
 /// 16 of them, plus the one yarvis-server's `db_notify` holds for as long as
 /// it LISTENs.
-const MAX_CONNECTIONS: u32 = 17;
+pub const MAX_CONNECTIONS: u32 = 17;
 
 /// A connection idle longer than this is pinged before it is handed out, in
 /// case Postgres restarted under it. Pinging every one would add a round trip

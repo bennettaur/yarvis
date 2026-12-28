@@ -8,6 +8,7 @@ mod destructive_tools {
         always_confirm, destructive, scheduled_task_tools,
     };
     use yarvis_server::features::chat::tool_family::{Confirm, ToolDeps, ToolFamily};
+    use yarvis_server::features::code_mode::CALLABLE;
 
     use self::sidecar_lists::*;
     use crate::common::features::Api;
@@ -90,6 +91,7 @@ mod destructive_tools {
             // Ask once the turn has read the browsing history.
             "remember",
             "correct_memory",
+            "link_entity",
             "take_note",
             "create_task",
             "update_task",
@@ -105,6 +107,7 @@ mod destructive_tools {
             "list_tasks",
             "recall",
             "list_memories",
+            "lookup_entity",
             "list_projects",
             "get_project",
             "list_project_items",
@@ -192,6 +195,21 @@ mod destructive_tools {
         let present = all_names(&families);
         for name in CONDITIONAL {
             assert!(present.contains(*name), "{name} missing");
+        }
+    }
+
+    /// Nothing a program may call asks first, since those tools only read.
+    #[tokio::test]
+    async fn every_tool_a_program_may_call_exists_and_never_asks() {
+        let families = families().await;
+        for name in CALLABLE {
+            let tool = families
+                .iter()
+                .flat_map(|f| &f.tools)
+                .find(|t| t.tool.spec().name == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            assert!(matches!(tool.confirm, Confirm::Never), "{name} asks");
+            assert!(!DESTRUCTIVE.contains(&name), "{name} is destructive");
         }
     }
 }

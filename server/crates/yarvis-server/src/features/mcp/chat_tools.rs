@@ -30,6 +30,7 @@ use crate::features::agent_tools::store::{RegistryTool, ToolApproval, list_regis
 use crate::features::chat::tool_family::{
     Confirm, ConfirmInput, ToolFamily, ToolPolicy, UntrustedReads,
 };
+use crate::features::code_mode::{RUN_CODE, run_code_tool};
 
 /// One call waiting for a decision, as the surface shows it.
 pub struct ApprovalRequest {
@@ -476,6 +477,8 @@ pub struct ToolsetOptions {
     pub live_tools: Option<Vec<McpLiveTool>>,
     /// Applied to every tool before the approval wrapper, for a replay.
     pub stand_in: Option<ToolStandIn>,
+    /// Offers `run_code` beside the other tools.
+    pub code_mode: bool,
 }
 
 impl ToolsetOptions {
@@ -495,6 +498,7 @@ impl ToolsetOptions {
             reviewer: None,
             live_tools: None,
             stand_in: None,
+            code_mode: false,
         }
     }
 }
@@ -804,7 +808,7 @@ fn build_toolset(
         .collect();
     let session_id = options.session_id.clone();
     let keys = Arc::new(keys);
-    let active_tools: ActiveTools = Arc::new(move |_step| {
+    let mut active_tools: ActiveTools = Arc::new(move |_step| {
         let mounted_keys = mounted
             .active(&session_id)
             .iter()
@@ -823,6 +827,23 @@ fn build_toolset(
                 .collect(),
         )
     });
+
+    // Last, so a program can only reach tools that already have their approval
+    // wrapper on. It gets the tools offered at the first step: one loaded later
+    // in the turn isn't callable until the next message.
+    if options.code_mode {
+        let active = active_tools(0).unwrap_or_default();
+        if let Some(tool) = run_code_tool(&tools, &active) {
+            tools.insert(tool);
+            let others = active_tools;
+            active_tools = Arc::new(move |step| {
+                others(step).map(|mut names| {
+                    names.push(RUN_CODE.to_string());
+                    names
+                })
+            });
+        }
+    }
 
     AgentToolset {
         tools,

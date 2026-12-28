@@ -1,5 +1,6 @@
 import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
+import type { PrGuideGraph } from "../pr/flowDiagram";
 import type { RunChoice } from "../pr/models";
 import type { PrRef } from "../pr/types";
 import type { RejectedBefore } from "./feedback";
@@ -160,12 +161,7 @@ export const asMitigation = (m: string | VerificationMitigation): VerificationMi
   typeof m === "string" ? { text: m, addresses: "" } : m;
 
 export type ChangeKind =
-  | "passive"
-  | "reorganization"
-  | "addition"
-  | "removal"
-  | "interface"
-  | "logic";
+  "passive" | "reorganization" | "addition" | "removal" | "interface" | "logic";
 
 export type ImpactBand = 1 | 2 | 3 | 4 | 5;
 
@@ -247,12 +243,15 @@ export const coverageKnown = (
   c: VerificationCoverage | UnknownCoverage | undefined,
 ): c is VerificationCoverage => !!c && !("unknown" in c);
 
-/** A Mermaid flowchart of the flow the change sits in. `mermaid` is empty when there was none to draw. */
+/** The flow the change sits in. It has no `graph` and an empty `mermaid` when there was none to draw. */
 export interface VerificationFlow {
   title: string;
   explanation: string;
+  /** Its steps, the changed ones marked by the server from the diff. */
+  graph?: PrGuideGraph;
+  /** An older report's drawing, as a Mermaid flowchart. */
   mermaid: string;
-  /** The agent's diagram was over the size limit, so it was dropped. */
+  /** An older report's drawing was over the size limit, so it was dropped. */
   tooLarge?: boolean;
 }
 
@@ -324,14 +323,7 @@ export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | 
 export type ClaimSupport = "tested" | "argued" | "unverified";
 
 export type ProofOutcome =
-  | "proved"
-  | "weak"
-  | "unchanged"
-  | "not-proved"
-  | "failed"
-  | "flaky"
-  | "couldnt-run"
-  | "not-run";
+  "proved" | "weak" | "unchanged" | "not-proved" | "failed" | "flaky" | "couldnt-run" | "not-run";
 
 export const PROOF_LABEL: Record<ProofOutcome, string> = {
   proved: "Proved",
@@ -795,11 +787,7 @@ export interface EvidenceEntry {
 }
 
 export type EvidenceId =
-  | "ci-checks"
-  | "code-scanning"
-  | "security-bots"
-  | "coverage-bots"
-  | "other-bots";
+  "ci-checks" | "code-scanning" | "security-bots" | "coverage-bots" | "other-bots";
 
 /** What other tools said about the PR, shown on the checklist under its theme. */
 export interface EvidenceItem {

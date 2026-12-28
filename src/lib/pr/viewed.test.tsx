@@ -137,6 +137,36 @@ describe("markManyViewed", () => {
   });
 });
 
+function FilesProbe({
+  onFiles,
+}: {
+  onFiles: (files: ReturnType<typeof usePrViewedFiles>) => void;
+}) {
+  onFiles(usePrViewedFiles(githubRef));
+  return null;
+}
+
+/** Marks `paths` once the files have loaded, reporting what is viewed on every render. */
+function BulkMarker({
+  prRef,
+  paths,
+  onViewed,
+}: {
+  prRef: PrRef;
+  paths: string[];
+  onViewed: (viewed: Set<string>) => void;
+}) {
+  const files = usePrViewedFiles(prRef);
+  onViewed(files.viewed);
+  const driven = useRef(false);
+  useEffect(() => {
+    if (driven.current || files.loading) return;
+    driven.current = true;
+    void files.markAllViewed(paths);
+  });
+  return null;
+}
+
 describe("usePrViewedFiles reload", () => {
   it("waits for a write under way, so its tick isn't undone", async () => {
     let saved: string[] = [];
@@ -153,12 +183,14 @@ describe("usePrViewedFiles reload", () => {
       return new Response("{}");
     });
     let files: ReturnType<typeof usePrViewedFiles> | null = null;
-    function Harness() {
-      files = usePrViewedFiles(githubRef);
-      return null;
-    }
     const now = () => files as unknown as ReturnType<typeof usePrViewedFiles>;
-    const mounted = await mountForInteraction(createElement(Harness));
+    const mounted = await mountForInteraction(
+      createElement(FilesProbe, {
+        onFiles: (next) => {
+          files = next;
+        },
+      }),
+    );
     try {
       const write = now().toggle("a.ts");
       const reload = now().reload();
@@ -192,21 +224,13 @@ describe("usePrViewedFiles markAllViewed", () => {
   /** Mounts the hook, runs `drive` once, and reports what the UI ended up showing. */
   async function mark(paths: string[], ref: PrRef = azureRef): Promise<Set<string>> {
     let latest = new Set<string>();
-    function Harness() {
-      const files = usePrViewedFiles(ref);
-      latest = files.viewed;
-      const driven = useRef(false);
-      useEffect(() => {
-        if (driven.current || files.loading) return;
-        driven.current = true;
-        void files.markAllViewed(paths);
-      });
-      return null;
-    }
+    const onViewed = (viewed: Set<string>) => {
+      latest = viewed;
+    };
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
-    root.render(createElement(Harness));
+    root.render(createElement(BulkMarker, { prRef: ref, paths, onViewed }));
     await new Promise((r) => setTimeout(r, 60));
     root.unmount();
     host.remove();

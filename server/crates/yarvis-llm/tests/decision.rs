@@ -51,6 +51,8 @@ fn request<'a>(
         schema,
         system_one,
         ollama_max_tokens: None,
+        max_retries: None,
+        timeout: None,
         cancel: CancellationToken::new(),
     }
 }
@@ -121,6 +123,7 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
             "pickSpecialists": false,
             "triageAttention": "off",
             "decideMemory": "off",
+            "checkWebPages": false,
         })
     );
     let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());
@@ -808,6 +811,8 @@ async fn a_decision_past_its_deadline_is_a_timeout_not_a_cancellation() {
         ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("decision model"), "{error}");
+    // What a caller that sets no timeout gets.
+    let message = "the decision model gave no answer within 20s";
+    assert!(error.to_string().contains(message), "{error}");
     assert!(!caller.is_cancelled());
 }

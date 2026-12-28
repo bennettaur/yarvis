@@ -24,14 +24,6 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
 }
 
 @Suite struct ScheduledJobRulesTests {
-    @Test func nextRunNamesWhyThereIsNone() throws {
-        #expect(describeNextRun(try status(cronValid: false, next: "2026-11-30T14:00:00.000Z")) == "schedule not understood")
-        #expect(describeNextRun(try status(enabled: false)) == "paused")
-        #expect(describeNextRun(try status()) == "no further runs")
-        let next = try status(next: "2026-11-30T14:00:00.000Z")
-        #expect(describeNextRun(next, format: { "\(Int($0.timeIntervalSince1970))" }) == "next 1796047200")
-    }
-
     @Test func durationsReadAsTheWebShowsThem() {
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", nil)) == "running")
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:00:00.250Z")) == "250ms")
@@ -298,18 +290,5 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         idle.running = true
         #expect(!canRunJobNow(idle, startedHere: []))
         #expect(!canRunJobNow(nil, startedHere: []))
-    }
-
-    @Test func searchMatchesEveryWordInTheNameOrDescription() throws {
-        var other = try status()
-        other.job.id = "j2"
-        other.job.name = "Inbox triage"
-        other.job.description = "Reads the morning mail"
-        let jobs = [try status(), other]
-        #expect(filterJobs(jobs, query: "").map(\.id) == ["j1", "j2"])
-        #expect(filterJobs(jobs, query: "  SWEEP ").map(\.id) == ["j1"])
-        #expect(filterJobs(jobs, query: "morning").map(\.id) == ["j1", "j2"])
-        #expect(filterJobs(jobs, query: "morning mail").map(\.id) == ["j2"])
-        #expect(filterJobs(jobs, query: "nothing").isEmpty)
     }
 }

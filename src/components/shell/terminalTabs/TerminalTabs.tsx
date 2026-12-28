@@ -32,6 +32,7 @@ import {
   type SurfaceState,
   stateAfterCloseTab,
   stateAfterOpenEditor,
+  stateAfterOpenTeammates,
   type Tab,
   type TerminalTab,
   uid,
@@ -144,6 +145,9 @@ export default function TerminalTabs({
   openSetupLog = null,
   onSetupLogOpened,
   renderSetupLog,
+  openTeammates = false,
+  onTeammatesOpened,
+  renderTeammates,
   focusSessionKey = null,
   onFocusSessionHandled,
 }: {
@@ -193,6 +197,12 @@ export default function TerminalTabs({
   onSetupLogOpened?: () => void;
   /** Supplies a setup-log tab's body. When omitted, setup-log tabs are not used. */
   renderSetupLog?: (req: Pick<OpenSetupLog, "workspaceRepoId">) => ReactNode;
+  /** Set to open or re-focus the teammates tab; the same request/consume shape. */
+  openTeammates?: boolean;
+  /** Called once an `openTeammates` request has been handled. */
+  onTeammatesOpened?: () => void;
+  /** Supplies the teammates tab's body. When omitted, there is no such tab. */
+  renderTeammates?: () => ReactNode;
   /**
    * A PTY session to bring into view — how opening an attention item lands on
    * the exact tab that raised it. Same request/consume shape as `openFileDiff`;
@@ -443,6 +453,12 @@ export default function TerminalTabs({
     openSetup(openSetupLog);
     onSetupLogOpened?.();
   }, [openSetupLog, openSetup, onSetupLogOpened]);
+
+  useEffect(() => {
+    if (!openTeammates) return;
+    setState(stateAfterOpenTeammates);
+    onTeammatesOpened?.();
+  }, [openTeammates, onTeammatesOpened]);
 
   const selectTab = useCallback(
     (tabId: string) => {
@@ -711,6 +727,7 @@ export default function TerminalTabs({
     if (tab.kind === "setup") {
       return renderSetupLog?.({ workspaceRepoId: tab.workspaceRepoId }) ?? null;
     }
+    if (tab.kind === "teammates") return renderTeammates?.() ?? null;
     const saved = state.focused[id];
     return (
       <PaneTreeView

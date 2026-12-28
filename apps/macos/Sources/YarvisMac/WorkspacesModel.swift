@@ -15,6 +15,9 @@ final class WorkspacesModel {
     var agentActivity: [String: WorkspaceAgentActivity] = [:]
     /// The selected workspace's running sessions, kept the same way.
     private(set) var liveSessions: [LiveSession] = []
+    /// Teammate cards folded or widened, by session id. Kept here so they stay
+    /// that way when the tab or the workspace is opened again.
+    var teammateCards: [String: TeammateCardState] = [:]
     var selectedId: String? {
         didSet {
             serverDefaults.set(selectedId, Self.selectedKey)
@@ -38,6 +41,9 @@ final class WorkspacesModel {
     private static let selectedKey = "workspaces.selectedId"
     var showArchived = UserDefaults.standard.bool(forKey: "workspaces.showArchived") {
         didSet { UserDefaults.standard.set(showArchived, forKey: "workspaces.showArchived") }
+    }
+    var groupBy = UserDefaults.standard.string(forKey: "workspaces.groupBy").flatMap(WorkspaceGrouping.init) ?? .repo {
+        didSet { UserDefaults.standard.set(groupBy.rawValue, forKey: "workspaces.groupBy") }
     }
     /// The open new-workspace form, shown in place of the selected workspace.
     var newWorkspace: NewWorkspaceModel?
@@ -168,8 +174,19 @@ final class WorkspacesModel {
 
     var archivedCount: Int { workspaces.filter(\.isArchived).count }
 
+    private var shownWorkspaces: [WorkspaceSummary] {
+        showArchived ? workspaces : workspaces.filter { !$0.isArchived }
+    }
+
+    /// Whether there is a run to group by.
+    var canGroupByRun: Bool { shownWorkspaces.contains { $0.factoryRun != nil } }
+
     var shownGroups: [WorkspaceGroup] {
-        groupWorkspaces(showArchived ? workspaces : workspaces.filter { !$0.isArchived })
+        groupBy == .run ? groupWorkspacesByRun(shownWorkspaces, all: workspaces) : groupWorkspaces(shownWorkspaces)
+    }
+
+    func openFactoryRun(_ run: WorkspaceFactoryRun) {
+        app.openFactory(runId: run.id)
     }
 
     /// Reads the list. A background poll that fails keeps the last list and

@@ -61,6 +61,7 @@ import dev.yarvis.android.api.WorkspaceRepoPr
 fun WorkspaceDetailScreen(
     viewModel: WorkspaceDetailViewModel,
     onOpenTerminal: (TerminalTarget) -> Unit,
+    onOpenTeammates: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -109,6 +110,7 @@ fun WorkspaceDetailScreen(
                             onPickHarness = viewModel::pickHarness,
                             onOpenOrStart = viewModel::openOrStartAgent,
                             onStop = viewModel::stopAgent,
+                            onOpenTeammates = onOpenTeammates,
                         )
                     }
                     item {
@@ -234,6 +236,7 @@ private fun AgentSection(
     onPickHarness: (String) -> Unit,
     onOpenOrStart: () -> Unit,
     onStop: () -> Unit,
+    onOpenTeammates: () -> Unit,
 ) {
     val detail = state.detail ?: return
     // The agent starts in the workspace's folder, which exists once it is active.
@@ -252,6 +255,7 @@ private fun AgentSection(
             if (state.agentRunning) {
                 OutlinedButton(onClick = onStop, enabled = !state.agentBusy) { Text("Stop agent") }
             }
+            TextButton(onClick = onOpenTeammates) { Text("Teammates") }
         }
     }
 }

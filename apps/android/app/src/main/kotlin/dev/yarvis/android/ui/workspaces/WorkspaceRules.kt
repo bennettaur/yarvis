@@ -16,7 +16,8 @@ import dev.yarvis.android.api.WorkspaceSummaryPr
 // `components/workspaces/`) and the Mac app (`WorkspaceLogic.swift`) have them,
 // since all three show the same workspaces and a user moves between them.
 
-data class WorkspaceGroup(val label: String, val workspaces: List<WorkspaceSummary>)
+/** [runId] is set on a factory run's group. */
+data class WorkspaceGroup(val label: String, val workspaces: List<WorkspaceSummary>, val runId: String? = null)
 
 /**
  * Groups the list by repo: one group per repo for single-repo workspaces
@@ -39,9 +40,27 @@ fun groupWorkspaces(list: List<WorkspaceSummary>): List<WorkspaceGroup> {
     return sorted(single) + sorted(multi)
 }
 
+/**
+ * One group per factory run, the run with the newest first workspace on top,
+ * then the rest as [groupWorkspaces] has them. [all] also has the archived
+ * workspaces the list may be hiding, so a run keeps its place when its
+ * planning workspace is archived.
+ */
+fun groupWorkspacesByRun(list: List<WorkspaceSummary>, all: List<WorkspaceSummary> = list): List<WorkspaceGroup> {
+    val byRun = list.filter { it.factoryRun != null }.groupBy { it.factoryRun?.id }
+    // The server lists workspaces oldest first.
+    val newestFirst = all.mapNotNull { it.factoryRun?.id }.distinct().reversed()
+    val runs = newestFirst.mapNotNull { id ->
+        val workspaces = byRun[id] ?: return@mapNotNull null
+        val run = workspaces.first().factoryRun ?: return@mapNotNull null
+        WorkspaceGroup(run.title + run.sourceNumber?.let { " #$it" }.orEmpty(), workspaces, run.id)
+    }
+    return runs + groupWorkspaces(list.filter { it.factoryRun == null })
+}
+
 /** Archived workspaces are hidden until the user asks for them. */
-fun shownGroups(list: List<WorkspaceSummary>, showArchived: Boolean): List<WorkspaceGroup> =
-    groupWorkspaces(if (showArchived) list else list.filterNot { it.status == "archived" })
+fun shownWorkspaces(list: List<WorkspaceSummary>, showArchived: Boolean): List<WorkspaceSummary> =
+    if (showArchived) list else list.filterNot { it.status == "archived" }
 
 /** An archive still removing worktrees, with nothing stopping it yet. */
 val WorkspaceSummary.isTearingDown: Boolean get() = status == "archiving" && error == null
@@ -123,9 +142,9 @@ private fun countGlances(glances: List<PrGlance>): List<Pair<PrGlance, Int>> {
 
 /**
  * A list row with more PRs than this shows a count per state, since that many
- * badges would push the workspace's name off the row.
+ * badges are hard to read at a glance.
  */
-const val MAX_PR_BADGES = 8
+const val MAX_PR_BADGES = 5
 
 /** A repo with more PRs than this shows only its main one until asked for the rest. */
 private const val MAX_PRS_SHOWN = 3

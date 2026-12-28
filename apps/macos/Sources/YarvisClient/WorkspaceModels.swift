@@ -21,6 +21,7 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var playbooks: [String: String]?
     /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
     public var verificationChecks: [String]?
+    public var decisionChecks: [DecisionCheck]?
     /// `app` when the factory builds here as the yarvis GitHub App, else `user`.
     public var githubIdentity: String?
     /// The least isolation a factory build on this repo gets; nil for none.

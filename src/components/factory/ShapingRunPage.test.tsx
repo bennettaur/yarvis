@@ -8,6 +8,7 @@ import {
   type ShapingRun,
 } from "../../lib/factoryShaping";
 import { clearResourceCache, invalidate } from "../../lib/resourceCache";
+import { resetShapingEdits } from "../../lib/shapingEdits";
 import { resetPtyApi, stubPtyApi } from "../../test/ptyApi";
 import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -34,6 +35,8 @@ let builds: PlanBuild[] = [];
 let openedBuilds: string[] = [];
 let acceptRefusal: string | null = null;
 let saveRefusal: string | null = null;
+/** Holds plan loads, accepts and doc saves until it resolves. */
+let held: Promise<void> | null;
 let calls: { method: string; path: string; body: unknown }[] = [];
 let unmount = () => {};
 
@@ -50,6 +53,7 @@ const realObserver = globalWithObserver.IntersectionObserver;
 beforeEach(() => {
   globalWithObserver.IntersectionObserver = NoopIntersectionObserver;
   clearResourceCache();
+  resetShapingEdits();
   run = RUN;
   doc = { content: "# Problem", hash: "h1", problem: null };
   saveRefusal = null;
@@ -83,6 +87,7 @@ beforeEach(() => {
     problem: null,
   };
   calls = [];
+  held = null;
   stubPtyApi({ ptyExists: async () => false });
   stubSidecarApi({
     sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -93,6 +98,7 @@ beforeEach(() => {
         return Response.json(method === "POST" ? { run } : { runs: [run] });
       }
       if (path.endsWith("/doc")) {
+        await held;
         if (saveRefusal) return Response.json({ error: saveRefusal }, { status: 409 });
         doc = { content: (body as { content: string }).content, hash: "h2", problem: null };
         return Response.json({ hash: "h2" });
@@ -102,8 +108,12 @@ beforeEach(() => {
         doc = { ...doc, hash: null };
         return Response.json({ ok: true });
       }
-      if (path.endsWith("/plan")) return Response.json(plan);
+      if (path.endsWith("/plan")) {
+        await held;
+        return Response.json(plan);
+      }
       if (path.endsWith("/accept")) {
+        await held;
         if (acceptRefusal) return Response.json({ error: acceptRefusal }, { status: 409 });
         builds = [{ id: "f1", repo: "acme/widget", status: "queued" }];
         return Response.json({ builds });
@@ -228,6 +238,10 @@ describe("ShapingRunPage", () => {
     ]);
     button(host, "acme/widget: queued")?.click();
     expect(openedBuilds).toEqual(["f1"]);
+    unmount();
+    const again = await mountPage();
+    await waitFor(() => button(again, "Build it") !== undefined, "the session, not the plan");
+    expect(again.textContent).not.toContain("Review the plan");
   });
 
   it("offers a line only once it builds in every repo of the plan", async () => {
@@ -254,6 +268,130 @@ describe("ShapingRunPage", () => {
     button(host, "Accept and build")?.click();
     await shows(host, "the session changed the plan");
     expect(button(host, "Accept and build")?.disabled).toBe(false);
+  });
+
+  it("keeps an unsaved doc edit when the page is left and opened again", async () => {
+    let host = await mountPage();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "half a thought");
+    unmount();
+    host = await mountPage();
+    expect(host.querySelector("textarea")?.value).toBe("half a thought");
+    expect(button(host, "Finish")?.disabled).toBe(true);
+    button(host, "Cancel")?.click();
+    await waitFor(() => host.querySelector("textarea") === null, "the editor closed");
+    unmount();
+    host = await mountPage();
+    await waitFor(() => button(host, "Edit") !== undefined, "the doc");
+    expect(host.querySelector("textarea")).toBeNull();
+  });
+
+  it("keeps an edited plan until the latest is loaded, and reads an unedited one again", async () => {
+    const title = (host: HTMLElement) =>
+      host.querySelector<HTMLInputElement>('section[aria-label="Review the plan"] input');
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await waitFor(() => title(host) !== null, "the plan");
+    unmount();
+    host = await mountPage();
+    expect(title(host)).toBeNull();
+
+    button(host, "Build it")?.click();
+    await waitFor(() => title(host) !== null, "the plan again");
+    typeInto(title(host) as HTMLInputElement, "Refunds today");
+    unmount();
+    plan = { ...plan, hash: "p2", title: "The session's new title" };
+    host = await mountPage();
+    expect(title(host)?.value).toBe("Refunds today");
+    button(host, "Back to the session")?.click();
+    await waitFor(() => title(host) === null, "the session");
+    button(host, "Build it")?.click();
+    await waitFor(() => title(host)?.value === "Refunds today", "the edited plan");
+    acceptRefusal = "the session changed the plan while you were reviewing it; review it again";
+    button(host, "Accept and build")?.click();
+    await shows(host, "the session changed the plan");
+    // Sent as the version it was made from, and still there once refused.
+    expect(calls[calls.length - 1]?.body).toMatchObject({ hash: "p1", title: "Refunds today" });
+    expect(title(host)?.value).toBe("Refunds today");
+    button(host, "Load the latest")?.click();
+    await waitFor(() => title(host)?.value === "The session's new title", "the latest plan");
+  });
+
+  it("shows the plan when a load from before the page was left clears the edits", async () => {
+    const title = (host: HTMLElement) =>
+      host.querySelector<HTMLInputElement>('section[aria-label="Review the plan"] input');
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await waitFor(() => title(host) !== null, "the plan");
+    typeInto(title(host) as HTMLInputElement, "Refunds today");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Load the latest")?.click();
+    unmount();
+    host = await mountPage();
+    expect(title(host)?.value).toBe("Refunds today");
+    release();
+    await waitFor(() => title(host)?.value === "Faster refunds", "the plan loaded");
+  });
+
+  it("closes the review when an accept from before the page was left goes through", async () => {
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    button(host, "Drop")?.click();
+    await waitFor(() => host.querySelectorAll("fieldset").length === 1, "a repo dropped");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Accept and build")?.click();
+    unmount();
+    host = await mountPage();
+    await shows(host, "Review the plan");
+    release();
+    await waitFor(() => button(host, "Build it") !== undefined, "the session");
+    expect(host.textContent).not.toContain("Review the plan");
+  });
+
+  it("keeps what is typed in the doc while a save is on its way", async () => {
+    const host = await mountPage();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.querySelector("textarea") !== null, "the editor");
+    let release = () => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    button(host, "Save")?.click();
+    typeInto(host.querySelector("textarea") as HTMLTextAreaElement, "typed during the save");
+    release();
+    await waitFor(() => button(host, "Save")?.disabled === false, "the save landed");
+    expect(host.querySelector("textarea")?.value).toBe("typed during the save");
+    expect(host.textContent).not.toContain("The session has changed the doc");
+    button(host, "Save")?.click();
+    await waitFor(() => host.querySelector("textarea") === null, "the second save");
+    expect(calls.map((c) => (c.body as { hash: string }).hash)).toEqual(["h1", "h2"]);
+  });
+
+  it("drops an edited plan once its run is over", async () => {
+    let host = await mountPage();
+    button(host, "Build it")?.click();
+    await shows(host, "New to Yarvis");
+    button(host, "Drop")?.click();
+    await waitFor(() => host.querySelectorAll("fieldset").length === 1, "a repo dropped");
+    unmount();
+    run = { ...RUN, status: "done", workspaceStatus: "archived" };
+    clearResourceCache();
+    host = await mountPage();
+    await shows(host, "Refunds take days.");
+    unmount();
+    run = RUN;
+    clearResourceCache();
+    host = await mountPage();
+    await waitFor(() => button(host, "Build it") !== undefined, "the session");
+    expect(host.textContent).not.toContain("Review the plan");
   });
 
   it("can't build before there is a doc", async () => {

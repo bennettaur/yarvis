@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
 use sqlx::PgConnection;
@@ -92,17 +93,17 @@ fn argon2(memory_kib: u32, passes: u32) -> Argon2<'static> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
-fn salt() -> SaltString {
+fn salt() -> [u8; 16] {
     let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
-    SaltString::encode_b64(&bytes).expect("16 bytes is a valid salt")
+    bytes
 }
 
 /// An Argon2id PHC string for a sign-in passphrase. Slow on purpose, so run
 /// it off the async workers.
 pub fn hash_passphrase(passphrase: &str) -> Result<String, AccountError> {
     argon2(LOGIN_MEMORY_KIB, LOGIN_PASSES)
-        .hash_password(passphrase.as_bytes(), &salt())
+        .hash_password_with_salt(passphrase.as_bytes(), &salt())
         .map(|hash| hash.to_string())
         .map_err(|e| AccountError::Hash(e.to_string()))
 }
@@ -761,6 +762,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Made with argon2 0.5. A dependency update that can't read it would lock
+    /// every existing account out.
+    #[test]
+    fn a_hash_stored_by_an_older_version_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$p3+xJypiF9xG0/l+Hk8B5Q$JPGrLARJirf5S/lFVbr1vN/5SqQvT5arAejrROHtfnE";
+        assert!(verify_passphrase("correct horse battery", stored));
+        assert!(!verify_passphrase("correct horse batterY", stored));
+    }
 
     #[test]
     fn a_passphrase_hash_verifies_only_its_passphrase() {

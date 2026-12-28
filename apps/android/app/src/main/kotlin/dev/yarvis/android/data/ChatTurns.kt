@@ -4,6 +4,7 @@ import dev.yarvis.android.api.ChatApi
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatRequest
 import dev.yarvis.android.api.DecisionReview
+import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.ToolActivity
 import dev.yarvis.android.api.TurnSource
 import kotlinx.coroutines.CancellationException
@@ -28,7 +29,12 @@ data class PendingApproval(
     val args: JsonElement?,
     val reason: String?,
     val decisionReview: DecisionReview? = null,
-)
+    val toolId: String? = null,
+    val contentHash: String? = null,
+) {
+    /** The MCP tool the call is to, as the user was asked about it. Null for a built-in. */
+    val mcpTool: SeenTool? get() = toolId?.takeIf { it.startsWith("mcp:") }?.let { SeenTool(it, contentHash.orEmpty()) }
+}
 
 /**
  * Runs chat turns in the signed-in session's scope rather than a screen's.
@@ -194,7 +200,16 @@ class ChatTurns(
             } else {
                 copy(
                     approvals = approvals +
-                        PendingApproval(callId, event.name ?: callId, event.server.orEmpty(), event.args, event.reason, event.decisionReview),
+                        PendingApproval(
+                            callId,
+                            event.name ?: callId,
+                            event.server.orEmpty(),
+                            event.args,
+                            event.reason,
+                            event.decisionReview,
+                            event.toolId,
+                            event.contentHash,
+                        ),
                 )
             }
         }

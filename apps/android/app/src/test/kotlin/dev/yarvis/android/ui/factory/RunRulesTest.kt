@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.factory
 
+import dev.yarvis.android.api.CoveredBehaviour
 import dev.yarvis.android.api.CriteriaProblem
 import dev.yarvis.android.api.CriteriaReview
 import dev.yarvis.android.api.CriterionEvidence
@@ -9,6 +10,7 @@ import dev.yarvis.android.api.FactoryRunDetail
 import dev.yarvis.android.api.FactoryRunMetrics
 import dev.yarvis.android.api.FactoryStep
 import dev.yarvis.android.api.PrFinding
+import dev.yarvis.android.api.SeenBehaviour
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -220,5 +222,29 @@ class RunRulesTest {
     fun `a note says whether a session has it`() {
         assertEquals("Sent to the running session, and saved on the run.", noteOutcome(delivered = true))
         assertTrue(noteOutcome(delivered = false).startsWith("Saved on the run."))
+    }
+
+    @Test
+    fun `a review says its cost, and what asked for each change`() {
+        val review = prReview(1).copy(
+            costUsd = 1.234,
+            uncovered = listOf(SeenBehaviour("logs more", "a.kt", 3, minor = true), SeenBehaviour("drops a table", "b.kt")),
+            covered = listOf(
+                CoveredBehaviour("adds a page", "c.kt", quote = "Add a page."),
+                CoveredBehaviour("sorts it", "c.kt", 9, criteria = listOf(1, 2)),
+            ),
+        )
+        assertEquals(" · $1.23", reviewCost(review))
+        assertEquals("", reviewCost(prReview(1)))
+        assertEquals(listOf("logs more (a.kt:3)"), minorExtras(review))
+        assertEquals(listOf("adds a page (c.kt): “Add a page.”", "sorts it (c.kt:9): criterion 4, 5"), askedFor(review, offset = 3))
+        assertEquals("1 minor change nobody asked for", minorExtrasLabel(1))
+        assertEquals("2 changes matched to what asked for them", askedForLabel(2))
+    }
+
+    @Test
+    fun `a problem can be reported with merged tickets that still stand`() {
+        val tickets = listOf(ticket("t1", status = "merged").copy(replaced = true), ticket("t2", status = "merged"), ticket("t3"))
+        assertEquals(listOf("t2"), mergedTickets(run().copy(tickets = tickets)).map { it.id })
     }
 }

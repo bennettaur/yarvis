@@ -134,6 +134,15 @@ interface Harness {
 /** Lets React flush and pending promises settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+function Probe({ harness, options }: { harness: Harness; options: { maxUtteranceMs?: number } }) {
+  harness.recorder = useVoiceRecorder({
+    onUtterance: (audio) => harness.utterances.push(audio),
+    onEnd: () => harness.ended++,
+    ...options,
+  });
+  return null;
+}
+
 /**
  * Mounts the hook and exposes its latest return value plus what it delivered.
  * Async because React commits the first render on a later tick, so `recorder`
@@ -144,19 +153,10 @@ async function mountRecorder(options: { maxUtteranceMs?: number } = {}): Promise
   const utterances: Blob[] = [];
   const harness = { utterances, ended: 0 } as Harness;
 
-  function Probe() {
-    harness.recorder = useVoiceRecorder({
-      onUtterance: (audio) => utterances.push(audio),
-      onEnd: () => harness.ended++,
-      ...options,
-    });
-    return null;
-  }
-
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root: Root = createRoot(host);
-  root.render(createElement(Probe));
+  root.render(createElement(Probe, { harness, options }));
   harness.unmount = () => {
     root.unmount();
     host.remove();

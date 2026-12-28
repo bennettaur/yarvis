@@ -9,11 +9,13 @@ import dev.yarvis.android.api.FactoryLine
 import dev.yarvis.android.api.FactoryRequest
 import dev.yarvis.android.api.FactoryRun
 import dev.yarvis.android.api.FactorySettings
+import dev.yarvis.android.api.FactoryTiming
 import dev.yarvis.android.api.Repo
 import dev.yarvis.android.api.ShapingApi
 import dev.yarvis.android.api.ShapingRun
 import dev.yarvis.android.api.WorkspacesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,6 +37,7 @@ enum class FactoryPart(val label: String) {
     Repos("repos"),
     Config("the factory's settings"),
     FeedSkips("the feeders' skips"),
+    Timing("stage times"),
 }
 
 data class FactoryState(
@@ -42,6 +45,9 @@ data class FactoryState(
     val runs: List<FactoryRun>? = null,
     /** The open requests from every run, the one holding up the most first. */
     val requests: List<FactoryRequest> = emptyList(),
+    /** Set while the user goes through [requests] one at a time. */
+    val walk: RequestWalk? = null,
+    val timing: FactoryTiming = FactoryTiming(),
     val shaping: List<ShapingRun> = emptyList(),
     val settings: FactorySettings? = null,
     val repos: List<Repo> = emptyList(),
@@ -59,6 +65,9 @@ data class FactoryState(
 ) {
     val lines: List<FactoryLine> get() = settings?.factoryLines.orEmpty()
 
+    /** The requests on screen: all of them, or the walk's one. */
+    val shownRequests: List<FactoryRequest> get() = walk?.let { on -> requests.filter { it.id == on.current } } ?: requests
+
     /** Nothing to show yet, and no failure to show instead. */
     val loading: Boolean get() = runs == null && FactoryPart.Runs !in loadErrors
 
@@ -74,6 +83,7 @@ class FactoryViewModel(
     private val api: FactoryApi,
     private val shaping: ShapingApi,
     private val workspaces: WorkspacesApi,
+    private val writes: CoroutineScope,
 ) : ViewModel() {
     private val _state = MutableStateFlow(FactoryState())
     val state: StateFlow<FactoryState> = _state.asStateFlow()
@@ -86,7 +96,7 @@ class FactoryViewModel(
     val answerer = RequestAnswerer(
         api,
         repos = workspaces::repos,
-        scope = viewModelScope,
+        scope = writes,
         reload = ::reloadBoard,
         notify = { message -> _state.update { it.copy(actionError = message) } },
     )
@@ -142,7 +152,8 @@ class FactoryViewModel(
             // The server reads live and finished runs apart, so one that ends in between comes twice, and
             // a list with the same key twice crashes. The later copy is the finished one.
             launch { load(FactoryPart.Runs, api::factoryRuns) { state, runs -> state.copy(runs = runs.associateBy { it.id }.values.toList()) } }
-            launch { load(FactoryPart.Requests, api::factoryRequests) { state, requests -> state.copy(requests = requests) } }
+            launch { load(FactoryPart.Requests, api::factoryRequests) { state, requests -> state.copy(requests = requests, walk = state.walk?.after(requests)) } }
+            launch { load(FactoryPart.Timing, api::factoryTiming) { state, timing -> state.copy(timing = timing) } }
             launch { load(FactoryPart.Shaping, shaping::shapingRuns) { state, runs -> state.copy(shaping = runs) } }
         }
     }
@@ -178,6 +189,12 @@ class FactoryViewModel(
             _state.update { it.copy(loadErrors = it.loadErrors + (part to e.message.orEmpty())) }
         }
     }
+
+    fun startWalk() = _state.update { it.copy(walk = walkThrough(it.requests)) }
+
+    fun skipRequest() = _state.update { it.copy(walk = it.walk?.skip(it.requests)) }
+
+    fun endWalk() = _state.update { it.copy(walk = null) }
 
     fun editForm(edit: (QueueForm) -> QueueForm) = _state.update { it.copy(form = edit(it.form)) }
 
@@ -247,7 +264,7 @@ class FactoryViewModel(
     private fun act(failure: String, action: suspend () -> Unit) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             try {
                 action()
             } catch (e: CancellationException) {

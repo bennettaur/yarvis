@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -34,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.yarvis.android.api.WorkspaceSummary
+import dev.yarvis.android.ui.factory.Choice
+import dev.yarvis.android.ui.factory.showInvisible
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,6 +44,7 @@ fun WorkspaceListScreen(
     viewModel: WorkspaceListViewModel,
     onOpen: (WorkspaceSummary) -> Unit,
     onNew: () -> Unit,
+    onOpenRun: (runId: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -68,13 +72,32 @@ fun WorkspaceListScreen(
                         )
                     }
                 }
+                if (state.canGroupByRun) {
+                    item(key = "group-by") {
+                        Choice(
+                            "Group by",
+                            listOf(false, true),
+                            state.groupByRun,
+                            { byRun -> if (byRun) "Factory run" else "Repo" },
+                            viewModel::setGroupByRun,
+                            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        )
+                    }
+                }
                 for (group in state.groups) {
-                    item(key = "group:${group.label}") {
+                    item(key = "group:${group.runId ?: group.label}") {
+                        val label = remember(group.label) { showInvisible(group.label) }
                         Text(
-                            group.label,
+                            label,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                            modifier = Modifier
+                                .then(
+                                    group.runId?.let { id ->
+                                        Modifier.fillMaxWidth().clickable(onClickLabel = "Open the factory run") { onOpenRun(id) }
+                                    } ?: Modifier,
+                                )
+                                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
                         )
                     }
                     items(group.workspaces, key = { it.id }) { ws -> WorkspaceRow(ws, onClick = { onOpen(ws) }) }

@@ -6,6 +6,7 @@ import dev.yarvis.android.api.HeadsDownStatus
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.YarvisJson
 import dev.yarvis.android.item
+import dev.yarvis.android.ui.tools.PromptTool
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,7 +97,7 @@ class QuestionCardsTest {
             "no status" to shown(page.copy(status = null)),
             "stopped" to shown(page.copy(status = HeadsDownStatus(run = null))),
             "paused" to shown(page.copy(status = HeadsDownStatus(run = run(pausedAt = "x")))),
-            "tool found to be high risk" to shown(page.copy(alwaysAsking = setOf(SeenTool("mcp:slack:send", "h1")))),
+            "tool found to be high risk" to shown(page.copy(promptTools = mapOf(SeenTool("mcp:slack:send", "h1") to PromptTool(loaded = true)))),
             "pass started" to shown(page, working = true),
             "daily limit reached" to shown(page.copy(status = HeadsDownStatus(run = run(), passesToday = 2, maxPassesPerDay = 2))),
             "another model" to shown(page.copy(status = HeadsDownStatus(run = run(), model = HeadsDownPassModel("anthropic", "opus", "saved")))),
@@ -105,6 +106,11 @@ class QuestionCardsTest {
             "names loaded" to shown(page.copy(workspaceNames = names)),
         )
         for ((change, after) in changes) assertNotEquals(change, before, after)
+        val seen = SeenTool("mcp:slack:send", "h1")
+        assertEquals(
+            shown(page.copy(promptTools = mapOf(seen to PromptTool()))),
+            shown(page.copy(promptTools = mapOf(seen to PromptTool(busy = true)))),
+        )
         assertEquals(before, shown(page.copy(drafts = mapOf(ActionKey.question("q1") to "Wait"), refreshing = true)))
     }
 

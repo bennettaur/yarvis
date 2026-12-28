@@ -183,11 +183,7 @@ private func minter() -> TerminalUidMinter {
     }
 
     @Test func reordersTabs() {
-        func state(_ ids: [String]) -> TerminalSurfaceState {
-            TerminalSurfaceState(tabs: ids.map { TerminalTab(id: $0, title: $0, root: .leaf("p\($0)")) },
-                                 activeTabId: ids[0], focused: [:])
-        }
-        var s = state(["a", "b", "c"])
+        var s = strip(["a", "b", "c"])
         s.moveTab("a", nextTo: "c", after: true, pinnedKeys: [])
         #expect(s.tabs.map(\.id) == ["b", "c", "a"])
         s.moveTab("a", nextTo: "b", after: false, pinnedKeys: [])
@@ -201,7 +197,7 @@ private func minter() -> TerminalUidMinter {
                              activeTabId: ids[0], focused: [:], order: order)
     }
 
-    @Test func pinnedTabsLeadUntilOneIsDragged() {
+    @Test func pinnedTabsLeadWithNoSavedOrder() {
         #expect(strip(["a", "b"]).stripIds(pinnedKeys: ["agent"]) == ["pinned:agent", "a", "b"])
         #expect(strip(["a"], order: []).stripIds(pinnedKeys: ["agent"]) == ["pinned:agent", "a"])
     }
@@ -245,6 +241,20 @@ private func minter() -> TerminalUidMinter {
         var s = strip(["a", "b"], order: ["pinned:agent", "a", "b"])
         s.dropTab("a", onto: "b", pinnedKeys: [])
         #expect(s.order == ["pinned:agent", "b", "a"])
+    }
+
+    @Test func neighbouringHiddenPinnedTabsKeepTheirOrder() {
+        var s = strip(["a", "b", "c"], order: ["a", "pinned:x", "pinned:y", "b", "c"])
+        s.dropTab("c", onto: "b", pinnedKeys: [])
+        #expect(s.order == ["a", "pinned:x", "pinned:y", "c", "b"])
+    }
+
+    @Test func theOrderOutlastsOpeningAndClosingATab() {
+        var s = strip(["a", "b"], order: ["a", "pinned:agent", "b"])
+        let new = s.openTab(minter())
+        #expect(s.stripIds(pinnedKeys: ["agent"]) == ["a", "pinned:agent", "b", new])
+        s.closeTab(new, opensShellTab: false, fallbackPinnedKey: "agent")
+        #expect(s.stripIds(pinnedKeys: ["agent"]) == ["a", "pinned:agent", "b"])
     }
 
     @Test func savesTheOrderWithTheLayout() {

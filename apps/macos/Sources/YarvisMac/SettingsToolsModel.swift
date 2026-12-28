@@ -79,6 +79,12 @@ final class ToolsTabModel {
 
     private(set) var tools: [RegistryTool] = []
     private(set) var toolsError: String?
+    var toolFilter = ToolsRules.ToolFilter()
+    var tickedTools = ToolsRules.ToolSelection()
+    /// A change is being saved, so a second one can't race it.
+    private(set) var toolsBusy = false
+    /// Tools the last change left alone, because they are no longer as shown.
+    private(set) var skippedTools: [String] = []
 
     init(settings: SettingsModel) {
         self.settings = settings
@@ -421,20 +427,50 @@ final class ToolsTabModel {
         }
     }
 
-    var toolGroups: [ToolsRules.ToolGroup] { ToolsRules.groups(tools, servers: servers) }
+    var toolGroups: [ToolsRules.ToolGroup] { ToolsRules.groups(tools, servers: servers, filter: toolFilter) }
+    var resetTools: [RegistryTool] { ToolsRules.resetTools(tools) }
 
-    func update(_ tool: RegistryTool, policy: String? = nil, approval: String? = nil) async {
+    func setPolicy(_ tool: RegistryTool, _ policy: String) async {
         do {
-            let updated = try await client.setToolSettings(id: tool.id, policy: policy, approval: approval)
-            if let i = tools.firstIndex(where: { $0.id == tool.id }) { tools[i] = updated }
+            let saved = try await client.setToolPolicy(id: tool.id, policy)
+            if let i = tools.firstIndex(where: { $0.id == tool.id }) { tools[i].policy = saved }
         } catch {
             toolsError = error.localizedDescription
         }
     }
 
-    func setGroupApproval(_ group: ToolsRules.ToolGroup, _ approval: String) async {
-        for tool in group.tools where tool.approval != approval {
-            await update(tool, approval: approval)
+    /// Saves changes, then reads the list again, also after a failure, since
+    /// an earlier change may have been saved. Returns whether all of them were sent.
+    @discardableResult
+    func saveTools(_ changes: [ToolChange]) async -> Bool {
+        guard !toolsBusy else { return false }
+        toolsBusy = true
+        defer { toolsBusy = false }
+        skippedTools = []
+        let (skipped, failure) = await client.saveToolChanges(changes)
+        await refreshTools()
+        skippedTools = skipped
+        if let failure { toolsError = failure.localizedDescription }
+        return failure == nil
+    }
+
+    /// Acts on the ticked tools and unticks them once that is saved.
+    func savePicked(_ picked: [RegistryTool], _ change: ToolChange) async {
+        if await saveTools([change]) { tickedTools.set(picked, false) }
+    }
+
+    func setTrust(_ server: McpServer, _ trusted: Bool) async {
+        guard !toolsBusy else { return }
+        toolsBusy = true
+        defer { toolsBusy = false }
+        var failure: String?
+        do {
+            try await client.setServerTrust(server, trusted)
+        } catch {
+            failure = error.localizedDescription
         }
+        await refreshServers()
+        await refreshTools()
+        if let failure { toolsError = failure }
     }
 }

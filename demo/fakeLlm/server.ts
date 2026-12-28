@@ -65,8 +65,7 @@ function pickReply(request: ChatRequest, isOmni: boolean): Reply {
 }
 
 type Step =
-  | { kind: "text"; text: string }
-  | { kind: "tool"; name: string; args: Record<string, unknown> };
+  { kind: "text"; text: string } | { kind: "tool"; name: string; args: Record<string, unknown> };
 
 const ARTIFACT_LINK = /yarvis:\/\/artifact\/([0-9a-f-]{36})/g;
 

@@ -486,6 +486,27 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("````mermaid\na[```] --> b\n````");
   });
 
+  it("says when an older report's diagram was too large to keep", () => {
+    const flow = { title: "F", explanation: "", mermaid: "", tooLarge: true };
+    const md = verificationReportMarkdown(input({ report: { ...report, flow } }));
+    expect(md).toContain("The diagram was too large and was dropped.");
+  });
+
+  it("writes a flow's graph as Mermaid", () => {
+    const graph = {
+      nodes: [
+        { id: "route", kind: "endpoint" },
+        { id: "store", kind: "table", file: "src/store.ts" },
+        { id: "cache", kind: "table", file: "src/cache.ts", changed: false },
+      ],
+      edges: [{ from: "route", to: "store", kind: "writes" }],
+    };
+    const flow = { title: "F", explanation: "", mermaid: "", graph };
+    const md = verificationReportMarkdown(input({ report: { ...report, flow } }));
+    expect(md).toContain('```mermaid\nflowchart LR\n  n0["route · endpoint"]');
+    expect(md).toContain("their file is missing or cut short: `store`.");
+  });
+
   it("lists CI entries and counts the ones left out", () => {
     const md = verificationReportMarkdown(input());
     expect(md).toContain("### CI checks: 1 failed");

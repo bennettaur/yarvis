@@ -16,6 +16,7 @@ stubPtyApi({
   isPtyBusy: async () => false,
   onPtyOutput: async () => () => {},
   onPtyExit: async () => () => {},
+  onPtyGrid: () => () => {},
 });
 afterAll(resetPtyApi);
 
@@ -709,6 +710,23 @@ describe("showing two tabs at once", () => {
     expect(
       await drag({ ...seeded, split: { ...split, direction: "horizontal" } }, { x: 0, y: 70 }),
     ).toBeCloseTo(0.3);
+  });
+});
+
+describe("the teammates tab", () => {
+  it("opens when asked, with the body it is given", async () => {
+    let opened = 0;
+    const mounted = await mountForInteraction(
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        openTeammates: true,
+        onTeammatesOpened: () => opened++,
+        renderTeammates: () => "TEAM BODY",
+      }),
+    );
+    unmount = mounted.unmount;
+    await waitFor(() => !!mounted.host.textContent?.includes("TEAM BODY"), "the tab's body");
+    expect(opened).toBeGreaterThan(0);
   });
 });
 

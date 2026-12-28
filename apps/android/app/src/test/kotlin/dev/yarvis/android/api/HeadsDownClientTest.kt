@@ -55,6 +55,40 @@ class HeadsDownClientTest {
     }
 
     @Test
+    fun `what passes used decodes, and an older server that says nothing does too`() = runTest {
+        val usage = """{"inputTokens":1200000,"outputTokens":3000,"cacheReadTokens":900000,"costUsd":0.84,"models":["sonnet"],"steps":7,
+            "firstTokenMs":1500,"toolsOffered":31}"""
+        server.enqueue(json(200, """{"run":null,"passesToday":2,"usageToday":$usage}"""))
+        server.enqueue(json(200, """[{"id":"p1","startedAt":"","usage":$usage},{"id":"p2","startedAt":"","usage":null},{"id":"p3","startedAt":""}]"""))
+
+        assertEquals(1_200_000, client.headsDownStatus().usageToday!!.inputTokens)
+        val passes = client.headsDownPasses()
+        assertEquals(0.84, passes[0].usage!!.costUsd!!, 0.0)
+        assertNull(passes[1].usage)
+        assertNull(passes[2].usage)
+    }
+
+    @Test
+    fun `the scorecard decodes weeks and denied tools`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"weeks":[{"start":"2026-12-21","passes":12,"failedPasses":1,"idlePasses":3,"calls":40,"invalidCalls":2,"questions":5,
+                   "repeatQuestions":1,"answers":4,"medianAnswerSeconds":90.5,"modelApproved":3,"modelAsked":1,"modelApprovedAnswered":2,
+                   "modelApprovedDenied":1,"streamsClosed":6,"tokens":null}],
+                   "tools":[{"tool":"mcp:slack:send","weeks":[{"answered":4,"denied":3}]}]}""",
+            ),
+        )
+
+        val scorecard = client.headsDownScorecard()
+
+        assertEquals("GET $root/scorecard", server.next().line)
+        assertEquals(90.5, scorecard.weeks.single().medianAnswerSeconds!!, 0.0)
+        assertNull(scorecard.weeks.single().tokens)
+        assertEquals(3, scorecard.tools.single().weeks.single().denied)
+    }
+
+    @Test
     fun `the run's controls post to their routes`() = runTest {
         repeat(8) { server.enqueue(json(200, "{}")) }
 
@@ -108,21 +142,45 @@ class HeadsDownClientTest {
         server.enqueue(json(200, """{"updated":[],"changed":["mcp:slack:send"],"missing":[]}"""))
         val tool = SeenTool("mcp:slack:send", "h1")
 
-        assertTrue(client.allowHeadsDownTool(tool))
-        assertFalse(client.allowHeadsDownTool(tool))
+        assertTrue(client.allowTool(tool, chat = false, headsDown = true))
+        assertFalse(client.allowTool(tool, chat = true, headsDown = false))
 
         val allow = server.next()
         assertEquals("PUT /api/sidecar/api/mcp/tools/consent", allow.line)
         assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"headsDown":true}""", allow.text)
+        assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1"}],"chat":"auto"}""", server.next().text)
+    }
+
+    @Test
+    fun `a rating and a server's trust carry what the user was shown`() = runTest {
+        server.enqueue(json(200, """{"updated":["mcp:slack:send"],"changed":[],"missing":[]}"""))
+        server.enqueue(json(200, """{"updated":[],"changed":["mcp:slack:send"],"missing":[]}"""))
+        server.enqueue(json(200, "{}"))
+        val tool = SeenTool("mcp:slack:send", "h1")
+
+        assertTrue(client.rateTool(tool, suggestedRisk = "write", risk = "read"))
+        assertFalse(client.rateTool(tool, suggestedRisk = "write", risk = "read"))
+        client.trustMcpServer(McpServer("s1", "Slack", command = "npx", args = listOf("slack"), endpointHash = "e1"), trusted = true)
+
+        val rate = server.next()
+        assertEquals("PUT /api/sidecar/api/mcp/tools/risk", rate.line)
+        assertEquals("""{"tools":[{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","risk":"read"}]}""", rate.text)
+        server.next()
+        val trust = server.next()
+        assertEquals("PUT /api/sidecar/api/mcp/servers/s1/trust", trust.line)
+        assertEquals("""{"trusted":true,"endpointHash":"e1"}""", trust.text)
     }
 
     @Test
     fun `a tool's rating is read by id, and one that is gone reads as null`() = runTest {
-        server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high","server":null}"""))
+        server.enqueue(json(200, """{"id":"mcp:slack:send","contentHash":"h1","suggestedRisk":"write","confirmedRisk":"high",
+            "server":{"id":"s1","name":"Slack","url":null,"command":"npx","args":["slack-mcp"],"trusted":true,"endpointHash":"e1"}}"""))
         server.enqueue(json(404, """{"error":"not found"}"""))
         server.enqueue(json(500, "{}"))
 
-        assertEquals("high", client.mcpTool("mcp:slack:send")!!.risk)
+        val tool = client.mcpTool("mcp:slack:send")!!
+        assertEquals("high", tool.risk)
+        assertEquals(McpServer("s1", "Slack", command = "npx", args = listOf("slack-mcp"), trusted = true, endpointHash = "e1"), tool.server)
         assertNull(client.mcpTool("mcp:slack:gone"))
         assertEquals(500, (runCatching { client.mcpTool("mcp:slack:send") }.exceptionOrNull() as ApiException).status)
         assertEquals("GET /api/sidecar/api/mcp/tools/mcp%3Aslack%3Asend", server.next().line)

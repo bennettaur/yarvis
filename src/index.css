@@ -33,6 +33,7 @@
   --color-primary-foreground: var(--color-white);
   --color-secondary: var(--color-zinc-800);
   --color-secondary-foreground: var(--color-zinc-100);
+  --color-muted: var(--color-zinc-800);
   --color-muted-foreground: var(--color-zinc-400);
   --color-accent: var(--color-zinc-800);
   --color-accent-foreground: var(--color-zinc-100);

@@ -51,12 +51,9 @@ final class WorkspaceEditorModel {
     }
 
     private func read(keepText: Bool) async {
-        let result: Result<WorkspaceFile, Error>
-        do {
-            result = .success(try await client.readWorkspaceFile(id: workspaceId, repo: workspaceRepoId, path: path,
-                                                                 worktree: worktree))
-        } catch {
-            result = .failure(error)
+        let (client, workspaceId, workspaceRepoId, path, worktree) = (client, workspaceId, workspaceRepoId, path, worktree)
+        let result = await asyncResult {
+            try await client.readWorkspaceFile(id: workspaceId, repo: workspaceRepoId, path: path, worktree: worktree)
         }
         if !Task.isCancelled { buffer.read(result, keepText: keepText) }
     }

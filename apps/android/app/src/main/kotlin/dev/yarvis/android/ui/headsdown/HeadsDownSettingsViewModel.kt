@@ -12,6 +12,7 @@ import dev.yarvis.android.api.ProviderInfo
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.WorkingHours
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,8 +86,9 @@ class HeadsDownSettingsViewModel(
     private val api: HeadsDownApi,
     /** True once the user taps Sign out. The form stays up until the server answers, but must not save. */
     private val signingOut: StateFlow<Boolean>,
+    private val writes: CoroutineScope,
     private val providers: suspend () -> List<ProviderInfo>,
-    /** The page's header and routine list depend on these settings. */
+    /** The page's header and routine line depend on these settings. */
     private val onSaved: () -> Unit,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HeadsDownSettingsState())
@@ -152,7 +154,7 @@ class HeadsDownSettingsViewModel(
         if (signingOut.value || !_state.value.canSave) return
         saves++
         _state.update { it.copy(saving = true, actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             // Stop turns always-on off on the server while this form may still hold
             // it on, so it is only sent when the user changed it here.
             val error = failureOf {
@@ -167,7 +169,7 @@ class HeadsDownSettingsViewModel(
     fun removeTool(tool: AllowedTool) {
         if (signingOut.value) return
         _state.update { it.copy(actionError = null) }
-        viewModelScope.launch {
+        writes.launch {
             reportFailure {
                 api.stopAllowingHeadsDownTool(tool.id)
                 loadTools()
@@ -179,7 +181,7 @@ class HeadsDownSettingsViewModel(
     fun saveKeepAwake(config: KeepAwakeConfig) {
         if (signingOut.value || _state.value.savingKeepAwake) return
         _state.update { it.copy(savingKeepAwake = true, keepAwakeError = null) }
-        viewModelScope.launch {
+        writes.launch {
             val error = failureOf {
                 val saved = api.saveKeepAwakeConfig(config)
                 _state.update { it.copy(keepAwake = saved) }

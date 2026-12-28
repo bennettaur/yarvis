@@ -6,8 +6,10 @@ import { invalidate } from "../../../lib/resourceCache";
 import {
   type DraftComment,
   draftComments,
+  postedAsDraft,
   reviewSummary,
 } from "../../../lib/reviewWorkspaces/decision";
+import type { ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
 import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { ReviewPage } from "../../../lib/reviewWorkspaces/reviewPage";
 import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
@@ -82,19 +84,28 @@ function ApproveForm({
 function RequestChangesForm({
   drafts,
   posted,
+  inDrafts,
+  draftsUnread,
+  draftsError,
   onSubmit,
   busy,
 }: {
   drafts: DraftComment[];
   /** Comments already posted by an earlier try, so a retry doesn't repeat them. */
   posted: ReadonlySet<string>;
+  /** Comments posted from the diff as draft comments, so they aren't part of this review. */
+  inDrafts: ReadonlySet<string>;
+  /** Until the drafts are read, what they already posted isn't known. */
+  draftsUnread: boolean;
+  draftsError: string | null;
   onSubmit: (chosen: DraftComment[], summary: string) => void;
   busy: boolean;
 }) {
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [typedSummary, setTypedSummary] = useState<string | null>(null);
-  const isPicked = (d: DraftComment) => ticks[d.id] ?? d.pickedByDefault;
+  const isPicked = (d: DraftComment) => !inDrafts.has(d.id) && (ticks[d.id] ?? d.pickedByDefault);
+  const isPosted = (d: DraftComment) => posted.has(d.id) || inDrafts.has(d.id);
   const shown = drafts.filter((d) => !d.folded || ticks[d.id] || d.id in edits);
   const chosen = shown.filter(isPicked).map((d) => ({ ...d, body: edits[d.id] ?? d.body }));
   // Drafted from what is ticked until the reviewer edits it.
@@ -107,6 +118,12 @@ function RequestChangesForm({
           The report has nothing to raise. Say what needs changing in the summary below.
         </p>
       )}
+      {draftsError && (
+        <p role="alert" className="text-xs text-rose-300">
+          Couldn't read the draft comments, so one you already posted may be ticked here:{" "}
+          {draftsError}
+        </p>
+      )}
       <ul className="space-y-2">
         {shown.map((d) => (
           <li key={d.id} className="space-y-1 text-xs">
@@ -116,7 +133,7 @@ function RequestChangesForm({
                 aria-label={`Include ${d.title}`}
                 checked={isPicked(d)}
                 onChange={() => setTicks((prev) => ({ ...prev, [d.id]: !isPicked(d) }))}
-                disabled={posted.has(d.id)}
+                disabled={isPosted(d)}
               />
               <span className="text-[10px] uppercase text-zinc-500">{d.severity}</span>
               <span className="text-zinc-200">{d.title}</span>
@@ -135,9 +152,9 @@ function RequestChangesForm({
                     : "disproved by the second opinion"}
                 </span>
               )}
-              {posted.has(d.id) && <span className="text-emerald-400">posted</span>}
+              {isPosted(d) && <span className="text-emerald-400">posted</span>}
             </label>
-            {isPicked(d) && !posted.has(d.id) && (
+            {isPicked(d) && !isPosted(d) && (
               <GrowingTextarea
                 aria-label={`Comment on ${d.title}`}
                 value={edits[d.id] ?? d.body}
@@ -167,7 +184,7 @@ function RequestChangesForm({
       )}
       <button
         type="button"
-        disabled={busy || !summary.trim()}
+        disabled={busy || (draftsUnread && !draftsError) || !summary.trim()}
         onClick={() => onSubmit(chosen, summary)}
         className={BUTTON}
       >
@@ -192,6 +209,7 @@ export default function DecisionPanel({
   evidence,
   currentSections,
   changedPaths,
+  reviewDrafts,
   feedback,
 }: {
   prRef: PrRef;
@@ -206,12 +224,18 @@ export default function DecisionPanel({
   currentSections: ReadonlySet<string>;
   /** The files the PR changes, the only ones a comment can go on; absent until loaded. */
   changedPaths?: ReadonlySet<string>;
+  /** The PR's draft comments, to leave out the findings already posted from them. */
+  reviewDrafts: { data: ReviewDrafts | null; error: string | null };
   /** Keeps which report items were posted, like the report's own buttons do. */
   feedback?: FeedbackController;
 }) {
   const drafts = useMemo(
     () => draftComments(report, evidence, currentSections, changedPaths),
     [report, evidence, currentSections, changedPaths],
+  );
+  const inDrafts = useMemo(
+    () => postedAsDraft(drafts, reviewDrafts.data?.drafts ?? []),
+    [drafts, reviewDrafts.data],
   );
   const [mode, setMode] = useState<Mode | null>(null);
   const [busy, setBusy] = useState(false);
@@ -306,6 +330,9 @@ export default function DecisionPanel({
         <RequestChangesForm
           drafts={drafts}
           posted={posted}
+          inDrafts={inDrafts}
+          draftsUnread={!reviewDrafts.data}
+          draftsError={reviewDrafts.error}
           onSubmit={(c, s) => void requestChanges(c, s)}
           busy={busy}
         />

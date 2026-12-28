@@ -5,6 +5,7 @@ import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.ChatSession
 import dev.yarvis.android.data.ChatTurns
+import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.chat.ChatListViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +31,7 @@ class ChatListViewModelTest {
     @After
     fun stopTurns() = scope.cancel()
 
-    private fun viewModel() = ChatListViewModel(api, ChatTurns(api, scope))
+    private fun viewModel() = ChatListViewModel(api, ChatTurns(api, scope), testWrites())
 
     @Test
     fun `deletes a chat only once confirmed`() = runTest {

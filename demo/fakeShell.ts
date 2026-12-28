@@ -127,6 +127,16 @@ const AGENT_REPLY: OutputChunk[] = [
   },
 ];
 
+/** The size every scripted teammate's terminal has, as tmux would set it. */
+export const TEAMMATE_GRID = { cols: 99, rows: 30 };
+
+/** A teammate midway through its work, so its terminal has something to show. */
+const teammateSession = (): OutputChunk[] => [
+  ...AGENT_WELCOME,
+  ...AGENT_REPLY,
+  { text: AGENT_PROMPT },
+];
+
 const encoder = new TextEncoder();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -159,8 +169,9 @@ export class FakeTerminals {
     if (!session) {
       // The prompt is emitted rather than put in the snapshot: an empty first
       // snapshot is how the panel tells a new session from a reattach.
-      session = this.createSession(id, "shell");
-      this.play(session, [{ text: PROMPT }]);
+      const teammate = id.startsWith("ws-teammate:");
+      session = this.createSession(id, teammate ? "agent" : "shell");
+      this.play(session, teammate ? teammateSession() : [{ text: PROMPT }]);
     }
     return { scrollback: [...session.bytes], endOffset: session.bytes.length };
   }
