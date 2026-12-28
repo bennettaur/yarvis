@@ -524,14 +524,11 @@ async fn tmux_lists_each_pane_with_its_name_and_what_it_is_doing() {
     };
     assert_eq!(tests["id"], team.id(0));
     assert_eq!(tests["name"], "tests");
-    assert_eq!(tests["leadSessionKey"], team.lead_key());
-    assert_eq!(tests["claudeSessionId"], "s-tests");
     assert_eq!(tests["work"], "testing");
     assert_eq!(tests["lastAction"], "Bash cargo");
     assert_eq!(tests["model"], "claude-sonnet-5");
     assert_eq!(tests["scrolledInTmux"], false);
     assert_eq!(other["id"], team.id(1));
     assert_eq!(other["name"], "from the title");
-    assert_eq!(other["claudeSessionId"], Value::Null);
     assert_eq!(other["work"], Value::Null);
 }

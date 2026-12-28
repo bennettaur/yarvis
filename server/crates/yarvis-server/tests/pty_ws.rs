@@ -1460,6 +1460,35 @@ async fn a_teammates_id_opens_only_a_running_leads_team() {
     let other = insert_workspace(&server, false).await;
     let elsewhere = format!("ws-teammate:{other}/{me}/0");
     assert_eq!(refused(elsewhere).await, "that team has ended");
+    // A lead that died without saying so.
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    register("s-dead", exited.id().into(), true).await;
+    let dead = format!("ws-teammate:{workspace}/{}/0", exited.id());
+    assert_eq!(refused(dead).await, "that team has ended");
+    // A container's pids mean nothing on this machine.
+    let in_container = async |yes: bool| {
+        sqlx::query("UPDATE workspaces SET code_in_container = $1")
+            .bind(yes)
+            .execute(server.state.db.pool().unwrap())
+            .await
+            .unwrap();
+    };
+    in_container(true).await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    in_container(false).await;
+    // The lead's terminal is running something else, so its pid was reused.
+    let lead_tab = format!("ws-claude:{workspace}");
+    let mut shell = Client::connect(&server, &lead_tab, hello(&token, &server)).await;
+    shell.wait_for_text("attached").await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    server.state.pty.kill(&lead_tab);
+    assert_eq!(
+        refused(id.clone()).await,
+        "that teammate's terminal has closed"
+    );
+    let size = yarvis_server::pty::session::Size { cols: 80, rows: 24 };
+    assert!(server.state.pty.attach_or_spawn(&id, size, None).is_err());
     sqlx::query("UPDATE workspace_agent_sessions SET ended_at = now()")
         .execute(server.state.db.pool().unwrap())
         .await

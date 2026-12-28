@@ -23,11 +23,6 @@ pub struct Teammate {
     /// Its terminal, at `/api/pty/{id}`.
     pub id: String,
     pub name: Option<String>,
-    /// The terminal its lead runs in.
-    pub lead_session_key: String,
-    pub claude_session_id: Option<String>,
-    pub cols: u16,
-    pub rows: u16,
     /// Someone has it scrolled back in their own tmux window. Until they leave
     /// that, typing here does nothing.
     pub scrolled_in_tmux: bool,
@@ -104,8 +99,12 @@ pub async fn list_teammates(
         }
         let panes = match teams.panes(lead_pid).await {
             Ok(panes) => panes,
+            // The answer says so, and a log line for every poll would add nothing.
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                found.tmux_missing = true;
+                continue;
+            }
             Err(e) => {
-                found.tmux_missing |= e.kind() == ErrorKind::NotFound;
                 tracing::warn!("[teammates] couldn't list a team's tmux panes: {e}");
                 continue;
             }
@@ -125,7 +124,7 @@ pub async fn list_teammates(
                 lead_pid,
                 pane: pane.id,
             };
-            describe(state, id, lead, pane, session.copied(), &names)
+            describe(state, id, pane, session.copied(), &names)
         }));
     }
     Ok(found)
@@ -134,7 +133,6 @@ pub async fn list_teammates(
 fn describe(
     state: &AppState,
     id: TeammateId,
-    lead: &RunningSession,
     pane: PaneInfo,
     session: Option<&RunningSession>,
     names: &HashMap<String, String>,
@@ -151,10 +149,6 @@ fn describe(
     Teammate {
         id: id.to_string(),
         name: Some(clip_label(name)).filter(|name| !name.is_empty()),
-        lead_session_key: lead.session_key.clone(),
-        claude_session_id: session.map(|s| s.claude_session_id.clone()),
-        cols: pane.size.cols,
-        rows: pane.size.rows,
         scrolled_in_tmux: pane.in_mode,
         work: reported.as_ref().and_then(|s| s.work),
         model: reported

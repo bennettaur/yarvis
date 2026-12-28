@@ -89,7 +89,7 @@ impl std::fmt::Display for TeammateId {
 /// viewer does.
 #[derive(Clone)]
 pub struct Viewer {
-    client: Arc<TmuxClient>,
+    tmux: Arc<TmuxClient>,
     pane: Arc<Pane>,
 }
 
@@ -108,15 +108,15 @@ impl Viewer {
 
     /// Types into the pane. Only a viewer's own socket may.
     pub(in crate::pty) async fn input(&self, data: Vec<u8>) {
-        self.client.input(&self.pane, data).await;
+        self.tmux.input(&self.pane, data).await;
     }
 }
 
 /// The teams' tmux servers and Yarvis's clients of them.
 pub struct Teams {
-    /// The `PATH` to look tmux up on. `None` means the server's own.
+    /// The `PATH` to look tmux up on. `None` means yarvis-server's own.
     path: Option<String>,
-    /// `TMUX_TMPDIR` for tmux. `None` means the server's own.
+    /// `TMUX_TMPDIR` for tmux. `None` means yarvis-server's own.
     tmux_tmpdir: Option<PathBuf>,
     limits: Limits,
     /// By the lead's pid.
@@ -153,7 +153,7 @@ impl Teams {
 
     /// The panes of this lead's team. Empty when tmux refuses to list them,
     /// as it does once the team's server has gone. Fails with `NotFound` when
-    /// tmux isn't installed where the server looks.
+    /// tmux isn't installed where yarvis-server looks.
     pub async fn panes(&self, lead_pid: u32) -> io::Result<Vec<PaneInfo>> {
         list_panes(self.listing(lead_pid)).await
     }
@@ -172,7 +172,7 @@ impl Teams {
         let pane = timeout(TMUX_WAIT, client.open(pane))
             .await
             .map_err(|_| OpenError::Failed("the team's tmux server isn't answering".into()))??;
-        Ok(Viewer { client, pane })
+        Ok(Viewer { tmux: client, pane })
     }
 
     fn client(&self, lead_pid: u32) -> io::Result<Arc<TmuxClient>> {
@@ -204,7 +204,7 @@ impl Teams {
 
     /// tmux aimed at one team's server. `-L` rather than a path, so tmux
     /// checks that the socket's folder belongs to this user. `-N` never starts
-    /// a server, and `-u` keeps text UTF-8 whatever the server's locale.
+    /// a server, and `-u` keeps text UTF-8 whatever yarvis-server's locale.
     ///
     /// A tmux client sends its whole environment to the server it attaches
     /// to, so it gets none of this process's, which can hold the database's
@@ -233,6 +233,10 @@ async fn list_panes(mut listing: Process) -> io::Result<Vec<PaneInfo>> {
     let output = timeout(TMUX_WAIT, listing.kill_on_drop(true).output())
         .await
         .map_err(|_| io::ErrorKind::TimedOut)??;
+    if !output.status.success() {
+        let refusal = String::from_utf8_lossy(&output.stderr);
+        tracing::warn!("[teammates] tmux wouldn't list panes: {}", refusal.trim());
+    }
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(PaneInfo::parse)
@@ -247,6 +251,36 @@ fn socket_name(lead_pid: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tmux client hands its environment to the team's server, and this
+    /// process's can hold the database's URL.
+    #[tokio::test]
+    async fn tmux_gets_none_of_this_processs_environment_and_starts_no_server() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tmux = dir.path().join("tmux");
+        std::fs::write(
+            &tmux,
+            "#!/bin/sh\n{ echo \"args $*\"; /usr/bin/env; } > \"$0.log\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let limits = Limits {
+            scrollback_cap: 4096,
+            client_queue: 64,
+        };
+        let path = dir.path().display().to_string();
+        let teams = Teams::new(Some(path), Some(dir.path().into()), limits);
+        teams.panes(412).await.unwrap();
+
+        let log = std::fs::read_to_string(dir.path().join("tmux.log")).unwrap();
+        assert!(log.starts_with("args -u -N -L claude-swarm-412 "), "{log}");
+        assert!(log.contains("\nTMUX_TMPDIR="), "{log}");
+        // Cargo sets this for every test it runs.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert!(!log.contains("CARGO_MANIFEST_DIR"), "{log}");
+    }
 
     #[test]
     fn a_teammate_id_reads_back_and_refuses_anything_else() {

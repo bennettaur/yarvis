@@ -646,6 +646,19 @@ mod tests {
     }
 
     #[test]
+    fn viewers_who_open_a_pane_together_share_one_snapshot() {
+        let (mut tmux, mut first) = Fake::pausing();
+        tmux.sent();
+        let mut second = tmux.open(1);
+        assert_eq!(tmux.sent(), "");
+        tmux.answer("end", "%pause %1");
+        tmux.answer_snapshot("one\ntwo");
+        let first = first.try_recv().unwrap().unwrap();
+        let second = second.try_recv().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
     fn a_pane_someone_is_viewing_is_shared_and_one_nobody_is_starts_over() {
         let (mut tmux, pane) = Fake::with_open_pane();
         let shared = tmux.open(1).try_recv().unwrap().unwrap();

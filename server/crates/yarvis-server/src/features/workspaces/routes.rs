@@ -533,8 +533,7 @@ async fn live_sessions(
     Ok(Json(sessions))
 }
 
-/// The workspace's agent team teammates that run in tmux panes. Polled while
-/// their tab is open.
+/// The workspace's agent team teammates that run in tmux panes.
 async fn teammates(
     State(state): State<AppState>,
     Path(id): Path<String>,

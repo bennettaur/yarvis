@@ -20,7 +20,8 @@ const PANE_ROWS: u16 = 30;
 /// tmux refuses a larger window.
 const MAX_WINDOW_SIDE: u16 = 10_000;
 
-/// Input bytes per `send-keys`, so one paste is a run of short lines.
+/// Input bytes per `send-keys`. Any small number does. It keeps a large paste
+/// from being one command line, which takes three characters per byte.
 const KEYS_PER_LINE: usize = 512;
 
 /// A pane's number, the `1` in tmux's `%1`. Only a number, so an id from a
@@ -165,8 +166,8 @@ impl Command {
         }
     }
 
-    /// How many reply blocks tmux sends when nothing fails: one per command on
-    /// the line.
+    /// How many reply blocks tmux sends when nothing fails: one per command it
+    /// runs. `if-shell` sends its own, then its branch's.
     pub(super) fn replies(&self) -> usize {
         match self {
             Self::Snapshot(_) => 4,
@@ -642,6 +643,20 @@ mod tests {
         assert_eq!(
             text(&paint),
             "shell\x1b[?1049h\x1b[Ha\r\nb\x1b[0m\x1b[1;1r\x1b[?1h\x1b[?1003h\x1b[?1006h\x1b[?25l\x1b[1;1H"
+        );
+    }
+
+    #[test]
+    fn turns_modes_on_and_counts_the_cursor_from_an_origin_mode_region() {
+        let (_, paint) = first_paint(
+            &State::parse("0,0,80,9,4,5,1,0,2,7,1,0,1,0,1,1,1,0,0,1,claude-swarm"),
+            &rows(&["x"]),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(
+            text(&paint),
+            "x\x1b[0m\x1b[3;8r\x1b[?7l\x1b[4h\x1b=\x1b[?1000h\x1b[?1002h\x1b[?2004h\x1b[?6h\x1b[4;5H"
         );
     }
 

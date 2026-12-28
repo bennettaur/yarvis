@@ -844,7 +844,8 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   - It never spawns a shell. An id whose team or pane is gone gets an `error`
     and `4400`.
   - tmux decides its size. `resize` and `focus` do nothing and `owner` is
-    always `null`.
+    always `null`. With no other tmux client attached, the server asks tmux for
+    about 100x30 a pane. Otherwise the user's own client sets the size.
   - The stream starts with a repaint of the pane, tmux's history included, from
     when its first viewer opened it. Live output follows.
   - Replies a terminal sends on its own, and focus-in, are dropped, since tmux
@@ -854,7 +855,7 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
     window's scrolling instead.
   - A socket that closes with `1011` and no `exit` lost the connection to
     tmux, as when someone runs `tmux attach -d`. The teammate may still be
-    running, so connect again. Offsets from before never resume.
+    running, so connect again. Offsets from before don't resume.
 
   While the server types an instruction into an agent session
   (`Core::send_instruction`, `Core::send_slash_command`), other input to that
