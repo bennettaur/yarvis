@@ -124,6 +124,7 @@ private const val LEVEL_WINDOW = SPEECH_SAMPLE_RATE / 10
 internal const val NO_SPEECH = "Didn't hear anything, so the recording was dropped. Check your microphone."
 internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
+internal const val AUTO_STOP_UNSUPPORTED = "your Yarvis server doesn't support Auto-stop yet. Update it, then try again."
 internal const val REPLY_NOT_SPOKEN = "the reply wasn't read out in full. Exit hands-free to read it."
 internal const val HANDS_FREE_ENDED = "hands-free turned off: it needs both speech to text and text to speech"
 internal const val MIC_STOPPED = "the microphone stopped"
@@ -263,6 +264,8 @@ class VoiceSession(
                 try {
                     val saved = api.saveVoiceConfig(patch)
                     if (edit == edits) applyConfig(saved)
+                    // An older server ignores the field, which would untick the box without a word.
+                    if (patch.autoStop == true && !saved.autoStop) fail(AUTO_STOP_UNSUPPORTED)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

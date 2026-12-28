@@ -1108,6 +1108,15 @@ class VoiceSessionTest {
         assertEquals(listOf(VoiceConfigPatch(autoStop = true)), api.patches)
     }
 
+    @Test
+    fun `an older server that ignores auto-stop is named as the reason it stays off`() = runTest {
+        api.knowsAutoStop = false
+        val voice = voice()
+        voice.setAutoStop(true)
+        assertFalse(voice.state.value.config.autoStop)
+        assertEquals(AUTO_STOP_UNSUPPORTED, voice.state.value.error)
+    }
+
     // ---- hands-free ----
 
     @Test
