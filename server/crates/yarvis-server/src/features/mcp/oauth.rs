@@ -99,6 +99,10 @@ pub struct McpOAuthCredentials {
     pub authorization_server_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
+    /// The authorization server that issued `tokens`: its issuer, or its token
+    /// endpoint when it names none. rmcp sends the refresh token nowhere else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
     /// The raw token response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Value>,
@@ -119,6 +123,7 @@ impl McpOAuthCredentials {
             scope: text("scope"),
             authorization_server_url: text("authorizationServerUrl"),
             token_endpoint: text("tokenEndpoint"),
+            issuer: text("issuer"),
             tokens: object.get("tokens").filter(|t| t.is_object()).cloned(),
             tokens_received_at: object.get("tokensReceivedAt").and_then(Value::as_u64),
         })
@@ -126,6 +131,12 @@ impl McpOAuthCredentials {
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn drop_tokens(&mut self) {
+        self.tokens = None;
+        self.tokens_received_at = None;
+        self.issuer = None;
     }
 }
 
@@ -316,6 +327,10 @@ impl McpOAuthProvider {
         let snapshot = {
             let mut state = self.lock();
             let c = &mut state.credentials;
+            // Tokens belong to the client they were issued to.
+            if c.client_id.as_deref() != Some(client_id.as_str()) {
+                c.drop_tokens();
+            }
             c.client_id = Some(client_id);
             c.client_secret = client_secret;
             c.redirect_uri = Some(self.redirect_uri.clone());
@@ -346,6 +361,7 @@ impl McpOAuthProvider {
         let snapshot = {
             let mut state = self.lock();
             state.credentials.tokens = Some(tokens);
+            state.credentials.issuer = None;
             state.credentials.tokens_received_at = received_at;
             state.authorization_url = None;
             state.credentials.clone()
@@ -363,10 +379,7 @@ impl McpOAuthProvider {
                     c.client_id = None;
                     c.client_secret = None;
                 }
-                Invalidate::Tokens => {
-                    c.tokens = None;
-                    c.tokens_received_at = None;
-                }
+                Invalidate::Tokens => c.drop_tokens(),
             }
             c.clone()
         };
@@ -474,12 +487,13 @@ impl CredentialStore for ProviderCredentialStore {
             .scope
             .map(|s| s.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default();
-        Ok(Some(StoredCredentials::new(
-            client_id,
-            tokens,
-            granted,
-            c.tokens_received_at,
-        )))
+        // Sign-ins saved before the issuer was recorded have only the token
+        // endpoint, and rmcp won't refresh tokens that name no server.
+        let issuer = c.issuer.or(c.token_endpoint);
+        Ok(Some(
+            StoredCredentials::new(client_id, tokens, granted, c.tokens_received_at)
+                .with_issuer(issuer),
+        ))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
@@ -495,6 +509,7 @@ impl CredentialStore for ProviderCredentialStore {
                 state.authorization_url = None;
             }
             state.credentials.tokens = tokens;
+            state.credentials.issuer = credentials.issuer;
             state.credentials.tokens_received_at =
                 credentials.token_received_at.or_else(|| Some(now_secs()));
             state.credentials.clone()
@@ -940,6 +955,17 @@ mod tests {
             assert_eq!(saved.1.unwrap()["redirectUri"], REDIRECT);
         }
 
+        #[tokio::test]
+        async fn a_new_registration_drops_the_old_clients_tokens_and_their_issuer() {
+            let mut seed = seeded(None);
+            seed.issuer = Some("https://as.example.com".into());
+            let p = provider(None, Some(seed));
+            p.invalidate_credentials(Invalidate::Client).await;
+            p.save_client_information("cl_2".into(), None).await;
+            assert!(p.tokens().is_none());
+            assert_eq!(p.credentials().issuer, None);
+        }
+
         #[test]
         fn captures_the_authorization_url_instead_of_opening_a_browser() {
             let p = provider(None, None);
@@ -963,9 +989,12 @@ mod tests {
 
         #[tokio::test]
         async fn drops_only_the_requested_half_when_credentials_are_invalidated() {
-            let p = provider(None, Some(seeded(None)));
+            let mut seed = seeded(None);
+            seed.issuer = Some("https://as.example.com".into());
+            let p = provider(None, Some(seed));
             p.invalidate_credentials(Invalidate::Tokens).await;
             assert!(p.tokens().is_none());
+            assert_eq!(p.credentials().issuer, None);
             assert_eq!(p.client_information().unwrap().client_id, "cl_1");
 
             p.invalidate_credentials(Invalidate::All).await;
@@ -1195,7 +1224,8 @@ mod tests {
 
         #[test]
         fn round_trips_through_the_stored_shape() {
-            let c = seeded(Some("api:read"));
+            let mut c = seeded(Some("api:read"));
+            c.issuer = Some("https://as.example.com".into());
             let value = serde_json::to_value(&c).unwrap();
             assert_eq!(McpOAuthCredentials::from_stored(&value).unwrap(), c);
         }

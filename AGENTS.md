@@ -886,6 +886,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   terminal. Signing with the ingest token instead would let any terminal mint
   any other's. This is not a boundary against a determined process running as
   the same user, which can read another process's environment.
+- An agent team's split-pane teammates run in a tmux server Claude Code
+  started. Yarvis only views it (`src/pty/tmux/`), and must not change how
+  teammates run or what the user's own tmux client shows. So it attaches with
+  `-N`, `-E`, `ignore-size` and an environment of its own, and once attached
+  sends only what `protocol::Command` can build, with pane ids it parsed. Keys
+  come only from a viewer's
+  `/api/pty/{id}` socket: no agent tool, `Core` method or route types into a
+  teammate. The lead's pid in a teammate's id is a client's claim, so
+  `workspaces/teammates.rs` checks it against the workspace's registered
+  sessions first. Claude Code's team files are read, never written.
 - The channel (`features/channel/`) is the other way text reaches a
   session, and `send_to_workspace_agent` tries it first. It is off unless the
   user ticks the experimental `channelMessaging` setting, which the core owns

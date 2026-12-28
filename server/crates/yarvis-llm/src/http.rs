@@ -105,7 +105,8 @@ pub(crate) fn header_map<'a>(
     for (name, value) in pairs {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| LlmError::Config(format!("invalid header name: {name}")))?;
-        let mut value = HeaderValue::from_str(value)
+        // `from_str` takes only ASCII. Neither takes a line break.
+        let mut value = HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| LlmError::Config(format!("invalid value for header {name}")))?;
         if is_sensitive(&name) {
             value.set_sensitive(true);
@@ -648,6 +649,17 @@ mod tests {
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         header_map(pairs.iter().copied()).unwrap()
+    }
+
+    #[test]
+    fn a_header_value_may_hold_non_ascii_text_but_no_control_characters() {
+        assert_eq!(
+            headers(&[("x-team", "Zoë")])["x-team"].as_bytes(),
+            "Zoë".as_bytes()
+        );
+        for value in ["a\r\nx-other: b", "a\nb", "a\0b", "a\x7fb"] {
+            assert!(header_map([("x-team", value)]).is_err(), "{value:?}");
+        }
     }
 
     #[test]
