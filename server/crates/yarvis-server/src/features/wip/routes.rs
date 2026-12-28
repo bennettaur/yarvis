@@ -7,21 +7,39 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use super::config::{WipConfig, WipSources, get_wip_config, save_wip_config};
-use super::service::{WipItem, get_wip_list};
+use super::service::{WipItem, WipOverview, get_wip_overview};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::json_body;
+use crate::features::{QueryPairs, json_body};
 
 const MAX_LABELS: usize = 50;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_route))
+        .route("/overview", get(overview_route))
         .route("/config", get(config_route).put(save_route))
 }
 
+/// Every item in a row of its own, for clients that predate `/overview` and
+/// would never show what is under `related`.
 async fn list_route(State(state): State<AppState>) -> ApiResult<Json<Vec<WipItem>>> {
-    Ok(Json(get_wip_list(&state).await?))
+    let items = get_wip_overview(&state, false).await?.items;
+    let rows = items.into_iter().flat_map(|mut item| {
+        let related = std::mem::take(&mut item.related);
+        std::iter::once(item).chain(related)
+    });
+    Ok(Json(rows.collect()))
+}
+
+/// `?refresh=true` is the user asking for the list again, so no held answer
+/// will do.
+async fn overview_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<WipOverview>> {
+    let refresh = query.get("refresh") == Some("true");
+    Ok(Json(get_wip_overview(&state, refresh).await?))
 }
 
 async fn config_route(State(state): State<AppState>) -> ApiResult<Json<WipConfig>> {

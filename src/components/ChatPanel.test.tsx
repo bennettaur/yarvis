@@ -11,6 +11,7 @@ import { REASONING_HINT } from "../lib/useReasoningPreference";
 import { type UseVoiceResult, useVoice, type VoiceIO } from "../lib/useVoice";
 import { DEFAULT_VOICE_CONFIG, type VoiceConfig } from "../lib/voiceConfig";
 import { resetChatApi, stubChatApi } from "../test/chatApi";
+import { promptTool } from "../test/promptTool";
 import { mountForInteraction, textOf, waitFor } from "../test/render";
 import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ChatPanel from "./ChatPanel";
@@ -51,6 +52,11 @@ let created = 0;
 let scripted: unknown[] = [];
 /** Turns parked on a `gate` event, oldest first. A test calls one to let that turn go on. */
 let gates: Array<() => void> = [];
+/** Bodies of the tool settings the approval bar saved. */
+let toolSettings: unknown[] = [];
+/** The tool changed on its server since the prompt, so consent is refused. */
+let toolChanged = false;
+let answeredCalls: string[] = [];
 /** Bodies of every chat request, so a test can see what was re-sent. */
 let sent: Array<Record<string, unknown>> = [];
 /** What `/health` answers after a dropped stream, and how long it takes. */
@@ -106,6 +112,22 @@ stubSidecarApi({
       return json(session);
     }
     if (path === "/api/chat/sessions") return json(sessions);
+    if (path.startsWith("/api/mcp/tools/mcp")) {
+      return json(promptTool("mcp:server-uuid:search_pages"));
+    }
+    if (path === "/api/mcp/tools/consent") {
+      toolSettings.push(JSON.parse(String(init?.body)));
+      const ids = ["mcp:server-uuid:search_pages"];
+      return json(
+        toolChanged
+          ? { updated: [], changed: ids, missing: [] }
+          : { updated: ids, changed: [], missing: [] },
+      );
+    }
+    if (path.startsWith("/api/chat/approvals/")) {
+      answeredCalls.push(path);
+      return json({});
+    }
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) {
       sessionRequests++;
@@ -149,6 +171,11 @@ stubChatApi({
       // A pause mid-turn, long enough for a test to act while it streams.
       if ((event as { type?: string }).type === "wait") {
         await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+      // Lets what has streamed so far render, as separate network reads would.
+      if ((event as { type?: string }).type === "tick") {
+        await new Promise((resolve) => setTimeout(resolve, 5));
         continue;
       }
       // A pause the test ends itself, for a test that has to know the turn is still running.
@@ -651,6 +678,72 @@ describe("ChatPanel", () => {
     expect(sent.map((body) => body.context)).toEqual(["PR #18", "PR #18"]);
   });
 
+  it("saves the consent the button names, in chat or in both", async () => {
+    for (const [name, saved] of [
+      ["Always allow in chat", { chat: "auto" }],
+      ["Always allow in chat and heads-down", { chat: "auto", headsDown: true }],
+    ] as const) {
+      toolSettings = [];
+      scripted = [
+        {
+          type: "tool_approval_request",
+          id: "call-1",
+          toolId: "mcp:server-uuid:search_pages",
+          contentHash: "tool-v1",
+          name: "search_pages",
+          server: "Notion",
+          args: {},
+        },
+        { type: "hang" },
+      ];
+      const mounted = await mountForInteraction(createElement(ChatPanel));
+      unmount = mounted.unmount;
+      await say(mounted.host, "pull the notion doc");
+      const find = () =>
+        [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === name);
+      await waitFor(() => find() !== undefined && !find()?.disabled);
+      find()?.click();
+      await waitFor(() => toolSettings.length === 1);
+      expect(toolSettings).toEqual([
+        { tools: [{ id: "mcp:server-uuid:search_pages", contentHash: "tool-v1" }], ...saved },
+      ]);
+      await waitFor(() => answeredCalls.length === 1);
+      answeredCalls = [];
+      mounted.unmount();
+      unmount = null;
+    }
+  });
+
+  it("leaves the call waiting when its tool changed since the prompt", async () => {
+    toolSettings = [];
+    answeredCalls = [];
+    toolChanged = true;
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "mcp:server-uuid:search_pages",
+        contentHash: "tool-v1",
+        name: "search_pages",
+        server: "Notion",
+        args: {},
+      },
+      { type: "hang" },
+    ];
+    const { host, unmount: end } = await mountForInteraction(createElement(ChatPanel));
+    unmount = end;
+    await say(host, "pull the notion doc");
+    const find = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Always allow in chat");
+    await waitFor(() => find() !== undefined);
+    find()?.click();
+    await waitFor(() => host.textContent?.includes("Nothing was saved") ?? false);
+    toolChanged = false;
+    expect(toolSettings).toHaveLength(1);
+    expect(answeredCalls).toEqual([]);
+    expect(find()).toBeDefined();
+  });
+
   // The Omni Chat overlay covers this panel and carries an approval bar of its
   // own. Two live keydown listeners and one "A" is how a call the user cannot
   // see gets approved.
@@ -663,6 +756,7 @@ describe("ChatPanel", () => {
         name: "search_pages",
         server: "Notion",
         args: { query: "roadmap" },
+        decisionReview: { decision: "approve", reason: "only searches" },
       },
       { type: "hang" },
     ];
@@ -674,6 +768,9 @@ describe("ChatPanel", () => {
     await say(mounted.host, "pull the notion doc");
     await settle(500);
     expect(mounted.host.textContent).toContain("search_pages");
+    expect(mounted.host.textContent).toContain(
+      "The decision model would approve this: only searches",
+    );
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
@@ -706,6 +803,31 @@ describe("ChatPanel", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
     expect(mounted.host.textContent).toContain("search_pages");
+  });
+
+  it("redraws a streaming reply in steps rather than on every token", async () => {
+    const tokens = Array.from({ length: 30 }, (_, i) => `t${i} `);
+    scripted = [
+      ...tokens.flatMap((text) => [{ type: "delta", text }, { type: "tick" }]),
+      { type: "gate" },
+      { type: "done", finishReason: "stop" },
+    ];
+    const mounted = await mountForInteraction(createElement(TogglingHost));
+    unmount = mounted.unmount;
+
+    const paints = new Set<string>();
+    const observer = new MutationObserver(() => {
+      const reply = mounted.host.textContent?.match(/t0( t\d+)*/)?.[0];
+      if (reply) paints.add(reply);
+    });
+    observer.observe(mounted.host, { childList: true, subtree: true, characterData: true });
+
+    await say(mounted.host, "go");
+    await waitFor(() => mounted.host.textContent?.includes("t29") ?? false, "the last token");
+    observer.disconnect();
+
+    expect(paints.size).toBeLessThan(10);
+    gates.shift()?.();
   });
 
   it("keeps the turn running while the host keeps it off screen", async () => {

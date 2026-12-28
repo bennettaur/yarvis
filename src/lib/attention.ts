@@ -52,7 +52,9 @@ export type AttentionNavTarget =
       tab?: "verification" | "since-review";
     }
   /** A factory run, on the Factory page. */
-  | { type: "factory"; runId: string };
+  | { type: "factory"; runId: string }
+  /** A verification report, on the Reflect page. */
+  | { type: "verification-report"; reportId: string };
 
 export interface AttentionItem {
   id: string;

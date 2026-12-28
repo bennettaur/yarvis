@@ -358,6 +358,7 @@ describe("PrFloatingHeader viewer's review", () => {
       return createElement(PrFloatingHeader, {
         pr: summary(),
         detail: d,
+        diffHeadSha: "d".repeat(40),
         onBack: () => {},
         starred: false,
         onToggleStar: async () => {},

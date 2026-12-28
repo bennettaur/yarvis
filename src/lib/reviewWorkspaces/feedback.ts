@@ -3,8 +3,8 @@ import type { ReportSection } from "./verification";
 
 /**
  * Client for the reviewer's feedback on a verification report's items:
- * whether each was right, why not, and what they did with it. The weekly
- * review reflection reads what is saved here to tune the checks.
+ * whether each was right, why not, and what they did with it. The Reflect
+ * page's reports count what is saved here.
  */
 
 /** Mirrors the server's `FEEDBACK_KINDS` (`review_workspaces/feedback.rs`). */
@@ -15,10 +15,15 @@ export type FeedbackKind =
   | "theme"
   | "claim"
   | "gap"
+  | "unclaimed"
   | "change"
   | "concern"
   | "finding"
-  | "approach";
+  | "approach"
+  | "verdict"
+  | "riskLevel"
+  | "impact"
+  | "mutation";
 
 export type FeedbackVerdict = "accepted" | "rejected" | "rerated";
 export type FeedbackAction = "posted-pr" | "added-workspace" | "asked";
@@ -48,6 +53,7 @@ export interface ReportFeedback {
 }
 
 export interface FeedbackInput {
+  /** The verification run that wrote `section`, or the mutation run for a `mutation` item. */
   runId: string;
   section: ReportSection;
   kind: FeedbackKind;
@@ -59,6 +65,19 @@ export interface FeedbackInput {
   reason?: string;
   action?: FeedbackAction;
 }
+
+/** The reviewer's rejections that match a finding, on this run or an earlier one. */
+export interface RejectedBefore {
+  /** The closest one's, then the newest's. */
+  reason: string | null;
+  /** What to clear to take them all back. Empty when they were only of findings like it. */
+  answers: Pick<FeedbackInput, "runId" | "section" | "kind" | "itemKey" | "item">[];
+  /** Set when they are why the finding is out of view. Without it they are only noted on it. */
+  folds?: true;
+}
+
+export const rejectionNote = ({ answers }: RejectedBefore) =>
+  answers.length > 0 ? "You rejected this before" : "You rejected one like this before";
 
 /** Leaves room for the path under the server's 1000-character cap on an item key. */
 const MAX_KEY_TITLE_CHARS = 600;
@@ -86,6 +105,23 @@ export async function verificationFeedback(
   const res = await sidecarFetch(path(workspaceId, prId));
   await ensureOk(res, "read report feedback");
   return ((await res.json()) as { feedback: ReportFeedback[] }).feedback;
+}
+
+/** Records that the reviewer had these runs' results on screen, so an item left alone was passed over. */
+export async function markResultsViewed(
+  workspaceId: string,
+  prId: string,
+  runIds: string[],
+): Promise<void> {
+  const res = await sidecarFetch(
+    `/api/review-workspaces/${workspaceId}/prs/${prId}/verification/viewed`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runIds }),
+    },
+  );
+  await ensureOk(res, "record the report as viewed");
 }
 
 export async function saveVerificationFeedback(

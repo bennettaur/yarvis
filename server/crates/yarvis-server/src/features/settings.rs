@@ -1,6 +1,6 @@
 //! The one-time copy of the old Postgres config tables into sections of
-//! `settings.json`, run at startup. The section store itself is
-//! [`crate::settings::SettingsStore`].
+//! `settings.json`, and other one-time edits to that file, run at startup.
+//! The section store itself is [`crate::settings::SettingsStore`].
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use crate::features::pr::models::{REREVIEW_SETTINGS_KEY, VERIFICATION_SETTINGS_KEY};
+use crate::features::review_workspaces::mutation_config;
 use crate::settings::SettingsStore;
 
 const MIGRATED_FLAG: &str = "structuralSettingsMigrated";
@@ -150,6 +152,45 @@ pub async fn migrate_structural_config_at_startup(db: &yarvis_db::Db, settings: 
     if let Err(e) = migrate_structural_config(pool, settings).await {
         tracing::error!("[settings] structural config migration failed: {e}");
     }
+}
+
+const BUDGETS_CLEARED_FLAG: &str = "defaultBudgetsCleared";
+
+/// What each budget was when the user set none, before budgets were optional.
+const OLD_DEFAULT_BUDGETS: [(&str, &str, f64); 4] = [
+    (VERIFICATION_SETTINGS_KEY, "maxBudgetUsd", 2.0),
+    (REREVIEW_SETTINGS_KEY, "maxBudgetUsd", 1.0),
+    (mutation_config::SETTINGS_KEY, "planningBudgetUsd", 1.0),
+    (mutation_config::SETTINGS_KEY, "explanationBudgetUsd", 0.5),
+];
+
+/// Drops a saved budget that equals its old default: saving any other field
+/// of its section wrote the default too, so it isn't known to be the user's
+/// choice. Runs once, so the same amount set later is kept.
+pub async fn clear_default_budgets(settings: &SettingsStore) -> Result<(), String> {
+    let flag = settings
+        .read_section_async::<Value>(BUDGETS_CLEARED_FLAG)
+        .await
+        .map_err(|e| e.to_string())?;
+    if flag.as_ref().is_some_and(is_truthy) {
+        return Ok(());
+    }
+    let settings = settings.clone();
+    tokio::task::spawn_blocking(move || {
+        settings.with_document(|document| {
+            for (section, field, old_default) in OLD_DEFAULT_BUDGETS {
+                if let Some(Value::Object(section)) = document.get_mut(section)
+                    && section.get(field).and_then(Value::as_f64) == Some(old_default)
+                {
+                    section.remove(field);
+                }
+            }
+            document.insert(BUDGETS_CLEARED_FLAG.to_string(), Value::Bool(true));
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /// JavaScript truthiness, which is how the flag is read.

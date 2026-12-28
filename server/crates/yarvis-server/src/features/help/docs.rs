@@ -40,6 +40,7 @@ const DOCS: &[(&str, &str)] = &[
     doc!("features/omni-view"),
     doc!("features/pr-review"),
     doc!("features/quick-chat"),
+    doc!("features/reflect"),
     doc!("features/review-workspaces"),
     doc!("features/scheduled-jobs"),
     doc!("features/telegram"),

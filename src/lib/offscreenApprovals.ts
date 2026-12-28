@@ -17,7 +17,7 @@ export interface OffscreenChat {
   label: string;
   approvals: PendingApproval[];
   respond: (id: string, approved: boolean) => void;
-  alwaysAllow?: (approval: PendingApproval) => void;
+  alwaysAllow?: (approval: PendingApproval) => void | Promise<void>;
 }
 
 const chats = new Map<string, OffscreenChat>();
@@ -67,7 +67,7 @@ export function usePublishOffscreenApprovals({
   approvals: PendingApproval[];
   onScreen: boolean;
   respond: (id: string, approved: boolean) => void;
-  alwaysAllow?: (approval: PendingApproval) => void;
+  alwaysAllow?: (approval: PendingApproval) => void | Promise<void>;
 }): void {
   // Read at call time, so a new callback identity doesn't republish.
   const handlers = useRef({ respond, alwaysAllow });

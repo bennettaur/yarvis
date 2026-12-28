@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_server::features::review_workspaces::feedback::{
-    FeedbackInput, MAX_FEEDBACK_READ, feedback_since, save_feedback,
+    FeedbackInput, mark_viewed, save_feedback,
 };
 
 use super::call;
@@ -170,43 +170,6 @@ async fn refuses_feedback_that_gives_neither_a_verdict_nor_an_action_and_a_rerat
 }
 
 #[tokio::test]
-async fn gives_a_reflection_what_was_said_since_a_date_leaving_out_cleared_rows() {
-    let api = Api::new().await;
-    let s = seed(&api, REF_KEY, &["risk"]).await;
-    let path = s.path();
-    let rejected = concern(
-        s.run,
-        json!({ "verdict": "rejected", "reason": "Wrong file." }),
-    );
-    put(&api, &path, rejected).await;
-    let other = json!({ "itemKey": "concern:other", "item": { "title": "Other", "detail": "" } });
-    let mut accepted = concern(s.run, other.clone());
-    accepted["verdict"] = "accepted".into();
-    put(&api, &path, accepted).await;
-    let mut cleared = concern(s.run, other);
-    cleared["verdict"] = Value::Null;
-    put(&api, &path, cleared).await;
-
-    let since = feedback_since(api.db(), minutes(-1), MAX_FEEDBACK_READ)
-        .await
-        .unwrap();
-    assert!(!since.truncated);
-    let [f] = since.feedback.as_slice() else {
-        panic!("one row: {:?}", since.feedback);
-    };
-    assert_eq!(f.ref_key, REF_KEY);
-    assert_eq!(f.section, "risk");
-    assert_eq!(f.kind, "concern");
-    assert_eq!(f.verdict.as_deref(), Some("rejected"));
-    assert_eq!(f.reason.as_deref(), Some("Wrong file."));
-    assert_eq!(f.item["title"], "Voice keeps sending");
-    let later = feedback_since(api.db(), minutes(1), MAX_FEEDBACK_READ)
-        .await
-        .unwrap();
-    assert!(later.feedback.is_empty());
-}
-
-#[tokio::test]
 async fn keeps_both_of_two_first_saves_made_at_once() {
     let api = Api::new().await;
     let s = seed(&api, REF_KEY, &["risk"]).await;
@@ -246,6 +209,89 @@ async fn refuses_a_section_the_run_didnt_write() {
         json!({ "section": "tests", "kind": "finding", "verdict": "accepted" }),
     );
     assert_eq!(put(&api, &s.path(), body).await.0, StatusCode::BAD_REQUEST);
+}
+
+/// A mutation run of `s`'s PR. A failed or running one can have a partial `summary`.
+async fn mutation_run(api: &Api, s: &Seeded, status: &str, summary: Option<Value>) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO mutation_runs (workspace_id, pr_id, ref_key, head_sha, status, instance, summary) \
+         SELECT $1, $2, ref_key, 'def', $4, 'test', $3 \
+         FROM review_workspace_prs WHERE id = $2 RETURNING id",
+    )
+    .bind(s.ws)
+    .bind(s.pr)
+    .bind(summary)
+    .bind(status)
+    .fetch_one(api.db())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn takes_feedback_on_the_verdict_risk_level_and_impact_with_the_pr_and_run() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    for kind in ["verdict", "riskLevel", "impact"] {
+        let body = concern(
+            s.run,
+            json!({ "kind": kind, "itemKey": kind, "verdict": "accepted" }),
+        );
+        let (status, saved) = put(&api, &s.path(), body).await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {saved}");
+        assert_eq!(saved["kind"], kind);
+        assert_eq!(saved["refKey"], REF_KEY);
+        assert_eq!(saved["runId"], json!(s.run));
+    }
+}
+
+#[tokio::test]
+async fn takes_feedback_on_what_the_description_leaves_out() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["claims"]).await;
+    let body = concern(
+        s.run,
+        json!({ "section": "claims", "kind": "unclaimed", "itemKey": "k", "verdict": "rejected", "reason": "It does." }),
+    );
+    let (status, saved) = put(&api, &s.path(), body).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["kind"], "unclaimed");
+}
+
+#[tokio::test]
+async fn takes_mutation_feedback_only_against_a_finished_mutation_run_of_the_pr() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["tests"]).await;
+    let other = seed(&api, "gh:o/r/2", &["tests"]).await;
+    let summary = || Some(json!({ "verdict": "weak" }));
+    let done = mutation_run(&api, &s, "succeeded", summary()).await;
+    let body = |run: Uuid| {
+        concern(
+            run,
+            json!({ "section": "tests", "kind": "mutation", "itemKey": "mutation", "verdict": "rejected" }),
+        )
+    };
+
+    let (status, saved) = put(&api, &s.path(), body(done)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["runId"], json!(done));
+    let head: Option<String> =
+        sqlx::query_scalar("SELECT head_sha FROM verification_feedback WHERE run_id = $1")
+            .bind(done)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    assert_eq!(head.as_deref(), Some("def"));
+
+    let empty = mutation_run(&api, &s, "succeeded", None).await;
+    let failed = mutation_run(&api, &s, "failed", summary()).await;
+    let running = mutation_run(&api, &s, "running", summary()).await;
+    let elsewhere = mutation_run(&api, &other, "succeeded", summary()).await;
+    for run in [empty, failed, running, elsewhere, s.run] {
+        assert_eq!(
+            put(&api, &s.path(), body(run)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
 
 #[tokio::test]
@@ -327,31 +373,76 @@ async fn clears_the_rating_and_reason_with_the_verdict_and_keeps_the_latest_item
     );
 }
 
+async fn run_meta(api: &Api, run: Uuid) -> Value {
+    sqlx::query_scalar("SELECT meta FROM agent_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
-async fn gives_a_reflection_rows_with_only_an_action_and_says_when_it_cut_the_list() {
+async fn keeps_when_a_runs_results_were_first_seen_and_the_rest_of_the_run() {
     let api = Api::new().await;
     let s = seed(&api, REF_KEY, &["risk"]).await;
-    let path = s.path();
-    put(&api, &path, concern(s.run, json!({ "action": "asked" }))).await;
-    let newer = json!({
-        "itemKey": "concern:newer",
-        "item": { "title": "Newer", "detail": "" },
-        "verdict": "accepted"
-    });
-    put(&api, &path, concern(s.run, newer)).await;
-    let since = minutes(-1);
-    let all = feedback_since(api.db(), since, MAX_FEEDBACK_READ)
+    let first = minutes(-5);
+    for at in [first, Timestamp::now()] {
+        mark_viewed(api.db(), s.ws, s.pr, &[s.run], at)
+            .await
+            .unwrap();
+    }
+    let meta = run_meta(&api, s.run).await;
+    assert_eq!(meta["viewedAt"], first.to_js_string());
+    assert_eq!(meta["refKey"], REF_KEY);
+    assert_eq!(meta["sections"], json!(["risk"]));
+}
+
+#[tokio::test]
+async fn marks_only_the_prs_own_runs_as_seen() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let other = seed(&api, "gh:o/r/2", &["risk"]).await;
+    let path = s.path().replace("/feedback", "/viewed");
+    let body = json!({ "runIds": [s.run, other.run] });
+    let (status, _) = call(&api, "POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(run_meta(&api, s.run).await["viewedAt"].is_string());
+    assert!(run_meta(&api, other.run).await.get("viewedAt").is_none());
+
+    let malformed = json!({ "runIds": ["not-a-uuid"] });
+    let (status, _) = call(&api, "POST", &path, Some(malformed)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn leaves_another_kind_of_run_on_the_pr_unmarked() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let replay: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_runs (kind, target_key, status, instance, meta) \
+         VALUES ('verification-replay', 'replay', 'succeeded', 'test', $1) RETURNING id",
+    )
+    .bind(json!({ "refKey": REF_KEY }))
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    mark_viewed(api.db(), s.ws, s.pr, &[replay], Timestamp::now())
         .await
         .unwrap();
-    let asked = all
-        .feedback
-        .iter()
-        .find(|f| f.item_key == "concern:Voice keeps sending:src/x.ts:12")
-        .expect("the action-only row");
-    assert_eq!(asked.verdict, None);
-    assert_eq!(asked.actions, ["asked"]);
-    let cut = feedback_since(api.db(), since, 1).await.unwrap();
-    assert!(cut.truncated);
-    let titles: Vec<&Value> = cut.feedback.iter().map(|f| &f.item["title"]).collect();
-    assert_eq!(titles, [&json!("Newer")]);
+    assert_eq!(run_meta(&api, replay).await, json!({ "refKey": REF_KEY }));
+}
+
+#[tokio::test]
+async fn marks_nothing_for_a_pr_named_under_another_workspace() {
+    let api = Api::new().await;
+    let s = seed(&api, REF_KEY, &["risk"]).await;
+    let other = seed(&api, "gh:o/r/2", &["risk"]).await;
+    let path = format!(
+        "/api/review-workspaces/{}/prs/{}/verification/viewed",
+        other.ws, s.pr
+    );
+    let body = json!({ "runIds": [s.run] });
+    let (status, _) = call(&api, "POST", &path, Some(body)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(run_meta(&api, s.run).await.get("viewedAt").is_none());
 }

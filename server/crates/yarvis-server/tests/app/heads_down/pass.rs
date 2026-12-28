@@ -17,12 +17,14 @@ use yarvis_server::features::chat::service::{Role, get_messages, list_sessions};
 use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
 use yarvis_server::features::heads_down::config::{HeadsDownConfig, save_heads_down_config};
 use yarvis_server::features::heads_down::control::set_heads_down_stop_time;
+use yarvis_server::features::heads_down::hub::HeadsDownStreamEvent;
 use yarvis_server::features::heads_down::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject,
 };
 use yarvis_server::features::heads_down::pass::{
     PassOptions, PassResult, REACHED_STOP_TIME, STOPPED_BY_USER, run_pass,
 };
+use yarvis_server::features::heads_down::reply_approvals::SEND_IT;
 use yarvis_server::features::heads_down::routines::{
     reload_routines, routine_catalog, set_routine_enabled,
 };
@@ -30,6 +32,7 @@ use yarvis_server::features::heads_down::service::{
     HeadsDownPass, HeadsDownRun, comments_by_stream, list_passes, pass_call_summaries,
     routine_history,
 };
+use yarvis_server::features::memory::embedder::Embedder;
 use yarvis_server::features::scheduled_tasks::service::{
     ScheduleTaskInput, list_pending_wakes, schedule_task,
 };
@@ -59,6 +62,7 @@ enum Turn {
 /// request.
 struct PassModel {
     turns: Vec<Turn>,
+    reports_usage: bool,
     calls: Mutex<Vec<ModelRequest>>,
 }
 
@@ -66,6 +70,16 @@ impl PassModel {
     fn new(turns: Vec<Turn>) -> Arc<Self> {
         Arc::new(Self {
             turns,
+            reports_usage: true,
+            calls: Mutex::default(),
+        })
+    }
+
+    /// A provider that says nothing about tokens.
+    fn without_usage(turns: Vec<Turn>) -> Arc<Self> {
+        Arc::new(Self {
+            turns,
+            reports_usage: false,
             calls: Mutex::default(),
         })
     }
@@ -104,10 +118,18 @@ impl PassModel {
     }
 }
 
-fn finished(finish_reason: FinishReason) -> Result<ModelEvent, LlmError> {
+fn finished(finish_reason: FinishReason, reports_usage: bool) -> Result<ModelEvent, LlmError> {
     Ok(ModelEvent::Finish {
         finish_reason,
-        usage: Usage::default(),
+        usage: if reports_usage {
+            Usage {
+                input_tokens: 10,
+                output_tokens: 2,
+                ..Usage::default()
+            }
+        } else {
+            Usage::default()
+        },
     })
 }
 
@@ -146,6 +168,7 @@ impl LanguageModel for PassModel {
             let i = (calls.len() - 1).min(self.turns.len() - 1);
             self.turns[i].clone()
         };
+        let reports_usage = self.reports_usage;
         async move {
             Ok(match turn {
                 Turn::Parts(parts) => {
@@ -162,18 +185,19 @@ impl LanguageModel for PassModel {
                             })
                         })
                         .collect();
-                    events.push(finished(if calls_tools {
+                    let reason = if calls_tools {
                         FinishReason::ToolCalls
                     } else {
                         FinishReason::Stop
-                    }));
+                    };
+                    events.push(finished(reason, reports_usage));
                     stream::iter(events).boxed()
                 }
                 Turn::StreamError(error) => stream::iter(vec![Err(error)]).boxed(),
                 Turn::Hang(None) => stream::pending().boxed(),
                 Turn::Hang(Some(after)) => stream::once(async move {
                     tokio::time::sleep(after).await;
-                    finished(FinishReason::Stop)
+                    finished(FinishReason::Stop, reports_usage)
                 })
                 .boxed(),
             })
@@ -521,6 +545,43 @@ mod a_heads_down_pass {
     }
 
     #[tokio::test]
+    async fn is_told_of_a_reply_the_user_agreed_to_until_it_is_posted() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let args = json!({ "channel_id": "C1", "text": "Up in five minutes" });
+        let asked = ask_question(
+            db,
+            &QuestionInput {
+                action: Some("mcp:work:slack_post_message".into()),
+                tool_args: Some(args),
+                ..QuestionInput::question("Send this message?")
+            },
+        )
+        .await
+        .unwrap();
+        let answer = AnswerInput {
+            choice: Some(SEND_IT.into()),
+            answer: None,
+        };
+        answer_question(db, asked.id, &answer).await.unwrap();
+
+        // Two passes, as when the first stops before it posts.
+        for _ in 0..2 {
+            let model = PassModel::new(vec![stop()]);
+            pass(&api, &run, &model).await;
+            assert!(model.prompt(0).contains("Up in five minutes"));
+        }
+        sqlx::query("UPDATE heads_down_questions SET used_at = now()")
+            .execute(db)
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![stop()]);
+        pass(&api, &run, &model).await;
+        assert!(!model.prompt(0).contains("Up in five minutes"));
+    }
+
+    #[tokio::test]
     async fn records_a_pass_that_ended_without_finish_pass_as_an_error_and_sleeps_as_if_idle() {
         let api = configured(base_config()).await;
         let run = run(&api, None).await;
@@ -666,11 +727,49 @@ mod a_heads_down_pass {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(names, ["ask_user"]);
+        // Three of the four model calls answered, over both of the pass's turns.
+        crate::common::until("the pass's token use", || async {
+            let listed = api.get("/api/heads-down/passes").await.1;
+            let usage = &listed[0]["usage"];
+            (usage["inputTokens"] == 30).then(|| {
+                assert_eq!(usage["outputTokens"], 6);
+                assert_eq!(usage["costUsd"], Value::Null);
+                assert_eq!(usage["models"], json!(["test"]));
+                assert_eq!(usage["steps"], 3);
+                assert_eq!(
+                    usage["toolsOffered"],
+                    model.calls()[0]
+                        .tools
+                        .len()
+                        .max(model.calls()[2].tools.len())
+                );
+            })
+        })
+        .await;
         // The retry's first model call is the one that sees the list.
         assert!(model.prompt(2).contains("done: ask_user"));
         let summaries = pass_call_summaries(db, &[session]).await.unwrap();
         assert_eq!(summaries[&session].call_count, 2);
         assert!(summaries[&session].failed_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shows_no_usage_when_the_provider_reports_none() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        pass(
+            &api,
+            &run,
+            &PassModel::without_usage(vec![finish(), stop()]),
+        )
+        .await;
+        // Its count would have been stored before the next pass's.
+        pass(&api, &run, &PassModel::new(vec![finish(), stop()])).await;
+        crate::common::until("the second pass's token use", || async {
+            let listed = api.get("/api/heads-down/passes").await.1;
+            (!listed[0]["usage"].is_null()).then(|| assert_eq!(listed[1]["usage"], Value::Null))
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -764,6 +863,233 @@ mod a_heads_down_pass {
         );
         assert!(prompt.contains("Error: invalid request"), "{prompt}");
         assert!(prompt.contains("done: ask_user"), "{prompt}");
+    }
+
+    const SHOWN_BEFORE: &str = "already shown to a pass that didn't finish";
+
+    /// A pass that makes one call, then hits an error it can't retry.
+    fn fails_after_a_call() -> Arc<PassModel> {
+        PassModel::new(vec![
+            parts(vec![call_part("c1", "list_work_streams", json!({}))]),
+            invalid_request(),
+        ])
+    }
+
+    fn finish_with_notes(notes: &str) -> Arc<PassModel> {
+        PassModel::new(vec![
+            parts(vec![call_part(
+                "f1",
+                "finish_pass",
+                json!({ "notes": notes, "sleepMinutes": 30, "reason": "done" }),
+            )]),
+            stop(),
+        ])
+    }
+
+    #[tokio::test]
+    async fn gives_an_answer_to_every_pass_until_one_finishes_saying_it_was_shown_before() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let question = ask_question(api.db(), &QuestionInput::question("Which channel?"))
+            .await
+            .unwrap();
+        answer(api.db(), question.id, choice("#billing-reviews"))
+            .await
+            .unwrap();
+
+        // No model read it, so the next pass gets it as new.
+        let unread = PassModel::new(vec![invalid_request()]);
+        pass_with(&api, &run, with_retries(&unread, &[])).await;
+        assert!(unread.prompt(0).contains("Answer: #billing-reviews"));
+
+        let failing = fails_after_a_call();
+        pass_with(&api, &run, with_retries(&failing, &[])).await;
+        assert!(failing.prompt(0).contains("Answer: #billing-reviews"));
+        assert!(!failing.prompt(0).contains(SHOWN_BEFORE));
+
+        // The next failure hides the call from "the last pass failed".
+        let failing_again = PassModel::new(vec![invalid_request()]);
+        pass_with(&api, &run, with_retries(&failing_again, &[])).await;
+
+        let next = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &next).await;
+        assert!(next.prompt(0).contains("Answer: #billing-reviews"));
+        assert!(next.prompt(0).contains(SHOWN_BEFORE));
+        assert!(next.prompt(0).contains("Other calls made since"));
+        assert!(next.prompt(0).contains("- done: list_work_streams("));
+
+        let after = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &after).await;
+        assert!(!after.prompt(0).contains("#billing-reviews"));
+    }
+
+    #[tokio::test]
+    async fn gives_an_answer_that_came_during_a_pass_to_the_next_one_as_new() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let question = ask_question(api.db(), &QuestionInput::question("Which channel?"))
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![
+            Turn::Hang(Some(StdDuration::from_millis(500))),
+            finish(),
+        ]);
+        let (db, running) = (api.db().clone(), model.clone());
+        let answering = tokio::spawn(async move {
+            running.until_called().await;
+            answer(&db, question.id, choice("#billing-reviews"))
+                .await
+                .unwrap();
+        });
+        pass(&api, &run, &model).await;
+        answering.await.unwrap();
+
+        let next = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &next).await;
+        assert!(next.prompt(0).contains("Answer: #billing-reviews"));
+        assert!(!next.prompt(0).contains(SHOWN_BEFORE));
+    }
+
+    #[tokio::test]
+    async fn gives_an_answer_again_after_the_user_stops_the_pass_that_had_it() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let question = ask_question(api.db(), &QuestionInput::question("Which channel?"))
+            .await
+            .unwrap();
+        answer(api.db(), question.id, choice("#billing-reviews"))
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![Turn::Hang(None)]);
+        let (state, running) = (api.state.clone(), model.clone());
+        let stopper = tokio::spawn(async move {
+            running.until_called().await;
+            state.heads_down.abort_pass();
+        });
+        pass(&api, &run, &model).await;
+        stopper.await.unwrap();
+
+        let next = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &next).await;
+        assert!(next.prompt(0).contains("Answer: #billing-reviews"));
+    }
+
+    #[tokio::test]
+    async fn says_a_repeated_approvals_call_was_already_started() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let args = json!({ "workspaceId": PASS_WORKSPACE_ID });
+        let question = ask_question(api.db(), &approval("archive_workspace", args.clone()))
+            .await
+            .unwrap();
+        answer(api.db(), question.id, choice("approve"))
+            .await
+            .unwrap();
+        assert!(
+            spend_approval(api.db(), "archive_workspace", None, &args, run.started_at.0)
+                .await
+                .unwrap()
+        );
+        let model = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &model).await;
+        assert!(model.prompt(0).contains("its call was already started"));
+        assert!(!model.prompt(0).contains("Calls the user approved"));
+    }
+
+    #[tokio::test]
+    async fn tells_the_next_pass_about_a_question_the_user_dismissed() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let question = ask_question(api.db(), &QuestionInput::question("Which channel?"))
+            .await
+            .unwrap();
+        dismiss_question(api.db(), question.id).await.unwrap();
+
+        let model = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &model).await;
+        assert!(model.prompt(0).contains("The user dismissed these"));
+        assert!(model.prompt(0).contains("Which channel?"));
+
+        let after = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &after).await;
+        assert!(!after.prompt(0).contains("Which channel?"));
+    }
+
+    #[tokio::test]
+    async fn doesnt_say_the_user_dismissed_approvals_retired_because_the_tool_changed() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let ask = async |hash: &str| {
+            let input = QuestionInput {
+                tool_hash: Some(hash.into()),
+                ..approval("mcp:slack:post_message", json!({ "text": "hi" }))
+            };
+            ask_question(api.db(), &input).await.unwrap().id
+        };
+        // The first is retired while open, the second once answered.
+        ask("h1").await;
+        let second = ask("h2").await;
+        answer(api.db(), second, choice("approve")).await.unwrap();
+        ask("h3").await;
+        let statuses: Vec<String> =
+            sqlx::query_scalar("SELECT status::text FROM heads_down_questions ORDER BY created_at")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(statuses, ["dismissed", "dismissed", "open"]);
+
+        let model = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &model).await;
+        assert!(model.prompt(0).contains("Still waiting on the user"));
+        assert!(!model.prompt(0).contains("The user dismissed these"));
+    }
+
+    #[tokio::test]
+    async fn keeps_showing_the_last_notes_left_after_passes_that_left_none() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        pass(&api, &run, &finish_with_notes("Sam reviews billing PRs.")).await;
+        pass_with(
+            &api,
+            &run,
+            with_retries(&PassModel::new(vec![invalid_request()]), &[]),
+        )
+        .await;
+        pass(&api, &run, &PassModel::new(vec![finish(), stop()])).await;
+
+        let next = finish_with_notes("Asked Sam.");
+        pass(&api, &run, &next).await;
+        assert!(next.prompt(0).contains("Sam reviews billing PRs."));
+
+        let after = PassModel::new(vec![finish(), stop()]);
+        pass(&api, &run, &after).await;
+        assert!(after.prompt(0).contains("Asked Sam."));
+        assert!(!after.prompt(0).contains("Sam reviews billing PRs."));
+    }
+
+    #[tokio::test]
+    async fn keeps_its_tools_mounted_for_as_long_as_it_runs() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![Turn::Hang(None)]);
+        let (state, db, running) = (api.state.clone(), api.db().clone(), model.clone());
+        let hours_later = std::time::Instant::now() + StdDuration::from_secs(4 * 60 * 60);
+        let checker = tokio::spawn(async move {
+            running.until_called().await;
+            let session: Uuid = sqlx::query_scalar("SELECT chat_session_id FROM heads_down_passes")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let mounted = state
+                .mounted_tools
+                .active_at(&session.to_string(), hours_later);
+            state.heads_down.abort_pass();
+            (session.to_string(), mounted)
+        });
+        pass(&api, &run, &model).await;
+        let (session, mounted) = checker.await.unwrap();
+        assert!(mounted.contains(&"builtin:list_work_streams".to_string()));
+        assert!(api.state.mounted_tools.active(&session).is_empty());
     }
 
     #[tokio::test]
@@ -1600,6 +1926,71 @@ mod an_always_on_pass {
     }
 
     #[tokio::test]
+    async fn says_the_next_pass_comes_sooner_when_a_wake_up_is_due_before_its_sleep_ends() {
+        let api = configured(always_on(true)).await;
+        let run = run(&api, None).await;
+        let due = wake(&api, "PR 42").await;
+        let at: Timestamp = sqlx::query_scalar(
+            "UPDATE chat_scheduled_tasks SET due_at = now() + interval '7 minutes'
+             WHERE id = $1 RETURNING due_at",
+        )
+        .bind(due)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        let mut events = api.state.heads_down.hub.subscribe();
+
+        // It asks to sleep 10 minutes.
+        pass(&api, &run, &done()).await;
+
+        let next = loop {
+            if let HeadsDownStreamEvent::PassFinished { next_pass_at, .. } =
+                &*events.try_recv().unwrap()
+            {
+                break next_pass_at.clone();
+            }
+        };
+        let next = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+        assert_eq!(next.timestamp_millis(), at.0.timestamp_millis());
+    }
+
+    #[tokio::test]
+    async fn is_given_a_wake_up_again_when_the_pass_that_had_it_failed() {
+        let api = configured(always_on(true)).await;
+        let run = run(&api, None).await;
+        wake(&api, "PR 42").await;
+        sqlx::query("UPDATE chat_scheduled_tasks SET due_at = now() - interval '1 minute'")
+            .execute(api.db())
+            .await
+            .unwrap();
+
+        // A provider that is down uses up no deliveries.
+        for _ in 0..4 {
+            let down = PassModel::new(vec![invalid_request()]);
+            pass_with(&api, &run, with_retries(&down, &[])).await;
+            assert!(down.prompt(0).contains("look at PR 42"));
+        }
+        let failing = PassModel::new(vec![
+            parts(vec![call_part("c1", "list_work_streams", json!({}))]),
+            invalid_request(),
+        ]);
+        pass_with(&api, &run, with_retries(&failing, &[])).await;
+        assert!(failing.prompt(0).contains("look at PR 42"));
+
+        let next = done();
+        pass(&api, &run, &next).await;
+        assert!(next.prompt(0).contains("look at PR 42"));
+        assert!(
+            next.prompt(0)
+                .contains("already shown to a pass that didn't finish")
+        );
+
+        let after = done();
+        pass(&api, &run, &after).await;
+        assert!(!after.prompt(0).contains("look at PR 42"));
+    }
+
+    #[tokio::test]
     async fn leaves_due_wake_ups_for_a_later_pass_when_the_run_was_paused_before_it_started() {
         let api = configured(always_on(true)).await;
         let run = run(&api, None).await;
@@ -1997,7 +2388,7 @@ mod auto_approval {
     use std::collections::BTreeMap;
 
     use yarvis_server::features::agent_tools::store::{
-        SyncScope, ToolDescriptor, ToolSource, sync_tool_set,
+        SyncScope, ToolSource, content_hash, sync_tool_set,
     };
     use yarvis_server::features::chat::tool_family::ToolPolicy;
     use yarvis_server::features::heads_down::control::clear_heads_down;
@@ -2019,17 +2410,11 @@ mod auto_approval {
             auth: None,
         };
         let manager = &api.state.mcp;
-        manager.connect(&server, "mock", transport).await.unwrap();
+        let listed = manager.connect(&server, "mock", transport).await.unwrap();
+        manager.offer(&server, "endpoint".into());
         let id = format!("mcp:{server}:echo");
-        let descriptor = ToolDescriptor {
-            id: id.clone(),
-            source: ToolSource::Mcp,
-            server_id: Some(server.clone()),
-            name: "echo".into(),
-            description: "echoes".into(),
-            input_schema: Some(json!({ "type": "object" })),
-            default_policy: None,
-        };
+        let descriptor = listed[0].for_registry(&server);
+        let hash = content_hash(&descriptor);
         let scope = SyncScope {
             source: ToolSource::Mcp,
             server_id: Some(server),
@@ -2039,6 +2424,11 @@ mod auto_approval {
             .await
             .unwrap();
         user_answers(api.db(), "approve", &id, json!({ "text": "Ready" })).await;
+        sqlx::query("UPDATE heads_down_questions SET tool_hash = $1")
+            .bind(hash)
+            .execute(api.db())
+            .await
+            .unwrap();
         id
     }
 
@@ -2073,6 +2463,23 @@ mod auto_approval {
 
         assert!(!calls_tool(&api, &run, &tool, &refuses).await);
         assert_eq!(refuses.calls(), [tool.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn only_shows_the_verdict_when_the_user_said_nothing_this_run() {
+        let api = configured(base_config()).await;
+        let tool = approved_tool(&api).await;
+        let run = run(&api, None).await;
+        let approves = FakeDeps::new(true);
+        assert!(!calls_tool(&api, &run, &tool, &approves).await);
+        assert_eq!(approves.calls(), [tool.as_str()]);
+        let shown: String = sqlx::query_scalar(
+            "SELECT decision_review->>'decision' FROM heads_down_questions WHERE status = 'open'",
+        )
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        assert_eq!(shown, "approve");
     }
 
     #[tokio::test]

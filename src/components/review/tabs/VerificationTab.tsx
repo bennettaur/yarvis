@@ -13,22 +13,31 @@ import {
   type VerificationModel,
 } from "../../../lib/pr/models";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
-import { invalidate } from "../../../lib/resourceCache";
-import { assessReview } from "../../../lib/reviewWorkspaces/decision";
+import { invalidate, invalidatePrefix } from "../../../lib/resourceCache";
 import { verificationReportMarkdown } from "../../../lib/reviewWorkspaces/exportReport";
+import { feedbackItemKey } from "../../../lib/reviewWorkspaces/feedback";
 import type { MutationRun, MutationTestingState } from "../../../lib/reviewWorkspaces/mutation";
 import { prWebUrl } from "../../../lib/reviewWorkspaces/open";
-import { invalidateLastReview } from "../../../lib/reviewWorkspaces/sinceReview";
+import {
+  claimCounts,
+  type ItemTarget,
+  mutationTarget,
+  reviewPage,
+} from "../../../lib/reviewWorkspaces/reviewPage";
+import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
+  dismissPreventionSuggestion,
   type EvidenceItem,
   type EvidenceSeverity,
   findingCommentBody,
   MAX_NAMED_TICKETS,
   type ReportSection,
+  startPreventionSession,
   startVerification,
   type VerificationReport,
+  wrongProof,
 } from "../../../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
 import { openExternal } from "../../../lib/url";
@@ -38,9 +47,16 @@ import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
+import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
 import DecisionPanel from "./DecisionPanel";
-import type { FeedbackController, FindingPoster, ReportActions } from "./ReportItemActions";
 import {
+  type FeedbackController,
+  type FindingPoster,
+  RatingFeedback,
+  type ReportActions,
+} from "./ReportItemActions";
+import {
+  draftsPrefix,
   reportOf,
   useMutationTesting,
   useReviewChangedFiles,
@@ -54,6 +70,7 @@ import {
 } from "./reviewData";
 import { FileNotices, fileNotices } from "./SizeNotices";
 import type { TabContext } from "./types";
+import { useMarkViewed } from "./useMarkViewed";
 import { reviewInsightsKey } from "./useReviewInsights";
 import VerificationReportView, { Location, type OpenLocation } from "./VerificationReportView";
 
@@ -69,6 +86,7 @@ export function findingPoster(
 ): FindingPoster {
   return {
     toPr: async (f, section) => {
+      requireCommit(seen);
       const { placement } = await postPrComment(
         prRef,
         { path: f.path, line: f.line, body: findingCommentBody(f, section) },
@@ -156,14 +174,22 @@ export function resultVerdict(
     case "claims": {
       const { claims } = report;
       if (!claims) return null;
-      const { items, gaps } = claims;
+      const { items, unclaimed } = claims;
+      const gaps = claims.gaps.filter((g) => !g.folded);
       const verified = items.filter((c) => c.status === "verified").length;
       const anyUnmet = items.some((c) => c.status === "missing" || c.status === "contradicted");
-      const needsAttention = items.some((c) => c.status === "partial") || gaps.length > 0;
-      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : "good";
-      if (items.length > 0) return { text: `${verified} of ${items.length} verified`, tone };
-      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps"), tone };
-      return { text: "No claims", tone: "muted" };
+      const needsAttention =
+        items.some((c) => c.status === "partial" || wrongProof(c)) || gaps.length > 0;
+      // Only a test behind every claim, and nothing else going on, is a clean result.
+      const clean = !unclaimed?.length && items.every((c) => !c.support || c.support === "tested");
+      const tone: Tone = anyUnmet ? "bad" : needsAttention ? "warn" : clean ? "good" : "muted";
+      const uncovered = unclaimed?.length ? `, ${unclaimed.length} not covered by a claim` : "";
+      if (items.length > 0) {
+        const counts = unclaimed ? claimCounts(items) : `${verified} of ${items.length} verified`;
+        return { text: counts + uncovered, tone };
+      }
+      if (gaps.length > 0) return { text: plural(gaps.length, "gap", "gaps") + uncovered, tone };
+      return { text: `No claims${uncovered}`, tone: "muted" };
     }
     case "flow":
       if (!report.flow) return null;
@@ -192,10 +218,16 @@ export function resultVerdict(
       const check = report[section];
       if (!check) return null;
       if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
-      if (check.findings.length === 0) return { text: "Pass", tone: "good" };
-      const high = check.findings.some((f) => f.severity === "high");
+      const inView = check.findings.filter((f) => !f.folded);
+      if (inView.length === 0) {
+        const rejected = check.findings.filter((f) => f.rejectedBefore?.folds).length;
+        const disproved = check.findings.length - rejected;
+        const folded = [disproved && `${disproved} disproved`, rejected && `${rejected} rejected`];
+        return { text: folded.filter(Boolean).join(", ") || "Pass", tone: "good" };
+      }
+      const high = inView.some((f) => f.severity === "high");
       return {
-        text: plural(check.findings.length, "finding", "findings"),
+        text: plural(inView.length, "finding", "findings"),
         tone: high ? "bad" : "warn",
       };
     }
@@ -219,6 +251,7 @@ export const usd = (n: number) => `$${n.toFixed(2)}`;
 function ChecklistRow({
   item,
   report,
+  pending,
   picked,
   onToggle,
   onRun,
@@ -229,6 +262,8 @@ function ChecklistRow({
 }: {
   item: ChecklistItem;
   report: VerificationReport | null;
+  /** Set when the server will start it by itself. */
+  pending: boolean;
   picked: boolean;
   onToggle: () => void;
   onRun: () => void;
@@ -266,6 +301,8 @@ function ChecklistRow({
     );
   } else if (running) {
     state = <span className="text-xs text-zinc-400">Running in another Yarvis instance</span>;
+  } else if (pending) {
+    state = <span className="text-xs text-zinc-400">Starts when the checks finish</span>;
   } else {
     state = (
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -279,6 +316,14 @@ function ChecklistRow({
         {result && !result.current && (
           <span className="text-[11px] text-amber-300">
             older head ({shortSha(result.headSha)})
+          </span>
+        )}
+        {result?.reusedFrom && (
+          <span
+            title="Nothing this check read has changed since that commit"
+            className="text-[11px] text-zinc-500"
+          >
+            reused from {shortSha(result.reusedFrom)}
           </span>
         )}
         {cost !== null && <span className="text-[11px] text-zinc-500">{usd(cost)}</span>}
@@ -326,7 +371,7 @@ function ChecklistRow({
             disabled={!canRun || starting}
             className="shrink-0 rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
-            {latest ? "Re-run" : "Run"}
+            {result?.reusedFrom ? "Run anyway" : latest ? "Re-run" : "Run"}
           </button>
         )
       )}
@@ -363,10 +408,13 @@ function MutationRow({
   state,
   error,
   onOpenTab,
+  feedback,
 }: {
   state: MutationTestingState | null;
   error: string | null;
   onOpenTab: () => void;
+  /** Absent when the result is a problem above, which asks there. */
+  feedback?: React.ReactNode;
 }) {
   const run = state?.run ?? null;
   const chip = run && run.status !== "running" ? mutationChip(run) : null;
@@ -380,7 +428,7 @@ function MutationRow({
       >
         Mutation testing
       </span>
-      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {run?.status === "running" && (
           <span className="flex items-center gap-1.5 text-xs text-zinc-400">
             <Loader />
@@ -397,7 +445,8 @@ function MutationRow({
           </span>
         )}
         {error && <span className="text-xs text-red-400">{error}</span>}
-      </span>
+        {feedback}
+      </div>
       <button
         type="button"
         onClick={onOpenTab}
@@ -505,9 +554,9 @@ function suggestedSections(
 const NO_ITEMS: ChecklistItem[] = [];
 
 /**
- * The verification checklist: every section of the report, grouped by theme,
- * each run on its own when the reviewer chooses, with the report its newest
- * results make below. Every file and line in the report opens the diff there.
+ * The PR's review on one page: what the checks' newest results add up to, the
+ * decision, and folded away, the checklist that runs each check when the
+ * reviewer chooses. Every file and line in the report opens the diff there.
  *
  * While a check runs, the checklist is re-read every few seconds rather than
  * each run's event stream followed: one long stream per check would take up
@@ -521,15 +570,25 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const [pickedSections, setPickedSections] = useState<ReportSection[] | null>(null);
   const picked =
     pickedSections ?? suggestedSections(items, checklist.data?.defaultSections ?? DEFAULT_SECTIONS);
-  const anyRunning = items.some((i) => i.latest?.status === "running");
+  const preventionCost = checklist.data?.preventionCostUsd;
+  const proofRun = checklist.data?.claimProof;
+  // Between the last check and the second opinion nothing runs, though more is to come.
+  const secondOpinionPending = !!checklist.data?.secondOpinionPending;
+  const polling =
+    secondOpinionPending ||
+    proofRun?.status === "running" ||
+    items.some((i) => i.latest?.status === "running");
   const { refresh } = checklist;
   useEffect(() => {
-    if (!anyRunning) return;
+    if (!polling) return;
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [anyRunning, refresh]);
+  }, [polling, refresh]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // Picked checks that kept their last result at this head, to offer running them anyway.
+  const [kept, setKept] = useState<{ headSha?: string | null; sections: ReportSection[] }>();
+  const reused = kept?.headSha === checklist.data?.headSha ? (kept?.sections ?? []) : [];
   // Empty means each check runs on its own model and effort from Settings.
   const [runChoice, setRunChoice] = useState<RunChoice>({});
   // Empty means the harness set in Settings.
@@ -564,6 +623,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     return () => clearInterval(timer);
   }, [mutationRunning, refreshMutation]);
   const report = reportOf(checklist.data);
+  // The flow diagram shows on its own tab, which records it.
+  const pageRef = useMarkViewed(
+    workspaceId,
+    pr.id,
+    items.flatMap((i) => (i.section !== "flow" && i.result ? [i.result.id] : [])),
+  );
   const size = checklist.data?.size ?? null;
   const viewed = useReviewViewed(ctx.prRef);
   const linked = useLinkedWorkspace(ctx.prRef);
@@ -582,19 +647,33 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
       runFor: (section) => items.find((i) => i.section === section)?.result?.id ?? null,
       get: (section, runId, itemKey) =>
         feedback.find((f) => f.section === section && f.runId === runId && f.itemKey === itemKey),
-      save: saveFeedback,
+      save: async (input) => {
+        await saveFeedback(input);
+        // The server decides what folds: a rejection may, and agreeing or posting brings it back.
+        if (input.verdict !== undefined || input.action === "posted-pr") {
+          void refresh();
+          // Its draft goes or comes back too, which a diff already open must show.
+          invalidatePrefix(draftsPrefix(pr.id));
+        }
+      },
     };
     return {
       poster,
       feedback: controller,
       ask: async (target, question) => {
-        const insight = await askAboutLines(ctx.prRef, { ...target, selection: "", question });
+        const insight = await askAboutLines(ctx.prRef, {
+          ...target,
+          selection: "",
+          question,
+          // Only a current result's items can be asked about, so their lines are at this head.
+          headSha: ctx.pr.headSha ?? undefined,
+        });
         // So the diff tabs show it beside the code.
         invalidate(reviewInsightsKey(ctx.prRef));
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, ctx.prRef]);
+  }, [poster, items, feedback, saveFeedback, refresh, pr.id, ctx.prRef, ctx.pr.headSha]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(
@@ -602,10 +681,11 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     [items],
   );
 
-  const run = async (sections: ReportSection[]) => {
+  const run = async (sections: ReportSection[], fresh: boolean) => {
     if (sections.length === 0) return;
     setStarting(true);
     setActionError(null);
+    setKept(undefined);
     try {
       const { runs, failed } = await startVerification(
         workspaceId,
@@ -614,7 +694,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         namedTickets,
         runChoice,
         runHarness || undefined,
+        fresh,
       );
+      setKept({
+        headSha: checklist.data?.headSha,
+        sections: runs.filter((r) => r.reused).map((r) => r.section),
+      });
       // Untick only what started, so a check that failed to start stays picked
       // for another try. With nothing left ticked by hand, go back to the
       // suggestions, which follow the PR to its next head.
@@ -663,6 +748,30 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const currentEvidence =
     evidence.data && evidence.data.headSha === checklist.data?.headSha ? evidence.data.items : null;
   const mutationRun = mutation.data?.run ?? null;
+  const headSha = checklist.data?.headSha ?? null;
+  let evidenceNote: string | null = null;
+  if (evidence.error) evidenceNote = `Couldn't read CI results: ${evidence.error}`;
+  else if (evidence.data && headSha && evidence.data.headSha !== headSha) {
+    evidenceNote = `CI results are for ${shortSha(evidence.data.headSha)}; the checkout is at ${shortSha(headSha)}.`;
+  }
+  const mutationResult = mutationTarget(mutationRun);
+  const verdictOn = ({ section, runId: ownRunId, kind, item }: ItemTarget) => {
+    const { feedback: saved } = reportActions;
+    const runId = ownRunId ?? saved?.runFor(section);
+    return runId ? saved?.get(section, runId, feedbackItemKey(kind, item))?.verdict : null;
+  };
+  const page = reviewPage({
+    report,
+    evidence: currentEvidence,
+    evidenceNote,
+    items,
+    defaultSections: checklist.data?.defaultSections ?? DEFAULT_SECTIONS,
+    headSha,
+    mutation: mutationRun,
+    upstack,
+    prevention: checklist.data?.prevention,
+    verdictOn,
+  });
   // Built on click, so polling a running check doesn't rebuild it every few seconds.
   const exportMarkdown = () =>
     verificationReportMarkdown({
@@ -673,13 +782,35 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         headRef: pr.headRef,
         baseRef: pr.baseRef,
       },
-      headSha: checklist.data?.headSha ?? null,
+      headSha,
       report,
       items,
-      assessment: assessReview(report, currentEvidence, items, mutationRun, upstack),
+      assessment: page.assessment,
       evidence: currentEvidence,
       mutation: mutationRun,
     });
+
+  const claimsResult = items.find((i) => i.section === "claims")?.result;
+  const claimProof = headSha &&
+    claimsResult?.current && {
+      ran:
+        !!proofRun &&
+        proofRun.status !== "running" &&
+        !proofRun.error &&
+        unprovenTests(report?.claims?.items ?? []) === 0,
+      panel: (
+        <ClaimProofPanel
+          workspaceId={workspaceId}
+          prId={pr.id}
+          headSha={headSha}
+          claimsRunId={claimsResult.id}
+          claims={report?.claims?.items ?? []}
+          run={proofRun}
+          gate={mutation.data ?? null}
+          onOpenSetup={ctx.openSetup}
+        />
+      ),
+    };
 
   if (checklist.loading) {
     return (
@@ -689,226 +820,262 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
     );
   }
 
+  const checks = (
+    <section aria-label="Checklist" className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {harnesses.length > 1 && (
+          <select
+            aria-label="Harness for the checks you run"
+            title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
+            value={runHarness}
+            onChange={(e) => setRunHarness(e.target.value)}
+            className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+          >
+            <option value="">
+              {settingsHarness?.name ??
+                `${verificationSettings?.harness} (no longer saved; checks fail)`}
+            </option>
+            {/* The first option already names the harness set in Settings. */}
+            {harnesses
+              .filter((h) => h.id !== settingsHarness?.id)
+              .map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+          </select>
+        )}
+        <select
+          aria-label="Model for the checks you run"
+          title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
+          value={runChoice.model ?? ""}
+          onChange={(e) =>
+            setRunChoice((prev) => ({
+              ...prev,
+              model: (e.target.value || undefined) as VerificationModel | undefined,
+            }))
+          }
+          className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+        >
+          <option value="">Each check's model</option>
+          {VERIFICATION_MODELS.map((m) => (
+            <option key={m} value={m}>
+              {VERIFICATION_MODEL_LABELS[m]}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Effort for the checks you run"
+          title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
+          value={runChoice.effort ?? ""}
+          onChange={(e) =>
+            setRunChoice((prev) => ({
+              ...prev,
+              effort: (e.target.value || undefined) as VerificationEffort | undefined,
+            }))
+          }
+          className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
+        >
+          <option value="">Each check's effort</option>
+          {VERIFICATION_EFFORTS.map((effort) => (
+            <option key={effort} value={effort}>
+              {effort} effort
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => void run(picked, false)}
+          disabled={starting || notReady || picked.length === 0}
+          title={
+            notReady
+              ? "Waiting for the checkout"
+              : picked.length === 0
+                ? "Pick at least one check"
+                : undefined
+          }
+          className="rounded bg-sky-700 px-3 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-50"
+        >
+          {starting ? "Starting…" : `Run picked (${picked.length})`}
+        </button>
+      </div>
+      {reused.length > 0 && (
+        <p role="status" className="text-xs text-zinc-400">
+          {plural(reused.length, "check", "checks")} not run: nothing{" "}
+          {reused.length === 1 ? "it" : "they"} read has changed.{" "}
+          <button
+            type="button"
+            onClick={() => void run(reused, true)}
+            disabled={starting || notReady}
+            className="text-sky-400 hover:text-sky-300 disabled:opacity-50"
+          >
+            Run anyway
+          </button>
+        </p>
+      )}
+      <p className="text-xs text-zinc-500">
+        Each check is an agent that reads every changed file's diff. Run the ones you want; each
+        runs on its own, and the page shows each check's newest result. Beside them is what CI, code
+        scanners and bots already reported on the PR.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+        {evidence.loading && <span>Reading CI checks and scanner results…</span>}
+        {!evidence.loading && (
+          <button
+            type="button"
+            onClick={() => void evidence.refresh()}
+            disabled={evidence.refreshing}
+            className="ml-auto text-sky-400 hover:text-sky-300 disabled:opacity-50"
+          >
+            {evidence.refreshing ? "Re-reading CI results…" : "Re-read CI results"}
+          </button>
+        )}
+      </div>
+
+      {(checklist.data?.themes ?? []).map((theme) => {
+        const rows = items.filter((i) => i.theme === theme.id);
+        const evidenceRows = evidence.data?.items.filter((i) => i.theme === theme.id) ?? [];
+        if (rows.length === 0 && evidenceRows.length === 0) return null;
+        return (
+          <section key={theme.id} className="space-y-1">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+              {theme.label}
+            </h3>
+            <ul className="divide-y divide-zinc-800/60">
+              {rows.map((item) => (
+                <ChecklistRow
+                  key={item.section}
+                  item={item}
+                  report={report}
+                  pending={secondOpinionPending && item.section === "secondOpinion"}
+                  picked={picked.includes(item.section)}
+                  onToggle={() => toggle(item.section)}
+                  onRun={() => void run([item.section], true)}
+                  onCancel={async (runId) => {
+                    await cancelAgentRun(runId);
+                    await refresh();
+                  }}
+                  canRun={!notReady}
+                  starting={starting}
+                  onOpenTab={
+                    item.section === "flow"
+                      ? () => ctx.openTab({ kind: "diagram", prId: pr.id })
+                      : undefined
+                  }
+                />
+              ))}
+              {theme.id === "correctness" && (
+                <MutationRow
+                  state={mutation.data ?? null}
+                  error={mutation.error}
+                  onOpenTab={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+                  feedback={
+                    mutationResult &&
+                    !page.needsAnswer.some((n) => n.source.kind === "mutation") && (
+                      <RatingFeedback target={mutationResult} actions={reportActions} />
+                    )
+                  }
+                />
+              )}
+              {evidenceRows.map((item) => (
+                <EvidenceRow key={item.id} item={item} onOpen={open} />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+
+      {preventionCost != null && (
+        <p className="text-[11px] text-zinc-500">
+          Looking for ways to stop problems recurring: {usd(preventionCost)}
+        </p>
+      )}
+
+      <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
+          More tickets for the change map and claims
+        </span>
+        <input
+          type="text"
+          value={ticketText}
+          onChange={(e) => setTypedTickets(e.target.value)}
+          placeholder="ABC-123, #45 or a ticket link"
+          className="min-w-[16rem] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600"
+        />
+      </label>
+
+      {size && (
+        // Say up front what the checks won't read whole.
+        <div className="text-xs text-zinc-400" data-testid="file-notices">
+          <FileNotices notices={fileNotices(size)} />
+        </div>
+      )}
+
+      {actionError && (
+        <p role="alert" className="text-xs text-red-400">
+          {actionError}
+        </p>
+      )}
+    </section>
+  );
+
   return (
-    <div className="h-full overflow-y-auto">
-      {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
-      <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold text-zinc-200">Verification</h2>
-          {checklist.data && (
-            <CopyButton
-              value={exportMarkdown}
-              subject="report as Markdown"
-              title="Copy the whole report as Markdown, to paste into Claude"
+    <div ref={pageRef} className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
+        <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
+          {checklist.error && <p className="text-xs text-red-400">{checklist.error}</p>}
+          {(checklist.data || !checklist.error) && (
+            <VerificationReportView
+              page={page}
+              report={report}
+              onOpen={open}
+              viewed={viewed.viewed}
+              actions={reportActions}
+              upstack={upstack}
+              diffSource={{ workspaceId, pr }}
+              onOpenMutation={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
+              onDismissPrevention={async (id) => {
+                await dismissPreventionSuggestion(id);
+                await refresh();
+              }}
+              preventionUnlimitedTools={checklist.data?.preventionUnlimitedTools}
+              onStartPrevention={async (ids) => {
+                try {
+                  await startPreventionSession(workspaceId, pr.id, ids);
+                } finally {
+                  // A refusal can mean another window started or dismissed one.
+                  await refresh();
+                }
+              }}
+              tools={
+                checklist.data && (
+                  <CopyButton
+                    value={exportMarkdown}
+                    subject="report as Markdown"
+                    title="Copy the whole report as Markdown, to paste into Claude"
+                  />
+                )
+              }
+              checks={checks}
+              claimProof={claimProof || undefined}
             />
           )}
-          <span className="ml-auto flex items-center gap-2">
-            {harnesses.length > 1 && (
-              <select
-                aria-label="Harness for the checks you run"
-                title="Run the checks you start with another Claude Code, OpenCode or Pi harness than the one set in Settings. The second opinion keeps its own."
-                value={runHarness}
-                onChange={(e) => setRunHarness(e.target.value)}
-                className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-              >
-                <option value="">
-                  {settingsHarness?.name ??
-                    `${verificationSettings?.harness} (no longer saved; checks fail)`}
-                </option>
-                {/* The first option already names the harness set in Settings. */}
-                {harnesses
-                  .filter((h) => h.id !== settingsHarness?.id)
-                  .map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
-              </select>
-            )}
-            <select
-              aria-label="Model for the checks you run"
-              title="Run the checks you start on one model instead of each check's own, set in Settings. The second opinion keeps its own."
-              value={runChoice.model ?? ""}
-              onChange={(e) =>
-                setRunChoice((prev) => ({
-                  ...prev,
-                  model: (e.target.value || undefined) as VerificationModel | undefined,
-                }))
-              }
-              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-            >
-              <option value="">Each check's model</option>
-              {VERIFICATION_MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {VERIFICATION_MODEL_LABELS[m]}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Effort for the checks you run"
-              title="Run the checks you start at one effort instead of each check's own, set in Settings. The second opinion keeps its own."
-              value={runChoice.effort ?? ""}
-              onChange={(e) =>
-                setRunChoice((prev) => ({
-                  ...prev,
-                  effort: (e.target.value || undefined) as VerificationEffort | undefined,
-                }))
-              }
-              className="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-1 text-xs text-zinc-300"
-            >
-              <option value="">Each check's effort</option>
-              {VERIFICATION_EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort} effort
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => void run(picked)}
-              disabled={starting || notReady || picked.length === 0}
-              title={
-                notReady
-                  ? "Waiting for the checkout"
-                  : picked.length === 0
-                    ? "Pick at least one check"
-                    : undefined
-              }
-              className="rounded bg-sky-700 px-3 py-1 text-xs text-white hover:bg-sky-600 disabled:opacity-50"
-            >
-              {starting ? "Starting…" : `Run picked (${picked.length})`}
-            </button>
-          </span>
         </div>
-
+      </div>
+      {/* Capped by the pane, not the window, so an open form never covers the whole report. */}
+      <div className="mx-auto flex max-h-[60%] w-4/5 min-w-[min(100%,48rem)] shrink-0 flex-col px-4">
         <DecisionPanel
           prRef={ctx.prRef}
           seen={{ headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha }}
+          page={page}
           report={report}
           evidence={currentEvidence}
-          items={items}
-          mutation={mutationRun}
-          upstack={upstack}
           currentSections={currentSections}
           changedPaths={changedPaths}
-          onOpen={open}
+          feedback={reportActions.feedback}
         />
-
-        <p className="text-xs text-zinc-500">
-          Each check is an agent that reads every changed file's diff. Run the ones you want; each
-          runs on its own, and the report below shows each check's newest result. Beside them is
-          what CI, code scanners and bots already reported on the PR.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-          {evidence.loading && <span>Reading CI checks and scanner results…</span>}
-          {evidence.data &&
-            checklist.data?.headSha &&
-            evidence.data.headSha !== checklist.data.headSha && (
-              <span className="text-amber-300">
-                CI results are for {shortSha(evidence.data.headSha)}; the checkout is at{" "}
-                {shortSha(checklist.data.headSha)}.
-              </span>
-            )}
-          {evidence.error && (
-            <span className="text-red-400">Couldn't read CI results: {evidence.error}</span>
-          )}
-          {!evidence.loading && (
-            <button
-              type="button"
-              onClick={() => void evidence.refresh()}
-              disabled={evidence.refreshing}
-              className="ml-auto text-sky-400 hover:text-sky-300 disabled:opacity-50"
-            >
-              {evidence.refreshing ? "Re-reading CI results…" : "Re-read CI results"}
-            </button>
-          )}
-        </div>
-
-        {(checklist.data?.themes ?? []).map((theme) => {
-          const rows = items.filter((i) => i.theme === theme.id);
-          const evidenceRows = evidence.data?.items.filter((i) => i.theme === theme.id) ?? [];
-          if (rows.length === 0 && evidenceRows.length === 0) return null;
-          return (
-            <section key={theme.id} className="space-y-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                {theme.label}
-              </h3>
-              <ul className="divide-y divide-zinc-800/60">
-                {rows.map((item) => (
-                  <ChecklistRow
-                    key={item.section}
-                    item={item}
-                    report={report}
-                    picked={picked.includes(item.section)}
-                    onToggle={() => toggle(item.section)}
-                    onRun={() => void run([item.section])}
-                    onCancel={async (runId) => {
-                      await cancelAgentRun(runId);
-                      await refresh();
-                    }}
-                    canRun={!notReady}
-                    starting={starting}
-                    onOpenTab={
-                      item.section === "flow"
-                        ? () => ctx.openTab({ kind: "diagram", prId: pr.id })
-                        : undefined
-                    }
-                  />
-                ))}
-                {theme.id === "correctness" && (
-                  <MutationRow
-                    state={mutation.data ?? null}
-                    error={mutation.error}
-                    onOpenTab={() => ctx.openTab({ kind: "mutation", prId: pr.id })}
-                  />
-                )}
-                {evidenceRows.map((item) => (
-                  <EvidenceRow key={item.id} item={item} onOpen={open} />
-                ))}
-              </ul>
-            </section>
-          );
-        })}
-
-        <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <span title="Issues the PR closes, its linked work items, and Jira keys in its title or branch are read anyway.">
-            More tickets for the change map and claims
-          </span>
-          <input
-            type="text"
-            value={ticketText}
-            onChange={(e) => setTypedTickets(e.target.value)}
-            placeholder="ABC-123, #45 or a ticket link"
-            className="min-w-[16rem] flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-600"
-          />
-        </label>
-
-        {size && (
-          // Say up front what the checks won't read whole.
-          <div className="text-xs text-zinc-400" data-testid="file-notices">
-            <FileNotices notices={fileNotices(size)} />
-          </div>
-        )}
-
-        {actionError && (
-          <p role="alert" className="text-xs text-red-400">
-            {actionError}
-          </p>
-        )}
-        {checklist.error && <p className="text-xs text-red-400">{checklist.error}</p>}
-
-        {report && (
-          <VerificationReportView
-            report={report}
-            onOpen={open}
-            viewed={viewed.viewed}
-            actions={reportActions}
-            currentSections={currentSections}
-            upstack={upstack}
-            diffSource={{ workspaceId, pr }}
-          />
-        )}
       </div>
     </div>
   );

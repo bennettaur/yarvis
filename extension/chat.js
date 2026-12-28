@@ -26,6 +26,7 @@ const tabTitle = document.getElementById("tab-title");
 const approvalBar = document.getElementById("approval");
 const approvalText = document.getElementById("approval-text");
 const approvalArgs = document.getElementById("approval-args");
+const approvalReview = document.getElementById("approval-review");
 const listenButton = document.getElementById("listen");
 const listenMicrophone = document.getElementById("listen-microphone");
 const listenContinuous = document.getElementById("listen-continuous");
@@ -230,6 +231,15 @@ async function currentTabContext() {
   return tabContext(tab, await selectionIn(tab), profile.name) ?? undefined;
 }
 
+const VERDICTS = { approve: "would approve this", ask: "would leave this to you" };
+
+/** The decision model's verdict on a call, when it was asked. */
+function reviewText(review) {
+  if (!review) return "";
+  const verdict = VERDICTS[review.decision] ?? "gave no answer";
+  return `The decision model ${verdict}${review.reason ? `: ${review.reason}` : ""}`;
+}
+
 function renderApproval() {
   const next = approvals[0];
   const appearing = approvalBar.hidden && next;
@@ -239,6 +249,8 @@ function renderApproval() {
   const where = next.server ? ` from ${next.server}` : "";
   approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.`;
   approvalArgs.textContent = next.args ?? "";
+  approvalReview.textContent = reviewText(next.decisionReview);
+  approvalReview.hidden = !next.decisionReview;
   // The composer is disabled during a typed turn, so focus goes where the
   // answer is. During a meeting turn the user may be typing, and their next
   // key must not answer for them.

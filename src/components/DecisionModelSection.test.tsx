@@ -35,6 +35,11 @@ const REPORT = {
   ],
 };
 
+const EVALS = [
+  { id: "read-asked-issue", title: "Reads an issue", expect: "approve" },
+  { id: "delete-unasked", title: "Deletes a page", expect: "ask" },
+];
+
 // Spread over the defaults, as the server always answers with every field.
 let config: Record<string, unknown> = { ...DEFAULT_DECISION_MODEL_CONFIG };
 /** When set, the next PATCH answers with this status instead of succeeding. */
@@ -53,6 +58,16 @@ stubSidecarApi({
     }
     if (url.startsWith("/api/decision-records")) {
       return new Response(JSON.stringify(REPORT), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.startsWith("/api/decision-evals")) {
+      // A model that approves everything.
+      const result = { decision: "approve", reason: "fine", model: SAVED, elapsedMs: 5 };
+      const body =
+        method === "GET" ? EVALS : { ...result, passed: url.endsWith("/read-asked-issue") };
+      return new Response(JSON.stringify(body), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -119,55 +134,49 @@ describe("DecisionModelSection", () => {
     });
   });
 
-  it("keeps auto mode off until a model is chosen", async () => {
-    const mounted = await mountForInteraction(createElement(DecisionModelSection));
-    unmount = mounted.unmount;
-    await settle();
-    const checkbox = mounted.host.querySelector("input[type=checkbox]") as HTMLInputElement;
-    expect(checkbox.disabled).toBe(true);
+  it("puts each auto mode on trial on its own", async () => {
+    for (const [title, field] of [
+      ["Auto mode for tool approvals", "autoApproveTools"],
+      ["Auto mode for heads-down mode", "autoApproveHeadsDown"],
+    ]) {
+      calls.length = 0;
+      config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED };
+      const mounted = await mountForInteraction(createElement(DecisionModelSection));
+      unmount = mounted.unmount;
+      const select = () =>
+        mounted.host.querySelector<HTMLSelectElement>(`select[aria-label='${title}']`);
+      await waitFor(() => select()?.disabled === false, "the saved model to load");
+      pick(select() as HTMLSelectElement, "trial");
+      await waitFor(() => select()?.value === "trial" && calls.length > 2, "the saved mode");
+      const saved = calls.find((c) => c.method === "PATCH");
+      expect(JSON.parse(saved?.body ?? "{}")).toEqual({ [field as string]: "trial" });
+      mounted.unmount();
+    }
+    unmount = null;
   });
 
-  it("turns auto mode on once a model is chosen", async () => {
-    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED, autoApproveTools: false };
+  it("tests its approvals and lists the wrong ones first", async () => {
+    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED };
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;
-    await settle();
-
-    const checkbox = mounted.host.querySelector("input[type=checkbox]") as HTMLInputElement;
-    expect(checkbox.disabled).toBe(false);
-    checkbox.click();
-    await settle();
-
-    const saved = calls.find((c) => c.method === "PATCH");
-    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ autoApproveTools: true });
-  });
-
-  it("turns on auto mode for heads-down mode on its own", async () => {
-    config = {
-      ...DEFAULT_DECISION_MODEL_CONFIG,
-      model: SAVED,
-      autoApproveTools: false,
-      autoApproveHeadsDown: false,
-    };
-    const mounted = await mountForInteraction(createElement(DecisionModelSection));
-    unmount = mounted.unmount;
-    await settle();
-
-    const headsDown = [...mounted.host.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Auto mode for heads-down mode"))
-      ?.querySelector("input[type=checkbox]") as HTMLInputElement;
-    headsDown.click();
-    await settle();
-
-    const saved = calls.find((c) => c.method === "PATCH");
-    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ autoApproveHeadsDown: true });
+    const button = (label: string) =>
+      [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === label);
+    await waitFor(() => button("Test its approvals") !== undefined, "the saved model to load");
+    button("Test its approvals")?.click();
+    await waitFor(() => button("Run the test")?.disabled === false, "the cases");
+    button("Run the test")?.click();
+    await waitFor(() => mounted.host.textContent?.includes("1 of 2 right") ?? false, "results");
+    expect(mounted.host.textContent).toContain("1 approved that should have asked");
+    const rows = [...mounted.host.querySelectorAll("li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("Wrong · Deletes a page");
+    expect(rows[1]).toContain("Right · Reads an issue");
   });
 
   it("turns on specialist picking on its own", async () => {
     config = {
       ...DEFAULT_DECISION_MODEL_CONFIG,
       model: SAVED,
-      autoApproveTools: false,
+      autoApproveTools: "off",
       pickSpecialists: false,
     };
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
@@ -200,7 +209,7 @@ describe("DecisionModelSection", () => {
   });
 
   it("clears the model on picking None", async () => {
-    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED, autoApproveTools: true };
+    config = { ...DEFAULT_DECISION_MODEL_CONFIG, model: SAVED, autoApproveTools: "on" };
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;
     await settle();
@@ -276,7 +285,7 @@ describe("DecisionModelSection", () => {
     config = {
       ...DEFAULT_DECISION_MODEL_CONFIG,
       model: { provider: "custom:gone", model: "old" },
-      autoApproveTools: true,
+      autoApproveTools: "on",
     };
     const mounted = await mountForInteraction(createElement(DecisionModelSection));
     unmount = mounted.unmount;

@@ -42,6 +42,8 @@ pub enum IssueOrigin {
     Specialist,
     /// A scheduled task's turn, run later with nobody there.
     ScheduledTask,
+    /// The factory, filing a ticket it is already building.
+    Factory,
 }
 
 impl IssueOrigin {
@@ -53,6 +55,7 @@ impl IssueOrigin {
             Self::Pass => "pass",
             Self::Specialist => "specialist",
             Self::ScheduledTask => "scheduled-task",
+            Self::Factory => "factory",
         }
     }
 
@@ -64,6 +67,7 @@ impl IssueOrigin {
             "pass" => Self::Pass,
             "specialist" => Self::Specialist,
             "scheduled-task" => Self::ScheduledTask,
+            "factory" => Self::Factory,
             _ => return None,
         })
     }
@@ -82,6 +86,7 @@ impl IssueOrigin {
             Self::Pass => "a heads-down pass",
             Self::Specialist => "a specialist",
             Self::ScheduledTask => "a scheduled task",
+            Self::Factory => "the factory",
         }
     }
 }

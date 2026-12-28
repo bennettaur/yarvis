@@ -38,6 +38,7 @@ export default function CodePrompt() {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <form
         role="dialog"
+        aria-modal="true"
         aria-label="Enter a code"
         className="flex w-72 flex-col gap-3 rounded-xl border border-zinc-700 bg-zinc-900 p-5 text-zinc-100"
         onSubmit={(e) => {

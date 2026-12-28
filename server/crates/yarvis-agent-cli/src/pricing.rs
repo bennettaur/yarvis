@@ -42,14 +42,16 @@ const RATES: &[(&str, Rates)] = &[
 
 const MOST_EXPENSIVE: Rates = rates(10.0, 50.0, 1.0);
 
-pub fn rates_for(model: Option<&str>) -> Rates {
-    let Some(model) = model else {
-        return MOST_EXPENSIVE;
-    };
+/// A model's rates, or `None` when it isn't listed.
+pub fn listed_rates(model: &str) -> Option<Rates> {
     RATES
         .iter()
         .find(|(prefix, _)| model.starts_with(prefix))
-        .map_or(MOST_EXPENSIVE, |(_, rates)| *rates)
+        .map(|(_, rates)| *rates)
+}
+
+pub fn rates_for(model: Option<&str>) -> Rates {
+    model.and_then(listed_rates).unwrap_or(MOST_EXPENSIVE)
 }
 
 /// The estimated USD cost of one API response's `usage` object.

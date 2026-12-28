@@ -57,6 +57,7 @@ pub mod startup;
 pub mod tasks;
 pub mod telegram;
 pub mod todos;
+pub mod verification_reports;
 pub mod verify;
 pub mod voice;
 pub mod web;
@@ -106,6 +107,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/azure", azure::router())
         .nest("/azure-boards", azure_boards::router())
         .nest("/chat", chat::router())
+        .nest("/decision-evals", chat::tool_review_evals::router())
         .nest("/decision-playground", agents::decision_playground_router())
         .nest("/decision-records", agents::decision_records_router())
         .nest("/factory", factory::router())
@@ -127,14 +129,20 @@ pub fn router(state: &AppState) -> Router<AppState> {
         )
         .nest("/pr", pr::routes::router())
         .nest("/pr-models", pr::model_routes::router())
+        .nest(
+            "/prevention-suggestions",
+            review_workspaces::verification::prevention::router(),
+        )
         .nest("/questions", questions::router())
         .nest("/repos", workspaces::routes::repos_router())
         .nest("/review-prep", review_prep::router())
         .nest("/review-workspaces", review_workspaces::routes::router())
         .nest("/revert-investigations", revert_investigation::router())
+        .nest("/scheduled-tasks", scheduled_tasks::routes::router())
         .nest("/signed-approvals", signed_approvals::router())
         .nest("/specialists", agents::router())
         .nest("/telegram", telegram::router())
+        .nest("/verification-reports", verification_reports::router())
         .nest("/wip", wip::router())
         .nest("/work-streams", work_streams::router())
         .nest("/workspaces", workspaces::routes::router())
@@ -257,12 +265,15 @@ pub fn is_web_link(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
+/// Lowercase hex, two characters a byte. Hashes in this form are stored and
+/// compared, so it must not change.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// 16 random bytes as 32 hex characters, for nonces and request ids.
 pub fn random_hex() -> String {
-    rand::random::<[u8; 16]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&rand::random::<[u8; 16]>())
 }
 
 /// The longest query an OAuth callback takes. Its query is a code, a state

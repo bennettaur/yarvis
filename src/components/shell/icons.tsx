@@ -22,6 +22,7 @@ export type IconName =
   | "jobs"
   | "sessions"
   | "headsdown"
+  | "reflect"
   | "coffee"
   | "factory"
   | "field"
@@ -166,6 +167,16 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <line x1="14" x2="14" y1="2" y2="6" />
       <line x1="8" x2="8" y1="10" y2="14" />
       <line x1="16" x2="16" y1="18" y2="22" />
+    </>
+  ),
+  // A balance: how the checks weighed up.
+  reflect: (
+    <>
+      <path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+      <path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" />
+      <path d="M7 21h10" />
+      <path d="M12 3v18" />
+      <path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" />
     </>
   ),
   // Headphones: working with the door closed.

@@ -77,7 +77,10 @@ export function fileNotices(files: {
 
 const money = (usd: number) => `$${usd.toFixed(2)}`;
 
-/** The estimate against the budget. The budget only warns: past it, the run still finishes. */
+/**
+ * The estimate, against the budget when the user set one (0 is none). The
+ * budget only warns: past it, the run still finishes.
+ */
 export function CostLine({
   estimatedCostUsd,
   budgetUsd,
@@ -89,7 +92,8 @@ export function CostLine({
 }) {
   return (
     <div>
-      Estimated cost: about {money(estimatedCostUsd)}, against a budget of {money(budgetUsd)}.
+      Estimated cost: about {money(estimatedCostUsd)}
+      {budgetUsd > 0 && `, against a budget of ${money(budgetUsd)}`}.
       {overBudget && " That's over the budget, and the run won't stop when it reaches it."}
     </div>
   );

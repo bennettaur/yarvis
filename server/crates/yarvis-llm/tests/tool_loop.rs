@@ -405,6 +405,7 @@ fn kinds(events: &[StreamEvent]) -> Vec<&'static str> {
             StreamEvent::ToolCall(_) => "tool-call",
             StreamEvent::ToolResult { .. } => "tool-result",
             StreamEvent::ToolError { .. } => "tool-error",
+            StreamEvent::ModelFinish { .. } => "model-finish",
             StreamEvent::StepFinish { .. } => "step-finish",
             StreamEvent::Finish(_) => "finish",
             StreamEvent::Abort => "abort",
@@ -432,10 +433,12 @@ async fn streams_a_turn_in_the_order_it_happened() {
             "text",
             "tool-call",
             "tool-call",
+            "model-finish",
             "tool-result",
             "tool-error",
             "step-finish",
             "text",
+            "model-finish",
             "step-finish",
             "finish"
         ]
@@ -445,6 +448,30 @@ async fn streams_a_turn_in_the_order_it_happened() {
     };
     assert_eq!(result.text, "Found it.");
     assert_eq!(result.response_messages.len(), 3);
+}
+
+#[tokio::test]
+async fn reports_a_steps_usage_even_when_the_turn_stops_while_its_tools_run() {
+    let hang = tool("hang", "", json!({"type": "object"}), |_, _| {
+        std::future::pending().boxed()
+    });
+    let model = Scripted::new(vec![Step::Reply(vec![call("c1", "hang", json!({}))])]);
+    let options = options(model, ToolSet::new([hang]));
+    let cancel = options.cancel.clone();
+    let mut stream = stream_text(options);
+    let mut events = Vec::new();
+    // The tool never ends, so without the event this would wait forever.
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("the step's usage")
+    {
+        if let StreamEvent::ModelFinish { usage: used, .. } = &event {
+            assert_eq!(*used, usage());
+            cancel.cancel();
+        }
+        events.push(event);
+    }
+    assert_eq!(kinds(&events), ["tool-call", "model-finish", "abort"]);
 }
 
 #[tokio::test]

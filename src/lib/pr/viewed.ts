@@ -100,6 +100,8 @@ export function usePrViewedFiles(ref: PrRef | null): {
   toggle: (path: string) => Promise<void>;
   /** Marks files viewed without unmarking any already marked. */
   markAllViewed: (paths: string[]) => Promise<void>;
+  /** Reads the set again: GitHub unmarks a file that a push changed. */
+  reload: () => Promise<void>;
 } {
   const [viewed, setLocal] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState<boolean>(ref !== null);
@@ -109,6 +111,16 @@ export function usePrViewedFiles(ref: PrRef | null): {
   // what it is about to write before React gets round to rendering it.
   const mirror = useRef(viewed);
   mirror.current = viewed;
+
+  /** Lets a reload wait for the writes under way, and tell when another one started. */
+  const writes = useRef({ started: 0, running: new Set<Promise<unknown>>() });
+  const track = useCallback((write: Promise<unknown>) => {
+    const { running } = writes.current;
+    writes.current.started++;
+    running.add(write);
+    const done = () => running.delete(write);
+    write.then(done, done);
+  }, []);
 
   const apply = useCallback((next: Set<string>) => {
     mirror.current = next;
@@ -156,8 +168,10 @@ export function usePrViewedFiles(ref: PrRef | null): {
       if (nextViewed) next.add(path);
       else next.delete(path);
       apply(next);
+      const write = setViewed(ref, path, nextViewed);
+      track(write);
       try {
-        await setViewed(ref, path, nextViewed);
+        await write;
       } catch (e) {
         const rolledBack = new Set(mirror.current);
         if (nextViewed) rolledBack.delete(path);
@@ -166,7 +180,7 @@ export function usePrViewedFiles(ref: PrRef | null): {
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [ref, apply],
+    [ref, apply, track],
   );
 
   // Advancing a guided-review step marks the files that step covered, which is
@@ -186,15 +200,37 @@ export function usePrViewedFiles(ref: PrRef | null): {
       for (const p of added) optimistic.add(p);
       apply(optimistic);
 
-      const failed = await markManyViewed(ref, added);
+      const write = markManyViewed(ref, added);
+      track(write);
+      const failed = await write;
       if (failed.length === 0) return;
       const rolledBack = new Set(mirror.current);
       for (const p of failed) rolledBack.delete(p);
       apply(rolledBack);
       setError(`Could not mark ${failed.length} file(s) viewed`);
     },
-    [ref, apply],
+    [ref, apply, track],
   );
 
-  return { viewed, loading, error, toggle, markAllViewed };
+  const refKeyNow = useRef(key);
+  refKeyNow.current = key;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on refKey, not ref identity
+  const reload = useCallback(async () => {
+    if (!ref) return;
+    try {
+      let seen: number;
+      let next: Set<string>;
+      do {
+        await Promise.allSettled(writes.current.running);
+        seen = writes.current.started;
+        next = await listViewed(ref);
+        if (refKeyNow.current !== key) return;
+      } while (seen !== writes.current.started);
+      apply(next);
+    } catch (e) {
+      if (refKeyNow.current === key) setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [key, apply]);
+
+  return { viewed, loading, error, toggle, markAllViewed, reload };
 }

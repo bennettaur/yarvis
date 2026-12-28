@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::service::{StartDeps, detect_reverts, settle_finished};
 use crate::features::jobs::schedule::JobSchedule;
-use crate::features::jobs::scheduler::{JobDefinition, JobResult};
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
 const HOUR: chrono::Duration = chrono::Duration::hours(1);
 
@@ -62,6 +62,7 @@ pub fn revert_investigation_job(deps: StartDeps) -> JobDefinition {
             .boxed()
         }),
         lease: None,
+        lane: JobLane::Independent,
     }
 }
 

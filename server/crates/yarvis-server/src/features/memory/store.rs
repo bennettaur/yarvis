@@ -113,6 +113,8 @@ pub struct MemoryListOptions {
     /// the query, so a caller filtering an upper bound afterwards would get
     /// the newest rows and then discard them.
     pub until: Option<DateTime<Utc>>,
+    /// Apply `since` and `until` to when the claim starts holding instead.
+    pub by_valid_from: bool,
     /// Defaults to 100.
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -441,11 +443,16 @@ impl MemoryStore {
                 .push_bind(kind_strings(&options.kinds))
                 .push(")");
         }
+        let date = if options.by_valid_from {
+            "valid_from"
+        } else {
+            "created_at"
+        };
         if let Some(since) = options.since {
-            sql.push(" AND created_at >= ").push_bind(since);
+            sql.push(format!(" AND {date} >= ")).push_bind(since);
         }
         if let Some(until) = options.until {
-            sql.push(" AND created_at <= ").push_bind(until);
+            sql.push(format!(" AND {date} <= ")).push_bind(until);
         }
         if !options.include_superseded {
             sql.push(" AND superseded_at IS NULL");
