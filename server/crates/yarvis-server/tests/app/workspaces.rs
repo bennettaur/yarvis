@@ -411,6 +411,60 @@ async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_o
 }
 
 #[tokio::test]
+async fn turns_on_a_built_in_decision_check_by_its_id() {
+    let (api, _root) = api().await;
+    let (status, shipped) = api
+        .call("GET", "/api/repos/builtin-decision-checks", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shipped}");
+    let ids: Vec<_> = shipped
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert_eq!(ids, ["malicious-intent", "low-value-tests"]);
+    assert_eq!(shipped[0]["definition"], Value::Null);
+    assert!(shipped[1]["definition"].is_string() && shipped[1]["paths"][0].is_string());
+
+    let path = format!("/api/repos/{}", widget(&api).await["id"].as_str().unwrap());
+    let save = async |checks: Value| {
+        api.call("PATCH", &path, Some(json!({ "decisionChecks": checks })))
+            .await
+    };
+    let id_only = json!({ "name": "", "question": "", "builtin": "low-value-tests" });
+    let (status, saved) = save(json!([id_only])).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let stored = &saved["decisionChecks"][0];
+    assert_eq!(stored["name"], "Low-value tests");
+    assert_eq!(stored["paths"], shipped[1]["paths"]);
+    let question = stored["question"].as_str().unwrap();
+    assert!(question.contains(shipped[1]["definition"].as_str().unwrap()));
+    assert_eq!(stored.get("definition"), None);
+
+    let unknown = json!({ "name": "Later", "question": "Any?", "paths": [], "builtin": "later" });
+    let (status, error) = save(json!([unknown])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/repos",
+            Some(json!({ "cloneUrl": "git@github.com:o/other.git", "decisionChecks": [unknown] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // One a newer version stored survives a save from this one.
+    sqlx::query("UPDATE repos SET decision_checks = $1")
+        .bind(json!([unknown]))
+        .execute(api.db())
+        .await
+        .unwrap();
+    let (status, kept) = save(json!([unknown, id_only])).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["decisionChecks"][0], unknown);
+}
+
+#[tokio::test]
 async fn stores_playbooks_given_when_a_repo_is_created_and_lists_none_as_an_empty_set() {
     let (api, _root) = api().await;
     let bare = widget(&api).await;

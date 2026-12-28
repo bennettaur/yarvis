@@ -1,4 +1,4 @@
-//! Experimental: asks the decision model the repo's own yes/no questions
+//! Experimental: asks the decision model the repo's yes/no questions
 //! (`workspaces/decision_checks.rs`) about a PR, one changed file at a time.
 //!
 //! Kept apart from the verification report: a run is its own `agent_runs`
@@ -196,10 +196,15 @@ async fn newest_run(
     .await
 }
 
+/// The repo's checks as they are asked. An answer is kept with this text, so
+/// one to wording that has changed since, the app's included, isn't shown.
 async fn repo_checks(db: &PgPool, pr: &ReviewWorkspacePr) -> ReviewResult<Vec<DecisionCheck>> {
     Ok(find_repo_for_pr(db, &locator_for(&pr.pr_ref))
         .await?
-        .map(|repo| repo.decision_checks)
+        .map(|repo| {
+            let checks = repo.decision_checks.iter();
+            checks.map(DecisionCheck::as_asked).collect()
+        })
         .unwrap_or_default())
 }
 
@@ -1123,7 +1128,7 @@ mod tests {
         DecisionCheck {
             name: name.into(),
             question: "Any?".into(),
-            paths: vec![],
+            ..Default::default()
         }
     }
 

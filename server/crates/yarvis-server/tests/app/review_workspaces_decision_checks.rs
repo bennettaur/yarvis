@@ -468,6 +468,83 @@ async fn an_answer_isnt_shown_for_a_reworded_check() {
 }
 
 #[tokio::test]
+async fn a_built_in_is_asked_with_the_users_definition_and_the_patch_stays_fenced() {
+    let own = "Any test that sleeps.";
+    let checks = Checks::new(
+        "ollama",
+        json!([{ "name": "", "question": "", "builtin": "low-value-tests",
+                 "definition": own, "paths": ["src/a.ts"], "ownPaths": true }]),
+    )
+    .await;
+    checks.says("yes");
+    assert_eq!(checks.result().await["status"], "failed");
+    let calls = checks.model.calls();
+    assert_eq!(calls.len(), 1);
+    let system = calls[0]["messages"][0]["content"].as_str().unwrap();
+    let prompt = calls[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(system.contains("add or edit a test that is low value"));
+    assert!(system.contains(own), "{system}");
+    // The shipped definition isn't sent beside it.
+    assert!(!system.contains("asserts only what a mock returns"));
+    assert!(prompt.starts_with("<patch-") && !system.contains("export const b = 3;"));
+
+    let read = checks.read().await;
+    assert_eq!(read["checks"][0]["name"], "Low-value tests");
+}
+
+#[tokio::test]
+async fn an_answer_to_wording_the_app_has_since_changed_isnt_shown() {
+    let intent = json!([{ "name": "", "question": "", "builtin": "malicious-intent" }]);
+    let checks = Checks::new("ollama", intent).await;
+    checks.says("no");
+    checks.result().await;
+    let answered = checks.read().await;
+    assert!(answered["checks"][0]["result"].is_object(), "{answered}");
+
+    // An out-of-date copy in the repo's row changes nothing: it isn't asked.
+    let db = checks.env.api.db();
+    sqlx::query(
+        "UPDATE repos SET decision_checks =
+             jsonb_set(decision_checks, '{0,question}', '\"An older question?\"')",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(checks.read().await["checks"], answered["checks"]);
+
+    // An answer given to an older version's wording.
+    sqlx::query(
+        "UPDATE agent_runs SET result =
+             jsonb_set(result, '{0,check,question}', '\"An older question?\"')
+         WHERE kind = 'decision-checks'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let read = checks.read().await;
+    assert_eq!(read["checks"][0]["result"], Value::Null);
+    assert_eq!(read["resultModel"], Value::Null);
+}
+
+#[tokio::test]
+async fn malicious_intent_judges_lockfiles_and_every_other_file() {
+    let env = Env::new().await;
+    env.remote.push_to_pr("web/package-lock.json", "{}\n");
+    let intent = json!({ "name": "", "question": "", "builtin": "malicious-intent" });
+    let every = check("Every file", "Any?", &[]);
+    let checks = Checks::on(env, "ollama", json!([intent, every])).await;
+    checks.says("no");
+    checks.result().await;
+    let read = checks.read().await;
+    let count = |i: usize, field: &str| read["checks"][i]["result"][field].as_u64().unwrap();
+    assert_eq!(count(0, "skippedLockfiles"), 0, "{read}");
+    assert_eq!(count(1, "skippedLockfiles"), 1, "{read}");
+    // The same files as a check with no patterns, and the lockfile too.
+    assert!(count(1, "passedFiles") > 1, "{read}");
+    assert_eq!(count(0, "passedFiles"), count(1, "passedFiles") + 1);
+}
+
+#[tokio::test]
 async fn two_starts_at_once_make_one_run() {
     let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
     checks.model.stuck();
