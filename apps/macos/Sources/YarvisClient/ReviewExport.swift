@@ -297,10 +297,15 @@ private func approachSection(_ approach: VerificationApproach?) -> String? {
 private func flowSection(_ flow: VerificationFlow?) -> String? {
     guard let flow else { return nil }
     var parts = ["## Flow diagram: \(line(flow.title))", quoted(flow.explanation)]
-    if !flow.mermaid.isEmpty {
-        parts.append(fenced(flow.mermaid, "mermaid"))
+    let mermaid = flow.graph.map(graphMermaid) ?? flow.mermaid
+    if !mermaid.isEmpty {
+        parts.append(fenced(mermaid, "mermaid"))
     } else if flow.tooLarge == true {
         parts.append("The diagram was too large and was dropped.")
+    }
+    let unchecked = flow.graph.map(uncheckedSteps) ?? []
+    if !unchecked.isEmpty {
+        parts.append("Not checked, because the diff of their file is missing or cut short: \(unchecked.map(code).joined(separator: ", ")).")
     }
     return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
 }

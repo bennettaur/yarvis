@@ -1452,6 +1452,14 @@ describe("resultVerdict", () => {
       ],
       [
         "flow",
+        {
+          ...base,
+          flow: { title: "", explanation: "", mermaid: "", graph: { nodes: [], edges: [] } },
+        },
+        { text: "Drawn", tone: "muted" },
+      ],
+      [
+        "flow",
         { ...base, flow: { title: "", explanation: "", mermaid: "" } },
         { text: "Not drawn", tone: "muted" },
       ],

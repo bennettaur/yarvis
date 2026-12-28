@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { uncheckedSteps } from "../../../lib/pr/flowDiagram";
 import type { VerificationFlow } from "../../../lib/reviewWorkspaces/verification";
+import FlowGraph from "../../pr/FlowGraph";
 
-/** The flowchart forms the flow agent is told to write; anything else is shown as source only. */
+/** The only Mermaid diagrams drawn; anything else is shown as source only. */
 const FLOWCHART = /^(flowchart|graph)\s/;
 
 /**
@@ -36,8 +38,36 @@ async function renderSvg(source: string): Promise<string> {
 
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
-/** The report's flow section: the diagram, what it shows, and its source to fall back on. */
+/** The report's flow section: the diagram and what it shows. */
 export default function FlowDiagram({ flow }: { flow: VerificationFlow }) {
+  const { graph } = flow;
+  if (!graph) return <MermaidFlow flow={flow} />;
+  const changed = graph.nodes.filter((n) => n.changed).length;
+  const unchecked = uncheckedSteps(graph);
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-medium text-zinc-200">{flow.title}</p>
+      <p className="text-xs text-zinc-400">{flow.explanation}</p>
+      <p className="text-xs text-zinc-400">
+        {graph.nodes.length} {graph.nodes.length === 1 ? "step" : "steps"}, {changed} on lines this
+        pull request changes (solid blue).
+      </p>
+      {unchecked.length > 0 && (
+        <p className="text-xs text-amber-300">
+          Not checked, because the diff of their file is missing or cut short:{" "}
+          {unchecked.join(", ")}.
+        </p>
+      )}
+      <FlowGraph graph={graph} />
+    </div>
+  );
+}
+
+/**
+ * A flow without a graph: an older report's Mermaid, drawn with its source to
+ * fall back on, or only the title and explanation when there was no flow to draw.
+ */
+function MermaidFlow({ flow }: { flow: VerificationFlow }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const source = flow.mermaid;

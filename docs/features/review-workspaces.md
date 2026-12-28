@@ -1203,9 +1203,18 @@ decision model is sent the changed code; a local one keeps it on your machine.
 The verification checklist's **Flow diagram** check traces the whole flow the
 change sits in, not just the diff. An agent (Claude Code, on the PR's
 checkout) follows the changed code up to what starts the flow (a route, a job,
-a UI action) and down to where it ends. It draws the flow as a Mermaid
-flowchart with the changed steps highlighted, plus a short explanation. Like
-any check, it runs from its row on the checklist, but it starts unticked.
+a UI action) and down to where it ends. It answers with the flow's steps, the
+arrows between them, and a short explanation, and Yarvis draws them. Like any
+check, it runs from its row on the checklist, but it starts unticked.
+
+Solid blue steps are ones the PR changes. Yarvis works that out itself, by
+comparing the file and lines given for each step with the PR's diff, so the
+agent can't mark a step as changed. The names, lines and arrows are still the
+agent's, and can be wrong, so each step shows its file and lines for you to
+check. A changed step can still be left unhighlighted when it has no lines, or
+spans over 200 (then only its first line counts). When the diff of a step's
+file is missing or cut short, as for a file git calls binary, Yarvis can't tell
+whether the step changed, and lists it above the diagram as not checked.
 
 The diagram isn't drawn in the report. It has its own tab: **Open** on the
 check's row, or **Flow diagram** in the PR's nav, opens it. The tab follows a
@@ -1213,14 +1222,17 @@ running check and says when the last run failed, was cancelled or gave no
 diagram. Through all of these it keeps the last diagram shown, marked when it
 was made for an older head. **Open checklist** takes you back to run it again.
 
-Its Mermaid source is under the diagram. A diagram that isn't a flowchart, or
-is too long, isn't drawn, and the tab says so. The diagram is model-written
-from the PR's code, so it is drawn in Mermaid's strict mode and shown as an
-image, where it can't run anything.
+Older reports hold a Mermaid flowchart instead, in which the agent marked the
+changed steps. It is drawn in Mermaid's strict mode and shown as an image,
+where it can't run anything, with its source under it. One that isn't a
+flowchart, or was too long, isn't drawn, and the tab says so. Run the check
+again for a diagram checked against the diff.
 
-This is a different diagram from the one that comes with a guided review,
-shown in the PRs tab and the **Guided review** tab (see
-[See the flow diagram](pr-review.md#see-the-flow-diagram)).
+A report copied as Markdown has the diagram as Mermaid.
+
+This is a different diagram from the guided review's, which shows the pieces of
+code the change touches. That one is in the PRs tab and the **Guided review**
+tab (see [See the flow diagram](pr-review.md#see-the-flow-diagram)).
 
 ### Mutation testing
 

@@ -1,20 +1,10 @@
-import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createElement } from "react";
 import type { PrGuideGraph } from "../../lib/pr/flowDiagram";
 import type { PrGuide } from "../../lib/pr/guide";
+import { drawnNodes } from "../../test/flowGraph";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
-
-// Excalidraw needs a real canvas, which happy-dom does not have, so the lazy
-// chunk is replaced with a stand-in that shows what it was handed. It throws
-// on a node named "throws", so the error boundary can be tested.
-mock.module("./PrFlowDiagram", () => ({
-  default: ({ graph }: { graph: PrGuideGraph }) => {
-    if (graph.nodes.some((n) => n.id === "throws")) throw new Error("diagram broke");
-    return createElement("div", { "data-diagram": graph.nodes.map((n) => n.id).join(",") });
-  },
-}));
-
-const { default: PrFlowDiagramSection } = await import("./PrFlowDiagramSection");
+import PrFlowDiagramSection from "./PrFlowDiagramSection";
 
 const graph: PrGuideGraph = {
   nodes: [
@@ -92,18 +82,16 @@ describe("PrFlowDiagramSection", () => {
     unmount = mounted.unmount;
     const button = mounted.host.querySelector("button")!;
     expect(button.getAttribute("aria-expanded")).toBe("false");
-    expect(mounted.host.querySelector("[data-diagram]")).toBeNull();
+    expect(drawnNodes(mounted.host)).toBeNull();
 
     button.click();
     // The lazy chunk resolves on its own schedule; the loading line shows meanwhile.
-    await waitFor(() => !!mounted.host.querySelector("[data-diagram]"), "the diagram");
+    await waitFor(() => drawnNodes(mounted.host) !== null, "the diagram");
     expect(button.getAttribute("aria-expanded")).toBe("true");
-    expect(mounted.host.querySelector("[data-diagram]")?.getAttribute("data-diagram")).toBe(
-      "route,store",
-    );
+    expect(drawnNodes(mounted.host)).toEqual(["route", "store"]);
 
     button.click();
     await new Promise((r) => setTimeout(r, 50));
-    expect(mounted.host.querySelector("[data-diagram]")).toBeNull();
+    expect(drawnNodes(mounted.host)).toBeNull();
   });
 });
