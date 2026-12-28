@@ -1,6 +1,7 @@
 //! Workspaces: repos checked out side by side, their agent sessions and PRs.
 
 pub mod activity;
+pub mod agent_activity;
 pub mod agent_busy;
 pub mod agent_session_ingest;
 pub mod agent_sessions;

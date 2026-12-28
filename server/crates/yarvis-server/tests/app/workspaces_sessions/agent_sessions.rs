@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tower::ServiceExt;
 use uuid::Uuid;
+use yarvis_server::features::attention::permissions::{NewPermissionRequest, PermissionDecision};
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::agent_sessions::*;
 use yarvis_server::features::workspaces::claude_session::*;
@@ -268,6 +269,51 @@ async fn registers_a_started_session_with_its_pid() {
     assert_eq!(live[0].pid, me());
     assert_eq!(live[0].source.as_deref(), Some("startup"));
     assert!(live[0].primary);
+}
+
+#[tokio::test]
+async fn forgets_prompts_handed_back_to_a_terminal_when_its_session_starts_or_ends() {
+    let c = Ctx::new().await;
+    let store = &c.api.state.attention_permissions;
+    let hold = || {
+        let request = NewPermissionRequest {
+            session_key: agent_tab(),
+            workspace_id: None,
+            workspace_name: None,
+            tool_name: "Bash".into(),
+            tool_input: serde_json::Map::new(),
+            cwd: None,
+            permission_mode: None,
+            last_reply: None,
+            last_prompt: None,
+        };
+        store.park(request).unwrap()
+    };
+    let hand_back = || {
+        let parked = hold();
+        assert!(store.decide(&parked.info.id, PermissionDecision::Terminal));
+    };
+    let in_pane = Hook {
+        session_key: Some(pane()),
+        ..Hook::default()
+    };
+
+    hand_back();
+    c.hook(start("pane"), in_pane).await;
+    c.hook(start_from("s1", "compact"), Hook::default()).await;
+    assert!(store.waiting_sessions().contains(&agent_tab()));
+    c.hook(start("s1"), Hook::default()).await;
+    assert!(store.waiting_sessions().is_empty());
+
+    hand_back();
+    c.hook(end("s1", "logout"), Hook::default()).await;
+    assert!(store.waiting_sessions().is_empty());
+
+    // One still held here stays, since its own hook says when it is over.
+    let _held = hold();
+    c.hook(start("s2"), Hook::default()).await;
+    c.hook(end("s2", "logout"), Hook::default()).await;
+    assert!(store.has_pending(&agent_tab()));
 }
 
 #[tokio::test]
