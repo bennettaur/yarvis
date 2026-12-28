@@ -170,7 +170,7 @@ async fn run(
     requests.close();
     // tmux can end before an open it was started for is read, and that viewer
     // needs to know whether the pane closed too.
-    while let Ok(request) = requests.try_recv() {
+    while let Some(request) = requests.recv().await {
         actor.on_request(request);
     }
     // tmux leaves once its input closes and its output is read. Unread output
@@ -408,7 +408,8 @@ impl Actor {
         };
         match command {
             Command::ListPanes if !failed => self.on_panes(&blocks[0]),
-            // As when the session ended while this client was attaching.
+            // Usually the session ended while this client was attaching. The
+            // listing after the loop tells whether the panes did.
             Command::ListPanes if !self.ready => self.refused = true,
             Command::Pause(id) => {
                 if let Some(Slot::Opening(opening)) = self.panes.get_mut(&id) {
