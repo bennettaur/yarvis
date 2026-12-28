@@ -40,6 +40,9 @@ On this page:
      PRs run when none are picked, by review prep among others. Untouched, it
      uses Yarvis's defaults. Repo verification runs only when ticked here; see
      [Repo and playbook verification](review-workspaces.md#repo-and-playbook-verification).
+   - **Decision checks** (optional, experimental). Your own yes/no questions
+     about its PRs. See
+     [Decision checks](review-workspaces.md#decision-checks-experimental).
 3. Optional: install the GitHub CLI and the stack extension for the
    [Stack tab](#stacked-pull-requests)'s grouping and merge button:
    ```bash

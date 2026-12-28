@@ -8,6 +8,7 @@ pub mod brief;
 pub mod claude_assets;
 pub mod claude_session;
 pub mod claude_settings;
+pub mod decision_checks;
 pub mod disk;
 pub mod env_file;
 pub mod env_template;

@@ -47,6 +47,7 @@ import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
+import DecisionChecks from "./DecisionChecks";
 import DecisionPanel from "./DecisionPanel";
 import {
   type FeedbackController,
@@ -1021,6 +1022,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               claimProof={claimProof || undefined}
             />
           )}
+          <DecisionChecks workspaceId={workspaceId} pr={pr} onOpen={open} />
         </div>
       </div>
       {/* Capped by the pane, not the window, so an open form never covers the whole report. */}

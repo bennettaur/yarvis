@@ -141,11 +141,11 @@ pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
 /// Ollama's context window for a decision call. Its default can be smaller
 /// than a review prompt, and Ollama drops the overflow from the front without
 /// an error, which is where the instructions sit.
-const OLLAMA_NUM_CTX: u32 = 8192;
+pub const OLLAMA_NUM_CTX: u32 = 8192;
 
 /// A verdict is a few booleans and a sentence; anything longer is a model
 /// looping.
-const OLLAMA_NUM_PREDICT: u32 = 256;
+pub const OLLAMA_NUM_PREDICT: u32 = 256;
 
 /// The saved decision model, or `None` when none is saved or it is no longer
 /// a usable `decision` model: untagged in the catalogue, or its provider lost

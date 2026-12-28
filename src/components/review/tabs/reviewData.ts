@@ -27,6 +27,10 @@ import {
   useReviewChangedFiles,
 } from "../../../lib/reviewWorkspaces/cache";
 import {
+  type DecisionChecksState,
+  getDecisionChecks,
+} from "../../../lib/reviewWorkspaces/decisionChecks";
+import {
   listReviewDrafts,
   type ReviewDraft,
   type ReviewDrafts,
@@ -120,6 +124,18 @@ export function useMutationTesting(
   return useCachedResource(
     mutationKey(prId),
     () => getMutationTesting(workspaceId, prId),
+    SIDECAR_FRESHNESS,
+  );
+}
+
+/** The repo's decision checks and their newest answers on the PR. */
+export function useDecisionChecks(
+  workspaceId: string,
+  prId: string,
+): Resource<DecisionChecksState> {
+  return useCachedResource(
+    `${reviewWorkspacePrefix(prId)}decision-checks`,
+    () => getDecisionChecks(workspaceId, prId),
     SIDECAR_FRESHNESS,
   );
 }

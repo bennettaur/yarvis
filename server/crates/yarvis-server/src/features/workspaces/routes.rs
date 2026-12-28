@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::decision_checks::{DecisionCheck, normalize_decision_checks};
 use super::env_file::{fill_env_file, remove_env_file};
 use super::env_template::{self, EnvTemplate, check_env_path, check_ttl};
 use super::harnesses::{harness_user_launchable, is_valid_harness_id};
@@ -168,6 +169,7 @@ struct CreateRepoBody {
     tracker: Option<RepoTracker>,
     playbooks: Option<PlaybookInput>,
     verification_checks: Option<Vec<String>>,
+    decision_checks: Option<Vec<DecisionCheck>>,
     /// `KEY=op://vault/item/field` and `KEY=value` lines; null clears it.
     #[serde(default)]
     env_template: Patch<String>,
@@ -230,6 +232,14 @@ fn validated_playbooks(playbooks: Option<PlaybookInput>) -> ApiResult<Option<Val
         .transpose()
 }
 
+fn validated_decision_checks(
+    checks: Option<Vec<DecisionCheck>>,
+) -> ApiResult<Option<Vec<DecisionCheck>>> {
+    checks
+        .map(|c| normalize_decision_checks(c).map_err(ApiError::bad_request))
+        .transpose()
+}
+
 async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let body: CreateRepoBody = json_body(&body)?;
     if body.clone_url.is_empty() {
@@ -247,6 +257,7 @@ async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Re
             .verification_checks
             .map(verification_checks)
             .transpose()?,
+        decision_checks: validated_decision_checks(body.decision_checks)?.unwrap_or_default(),
         env: validated_env_settings(body.env_template, body.env_path, body.env_ttl_minutes)?,
     };
     let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
@@ -301,6 +312,8 @@ struct UpdateRepoBody {
     /// Null goes back to the app's defaults; leaving it out keeps it.
     #[serde(default)]
     verification_checks: Patch<Vec<String>>,
+    /// Replaces every decision check.
+    decision_checks: Option<Vec<DecisionCheck>>,
     /// `user` or `app`: how factory builds on this repo reach GitHub.
     github_identity: Option<GithubIdentity>,
     /// The least builder isolation factory runs on this repo get. Null
@@ -345,6 +358,7 @@ async fn update_repo(
         tracker,
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
+        decision_checks: validated_decision_checks(body.decision_checks)?,
         github_identity: body.github_identity,
         min_builder_isolation: body.min_builder_isolation.into_option(),
         container_builds: body.container_builds,

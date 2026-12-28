@@ -46,6 +46,7 @@ use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
+pub use self::floor::is_binary_type;
 use self::reviewer::DIFF_FILE;
 pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};

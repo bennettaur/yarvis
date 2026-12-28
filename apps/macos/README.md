@@ -297,7 +297,7 @@ Native:
   DevOps).
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
-    graph, Story, Verification with the decision panel and Copy as
+    graph, Story, Verification with the decision panel, decision checks and Copy as
     Markdown, Flow diagram, Mutation testing, Ask Claude (one read-only
     session per workspace), the connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
@@ -503,7 +503,7 @@ Native:
     secrets, Connect); Yarvis's own MCP endpoint, with its token masked
     until shown; and the tool manager.
   - Repositories: repos (scripts, env template, issues, tracker,
-    protected paths, playbooks, verification checks, who the factory builds
+    protected paths, playbooks, verification checks, decision checks, who the factory builds
     as and how isolated its builders are, and Require a signed approval on a
     repo that builds as the yarvis GitHub App), the workspace agent with its
     harnesses and their secrets, allowed slash commands, channel messaging,

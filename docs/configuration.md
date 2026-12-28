@@ -592,7 +592,10 @@ The tabs in **Settings**, in order:
    groups start collapsed.
 4. **Repositories.** The repos workspaces can use, with each repo's setup and
    run scripts, ticket tracker, verification checks (which report checks
-   its PRs run by default) and playbooks (a prompt of up to 4000
+   its PRs run by default), decision checks (experimental yes/no questions the
+   decision model answers about its PRs; see
+   [Decision checks](features/review-workspaces.md#decision-checks-experimental))
+   and playbooks (a prompt of up to 4000
    characters for each step of shipping a PR, from CI and review to
    deploying, monitoring and reverting, plus one for verifying a PR; they live with the repo in the
    database, not in `settings.json`, and agents read them only through the

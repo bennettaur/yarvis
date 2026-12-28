@@ -384,6 +384,33 @@ async fn saves_a_repos_verification_checks_in_report_order_and_null_goes_back_to
 }
 
 #[tokio::test]
+async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_out() {
+    let (api, _root) = api().await;
+    let repo = widget(&api).await;
+    assert_eq!(repo["decisionChecks"], json!([]));
+    let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
+    let check = json!({ "name": "Logs", "question": "Does it log a token?", "paths": ["src/**"] });
+
+    let (_, set) = api
+        .call("PATCH", &path, Some(json!({ "decisionChecks": [check] })))
+        .await;
+    assert_eq!(set["decisionChecks"], json!([check]));
+    let (_, renamed) = api
+        .call("PATCH", &path, Some(json!({ "name": "renamed" })))
+        .await;
+    assert_eq!(renamed["decisionChecks"], json!([check]));
+    let unnamed = json!({ "decisionChecks": [{ "name": "", "question": "Any?" }] });
+    assert_eq!(
+        api.call("PATCH", &path, Some(unnamed)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, cleared) = api
+        .call("PATCH", &path, Some(json!({ "decisionChecks": [] })))
+        .await;
+    assert_eq!(cleared["decisionChecks"], json!([]));
+}
+
+#[tokio::test]
 async fn stores_playbooks_given_when_a_repo_is_created_and_lists_none_as_an_empty_set() {
     let (api, _root) = api().await;
     let bare = widget(&api).await;

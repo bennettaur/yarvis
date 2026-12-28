@@ -19,6 +19,7 @@ type MutationConfigApi = typeof import("../lib/pr/mutationTestingConfig");
 type SinceReviewApi = typeof import("../lib/reviewWorkspaces/sinceReview");
 type RereviewApi = typeof import("../lib/reviewWorkspaces/rereview");
 type PrModelsApi = typeof import("../lib/pr/models");
+type DecisionChecksApi = typeof import("../lib/reviewWorkspaces/decisionChecks");
 type Overrides = Partial<
   ReviewApi &
     VerificationApi &
@@ -28,7 +29,8 @@ type Overrides = Partial<
     MutationConfigApi &
     SinceReviewApi &
     RereviewApi &
-    PrModelsApi
+    PrModelsApi &
+    DecisionChecksApi
 >;
 
 // Copied, not kept as the module namespaces: those are live, so once the mocks
@@ -43,6 +45,7 @@ const mutationConfig = { ...(await import("../lib/pr/mutationTestingConfig")) };
 const sinceReview = { ...(await import("../lib/reviewWorkspaces/sinceReview")) };
 const rereview = { ...(await import("../lib/reviewWorkspaces/rereview")) };
 const prModels = { ...(await import("../lib/pr/models")) };
+const decisionChecks = { ...(await import("../lib/reviewWorkspaces/decisionChecks")) };
 let overrides: Overrides = {};
 
 export function stubReviewApi(next: Overrides): void {
@@ -118,6 +121,12 @@ mock.module("../lib/reviewWorkspaces/rereview", () => ({
   ...rereview,
   latestRereview: through(rereview, "latestRereview"),
   startRereview: through(rereview, "startRereview"),
+}));
+
+mock.module("../lib/reviewWorkspaces/decisionChecks", () => ({
+  ...decisionChecks,
+  getDecisionChecks: through(decisionChecks, "getDecisionChecks"),
+  startDecisionChecks: through(decisionChecks, "startDecisionChecks"),
 }));
 
 mock.module("../lib/pr/models", () => ({

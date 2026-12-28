@@ -40,6 +40,11 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
     private(set) var mutation: MutationTestingState?
     private(set) var mutationError: String?
+    private(set) var decisionChecks: DecisionChecksState?
+    private(set) var decisionChecksError: String?
+    /// Why the last start or cancel failed.
+    private(set) var decisionChecksActionError: String?
+    private(set) var startingDecisionChecks = false
     /// The Yarvis workspace on this PR's branch, which findings can be added to.
     private(set) var linked: WorkspaceForPr?
     private(set) var posts: [String: ReviewPostState] = [:]
@@ -98,11 +103,13 @@ final class ReviewVerificationModel: ReviewTabModel {
             }
         }
         loadMutation()
+        loadDecisionChecks()
     }
 
     func stop() {
         for task in tasks.values { task.cancel() }
         tasks = [:]
+        startingDecisionChecks = false
         evidenceLoading = false
         starting = false
         deciding = false
@@ -129,6 +136,43 @@ final class ReviewVerificationModel: ReviewTabModel {
             } catch {
                 mutationError = error.localizedDescription
             }
+        }
+    }
+
+    func loadDecisionChecks() {
+        run("decision-checks") { [self] in
+            do {
+                decisionChecks = try await client.decisionChecks(workspaceId: workspaceId, prId: prId)
+                decisionChecksError = nil
+            } catch {
+                if !Task.isCancelled { decisionChecksError = error.localizedDescription }
+            }
+        }
+    }
+
+    func startDecisionChecks() {
+        startingDecisionChecks = true
+        decisionChecksActionError = nil
+        run("start-decision-checks") { [self] in
+            do {
+                try await client.startDecisionChecks(workspaceId: workspaceId, prId: prId)
+            } catch {
+                if !Task.isCancelled { decisionChecksActionError = error.localizedDescription }
+            }
+            startingDecisionChecks = false
+            loadDecisionChecks()
+        }
+    }
+
+    func cancelDecisionChecks(runId: String) {
+        decisionChecksActionError = nil
+        run("cancel-decision-checks") { [self] in
+            do {
+                try await client.cancelAgentRun(id: runId)
+            } catch {
+                if !Task.isCancelled { decisionChecksActionError = error.localizedDescription }
+            }
+            loadDecisionChecks()
         }
     }
 
@@ -310,6 +354,7 @@ struct ReviewVerificationTab: View {
         }
         .reviewPoll(context, while: anyRunning) { pr.loadChecklist(force: true) }
         .reviewPoll(context, while: mutationRunning) { model.loadMutation() }
+        .reviewPoll(context, while: model.decisionChecks?.run?.status == "running") { model.loadDecisionChecks() }
     }
 
     @ViewBuilder private func content(_ model: ReviewVerificationModel, _ checklist: VerificationChecklist) -> some View {
@@ -349,6 +394,7 @@ struct ReviewVerificationTab: View {
             Divider()
             ReviewReportView(report: report, ctx: reportContext(model, currentSections, upstack))
         }
+        ReviewDecisionChecks(model: model, pr: pr, ctx: reportContext(model, currentSections, upstack))
     }
 
     private func reportContext(_ model: ReviewVerificationModel, _ current: Set<String>,
