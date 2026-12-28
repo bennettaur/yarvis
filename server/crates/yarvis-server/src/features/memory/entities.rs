@@ -171,9 +171,16 @@ pub struct NamedEntity {
     pub kind: EntityType,
     /// A key was given but isn't one that can be stored.
     pub key_ignored: bool,
-    /// An entity id was given but there is no such entity.
-    pub id_unknown: bool,
+    /// Why the entity id given wasn't used.
+    pub id_ignored: Option<IdIgnored>,
     pub link: EntityLink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdIgnored {
+    Unknown,
+    /// The entity exists, but this store may not give it another name by id.
+    NewName,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -238,11 +245,22 @@ enum Resolved {
 #[derive(Clone)]
 pub struct EntityStore {
     pool: PgPool,
+    ids_add_names: bool,
 }
 
 impl EntityStore {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            ids_add_names: true,
+        }
+    }
+
+    /// An entity id then links only a name the entity already has. A wrong name
+    /// added by id would also match every later memory that uses it.
+    pub fn without_new_names_by_id(mut self) -> Self {
+        self.ids_add_names = false;
+        self
     }
 
     /// Records what a memory names, in place of anything recorded for it
@@ -309,6 +327,7 @@ impl EntityStore {
             let kept = same.next().filter(|_| {
                 same.next().is_none() && given_key.is_none() && input.entity_id.is_none()
             });
+            let mut id_ignored = None;
             let resolved = match kept {
                 // Matching the name again could undo what link_entity settled.
                 Some(kept) => {
@@ -320,17 +339,15 @@ impl EntityStore {
                     });
                     Resolved::Known(kept.entity_id)
                 }
-                None => {
-                    resolve(
-                        &mut tx,
-                        &name,
-                        input.kind,
-                        key.as_ref(),
-                        key_ignored,
-                        input.entity_id,
-                    )
-                    .await?
-                }
+                None => match input.entity_id {
+                    Some(id) => {
+                        let (resolved, ignored) =
+                            resolve_id(&mut tx, &name, id, self.ids_add_names).await?;
+                        id_ignored = ignored;
+                        resolved
+                    }
+                    None => resolve(&mut tx, &name, input.kind, key.as_ref(), key_ignored).await?,
+                },
             };
             let (entity_id, link) = match resolved {
                 Resolved::Known(id) => {
@@ -367,7 +384,7 @@ impl EntityStore {
                 name,
                 kind: input.kind,
                 key_ignored,
-                id_unknown: input.entity_id.is_some() && entity_id != input.entity_id,
+                id_ignored,
                 link,
             });
         }
@@ -584,6 +601,29 @@ fn same_text(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Links a name to the entity the caller named by id. An id that can't be used
+/// is never replaced by a guess from the name.
+async fn resolve_id(
+    db: &mut PgConnection,
+    name: &str,
+    id: Uuid,
+    may_add_name: bool,
+) -> Result<(Resolved, Option<IdIgnored>), sqlx::Error> {
+    let known = exists(db, id).await?;
+    if known && may_add_name {
+        return Ok((Resolved::Known(id), None));
+    }
+    let mut candidates = ids(&name_matches(db, name, None).await?);
+    if !known {
+        return Ok((Resolved::Unclear(candidates), Some(IdIgnored::Unknown)));
+    }
+    if candidates.contains(&id) {
+        return Ok((Resolved::Known(id), None));
+    }
+    candidates.push(id);
+    Ok((Resolved::Unclear(candidates), Some(IdIgnored::NewName)))
+}
+
 /// Decides which entity a name means. A key is checked before the name, and
 /// only a match of the same type links by itself.
 async fn resolve(
@@ -592,18 +632,8 @@ async fn resolve(
     kind: EntityType,
     key: Option<&EntityKey>,
     key_ignored: bool,
-    entity_id: Option<Uuid>,
 ) -> Result<Resolved, sqlx::Error> {
-    if let Some(id) = entity_id
-        && exists(db, id).await?
-    {
-        return Ok(Resolved::Known(id));
-    }
     let by_name = name_matches(db, name, Some(kind)).await?;
-    // An id that matches nothing is never replaced by a guess from the name.
-    if entity_id.is_some() {
-        return Ok(Resolved::Unclear(ids(&by_name)));
-    }
     if let Some(key) = key {
         let by_key = key_matches(db, key, Some(kind)).await?;
         let same: Vec<&Match> = by_key

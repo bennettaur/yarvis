@@ -991,6 +991,48 @@ mod memory {
     }
 
     #[tokio::test]
+    async fn links_by_id_only_a_name_the_entity_already_has() {
+        let mcp = Mcp::new().await;
+        let remember = async |entity: Value| {
+            let saved = mcp
+                .ok(
+                    "remember",
+                    json!({ "content": "a fact", "entities": [entity] }),
+                    &[],
+                )
+                .await;
+            saved["entities"][0].clone()
+        };
+        let person = remember(json!({ "name": "Samantha", "type": "person" })).await;
+        let id = &person["entityId"];
+        // By name alone this would be unclear, since the type differs.
+        let linked =
+            remember(json!({ "name": "samantha", "type": "project", "entityId": id })).await;
+        assert_eq!(linked["status"], "linked");
+        assert_eq!(linked["entity"]["entityId"], *id);
+        assert!(linked.get("entityIdIgnored").is_none());
+
+        let project = remember(json!({ "name": "Atlas", "type": "project" })).await;
+        let refused = remember(json!({ "name": "Atlas", "type": "person", "entityId": id })).await;
+        assert_eq!(refused["status"], "unclear");
+        let why = refused["entityIdIgnored"].as_str().unwrap();
+        assert!(why.contains("left unlinked"), "{why}");
+        let candidates: Vec<&Value> = refused["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["entityId"])
+            .collect();
+        assert_eq!(candidates, [id, &project["entityId"]]);
+
+        let found = mcp
+            .ok("lookup_entity", json!({ "name": "Atlas" }), &[])
+            .await;
+        assert_eq!(found["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(found["entities"][0]["entityId"], project["entityId"]);
+    }
+
+    #[tokio::test]
     async fn stamps_memories_it_writes_as_mcp_sourced_so_a_reader_can_weigh_them() {
         let mcp = Mcp::new().await;
         mcp.ok("remember", json!({ "content": "a fact" }), &[])

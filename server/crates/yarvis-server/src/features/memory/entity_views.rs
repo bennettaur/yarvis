@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use super::MemoryError;
 use super::entities::{
-    Entity, EntityInput, EntityLink, EntityStore, Found, Mention, NamedEntity, search_terms,
-    storable_name,
+    Entity, EntityInput, EntityLink, EntityStore, Found, IdIgnored, Mention, NamedEntity,
+    search_terms, storable_name,
 };
 use super::store::{MemoryListOptions, MemoryRecord, MemoryStore};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
@@ -83,8 +83,12 @@ fn named_view(named: &NamedEntity, nonce: &str, tag: &str) -> Value {
         out["keyIgnored"] =
             json!("not stored: use a ticket key, owner/name or a web link with no secret in it");
     }
-    if named.id_unknown {
-        out["entityIdIgnored"] = json!("there is no entity with that id");
+    if let Some(why) = named.id_ignored {
+        out["entityIdIgnored"] = json!(match why {
+            IdIgnored::Unknown => "there is no entity with that id",
+            IdIgnored::NewName =>
+                "the memory is saved, so don't save it again. The name was left unlinked, since that entity doesn't have it. The user can link it in Yarvis chat",
+        });
     }
     out
 }

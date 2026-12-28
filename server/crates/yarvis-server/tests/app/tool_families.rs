@@ -536,6 +536,22 @@ mod memory {
     }
 
     #[tokio::test]
+    async fn remember_can_give_an_entity_a_new_name_by_id() {
+        let api = Api::new().await;
+        let turn = new_turn(&api);
+        let remember = async |entity: Value| {
+            let input = json!({ "content": "a fact", "entities": [entity] });
+            call(&turn, "remember", input).await["entities"][0].clone()
+        };
+        let person = remember(json!({ "name": "Samantha", "type": "person" })).await;
+        let id = &person["entityId"];
+        let renamed = remember(json!({ "name": "Sam", "type": "person", "entityId": id })).await;
+        assert_eq!(renamed["status"], "linked");
+        assert_eq!(renamed["entity"]["entityId"], *id);
+        assert!(renamed.get("entityIdIgnored").is_none());
+    }
+
+    #[tokio::test]
     async fn remember_says_when_a_name_was_left_out() {
         let api = Api::new().await;
         let saved = call(
