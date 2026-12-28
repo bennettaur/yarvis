@@ -52,8 +52,9 @@ the code that reads or writes them.
 
 Not rollout, because another check in the same report has it: a wrong result
 once everything is deployed (bugs); leaked secrets and widened permissions
-(security, or malicious intent); a missing test (tests); an error nobody would see
-(observability).
+(security, or malicious intent); a call to another service or a model that
+fails once everything is deployed (external services); a missing test (tests);
+an error nobody would see (observability).
 
 <!-- yarvis-review:findings -->
 

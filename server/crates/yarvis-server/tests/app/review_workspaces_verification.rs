@@ -130,6 +130,7 @@ fn report() -> Value {
         "malice": pass(),
         "security": pass(),
         "rollout": pass(),
+        "externalServices": pass(),
         // The same problem from two checks: the server keeps the first section's (tests).
         "tests": { "status": "issues", "findings": [at("b is never read, and untested", 2)] },
         "complexity": pass(),
@@ -4477,6 +4478,58 @@ async fn skips_a_rollout_check_with_nothing_to_judge_until_it_is_run_again() {
 }
 
 #[tokio::test]
+async fn skips_an_external_services_check_with_no_call_until_it_is_run_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    // The fake agent is never released, so this result can only come from the rules.
+    v.wait_for_result(&ws, &pr, "externalServices").await;
+    let reason = v.not_needed(&ws, &pr, "externalServices").await.unwrap();
+    assert!(reason.starts_with("Not needed:"), "{reason}");
+
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    v.release();
+    v.env
+        .until("the agent's own answer", || async {
+            v.checklist(&ws, &pr).await["report"]["externalServices"] == pass()
+        })
+        .await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn starts_the_external_services_agent_for_a_call_only_the_changed_lines_show() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.push(&ws, &pr, "src/a.ts", "export const a = await fetch(url);\n")
+        .await;
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn always_starts_the_external_services_agent_for_a_fork_or_an_unknown_origin() {
+    for from_fork in [Some(true), None] {
+        let v = Verify::new().await;
+        *v.deps.from_fork.lock().unwrap() = from_fork;
+        let (ws, pr, _) = v.ready().await;
+        v.verify_sections(&ws, &pr, &["externalServices"]).await;
+        v.args().await;
+        v.release();
+        v.wait_for_result(&ws, &pr, "externalServices").await;
+        assert_eq!(
+            v.not_needed(&ws, &pr, "externalServices").await,
+            None,
+            "from a fork: {from_fork:?}"
+        );
+        v.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn running_the_picked_checks_shows_a_skipped_result_again() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
@@ -4567,9 +4620,13 @@ async fn never_skips_a_check_whose_rules_saw_only_part_of_a_patch() {
     let (ws, pr, _) = v.ready().await;
     let over_the_cap = format!("{}\n", "z".repeat(99)).repeat(30_000);
     v.push(&ws, &pr, "notes.txt", &over_the_cap).await;
-    v.verify_sections(&ws, &pr, &["rollout"]).await;
-    v.args().await;
+    let gated = ["rollout", "externalServices"];
+    v.verify_sections(&ws, &pr, &gated).await;
     v.release();
+    for section in gated {
+        v.wait_for_result(&ws, &pr, section).await;
+        assert_eq!(v.not_needed(&ws, &pr, section).await, None, "{section}");
+    }
     v.finish().await;
 }
 

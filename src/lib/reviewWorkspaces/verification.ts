@@ -447,6 +447,7 @@ export interface VerificationReport {
   };
   security?: VerificationCheck;
   rollout?: VerificationCheck;
+  externalServices?: VerificationCheck;
   tests?: VerificationCheck;
   complexity?: VerificationCheck;
   performance?: VerificationCheck;
@@ -490,6 +491,7 @@ export const VERIFICATION_CHECKS = [
   "malice",
   "security",
   "rollout",
+  "externalServices",
   "bugs",
   "tests",
   "complexity",
@@ -509,6 +511,7 @@ export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   malice: "Malicious intent",
   security: "Security",
   rollout: "Rollout",
+  externalServices: "External services",
   tests: "Test quality",
   complexity: "Complexity",
   performance: "Performance",

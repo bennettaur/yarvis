@@ -71,6 +71,7 @@ fn report() -> Value {
         "malice": pass,
         "security": pass,
         "rollout": pass,
+        "externalServices": pass,
         "observability": pass,
         "bugs": pass,
         "improvements": pass,
@@ -424,7 +425,7 @@ async fn starts_once_confirmed_joins_the_running_checks_and_rings_the_bell_when_
     );
     let joined = ran(&joined);
     // The rollout check found nothing to judge, so it had already ended and is
-    // listed after the running ones.
+    // listed after the running ones. External services runs: the PR is from a fork.
     let (ended, running): (Vec<_>, Vec<_>) =
         std::iter::zip(defaults.clone(), first.run_ids.clone())
             .partition(|(section, _)| *section == ReportSection::Rollout);

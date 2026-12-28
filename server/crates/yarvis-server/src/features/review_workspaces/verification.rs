@@ -53,6 +53,7 @@ pub enum ReportSection {
     Malice,
     Security,
     Rollout,
+    ExternalServices,
     Bugs,
     Tests,
     Performance,
@@ -69,10 +70,11 @@ pub enum ReportSection {
 }
 
 /// The checks, in the order the report runs them.
-pub const CHECK_SECTIONS: [ReportSection; 14] = [
+pub const CHECK_SECTIONS: [ReportSection; 15] = [
     ReportSection::Malice,
     ReportSection::Security,
     ReportSection::Rollout,
+    ReportSection::ExternalServices,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -88,7 +90,7 @@ pub const CHECK_SECTIONS: [ReportSection; 14] = [
 
 /// The sections a reviewer can pick. `summary` writes the summary and the
 /// must-read files.
-pub const REPORT_SECTIONS: [ReportSection; 20] = [
+pub const REPORT_SECTIONS: [ReportSection; 21] = [
     ReportSection::Summary,
     ReportSection::ChangeMap,
     ReportSection::Claims,
@@ -96,6 +98,7 @@ pub const REPORT_SECTIONS: [ReportSection; 20] = [
     ReportSection::Malice,
     ReportSection::Security,
     ReportSection::Rollout,
+    ReportSection::ExternalServices,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -121,6 +124,7 @@ impl ReportSection {
             Self::Malice => "malice",
             Self::Security => "security",
             Self::Rollout => "rollout",
+            Self::ExternalServices => "externalServices",
             Self::Bugs => "bugs",
             Self::Tests => "tests",
             Self::Performance => "performance",
@@ -166,7 +170,7 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
         S::Risk | S::Malice | S::SecondOpinion => (Opus, High),
         S::Comments | S::Observability => (Haiku, Low),
         // Tracing values through callers takes more reasoning than the other checks' medium.
-        S::Security | S::Rollout | S::Bugs => (Sonnet, High),
+        S::Security | S::Rollout | S::ExternalServices | S::Bugs => (Sonnet, High),
         S::Summary
         | S::ChangeMap
         | S::Claims
@@ -211,6 +215,7 @@ impl ReportSection {
             Self::Malice => "yarvis-review:intent-reviewer",
             Self::Security => "yarvis-review:security-reviewer",
             Self::Rollout => "yarvis-review:rollout-reviewer",
+            Self::ExternalServices => "yarvis-review:external-services-reviewer",
             Self::Tests => "yarvis-review:test-reviewer",
             Self::Complexity => "yarvis-review:complexity-reviewer",
             Self::Performance => "yarvis-review:performance-reviewer",

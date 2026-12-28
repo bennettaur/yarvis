@@ -121,6 +121,12 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])
     }
 
+    @Test func holdsThePROnAHighExternalServicesFinding() {
+        var report = clean
+        report.externalServices = VerificationCheck(status: "issues", findings: [finding("A 500 reads as empty", "high")])
+        #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])
+    }
+
     @Test func wontSuggestApprovingWhileChecksHaventRun() {
         let a = assessReview(report: clean, evidence: green, items: items(notRun: ["tests"]))
         #expect(a.suggestion == .reviewDeeper)

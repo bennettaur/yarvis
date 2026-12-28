@@ -52,7 +52,7 @@ pub fn with_inputs_and_trust(agent: &str, shared: &str, marker: &str) -> Result<
 }
 
 /// The review agents that take the shared section, by file name.
-const REVIEW_AGENTS: [(&str, &str); 22] = [
+const REVIEW_AGENTS: [(&str, &str); 23] = [
     ("change-summary", review_file!("agents/change-summary.md")),
     ("risk-reviewer", review_file!("agents/risk-reviewer.md")),
     ("change-mapper", review_file!("agents/change-mapper.md")),
@@ -70,6 +70,10 @@ const REVIEW_AGENTS: [(&str, &str); 22] = [
     (
         "rollout-reviewer",
         review_file!("agents/rollout-reviewer.md"),
+    ),
+    (
+        "external-services-reviewer",
+        review_file!("agents/external-services-reviewer.md"),
     ),
     ("bug-hunter", review_file!("agents/bug-hunter.md")),
     ("test-reviewer", review_file!("agents/test-reviewer.md")),
@@ -112,12 +116,13 @@ const REVIEW_AGENTS: [(&str, &str); 22] = [
 
 /// The review agents that report findings, unfinished work or concerns, and so
 /// take the shared rules for one.
-const FINDING_AGENTS: [&str; 16] = [
+const FINDING_AGENTS: [&str; 17] = [
     "risk-reviewer",
     "claims-verifier",
     "intent-reviewer",
     "security-reviewer",
     "rollout-reviewer",
+    "external-services-reviewer",
     "bug-hunter",
     "test-reviewer",
     "complexity-reviewer",
@@ -293,7 +298,7 @@ mod tests {
     use super::*;
 
     /// The review agents whose output becomes a section of the review.
-    const SECTION_AGENTS: [&str; 22] = [
+    const SECTION_AGENTS: [&str; 23] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
         "yarvis-review:claims-lister",
@@ -303,6 +308,7 @@ mod tests {
         "yarvis-review:intent-reviewer",
         "yarvis-review:security-reviewer",
         "yarvis-review:rollout-reviewer",
+        "yarvis-review:external-services-reviewer",
         "yarvis-review:test-reviewer",
         "yarvis-review:complexity-reviewer",
         "yarvis-review:performance-reviewer",
@@ -376,7 +382,7 @@ mod tests {
             .iter()
             .filter(|p| p.starts_with("agents/"))
             .count();
-        assert_eq!(agents, 24);
+        assert_eq!(agents, 25);
         for path in &source_files {
             let shipped = read(&copy.dir.join(path));
             let original = read(&source.join(path));

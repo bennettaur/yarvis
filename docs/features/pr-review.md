@@ -30,7 +30,7 @@ A PR's header here has **Open in review workspace** to move it there.
    matched to its job: Opus at high effort for risk and malicious intent,
    which feed the merge gate, and for the
    [second opinion](review-workspaces.md#second-opinion); Haiku at low effort for comment quality and
-   observability; Sonnet at high effort for security, bugs and rollout; Sonnet at
+   observability; Sonnet at high effort for security, bugs, rollout and external services; Sonnet at
    medium effort for the rest.
 3. To start a workspace from a PR, register its repo under **Settings →
    Repositories**. See [Workspaces](workspaces.md).

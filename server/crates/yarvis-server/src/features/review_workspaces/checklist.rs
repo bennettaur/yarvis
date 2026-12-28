@@ -132,10 +132,15 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Rollout",
             "What breaks while it is deployed, rolled back or switched on: migrations, work already queued, callers on the old version, flags and settings.",
         ),
+        S::ExternalServices => (
+            T::Correctness,
+            "External services",
+            "Calls to other services and to models: what happens when one is slow, fails, limits you or answers with something unexpected, and what a model call costs.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",
-            "Code more complex than the problem needs, logic that already exists elsewhere, and a simpler way to the same goal.",
+            "Code more complex than the problem needs, code nothing uses, logic that already exists elsewhere, and a simpler way to the same goal.",
         ),
         S::Quality => (
             T::Maintainability,

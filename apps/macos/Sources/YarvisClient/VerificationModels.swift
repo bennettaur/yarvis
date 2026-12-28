@@ -569,6 +569,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var malice: MaliceCheck?
     public var security: VerificationCheck?
     public var rollout: VerificationCheck?
+    public var externalServices: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
@@ -591,6 +592,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         case "security": return security
         case "rollout": return rollout
+        case "externalServices": return externalServices
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
@@ -818,7 +820,7 @@ public struct ClaimTests: Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "security", "rollout", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "playbookVerify", "improvements", "secondOpinion"]
+    public static let checks = ["malice", "security", "rollout", "externalServices", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "playbookVerify", "improvements", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
     /// The checks that follow instructions written for the repo.
     public static let repoSections = ["repoVerify", "playbookVerify"]
@@ -1113,6 +1115,7 @@ public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
     "security": "Security",
     "rollout": "Rollout",
+    "externalServices": "External services",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",

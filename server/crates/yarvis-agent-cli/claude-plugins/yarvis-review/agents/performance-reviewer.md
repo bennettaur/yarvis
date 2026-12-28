@@ -34,7 +34,9 @@ the sizes and paths that code runs at.
 
 Only flag it when the input can realistically be large or the path is hot, and
 say which in the finding. Not performance: micro-optimisations, code that runs
-once at startup or over a handful of items, and code the PR didn't touch.
+once at startup or over a handful of items, code the PR didn't touch, and
+timeouts, retries, and a model call's prompt size and caching (external
+services).
 
 <!-- yarvis-review:findings -->
 

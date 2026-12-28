@@ -35,14 +35,18 @@ used.
 
 - Access: an endpoint, tool or job that skips the check its neighbours make; a
   user reaching another user's records; a decision based on a claim nobody
-  verified, such as an unverified token's fields.
-- Injection: outside input reaching a query, shell, file path, URL, HTML or
-  template without the escaping that sink needs.
+  verified, such as an unverified token's fields; a change another site can
+  submit for a signed-in user (CSRF); a session, token or code that never
+  expires, can be used again or can be guessed without limit.
+- Injection: outside input reaching a query, shell, file path, URL, HTML,
+  template or a deserializer that builds objects, without what makes that sink
+  safe.
 - Untrusted text reaching a model: an email, a web page, a document or another
   user's words put in a prompt or a tool result unmarked, or beside
   instructions. Text one model wrote from untrusted input is still untrusted.
 - A model acting for a user with only the prompt holding it back: what it may
-  call, change or send has to be limited in code.
+  call, change or send has to be limited in code. So is a tool that changes
+  something but is marked read-only.
 - A guard that lets things through: a denylist where the safe values could be
   listed; a check that is skipped, or passes, on an error or a missing setting;
   a limit loosened for a caller that handles untrusted input.
@@ -55,7 +59,9 @@ used.
 
 Not security, because another check in the same report has it: harm done on
 purpose (malicious intent); a wrong result nobody can exploit (bugs); a missing
-test (tests); noisy or missing logs (observability). Also leave out hardening
+test (tests); noisy or missing logs (observability); a call to another service
+or a model that hangs, fails or answers wrongly with nobody behind it (external
+services). Also leave out hardening
 advice with no path to harm, a dependency's known advisories, and holes this
 change doesn't open, widen or newly reach.
 

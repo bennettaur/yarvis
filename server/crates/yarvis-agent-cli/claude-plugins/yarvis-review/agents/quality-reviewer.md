@@ -45,8 +45,10 @@ still applies, and one it adds excuses nothing in this PR.
 - Error handling the caller pays for: a failure that is caught and turned into
   a wrong result (an empty list, `null`, a default) the caller can't tell from
   success; an error that loses its cause; a catch so broad it hides
-  programming errors; data from outside the process parsed without
-  validation.
+  programming errors; a decision made on the words of an error message, which
+  anyone may reword; data from outside the process parsed without validation.
+- A cast or an ignore comment that hides a type error (`as any`,
+  `# type: ignore`) where the type could be right.
 - Naming that misleads: a name that says something the code doesn't do, a
   boolean whose `true` is ambiguous, two names for the same thing, or one name
   for two things.
@@ -57,8 +59,9 @@ still applies, and one it adds excuses nothing in this PR.
 Not quality, because another check in the same report has it: a floating
 promise, race, leak or swallowed failure you can show producing a wrong
 result (bugs); complexity,
-over-abstraction and duplicating an existing helper (complexity); code
-comments (comments); logging, and a failure nobody can see because it was
+over-abstraction, code nothing uses and duplicating an existing helper
+(complexity); what happens when a call to another service or a model fails or
+answers with something unexpected (external services); code comments (comments); logging, and a failure nobody can see because it was
 caught with no log or result (observability); input reaching a query, shell,
 file path or HTML (security). Also not quality: formatting and lint the tools
 enforce, personal preference, and code the PR didn't touch.

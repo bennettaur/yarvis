@@ -41,7 +41,7 @@ use crate::features::review_workspaces::checklist::{
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
-use crate::features::review_workspaces::not_needed::{RolloutSigns, rollout_not_needed};
+use crate::features::review_workspaces::not_needed::{SectionSigns, all_read};
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
     group_file, write_patch_files,
@@ -957,16 +957,16 @@ async fn start_section_run(
             inputs.sources.iter().map(changed_file),
         )))
     });
-    let rollout = (section == ReportSection::Rollout).then(|| {
-        Arc::new(Mutex::new(RolloutSigns::new(
-            // A migration moved away stops running, and only its old path says so.
-            inputs
-                .sources
-                .iter()
-                .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
-                .flatten(),
-        )))
-    });
+    let signs = SectionSigns::for_section(
+        section,
+        // A migration moved away stops running, and only its old path says so.
+        inputs
+            .sources
+            .iter()
+            .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
+            .flatten(),
+    )
+    .map(|signs| Arc::new(Mutex::new(signs)));
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
     let mut note_tripwires = collector.clone().map(|collector| {
         let files: HashMap<String, (String, bool)> = inputs
@@ -990,8 +990,8 @@ async fn start_section_run(
             }
         }
     });
-    let mut note_rollout = rollout.clone().map(|signs| {
-        move |_: &str, patch: &str| signs.lock().expect("rollout lock").on_patch(patch)
+    let mut note_signs = signs.clone().map(|signs| {
+        move |path: &str, patch: &str| signs.lock().expect("signs lock").on_patch(path, patch)
     });
     // The flow diagram's changed steps are checked against the lines the diff changes.
     let changed_lines = (section == ReportSection::Flow)
@@ -1009,8 +1009,8 @@ async fn start_section_run(
     if let Some(note_tripwires) = note_tripwires.as_mut() {
         write.on_patch = Some(note_tripwires);
     }
-    if let Some(note_rollout) = note_rollout.as_mut() {
-        write.on_patch = Some(note_rollout);
+    if let Some(note_signs) = note_signs.as_mut() {
+        write.on_patch = Some(note_signs);
     }
     if let Some(note_lines) = note_lines.as_mut() {
         write.on_patch = Some(note_lines);
@@ -1020,12 +1020,12 @@ async fn start_section_run(
             .await
             .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
-    // The rules saw only part of a cut-off patch, so they can't rule anything
-    // out. A replay compares the agents, so it always starts one.
-    let not_needed = if inputs.replay.is_some() || index.iter().any(|e| e.truncated) {
+    // A replay compares the agents, so it always starts one.
+    let not_needed = if inputs.replay.is_some() || !all_read(&index) {
         None
     } else {
-        (rollout.as_ref()).and_then(|r| rollout_not_needed(&r.lock().expect("rollout lock")))
+        let outside_author = inputs.detail.as_ref().is_none_or(|d| d.from_fork);
+        (signs.as_ref()).and_then(|s| s.lock().expect("signs lock").not_needed(outside_author))
     };
     if let Some(reason) = not_needed {
         let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;

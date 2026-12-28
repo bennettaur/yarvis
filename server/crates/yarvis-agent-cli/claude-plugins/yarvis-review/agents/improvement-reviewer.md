@@ -39,7 +39,9 @@ other places that do the same job (Grep for them).
 
 Not improvements, because another check in the same report has it: a simpler
 way to the PR's goal, logic the PR copies, and code harder to follow than it
-needs to be, including a function with too many flags (complexity); naming and practice (quality); bugs (bugs); missing tests
+needs to be, including a function with too many flags, and code nothing uses
+(complexity); how a call to another service or a model fails (external
+services); naming and practice (quality); bugs (bugs); missing tests
 (tests); slow code (performance); logging (observability); security (security).
 Also not improvements: style, preference, renames, and anything that would
 not pay back the time it takes.
