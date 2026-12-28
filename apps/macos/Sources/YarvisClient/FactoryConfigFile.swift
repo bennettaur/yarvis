@@ -260,6 +260,8 @@ public struct FactoryConfigImport: Sendable, Equatable {
     /// Every box the user has to tick before the import is allowed.
     public var confirmations: Set<String> { Set(lines.flatMap { line in line.loosens.map(line.confirmation) }) }
 
+    public func isAllowed(confirmed: Set<String>) -> Bool { !isEmpty && confirmations.isSubset(of: confirmed) }
+
     public init(_ file: FactoryConfigFile, into now: FactoryConfigNow) {
         let byKey = Dictionary(now.repos.map { ($0.configKey.lowercased(), $0) }, uniquingKeysWith: { _, last in last })
         let names = Dictionary(now.repos.map { ($0.id, $0.configKey) }, uniquingKeysWith: { _, last in last })
@@ -358,22 +360,22 @@ public struct FactoryConfigImport: Sendable, Equatable {
     private static func loosened(_ beforeLine: JSONObject, _ afterLine: JSONObject) -> [String] {
         let before = withDefaults(beforeLine), after = withDefaults(afterLine)
         var found: [String] = []
-        func drops(_ key: String, to value: JSONValue, _ says: String) {
+        func loosensTo(_ key: String, to value: JSONValue, _ says: String) {
             if before[key] != value, after[key] == value { found.append(says) }
         }
-        drops("merge", to: .string("auto"), "Merges its own PRs without asking you")
-        drops("gateA", to: .string("auto"), "Builds without you approving the criteria (gate A)")
-        drops("gateB", to: .string("auto"), "Builds a split into tickets without you approving it (gate B)")
-        drops("gateC", to: .string("auto"), "Ends a run with several tickets without your sign-off (gate C)")
-        drops("criteriaReview", to: .string("skip"), "Skips the criteria checker")
-        drops("finalCheck", to: .string("skip"), "Skips the final check of the merged code")
-        drops("confirmFed", to: .bool(false), "Builds issues it was fed without asking you first")
+        loosensTo("merge", to: .string("auto"), "Merges its own PRs without asking you")
+        loosensTo("gateA", to: .string("auto"), "Builds without you approving the criteria (gate A)")
+        loosensTo("gateB", to: .string("auto"), "Builds a split into tickets without you approving it (gate B)")
+        loosensTo("gateC", to: .string("auto"), "Ends a run with several tickets without your sign-off (gate C)")
+        loosensTo("criteriaReview", to: .string("skip"), "Skips the criteria checker")
+        loosensTo("finalCheck", to: .string("skip"), "Skips the final check of the merged code")
+        loosensTo("confirmFed", to: .bool(false), "Builds issues it was fed without asking you first")
         if after["harness"] != before["harness"] {
             found.append("Starts its builders with the \"\(after["harness"]?.stringValue ?? "")\" harness")
         }
         let isolation = FactoryLineRules.isolationChoices.map(\.value)
-        let isolated = { (line: JSONObject) in isolation.firstIndex(of: line["builderIsolation"]?.stringValue ?? "") ?? -1 }
-        if isolated(after) < isolated(before) {
+        let isolationRank = { (line: JSONObject) in isolation.firstIndex(of: line["builderIsolation"]?.stringValue ?? "") ?? -1 }
+        if isolationRank(after) < isolationRank(before) {
             found.append("Isolates its builders less: \(after["builderIsolation"]?.stringValue ?? "")")
         }
         if let url = after["localModelUrl"]?.stringValue, !url.isEmpty, after["localModelUrl"] != before["localModelUrl"] {
@@ -393,7 +395,7 @@ public struct FactoryConfigImport: Sendable, Equatable {
         return found
     }
 
-    private static let labels: [(key: String, label: String)] = [
+    private static let settingLabels: [(key: String, label: String)] = [
         ("name", "Name"), ("priority", "Priority"), ("harness", "Harness"), ("merge", "Merge"),
         ("maxQuestionRounds", "Questions the planner may ask"), ("onVague", "Too vague to build"),
         ("gateA", "Criteria approval"), ("breakdown", "Split into tickets"), ("gateB", "Ticket approval"),
@@ -430,8 +432,8 @@ public struct FactoryConfigImport: Sendable, Equatable {
             ("Fed issues labelled", feeder?["labels"]),
             ("Fed issues kept queued", feeder?["keepQueued"]),
         ]
-        settings += labels.map { ($0.label, line[$0.key]) }
-        let shown = Set(["id", "repos", "inFlight", "feeder"] + labels.map(\.key))
+        settings += settingLabels.map { ($0.label, line[$0.key]) }
+        let shown = Set(["id", "repos", "inFlight", "feeder"] + settingLabels.map(\.key))
         settings += line.filter { !shown.contains($0.key) }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         return settings.map { (label: $0.0, value: show($0.1)) }
     }
@@ -462,12 +464,12 @@ extension YarvisClient {
     /// again saves the rest.
     public func applyFactoryImport(_ plan: FactoryConfigImport, over now: FactoryConfigNow) async throws {
         if !plan.lines.isEmpty {
-            var next = plan.lines
+            var incoming = plan.lines
             let kept = now.lines.map { line in
-                guard let i = next.firstIndex(where: { $0.id == line["id"]?.stringValue }) else { return line }
-                return next.remove(at: i).json
+                guard let i = incoming.firstIndex(where: { $0.id == line["id"]?.stringValue }) else { return line }
+                return incoming.remove(at: i).json
             }
-            _ = try await saveFactoryLines((kept + next.map(\.json)).map(JSONValue.object), opened: now.lineList)
+            _ = try await saveFactoryLines((kept + incoming.map(\.json)).map(JSONValue.object), opened: now.lineList)
         }
         if let warning = plan.inFlightWarning { _ = try await setFactoryInFlightWarning(warning) }
         if let minutes = plan.buildTimeoutMinutes {

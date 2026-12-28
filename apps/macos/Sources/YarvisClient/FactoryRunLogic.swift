@@ -184,6 +184,11 @@ public struct FactoryProblemForm: Sendable, Equatable {
         merged.first { $0.id == ticketId } ?? merged.first
     }
 
+    /// Settles on a ticket, so one that merges later can't take over a report being typed.
+    public mutating func settle(on merged: [FactoryTicket]) {
+        ticketId = ticket(merged)?.id
+    }
+
     /// Empties what was sent and keeps the ticket picked.
     public mutating func clear() {
         title = ""

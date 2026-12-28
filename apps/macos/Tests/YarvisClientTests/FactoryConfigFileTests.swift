@@ -123,6 +123,42 @@ private func plan(_ over: [String: JSONValue], from: FactoryConfigNow? = nil) th
                                            "Sends its builders' model calls to http://127.0.0.1:11434"])
     }
 
+    @Test func asksWhatANewLineDoesBeyondOnesAddedHere() throws {
+        let found = try plan(["id": .string("new"), "merge": .string("auto"), "confirmFed": .bool(false),
+                              "feeder": .object(["repo": .string("acme/widget"), "authorIds": .array([.number(7)])])])
+        #expect(found.lines[0].isNew)
+        #expect(found.lines[0].loosens == [
+            "Merges its own PRs without asking you",
+            "Builds issues it was fed without asking you first",
+            "Is fed issues by GitHub user 7",
+        ])
+        #expect(!found.isAllowed(confirmed: []))
+        #expect(!found.isAllowed(confirmed: ["new: Is fed issues by GitHub user 7"]))
+        #expect(found.isAllowed(confirmed: found.confirmations))
+        #expect(try !plan([:]).isAllowed(confirmed: []))
+    }
+
+    @Test func aFeederMovedToAnotherRepoAsksForItsAuthorsAgain() throws {
+        let from = try now(lines: [line(["feeder": feeder])])
+        func moved(to repo: String) throws -> FactoryConfigImport {
+            try plan(["feeder": .object(["repo": .string(repo), "authorIds": .array([.number(7)]),
+                                         "labels": .array([.string("ready")])])], from: from)
+        }
+        #expect(try moved(to: "acme/widget").lines[0].loosens.isEmpty)
+        #expect(try moved(to: "acme/gadget").lines[0].loosens == ["Is fed issues by GitHub user 7"])
+        let gone = try moved(to: "acme/gone")
+        #expect(gone.lines[0].json["feeder"] == .null)
+        #expect(gone.notes == ["The line \"Main\" gets no feeder: acme/gone isn't registered here."])
+    }
+
+    @Test func showsOnlyThePlaybooksThatDifferAndWhichReplaceYours() throws {
+        let text = fileText(repos: [.object(["repo": .string("ACME/widget"), "protectedPaths": .array([]),
+                                             "playbooks": .object(["ci": .string("New"), "tooling": .string("Same")])])])
+        let here = try now(repos: [repo("r1", "widget", playbooks: ["ci": "Old", "tooling": "Same"])])
+        let found = FactoryConfigImport(try FactoryConfigFile(parsing: text), into: here)
+        #expect(found.repos[0].playbooks == [.init(key: "ci", label: "CI", text: "New", replaces: true)])
+    }
+
     @Test func asksAboutAGateTheFileLeavesOut() throws {
         #expect(try plan(["gateA": .null]).lines[0].loosens == [
             "Builds without you approving the criteria (gate A)",
@@ -183,6 +219,9 @@ private func plan(_ over: [String: JSONValue], from: FactoryConfigNow? = nil) th
             fileText(lines: [line(["confirmFed": .number(0)])]),
             fileText(repos: [.object(["repo": .string("a/b"), "playbooks": .object(["nope": .string("x")]),
                                       "protectedPaths": .array([])])]),
+            fileText(repos: ["acme/widget", "Acme/Widget"].map {
+                .object(["repo": .string($0), "playbooks": .object([:]), "protectedPaths": .array([])])
+            }),
         ]
         for text in odd { #expect(refusal(text).contains("can read"), "\(text)") }
     }
@@ -196,10 +235,14 @@ private func plan(_ over: [String: JSONValue], from: FactoryConfigNow? = nil) th
     @Test func asksTheServerForCredentialsInEachText() async throws {
         let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"found":"a GitHub token"}"#)) }
         let client = YarvisClient(baseURL: base, token: "t", session: session)
-        #expect(try await client.scanFactoryConfig(FactoryConfigFile(now(), picked: [])) == "a GitHub token")
+        let file = FactoryConfigFile(try now(repos: [repo("r1", "widget", playbooks: ["ci": "One"])]), picked: ["r1"])
+        #expect(try await client.scanFactoryConfig(file) == "a GitHub token")
         let (sent, body) = try #require(StubProtocol.recorded(id).first)
         #expect(sent.url?.path == "/api/sidecar/api/factory/config-file/scan")
-        #expect(bodyJSON(body)?["texts"]?[0]?["place"] == .string("the file"))
+        #expect(bodyJSON(body)?["texts"] == .array([
+            .object(["place": .string("the CI playbook of acme/widget"), "text": .string("One")]),
+            .object(["place": .string("the file"), "text": .string(file.text)]),
+        ]))
     }
 
     /// Keeps the lines, playbooks and paths the file doesn't name.
@@ -228,6 +271,8 @@ private func plan(_ over: [String: JSONValue], from: FactoryConfigNow? = nil) th
         #expect(saved?[0] == other)
         #expect(saved?[1]?["gateC"] == .string("ask") && saved?[1]?["repos"] == .array([.string("r1")]))
         #expect(saved?[2]?["id"] == .string("new") && saved?[3] == nil)
+        let warning = try #require(sent.first { $0.1.hasSuffix("set_factory_in_flight_warning") }?.2)
+        #expect((warning["value"] ?? warning["args"]?["value"]) == .number(4))
         let config = try #require(sent.last { $0.1.hasSuffix("/factory/config") && $0.0 != "GET" }?.2)
         #expect(config["buildTimeoutMinutes"] == .number(60) && config["paused"] == .bool(true))
         let patch = try #require(sent.first { $0.1.hasSuffix("/api/repos/r1") })
@@ -239,11 +284,15 @@ private func plan(_ over: [String: JSONValue], from: FactoryConfigNow? = nil) th
 
     @Test func savesNothingWhenTheLinesChangedMeanwhile() async throws {
         let here = try now()
-        let plan = try plan(["gateC": .string("ask")], from: here)
+        let text = fileText(lines: [line(["repos": .array([.string("acme/widget")]), "gateC": .string("ask")])],
+                            repos: [.object(["repo": .string("acme/widget"), "playbooks": .object(["ci": .string("x")]),
+                                             "protectedPaths": .array([])])],
+                            over: ["inFlightWarning": .number(4), "buildTimeoutMinutes": .number(60)])
+        let plan = FactoryConfigImport(try FactoryConfigFile(parsing: text), into: here)
         let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"factoryLines":[]}"#)) }
         await #expect(throws: FactoryLinesSaveError.self) {
             try await YarvisClient(baseURL: base, token: "t", session: session).applyFactoryImport(plan, over: here)
         }
-        #expect(!StubProtocol.recorded(id).contains { $0.0.url?.path.hasSuffix("set_factory_lines") == true })
+        #expect(StubProtocol.recorded(id).map { $0.0.url?.path ?? "" }.allSatisfy { $0.hasSuffix("/get_settings") })
     }
 }

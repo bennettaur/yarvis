@@ -93,6 +93,8 @@ final class FactoryModel {
         async let shaping: Void = followShaping()
         async let around: Void = followSurroundings()
         _ = await (board, times, shaping, around)
+        // Leaving the board ends the walk, so coming back shows every request.
+        walk = nil
     }
 
     private func followBoard() async {
@@ -360,6 +362,7 @@ final class FactoryRunModel {
         do {
             let loaded = try await client.factoryRunDetail(id: runId)
             guard generation == self.generation else { return }
+            problem.settle(on: loaded.run.mergedTickets)
             detail = loaded
             loadError = nil
         } catch {

@@ -101,7 +101,6 @@ final class VoiceModel {
         await server
     }
 
-
     /// Records a read's failure under `key`, or clears it and answers the value.
     private func keep<T>(_ key: String, _ result: Result<T, Error>) -> T? {
         switch result {

@@ -187,7 +187,7 @@ private struct ShapingDocView: View {
                 HStack {
                     Button(model.saving ? "Saving…" : "Save") { Task { await model.saveEdit() } }
                         .disabled(model.saving || stale)
-                    Button("Cancel") { model.edit = nil }.disabled(model.saving)
+                    Button("Cancel") { model.cancelEdit() }.disabled(model.saving)
                 }
             } else {
                 ScrollView {

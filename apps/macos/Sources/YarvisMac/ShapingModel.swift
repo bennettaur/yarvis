@@ -45,18 +45,19 @@ final class ShapingRunModel {
         let thisFollow = currentFollow
         // A finished run no longer changes, but its builds may have since it was last open.
         await refresh()
-        var fresh = true
         while !Task.isCancelled {
-            if !fresh, detail?.run.isActive != false { await refresh() }
-            fresh = false
             await checkSession()
             do { try await Task.sleep(for: Self.pollInterval) } catch { break }
+            if detail?.run.isActive != false || loadError != nil { await refresh() }
         }
         guard thisFollow == currentFollow else { return }
         terminal?.stop()
         terminal = nil
         closeReview()
+        // A plan kept for its edits is what the page opens on next time.
         reviewing = review != nil
+        finishError = nil
+        if edit == nil { saveError = nil }
     }
 
     func refresh() async {
@@ -67,7 +68,10 @@ final class ShapingRunModel {
             guard generation == self.generation else { return }
             detail = loaded
             loadError = nil
-            if !loaded.run.isActive { dropReview() }
+            if !loaded.run.isActive {
+                dropReview()
+                finishError = nil
+            }
         } catch {
             guard generation == self.generation else { return }
             if !Task.isCancelled { loadError = error.localizedDescription }
@@ -76,7 +80,7 @@ final class ShapingRunModel {
 
     private func checkSession() async {
         guard let run = detail?.run, run.isActive, let workspaceId = run.workspaceId else {
-            show(nil)
+            showTerminal(nil)
             return
         }
         let sessionId = WorkspaceSummary.agentSessionId(workspaceId: workspaceId)
@@ -86,12 +90,12 @@ final class ShapingRunModel {
         switch SessionAttach(sessionId: sessionId, running: running,
                              shown: terminal.map { ($0.sessionId, $0.ended) }) {
         case .keep: break
-        case .detach: show(nil)
-        case .attach: show(TerminalController(app: app, client: client, sessionId: sessionId))
+        case .detach: showTerminal(nil)
+        case .attach: showTerminal(TerminalController(app: app, client: client, sessionId: sessionId))
         }
     }
 
-    private func show(_ next: TerminalController?) {
+    private func showTerminal(_ next: TerminalController?) {
         terminal?.stop()
         terminal = next
     }
@@ -115,6 +119,11 @@ final class ShapingRunModel {
         edit = detail.flatMap { ShapingDocEdit($0.doc) }
     }
 
+    func cancelEdit() {
+        saveError = nil
+        edit = nil
+    }
+
     func startReview() {
         if review == nil { review = PlanReviewModel(runId: runId, client: client) }
         reviewing = true
@@ -122,8 +131,9 @@ final class ShapingRunModel {
 
     func closeReview() {
         reviewing = false
-        // A plan the user hasn't changed is read again next time instead.
-        if let review, !review.busy, review.draft?.isEdited != true { self.review = nil }
+        // Kept only for the user's edits, or while an accept is on its way. Any other plan is read again.
+        let keeps = review.map { $0.accepting || $0.draft?.isEdited == true } ?? false
+        if !keeps { review = nil }
     }
 
     private func dropReview() {
@@ -162,6 +172,7 @@ final class PlanReviewModel {
 
     var draft: PlanDraft?
     private(set) var busy = false
+    private(set) var accepting = false
     private(set) var error: String?
 
     init(runId: String, client: YarvisClient) {
@@ -190,8 +201,12 @@ final class PlanReviewModel {
     func accept() async -> Bool {
         guard let draft, draft.canAccept, !busy else { return false }
         busy = true
+        accepting = true
         error = nil
-        defer { busy = false }
+        defer {
+            busy = false
+            accepting = false
+        }
         do {
             try await client.acceptShapingPlan(id: runId, draft)
             return true

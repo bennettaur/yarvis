@@ -319,7 +319,7 @@ private struct FactoryBullet: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text("•").foregroundStyle(.secondary)
-            (Text(verbatim: lead.map { "\($0) " } ?? "").foregroundStyle(.secondary) + Text(text)).textSelection(.enabled)
+            (Text(verbatim: lead.map { "\($0) " } ?? "").foregroundStyle(.secondary) + Text(showInvisible(text))).textSelection(.enabled)
         }
     }
 }

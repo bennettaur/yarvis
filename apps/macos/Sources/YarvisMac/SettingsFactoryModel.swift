@@ -10,6 +10,7 @@ final class FactoryLinesModel {
     private(set) var loaded = false
     var form = FactoryLinesForm()
     var warning = ""
+    private var savedWarning = ""
     private(set) var busy = false
     private(set) var error: String?
     private(set) var notice: String?
@@ -36,7 +37,8 @@ final class FactoryLinesModel {
         do {
             let settings = try await client.coreSettings()
             form.adopt(settings)
-            adoptWarning(settings)
+            // An import reads everything again, and a warning still being typed stays.
+            if warning == savedWarning { adoptWarning(settings) }
             loaded = true
             error = nil
         } catch {
@@ -45,7 +47,8 @@ final class FactoryLinesModel {
     }
 
     private func adoptWarning(_ settings: CoreSettings) {
-        warning = settings.factoryInFlightWarning.map(String.init) ?? ""
+        savedWarning = settings.factoryInFlightWarning.map(String.init) ?? ""
+        warning = savedWarning
     }
 
     // A stale "Lines saved." next to an edited field would claim the new value is stored.

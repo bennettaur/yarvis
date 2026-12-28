@@ -40,7 +40,6 @@ public struct FactoryStageTime: Decodable, Sendable, Equatable {
 /// A run, or a ticket of it, that has been in its stage longer than any before it.
 public struct FactorySlowStay: Decodable, Sendable, Equatable {
     public var runId: String
-    public var ticketId: String?
     public var stage: String
     public var since: String
     public var longestSeconds: Double

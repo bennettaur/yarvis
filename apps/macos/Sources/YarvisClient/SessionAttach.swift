@@ -2,8 +2,8 @@
 public enum SessionAttach: Sendable, Equatable {
     case keep, attach, detach
 
-    /// Attaching to an id with no session would start a plain shell under it,
-    /// so a terminal goes up only while the session `running` answers for exists.
+    /// `running` says whether the session exists. A terminal goes up only when
+    /// it does, since attaching to an id with no session starts a plain shell under it.
     /// `shown` is the terminal on screen, if any.
     public init(sessionId: String, running: Result<Bool, any Error>, shown: (sessionId: String, ended: Bool)?) {
         switch running {

@@ -43,8 +43,7 @@ final class FactoryConfigFileModel {
     }
 
     var canImport: Bool {
-        guard !busy, let plan = checked?.plan, !plan.isEmpty else { return false }
-        return plan.confirmations.isSubset(of: confirmed)
+        !busy && checked?.plan.isAllowed(confirmed: confirmed) == true
     }
 
     private func run(_ action: () async throws -> Void) async {

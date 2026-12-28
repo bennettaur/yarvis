@@ -75,9 +75,9 @@ private struct WorkspaceListColumn: View {
                             }
                         } header: {
                             if let run = group.run {
-                                Button { model.openFactoryRun(run) } label: { Text(verbatim: group.label).lineLimit(1) }
+                                Button { model.openFactoryRun(run) } label: { Text(verbatim: showInvisible(group.label)).lineLimit(1) }
                                     .buttonStyle(.plain)
-                                    .help("Open the factory run: \(group.label)")
+                                    .help(Text(verbatim: "Open the factory run: \(showInvisible(group.label))"))
                             } else {
                                 Text(group.label.uppercased())
                             }

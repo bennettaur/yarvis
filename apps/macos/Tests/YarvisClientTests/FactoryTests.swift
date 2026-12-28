@@ -540,6 +540,12 @@ private func review(round: Int, ticketId: String? = nil) -> FactoryPrReview {
         #expect(form.ticket(split.mergedTickets)?.id == "t1")
         form.ticketId = "t2"
         #expect(form.ticket(split.mergedTickets)?.id == "t1")
+        // The later ticket merged first, so the report is about that one.
+        var early = FactoryProblemForm()
+        early.settle(on: [])
+        early.settle(on: Array(split.mergedTickets.suffix(1)))
+        early.settle(on: split.mergedTickets)
+        #expect(early.ticket(split.mergedTickets)?.id == "t/3")
         form.ticketId = "t/3"
         form.title = " \n"
         #expect(!form.isReady)
