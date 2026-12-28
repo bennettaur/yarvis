@@ -12,6 +12,7 @@ import {
   titleFor,
 } from "./conversation.js";
 import { listenToTab } from "./listen.js";
+import { listMicrophones } from "./microphones.js";
 import { loadProfile } from "./profile.js";
 
 const instanceSelect = document.getElementById("instance");
@@ -32,6 +33,11 @@ const listenMicrophone = document.getElementById("listen-microphone");
 const listenContinuous = document.getElementById("listen-continuous");
 const listenStatus = document.getElementById("listen-status");
 const listenNote = document.getElementById("listen-note");
+const microphonePick = document.getElementById("listen-microphone-pick");
+const levelBars = document.getElementById("listen-levels");
+const tabLevel = document.getElementById("level-tab");
+const microphoneLevel = document.getElementById("level-microphone");
+const microphoneLevelRow = document.getElementById("level-microphone-row");
 
 const NEW_CHAT = "";
 const STOPPED = Symbol("stopped");
@@ -67,6 +73,9 @@ let turnInstance = "";
 let listener = null;
 let listenState = null;
 let listenTitle = "";
+
+/** The picked microphone; "" is Chrome's default. Kept while it is unplugged. */
+let microphoneId = "";
 
 /** What was said while a reply was running, sent when it ends. */
 let heldTurns = [];
@@ -404,6 +413,10 @@ function renderListening() {
   listenButton.textContent = listenState ? "Stop listening" : "Listen to this tab";
   listenButton.disabled = listenState === "finishing" || (listenState !== null && !listener);
   listenMicrophone.disabled = listenState !== null;
+  microphonePick.disabled = listenState !== null;
+  microphonePick.hidden = !listenMicrophone.checked || microphonePick.length === 0;
+  levelBars.hidden = listenState !== "listening" && listenState !== "hearing";
+  microphoneLevelRow.hidden = !listenMicrophone.checked;
   // A capture belongs to the app it started on.
   instanceSelect.disabled = busy || listenState !== null;
   const queued = heldTurns.length + queuedMessages.length;
@@ -416,6 +429,21 @@ function renderListening() {
 
 function setListenState(next) {
   listenState = next;
+  renderListening();
+}
+
+function showLevels({ tab, microphone }) {
+  // Normal speech rarely passes ~0.3, so scale it up or the bars barely move.
+  tabLevel.value = Math.min(1, tab * 3);
+  microphoneLevel.value = Math.min(1, (microphone ?? 0) * 3);
+}
+
+async function renderMicrophones() {
+  const microphones = await listMicrophones();
+  const options = microphones.map(({ id, label }) => new Option(label || "Microphone", id));
+  if (options.length > 0) options.unshift(new Option("Chrome's default microphone", ""));
+  microphonePick.replaceChildren(...options);
+  microphonePick.value = microphones.some(({ id }) => id === microphoneId) ? microphoneId : "";
   renderListening();
 }
 
@@ -436,10 +464,12 @@ async function startListening() {
     const started = await listenToTab({
       tabId: tab.id,
       includeMicrophone: listenMicrophone.checked,
+      microphoneId,
       ask: (op, fields, onEvent) => ask(op, { ...fields, instance }, onEvent),
       cancel: cancelRequest,
       onState: setListenState,
       onTurn: heard,
+      onLevels: showLevels,
       onWarning: showListenNote,
       onEnd: (message) => {
         listener = null;
@@ -507,11 +537,24 @@ function saveListenOptions() {
   chrome.storage.local.set({
     [LISTEN_OPTIONS_KEY]: {
       microphone: listenMicrophone.checked,
+      microphoneId,
       continuous: listenContinuous.checked,
     },
   });
 }
-listenMicrophone.addEventListener("change", saveListenOptions);
+listenMicrophone.addEventListener("change", () => {
+  saveListenOptions();
+  renderListening();
+});
+microphonePick.addEventListener("change", () => {
+  microphoneId = microphonePick.value;
+  saveListenOptions();
+});
+navigator.mediaDevices.addEventListener("devicechange", renderMicrophones);
+// Chrome names the microphones only once the extension may use one.
+navigator.permissions.query({ name: "microphone" }).then((permission) => {
+  permission.addEventListener("change", renderMicrophones);
+});
 listenContinuous.addEventListener("change", () => {
   saveListenOptions();
   if (listenContinuous.checked) return;
@@ -548,6 +591,8 @@ async function init() {
   const { [LISTEN_OPTIONS_KEY]: options } = await chrome.storage.local.get(LISTEN_OPTIONS_KEY);
   listenMicrophone.checked = options?.microphone ?? true;
   listenContinuous.checked = options?.continuous ?? false;
+  microphoneId = options?.microphoneId ?? "";
+  renderMicrophones();
   const { status: state } = await chrome.storage.session.get("status");
   renderInstances(state);
   if (instanceSelect.value) await refresh();

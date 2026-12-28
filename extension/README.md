@@ -76,6 +76,11 @@ back on the stream (`features/browser/listen.rs`).
 - A side panel can't show Chrome's microphone prompt, so `microphone.html` asks
   once for the whole extension.
 - The capture lives in the panel, so closing the panel ends it.
+- To debug a capture, right-click the panel, choose **Inspect** and filter the
+  console by `[listen]`. One line at the start has each track's settings and
+  whether it is muted. One at the end has the samples received, each source's
+  peak level, and how many times speech started and came back as text.
+  `capture-report.js` turns those numbers into the message the panel shows.
 
 The popup shows whether the helper is running and which Yarvis instances it can
 reach, with a dot for whether each one is answering. The badge on the icon is
