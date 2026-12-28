@@ -384,7 +384,7 @@ private struct SecondOpinionSettings: View {
                 get: { config.enabled },
                 set: { onSave(VerificationRunConfigPatch(secondOpinionEnabled: $0)) }))
                 .font(.caption)
-            SettingsHint("Adds a check that challenges what the others found and looks for what they missed. Run it from the checklist once they have finished. It costs about as much as another check.")
+            SettingsHint("Runs once the other checks have finished. It challenges what they found, folds away the low and medium findings it disproves, and looks for what they missed. It costs about as much as the risk check.")
             if config.enabled {
                 if value.harnesses.count > 1 || missing != nil {
                     Picker("Run it with", selection: Binding(

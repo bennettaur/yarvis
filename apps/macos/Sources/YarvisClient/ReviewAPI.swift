@@ -217,11 +217,13 @@ extension YarvisClient {
     }
 
     /// Starts a run per section. Throws only when none started or joined;
-    /// the rest come back in `failed`.
+    /// the rest come back in `failed`. `fresh` runs even where nothing a
+    /// section read has changed; unset, it is true for one section on its own.
     public func startVerification(workspaceId: String, prId: String, sections: [String],
                                   namedTickets: [String] = [], choice: VerificationRunChoice = .init(),
-                                  harness: String? = nil) async throws -> StartedVerification {
+                                  harness: String? = nil, fresh: Bool? = nil) async throws -> StartedVerification {
         var body: [String: JSONValue] = ["sections": .array(sections.map(JSONValue.string))]
+        if let fresh { body["fresh"] = .bool(fresh) }
         if !namedTickets.isEmpty { body["namedTickets"] = .array(namedTickets.map(JSONValue.string)) }
         var override: [String: JSONValue] = [:]
         if let model = choice.model { override["model"] = .string(model) }
@@ -237,6 +239,30 @@ extension YarvisClient {
     public func markVerificationViewed(workspaceId: String, prId: String, runIds: [String]) async throws {
         _ = try await send("POST", Self.reviewPrPath(workspaceId, prId, "/verification/viewed"),
                            body: .object(["runIds": .array(runIds.map(JSONValue.string))]))
+    }
+
+    /// Runs the shown claims' tests on the PR's base and head. `confirmRunTests`
+    /// is the user agreeing to run them without a setup script.
+    public func startClaimProof(workspaceId: String, prId: String, headSha: String, claimsRunId: String,
+                                confirmRunTests: Bool) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/claim-proofs"), body: .object([
+            "headSha": .string(headSha), "claimsRunId": .string(claimsRunId), "confirmRunTests": .bool(confirmRunTests),
+        ]))
+    }
+
+    public func cancelClaimProof(workspaceId: String, prId: String) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/claim-proofs/cancel"))
+    }
+
+    /// Dismisses a suggestion for the whole repo: one like it isn't made again.
+    public func dismissPreventionSuggestion(id: String) async throws {
+        try await send("POST", Self.sidecar("/api/prevention-suggestions/\(encodePathSegment(id))/dismiss"))
+    }
+
+    /// Opens a workspace on the PR's repo for the ticked suggestions.
+    public func startPreventionSession(workspaceId: String, prId: String, suggestionIds: [String]) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/prevention/start"),
+                       body: .object(["suggestionIds": .array(suggestionIds.map(JSONValue.string))]))
     }
 
     public func verificationEvidence(workspaceId: String, prId: String) async throws -> VerificationEvidence {

@@ -202,7 +202,10 @@ private func runState(_ item: ChecklistItem) -> String {
     let result = item.result
     let rerun = item.latest.flatMap { $0.id != result?.id ? $0 : nil }
     if result == nil && rerun?.status == "running" { return "running" }
-    var parts = [result.map { $0.current ? "current head" : "older head \(reportSha($0.headSha))" } ?? "not run"]
+    var parts = [result.map { r in
+        guard r.current else { return "older head \(reportSha(r.headSha))" }
+        return "current head" + (r.reusedFrom.map { ", reused from \(reportSha($0))" } ?? "")
+    } ?? "not run"]
     switch rerun?.status {
     case "running": parts.append("re-running")
     case "failed": parts.append(rerun?.error.map { "last run failed: \($0)" } ?? "last run failed")

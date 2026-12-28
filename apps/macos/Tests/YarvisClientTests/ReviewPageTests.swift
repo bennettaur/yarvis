@@ -104,9 +104,11 @@ private func report(_ change: (inout VerificationReport) -> Void) -> Verificatio
 
 private func page(_ report: VerificationReport = clean, evidence ev: [EvidenceItem]? = [evidence()], note: String? = nil,
                   items its: [ChecklistItem] = items(), defaults: [String] = VerificationSections.defaults,
-                  mutation: MutationRun? = nil) -> ReviewPage {
+                  mutation: MutationRun? = nil, prevention: [PreventionSuggestion] = [],
+                  isRejected: @escaping @Sendable (ItemTarget) -> Bool = { _ in false }) -> ReviewPage {
     let shown = reviewPage(ReviewPageInput(report: report, evidence: ev, evidenceNote: note, items: its,
-                                           defaultSections: defaults, headSha: head, mutation: mutation))
+                                           defaultSections: defaults, headSha: head, mutation: mutation,
+                                           prevention: prevention, isRejected: isRejected))
     // Checked on every page here, so a rule added to the verdict can't leave it unexplained.
     #expect(shown.reasons.isEmpty == (shown.verdict == .ready))
     return shown
@@ -639,6 +641,192 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(shown.needsAnswer.map(\.current) == [false, true])
         #expect(shown.ranAt == "Checks ran at abc1234")
         #expect(!shown.currentSections.contains("bugs"))
+    }
+
+    @Test func saysWhichCommitReusedResultsAreFrom() {
+        func kept(_ from: String) -> Runs {
+            var result = run()
+            result.reusedFrom = from
+            return Runs(result: result)
+        }
+        var kepts = ["bugs": kept("0ld5678eeee"), "tests": kept("0ld5678eeee")]
+        #expect(page(items: items(kepts)).ranAt == "Checks hold at abc1234, 2 reused from 0ld5678")
+        kepts["risk"] = kept("1111111eeee")
+        #expect(page(items: items(kepts)).ranAt == "Checks hold at abc1234, 3 reused from earlier commits")
+    }
+
+    @Test func namesThePickedChecksThatWereNotRunUntilThePrMoves() {
+        let kept = KeptChecks(headSha: head, started: [
+            StartedCheck(section: "bugs", runId: "r1", existing: true, reused: true),
+            StartedCheck(section: "risk", runId: "r2", existing: false),
+            StartedCheck(section: "tests", runId: "r3", existing: true),
+        ])
+        #expect(kept.sections(at: head) == ["bugs"])
+        #expect(kept.sections(at: "another").isEmpty)
+        #expect(KeptChecks().sections(at: nil).isEmpty)
+        #expect(KeptChecks.text(1) == "1 check not run: nothing it read has changed.")
+        #expect(KeptChecks.text(2) == "2 checks not run: nothing they read has changed.")
+    }
+}
+
+@Suite struct ReviewPagePreventionTests {
+    private func suggestion(_ id: String, _ caught: String...) -> PreventionSuggestion {
+        PreventionSuggestion(id: id, kind: "lint-rule", change: "Ban it", findings: caught.map { .init(section: "bugs", title: $0) },
+                             check: .init(name: "bun run check", path: "package.json", line: 9), pastCases: [], falseAlarms: [],
+                             started: false)
+    }
+
+    private let found = report {
+        $0.bugs = check(finding("worst", "high"), finding("minor", "low"))
+        $0.quality = check(finding("elsewhere"))
+    }
+
+    private func shownOn(_ prevention: [PreventionSuggestion], rejected: String? = nil) -> [[String]] {
+        let p = page(found, prevention: prevention, isRejected: { $0.item.title == rejected })
+        return (p.needsAnswer + p.low + p.followUps + p.disproved + p.rejected).compactMap { i in
+            i.prevention.map { [i.title, $0.id] }
+        }
+    }
+
+    @Test func showsOnceOnTheWorstFindingItWouldHaveCaught() {
+        #expect(shownOn([suggestion("a", "worst", "minor")]) == [["worst", "a"]])
+        // Another check's finding of the same name isn't the one it is about.
+        #expect(shownOn([suggestion("a", "elsewhere")]) == [])
+    }
+
+    @Test func goesOnTheFindingAtItsLineWhenTwoShareATitle() {
+        var about = suggestion("a")
+        about.findings = [.init(section: "bugs", title: "same", path: "a.ts", line: 40)]
+        let p = page(report {
+            $0.bugs = check(finding("same", "high", path: "a.ts", line: 3), finding("same", "high", path: "a.ts", line: 40))
+        }, prevention: [about])
+        #expect(p.needsAnswer.filter { $0.prevention != nil }.map(\.line) == [40])
+    }
+
+    @Test func givesEachFindingAtMostOne() {
+        #expect(shownOn([suggestion("a", "worst", "minor"), suggestion("b", "worst", "minor")]) == [["worst", "a"], ["minor", "b"]])
+    }
+
+    @Test func leavesOutAFindingTheReviewerRejected() {
+        #expect(shownOn([suggestion("a", "worst", "minor")], rejected: "worst") == [["minor", "a"]])
+        #expect(shownOn([suggestion("a", "minor")], rejected: "minor") == [])
+        func suggests(_ answers: [RejectedBefore.Answer]) -> Bool {
+            let p = page(report {
+                $0.bugs = check(finding("hole") { $0.rejectedBefore = RejectedBefore(reason: "no", answers: answers) })
+            }, prevention: [suggestion("a", "hole")])
+            return p.needsAnswer.contains { $0.prevention != nil }
+        }
+        #expect(!suggests([.init(runId: "r", section: "bugs", kind: "finding", itemKey: "k", item: FeedbackItem(title: "hole", detail: ""))]))
+        // Only one like it was rejected.
+        #expect(suggests([]))
+    }
+
+    @Test func sendsOnlyTickedSuggestionsStillWaiting() {
+        var started = suggestion("b", "minor")
+        started.started = true
+        let shown = page(found, prevention: [suggestion("a", "worst"), started])
+        #expect(preventionToSend(shown, ticked: ["a", "b", "gone"]) == ["a"])
+        #expect(preventionToSend(shown, ticked: []) == [])
+        var later = suggestion("c")
+        later.findings = [.init(section: "improvements", title: "tidy")]
+        let folded = page(report {
+            $0.bugs = check(finding("minor", "low"))
+            $0.improvements = check(finding("tidy"))
+        }, prevention: [suggestion("a", "minor"), later])
+        #expect(folded.low.first?.prevention?.id == "a" && folded.followUps.first?.prevention?.id == "c")
+        #expect(preventionToSend(folded, ticked: ["a", "c"]) == ["a", "c"])
+        let rejected = page(found, prevention: [suggestion("a", "worst")], isRejected: { $0.item.title == "worst" })
+        #expect(preventionToSend(rejected, ticked: ["a"]) == [])
+    }
+
+    @Test func countsEachPastPrOnceAndNamesFalseAlarmsOnlyWhenThereAreSome() {
+        var s = suggestion("a")
+        s.kind = "custom-tool"
+        func past(_ number: Int) -> PreventionSuggestion.PastCase {
+            .init(pr: .github(owner: "o", repo: "r", number: number), title: "t")
+        }
+        s.pastCases = [past(1), past(1)]
+        #expect(s.kindLabel == "a custom check")
+        #expect(s.facts == "seen on 1 other PR · runs in bun run check")
+        s.pastCases.append(past(2))
+        s.falseAlarms = [.init(path: "a.ts", line: 1)]
+        #expect(s.facts == "seen on 2 other PRs · 1 likely false alarm · runs in bun run check")
+    }
+}
+
+@Suite struct ClaimTestsTests {
+    private func provable(_ text: String, _ proof: ClaimProof? = nil) -> VerificationClaim {
+        var c = claim(text, status: "verified")
+        c.proofTest = .init(name: "retries", reason: "Fails unless it retries", slow: true)
+        c.proof = proof
+        return c
+    }
+
+    private func tests(_ claimed: [VerificationClaim], run: ClaimProofRun? = nil) throws -> ClaimTests {
+        var list = VerificationChecklist(headSha: head, themes: [], items: items(),
+                                         report: report { $0.claims = VerificationClaims(items: claimed, gaps: []) }, namedTickets: [])
+        list.claimProof = run
+        return try #require(ClaimTests(list))
+    }
+
+    private let ended = ClaimProofRun(id: "p", status: "succeeded", current: true)
+    private let proved = ClaimProof(outcome: "proved", reason: "", current: true)
+
+    @Test func saysHowManyTestsAreLeftToRun() throws {
+        #expect(try tests([provable("a"), claim()]).title == "1 claim has a test that could prove it")
+        #expect(try tests([provable("a"), provable("b")]).title == "2 claims have a test that could prove them")
+        #expect(try tests([provable("a", proved), provable("b")]).title == "1 of 2 claims' tests haven't run yet")
+        #expect(try tests([provable("a", proved)]).title == "Run the claims' tests again")
+        #expect(try tests([claim()]).runnable.isEmpty)
+    }
+
+    @Test func isDoneOnlyOnceARunLeftNothingToTryAgain() throws {
+        #expect(try tests([provable("a", proved)], run: ended).isDone)
+        #expect(try !tests([provable("a", proved)]).isDone)
+        #expect(try !tests([provable("a", proved)], run: .init(id: "p", status: "running", current: true)).isDone)
+        #expect(try !tests([provable("a", proved)], run: .init(id: "p", status: "failed", error: "no sandbox", current: true)).isDone)
+        #expect(try !tests([provable("a", ClaimProof(outcome: "not-run", reason: "", current: true))], run: ended).isDone)
+        // One from an older commit counts for nothing.
+        #expect(try !tests([provable("a", ClaimProof(outcome: "proved", reason: "", current: false))], run: ended).isDone)
+    }
+
+    @Test func aRefusedStartIsSaidOnlyOfTheClaimsItWasForUntilTheyRun() throws {
+        let failed = try tests([provable("a")], run: .init(id: "p", status: "failed", error: "no sandbox", current: true))
+        #expect(failed.failure(nil) == "no sandbox")
+        #expect(failed.failure(.init(failed, message: "refused")) == "refused")
+        var (moved, reread, before) = (failed, failed, failed)
+        moved.headSha = "old"
+        reread.claimsRunId = "older"
+        before.run = nil
+        for other in [moved, reread, before] {
+            #expect(failed.failure(.init(other, message: "refused")) == "no sandbox")
+        }
+        #expect(try tests([provable("a")], run: ended).failure(nil) == nil)
+    }
+
+    @Test func movesInWithTheClaimsOnlyWhenSomeAreListed() throws {
+        let done = try tests([provable("a", proved)], run: ended)
+        #expect(done.isInFold(of: [claim()]) && !done.isInFold(of: []))
+        #expect(try !tests([provable("a")], run: ended).isInFold(of: [claim()]))
+    }
+
+    @Test func needsAClaimsResultForThisCommit() {
+        func offered(_ claims: Runs, headSha: String?) -> Bool {
+            ClaimTests(VerificationChecklist(headSha: headSha, themes: [], items: items(["claims": claims]), namedTickets: [])) != nil
+        }
+        #expect(offered(Runs(), headSha: head))
+        #expect(!offered(Runs(), headSha: nil))
+        #expect(!offered(Runs(result: stale), headSha: head))
+        #expect(!offered(Runs(result: nil), headSha: head))
+    }
+
+    @Test func saysWhatATestShowsAndHowLongItTakes() {
+        var test = VerificationClaim.ProofTest(name: "retries", reason: "Fails unless it retries", slow: true)
+        #expect(test.summary == "retries: Fails unless it retries (slow)")
+        test.slow = false
+        #expect(test.summary == "retries: Fails unless it retries (quick)")
+        test.slow = nil
+        #expect(test.summary == "retries: Fails unless it retries")
     }
 }
 

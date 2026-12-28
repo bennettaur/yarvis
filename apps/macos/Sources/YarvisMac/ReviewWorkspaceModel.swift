@@ -430,4 +430,10 @@ struct ReviewTabContext {
 
     func openTab(_ spec: ReviewTabSpec) { workspace.openTab(spec) }
     func openSetup() { workspace.openSetup(prId: pr.prId) }
+
+    /// Changes when a new consent, setup run or head could change whether the PR's tests may run.
+    var setupKey: String {
+        let p = pr.pr
+        return "\(p.setupConsent ?? ""):\(p.setupStatus ?? ""):\(p.setupHeadSha ?? ""):\(p.headSha ?? "")"
+    }
 }

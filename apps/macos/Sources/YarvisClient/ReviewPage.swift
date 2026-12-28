@@ -161,6 +161,8 @@ public struct PageItem: Sendable, Equatable, Identifiable {
     public var tests: String?
     /// Unmet claims about this same problem.
     public var claims: [VerificationClaim] = []
+    /// What would stop this kind of problem from recurring.
+    public var prevention: PreventionSuggestion?
     public var source: Source
     /// Nil for the overall risk, and for what CI, a scanner or mutation testing said.
     public var target: ItemTarget?
@@ -252,10 +254,15 @@ public struct ReviewPageInput: Sendable {
     public var headSha: String?
     public var mutation: MutationRun?
     public var upstack: VerificationUpstack?
+    public var prevention: [PreventionSuggestion]
+    /// Whether the reviewer rejected an item.
+    public var isRejected: @Sendable (ItemTarget) -> Bool
 
     public init(report: VerificationReport?, evidence: [EvidenceItem]?, evidenceNote: String? = nil,
                 items: [ChecklistItem], defaultSections: [String] = [], headSha: String?,
-                mutation: MutationRun? = nil, upstack: VerificationUpstack? = nil) {
+                mutation: MutationRun? = nil, upstack: VerificationUpstack? = nil,
+                prevention: [PreventionSuggestion] = [],
+                isRejected: @escaping @Sendable (ItemTarget) -> Bool = { _ in false }) {
         self.report = report
         self.evidence = evidence
         self.evidenceNote = evidenceNote
@@ -264,6 +271,8 @@ public struct ReviewPageInput: Sendable {
         self.headSha = headSha
         self.mutation = mutation
         self.upstack = upstack
+        self.prevention = prevention
+        self.isRejected = isRejected
     }
 }
 
@@ -712,9 +721,37 @@ private func ranAt(_ items: [ChecklistItem], headSha: String?, reasons: [Verdict
     if saidAbove, current == 0 { return "" }
     if results.isEmpty { return "No check has run" }
     if current == 0 { return "Every check ran at an older commit than \(shortCommit(headSha))" }
-    let said = "Checks ran at \(shortCommit(headSha))"
+    // Nothing the check read has changed since the commit its result came from.
+    let reused = results.compactMap { $0.current ? $0.reusedFrom : nil }
+    let commits = Set(reused)
+    let from = commits.count == 1 ? shortCommit(reused.first) : "earlier commits"
+    let said = reused.isEmpty ? "Checks ran at \(shortCommit(headSha))"
+        : "Checks hold at \(shortCommit(headSha)), \(reused.count) reused from \(from)"
     if saidAbove || current == results.count { return said }
     return "\(said), \(reportPlural(results.count - current, "check", "checks")) at an older commit"
+}
+
+/// Puts a suggestion on the item in `items` its finding is about, unless that
+/// has one or the reviewer rejected it. False when there is none to put it on.
+private func attach(_ suggestion: PreventionSuggestion, to f: PreventionSuggestion.Finding, in items: inout [PageItem],
+                    _ input: ReviewPageInput) -> Bool {
+    guard let at = items.firstIndex(where: { i in
+        guard let target = i.target, i.prevention == nil, i.rejectedBefore?.answers.isEmpty != false else { return false }
+        return target.section == f.section && i.title == f.title && i.path == f.path && i.line == f.line
+            && !input.isRejected(target)
+    }) else { return false }
+    items[at].prevention = suggestion
+    return true
+}
+
+/// A rejected finding takes its suggestion with it.
+public func shownPrevention(_ page: ReviewPage) -> [PreventionSuggestion] {
+    (page.needsAnswer + page.low + page.followUps).compactMap(\.prevention)
+}
+
+/// The ticked suggestions still shown and not started.
+public func preventionToSend(_ page: ReviewPage, ticked: Set<String>) -> [String] {
+    shownPrevention(page).filter { !$0.started && ticked.contains($0.id) }.map(\.id)
 }
 
 /// The changes scored high enough to need the reviewer's attention.
@@ -1011,12 +1048,21 @@ public func reviewPage(_ input: ReviewPageInput) -> ReviewPage {
 
     // Malice and security lead their severity. A missing or contradicted claim
     // blocks, so it lifts the finding it is listed on.
-    let needs = sortedStably(lists.needs) { item in
+    var needs = sortedStably(lists.needs) { item in
         [item.claims.contains { $0.status != "partial" } ? 0 : rank(item.severity),
          item.target.map { safetyChecks.contains($0.section) } == true ? 0 : 1, item.noLine ? 1 : 0]
     }
     func byRank(_ list: [PageItem]) -> [PageItem] {
         sortedStably(list) { [rank($0.severity), $0.noLine ? 1 : 0] }
+    }
+
+    var (low, followUps) = (byRank(lists.low), byRank(lists.followUps))
+    for suggestion in input.prevention {
+        // Its findings come most severe first, so it shows once, on the worst one in view.
+        for f in suggestion.findings {
+            if attach(suggestion, to: f, in: &needs, input) || attach(suggestion, to: f, in: &low, input)
+                || attach(suggestion, to: f, in: &followUps, input) { break }
+        }
     }
 
     func isRaisedAbove(_ read: VerificationMustRead) -> Bool {
@@ -1043,7 +1089,7 @@ public func reviewPage(_ input: ReviewPageInput) -> ReviewPage {
         currentSections: currentSections, needsAnswer: needs, reads: toRead.prefix(maxReads).map(\.entry),
         moreReads: Array(toRead.dropFirst(maxReads)) + mustRead.filter(\.raisedAbove),
         notCovered: notCovered(input, assessment, failedSections: failedSections),
-        low: byRank(lists.low), followUps: byRank(lists.followUps), disproved: byRank(lists.disproved),
+        low: low, followUps: followUps, disproved: byRank(lists.disproved),
         rejected: byRank(lists.rejected), claims: foldedClaims, unclaimed: report?.claims?.unclaimed ?? [],
         unclaimedLabel: report?.claims?.unclaimedLabel ?? "Not in the description",
         themes: themes.filter { $0.cohesion != "outlier" })

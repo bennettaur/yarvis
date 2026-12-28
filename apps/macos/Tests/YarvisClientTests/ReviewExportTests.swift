@@ -216,6 +216,13 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("| Quality | not run |"))
     }
 
+    @Test func saysWhichCommitAReusedResultIsFrom() {
+        var kept = ChecklistRun(id: "a", status: "succeeded", live: false, headSha: "0123456789", current: true, startedAt: "")
+        kept.reusedFrom = "0123456789"
+        #expect(verificationReportMarkdown(input(items: [item("Risk", result: kept)]), nonce: "n")
+            .contains("| Risk | current head, reused from 0123456 |"))
+    }
+
     @Test func fencesTheFlowLongerThanAnyBacktickRun() {
         var report = VerificationReport()
         report.flow = VerificationFlow(title: "Flow", explanation: "e", mermaid: "flowchart LR\n a[\"````\"]")

@@ -63,6 +63,10 @@ enum ReviewPagePlace: Hashable { case needsAnswer, notCovered, checks }
 struct ReviewReportView<Tools: View, Checks: View>: View {
     let page: ReviewPage
     let report: VerificationReport?
+    /// Nil until the claims have a result for this commit.
+    let claimTests: ClaimTests?
+    /// A session on the suggestions would run on an agent whose tools Yarvis can't limit.
+    let preventionUnlimitedTools: Bool
     let ctx: ReviewReportContext
     let scroll: (ReviewPagePlace) -> Void
     /// Buttons at the end of the verdict line.
@@ -78,6 +82,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
             if !page.needsAnswer.isEmpty || page.anyResult { needsAnswer }
             if !page.reads.isEmpty || !page.moreReads.isEmpty { reads }
             if !page.notCovered.isEmpty { notCovered }
+            if !claimTestsInFold { claimTestsPanel }
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
                 problemFold("Low findings", page.low)
@@ -91,6 +96,8 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                 checksFold
                 Divider()
             }
+            ReviewPreventionStart(ids: preventionToSend(page, ticked: ctx.model.tickedPrevention),
+                                  shown: shownPrevention(page).map(\.id), unlimitedTools: preventionUnlimitedTools, ctx: ctx)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -257,7 +264,14 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
                 let shown = page.claims.filter { $0.proofOutcome == outcome }
                 CountedFold(title: label, count: shown.count) { claimList(shown) }
             }
+            if claimTestsInFold { claimTestsPanel }
         }
+    }
+
+    private var claimTestsInFold: Bool { claimTests?.isInFold(of: page.claims) == true }
+
+    @ViewBuilder private var claimTestsPanel: some View {
+        if let claimTests, !claimTests.runnable.isEmpty { ReviewClaimTests(tests: claimTests, ctx: ctx) }
     }
 
     private func claimList(_ claims: [VerificationClaim]) -> some View {
@@ -563,6 +577,7 @@ private struct ReviewProblem: View {
                 notes
                 if showsReason, let opinion = item.opinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
                 more
+                if let suggestion = item.prevention { ReviewPrevention(suggestion: suggestion, ctx: ctx).id(suggestion.id) }
                 actions
             }
             .reviewFinding(ctx)
