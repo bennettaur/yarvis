@@ -1169,6 +1169,52 @@ class VoiceSessionTest {
     }
 
     @Test
+    fun `hands-free says both when a call stops the mic and a reply`() = runTest {
+        val voice = listening()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        focus.lose()
+        assertEquals(0, microphone.open)
+        assertEquals(MIC_AND_REPLY_STOPPED, voice.state.value.error)
+
+        voice.setHandsFree(false)
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `a call blames only the mic when the user had already silenced the reply`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        voice.startListening()
+        focus.lose()
+        assertEquals(MIC_STOPPED, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free says when a call cuts off a finished reply still playing`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        endTurn()
+        assertEquals(GREEN, speaker.playing)
+        focus.lose()
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free stays on when the chat leaves the screen, and says the reply was cut off`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        voice.setVisible(false)
+        assertNull(speaker.playing)
+        voice.setVisible(true)
+        assertTrue(voice.state.value.handsFree)
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
     fun `stopping everything doesn't send what was queued behind the reply`() = runTest {
         val voice = voice()
         startTurn()

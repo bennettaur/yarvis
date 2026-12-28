@@ -126,6 +126,10 @@ internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
 internal const val AUTO_STOP_UNSUPPORTED = "your Yarvis server doesn't support Auto-stop yet. Update it, then try again."
 internal const val REPLY_NOT_SPOKEN = "the reply wasn't read out in full. Exit hands-free to read it."
+internal const val MIC_AND_REPLY_STOPPED = "the microphone stopped, and the reply wasn't read out in full. Exit hands-free to read it."
+
+/** Errors that tell the user to leave hands-free, so leaving it clears them. */
+private val EXIT_TO_READ = setOf(REPLY_NOT_SPOKEN, MIC_AND_REPLY_STOPPED)
 internal const val HANDS_FREE_ENDED = "hands-free turned off: it needs both speech to text and text to speech"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
@@ -251,7 +255,7 @@ class VoiceSession(
 
     /** For this chat on this phone only: Speak replies is shared with every client, so it isn't changed. */
     fun setHandsFree(on: Boolean) {
-        _state.update { it.copy(handsFree = on) }
+        _state.update { it.copy(handsFree = on, error = it.error.takeUnless { e -> !on && e in EXIT_TO_READ }) }
         if (!_state.value.speaksReplies) silenceReply()
     }
 
@@ -305,7 +309,7 @@ class VoiceSession(
         if (visible && !this.visible && busy) silenced = true
         this.visible = visible
         if (!visible) {
-            cancel()
+            replyInterrupted(::cancel)
             _state.update { it.copy(notice = null) }
         }
     }
@@ -695,8 +699,8 @@ class VoiceSession(
         // Can still arrive just after the focus was given back.
         if (!hasFocus) return
         val listening = mic?.isActive == true
-        val reported = replyInterrupted(::cancel)
-        if (listening && !reported) fail(MIC_STOPPED)
+        val replyLost = replyInterrupted(::cancel)
+        if (listening) fail(if (replyLost) MIC_AND_REPLY_STOPPED else MIC_STOPPED)
     }
 
     /**
@@ -704,7 +708,7 @@ class VoiceSession(
      * It only does in hands-free, where the text isn't on screen.
      */
     private fun replyInterrupted(silence: () -> Unit): Boolean {
-        val lost = _state.value.handsFree && (busy || _state.value.replyOpen)
+        val lost = _state.value.handsFree && ((busy && !silenced) || _state.value.replyOpen)
         silence()
         if (lost) fail(REPLY_NOT_SPOKEN)
         return lost
