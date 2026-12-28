@@ -11,9 +11,6 @@ import type {
 import { clipboardWrites, resetClipboardWrites } from "../test/clipboard";
 import { mountForInteraction, textOf } from "../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../test/workspacesApi";
-// The comments tab reads its list through this, never through the `lib/api`
-// stubs other suites leave behind.
-import "../test/reviewCommentsApi";
 
 let files: string[] = [];
 let changes: ChangedFile[] = [];
