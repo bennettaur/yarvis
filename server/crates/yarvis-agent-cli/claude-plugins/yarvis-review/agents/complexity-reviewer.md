@@ -13,9 +13,9 @@ when you can name a materially simpler version.
 
 <!-- yarvis-review:inputs-and-trust -->
 
-Read every patch in your group. Your findings are about source code other
-than tests, dead code aside, which counts in tests too; tests show how that
-code is meant to be used.
+Read every patch in your group. Report on source code, not tests, which show
+how that code is meant to be used. The one exception is dead code: report it in
+tests too.
 
 Before you look at lines, look at the whole: what does this PR build, and does
 the codebase or one of its dependencies already have something that does most of
@@ -41,12 +41,12 @@ it? Search for it by what it does, not only by the names the PR uses.
 - Dead code: something the PR adds and nothing uses, or that was in use until
   this PR and isn't any more. For example a function, export, parameter,
   constant, setting, import or dependency, a branch nothing can reach, code
-  commented out, or a test helper or fixture. The simpler version is without
-  it. Grep the whole checkout for the name before you say so, strings, config
-  and templates included, since frameworks, routes, reflection and other
-  packages can use code without calling it. Leave out what the library
-  publishes for others, and what the description or a comment says a later
-  change will use.
+  commented out, a test helper or fixture, or a test of something this PR
+  removed. The simpler version is without it. Grep the whole checkout for the
+  name before you say so, strings, config and templates included, since
+  frameworks, routes, reflection and other packages can use code without calling
+  it. Leave out what the library publishes for others, and what the description
+  or a comment says a later change will use.
 - Two sources of truth for the same fact. When you can name the likely
   change that breaks them, the bugs check reports it instead.
 

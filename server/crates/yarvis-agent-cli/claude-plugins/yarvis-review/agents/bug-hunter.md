@@ -36,13 +36,15 @@ concrete, likely change and the failure it causes; drop it if you can't.
    - cleanup that never runs (a timer, a listener, a subscription, a file);
    - two calls at once on shared state, including tool calls a model makes in
      parallel: the second one sees the first's half-finished work;
-   - a job or step run twice that repeats something already saved, sent or
+   - a job or step run twice, or a retry of the project's own work, such as a
+     write to its own database, that repeats something already saved, sent or
      charged;
    - a person told it worked or was queued while it can still fail or be
      dropped, or a minor step, such as a progress note, whose failure stops
      the work that matters;
    - timeouts of the project's own steps that don't fit inside each other, so
-     the outer one gives up while the inner one is still working.
+     the outer one gives up while the inner one is still working, or retries of
+     them that outlast the caller.
 2. **Bugs it sets up for later.** An assumption the code makes that the
    next likely change breaks, with no check to catch it: two lists that
    must stay in step by hand, a switch with no default over a type that will
@@ -64,7 +66,9 @@ weak tests (tests); slow code (performance); naming and style, and practice that
 is wrong in general but produces no wrong result you can show (quality); a
 design that could be simpler (complexity and improvements); swallowed errors
 with no log (observability). A floating promise, a race, a leak or a
-swallowed failure is yours when you can show the wrong result it produces.
+swallowed failure is yours when you can show the wrong result it produces,
+unless the failure is how another service or a model answered (external
+services).
 A real bug that also has a security angle is yours on the same terms.
 
 <!-- yarvis-review:findings -->

@@ -24,9 +24,8 @@ be used.
    changes. Follow wrappers with Grep: a call behind a helper still counts.
 2. Read the shared client, interceptor or SDK wrapper each call goes through
    before you judge it. A timeout, retry, refresh or check that layer already
-   does is not missing. When it rests on a library's default you can't find in
-   the checkout, say so in `detail`, and report it only if you know that
-   default.
+   does is not missing. When a finding rests on a library's default you can't
+   find in the checkout, report it only if you know that default.
 3. For each call, walk through: no answer, a refused connection, 401, 403,
    404, 429, 5xx, a success that carries an error, and a body that is empty or
    the wrong shape. Say what the caller ends up with.
@@ -38,8 +37,7 @@ be used.
 For any service:
 
 - A call that can hang: no timeout, where the client has none by default. Or
-  one whose timeout and retries add up to more than its caller waits: give the
-  sum in `detail`.
+  one whose timeout and retries add up to more than its caller waits.
 - A failure taken for success: a status nobody checks (`fetch` doesn't throw on
   a 4xx or 5xx), an error inside a 200 (GraphQL `errors`, failed items in a
   batch), or a broad catch that turns a timeout or a 500 into "not found" or an
@@ -78,7 +76,8 @@ and a URL someone else picks (security); a failure that leaves no log or metric
 (observability); calls in a loop, or independent calls made one after another
 (performance); hand-written retry or client code where a shared helper exists
 (complexity); a new setting or secret missing somewhere, and changes to an API
-this project serves (rollout); a wrong result that doesn't come from how the
+this project serves (rollout); retries of the project's own work, such as a
+write to its own database, and a wrong result that doesn't come from how the
 other side answered (bugs); a missing test (tests).
 
 <!-- yarvis-review:findings -->
@@ -87,7 +86,8 @@ other side answered (bugs); a missing test (tests).
 
 - `title` names the call, then what goes wrong ("`loadOrders`: a 500 shows as
   no orders", not "Missing error handling").
-- `detail` says what the service does, then what this code does with it.
+- `detail` says what sets it off, then what this code does. Give a total wait or
+  a library's default only when the finding rests on it.
 - Severity: `high` when an ordinary failure, such as a timeout or a 500, loses
   or repeats a write, hangs a request or gives a wrong result nobody can tell
   from a right one; `medium` when it takes a less common answer, or wastes
@@ -96,10 +96,10 @@ other side answered (bugs); a missing test (tests).
   banner.
 - At most 8 findings, most severe first. One finding per cause: a shared client
   with no timeout is one finding, not one per call.
-- Report a finding only when you can name the call, the answer it gets and what
-  then happens. If nothing qualifies, return
-  `{"status":"pass","findings":[]}`. An invented finding costs the reviewer
-  time, and a missed one ships.
+- Report a finding only when you can name the call, what sets the problem off
+  (an answer, an input or a setting) and what then happens. If nothing
+  qualifies, return `{"status":"pass","findings":[]}`. An invented finding costs
+  the reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
 
