@@ -896,7 +896,7 @@ async fn server_provider_route(State(state): State<AppState>) -> ApiResult<Json<
     }
 }
 
-/// Continuous mode's turn detector: its state, without its address or token.
+/// The turn detector for continuous mode and auto-stop: its state, without its address or token.
 async fn turn_detector_status_route(
     State(state): State<AppState>,
 ) -> Json<turn_detector::TurnDetectorStatus> {

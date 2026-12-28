@@ -106,8 +106,8 @@ private fun ListeningToggles(voice: VoiceSession, state: VoiceState, large: Bool
 }
 
 /**
- * Big enough to hit without looking closely. They shrink to one row while an approval waits, or on a short
- * screen the approval's answers would have no room.
+ * Big enough to hit without looking closely. They shrink to one row on a short screen, or while an approval
+ * waits, so the status and the approval's answers have room.
  */
 @Composable
 private fun HandsFreeControls(

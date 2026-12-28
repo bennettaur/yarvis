@@ -348,11 +348,7 @@ fun ChatThreadScreen(
             replying = state.running,
             approvalWaiting = state.approvals.isNotEmpty(),
             short = short,
-            onStopAll = {
-                // First, or a queued turn would be sent as the reply ends.
-                voice.cancel()
-                viewModel.stop()
-            },
+            onStopAll = { voice.stopAll(viewModel::stop) },
         )
     }
 }

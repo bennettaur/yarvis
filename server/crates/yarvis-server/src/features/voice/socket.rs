@@ -1,5 +1,5 @@
-//! `GET /api/voice/turn-detector/socket` (WebSocket, `chat`): continuous
-//! voice mode's audio, relayed to the turn detector this server started on
+//! `GET /api/voice/turn-detector/socket` (WebSocket, `chat`): the audio of
+//! continuous voice mode and auto-stop, relayed to the turn detector this server started on
 //! loopback, so a browser on another machine can use it through the server's
 //! own origin. The detector's address and token never leave the server.
 //!

@@ -124,6 +124,7 @@ private const val LEVEL_WINDOW = SPEECH_SAMPLE_RATE / 10
 internal const val NO_SPEECH = "Didn't hear anything, so the recording was dropped. Check your microphone."
 internal const val NOT_SENT = "couldn't send what you said; it's been dropped"
 internal const val NO_SPEECH_TO_TEXT = "choose a speech-to-text provider and model in Settings → Voice in the web UI"
+internal const val REPLY_NOT_SPOKEN = "couldn't read the reply aloud while a call or another app is using the sound. Exit hands-free to read it."
 internal const val HANDS_FREE_ENDED = "hands-free turned off: it needs both speech to text and text to speech"
 internal const val MIC_STOPPED = "the microphone stopped"
 internal const val DETECTOR_LOST = "lost the connection to the turn detector"
@@ -349,6 +350,12 @@ class VoiceSession(
         silenceReply()
     }
 
+    /** Hands-free's Stop: [cancel], then [stopTurn]. In that order, or a queued turn would be sent as the reply ends. */
+    fun stopAll(stopTurn: () -> Unit) {
+        cancel()
+        stopTurn()
+    }
+
     /** Stops speaking the current reply. Its text still arrives. */
     fun silenceReply() {
         if (busy) silenced = true
@@ -389,11 +396,11 @@ class VoiceSession(
     }
 
     /** With auto-stop, [onSamples] streams the recording to the turn detector. It is kept here too, so a second tap can send it early. */
-    private suspend fun recordUtterance(onSamples: (ShortArray) -> Unit = {}) {
-        val recording = Recording()
+    private suspend fun recordUtterance(onSamples: ((ShortArray) -> Unit)? = null) {
+        val recording = Recording(speechByLevel = onSamples == null)
         utterance = recording
         capture { samples ->
-            onSamples(samples)
+            onSamples?.invoke(samples)
             recording.append(samples)
             if (recording.full) finishUtterance()
         }
@@ -507,6 +514,7 @@ class VoiceSession(
      */
     private fun onSpeechStart() {
         _state.update { it.copy(hearing = true) }
+        utterance?.speechDetected()
         val replyPlaying = queue?.playing == true
         val justPlayed = playbackEnded?.let { it.elapsedNow() < ECHO_TAIL } == true
         echoReference = if (replyPlaying || justPlayed) spokenText else ""
@@ -621,6 +629,8 @@ class VoiceSession(
         )
         if (!holdFocus()) {
             silenceReply()
+            // The text isn't on screen, so the reply would go unnoticed.
+            if (_state.value.handsFree) fail(REPLY_NOT_SPOKEN)
             return null
         }
         _state.update { it.copy(replyOpen = true) }

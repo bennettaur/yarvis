@@ -107,7 +107,7 @@ export async function speak(request: SpeakRequest): Promise<Blob> {
 
 export type TurnDetectorState = "stopped" | "starting" | "running" | "failed";
 
-/** The server's turn detector for continuous mode (`server/crates/yarvis-server/src/features/voice/turn_detector.rs`). */
+/** The server's turn detector for continuous mode and auto-stop (`server/crates/yarvis-server/src/features/voice/turn_detector.rs`). */
 export interface TurnDetectorStatus {
   state: TurnDetectorState;
   log: string[];
@@ -116,7 +116,7 @@ export interface TurnDetectorStatus {
 
 /**
  * The server's socket for the detector. The server relays it to the detector on
- * the server's machine, so continuous mode works from any browser.
+ * the server's machine, so both modes work from any browser.
  */
 export const TURN_DETECTOR_SOCKET = "/api/voice/turn-detector/socket";
 

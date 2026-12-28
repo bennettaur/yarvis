@@ -1052,8 +1052,18 @@ class VoiceSessionTest {
     @Test
     fun `auto-stop sends a recording with speech in it at the cap`() = runTest {
         autoStopping()
+        detector.speechStart()
         microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
         assertEquals(1, sent.size)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `auto-stop drops a loud recording at the cap when the detector heard no speech`() = runTest {
+        val voice = autoStopping()
+        microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(NO_SPEECH, voice.state.value.error)
+        assertTrue(api.transcribed.isEmpty())
         assertEquals(0, microphone.open)
     }
 
@@ -1122,6 +1132,27 @@ class VoiceSessionTest {
         startTurn("$GREEN ")
         voice.setHandsFree(false)
         assertEquals(GREEN, speaker.playing)
+    }
+
+    @Test
+    fun `hands-free says when a call keeps it from reading the reply aloud`() = runTest {
+        focus.available = false
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        assertTrue(api.spoken.isEmpty())
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `stopping everything doesn't send what was queued behind the reply`() = runTest {
+        val voice = voice()
+        startTurn()
+        voice.say()
+        assertEquals(1, voice.state.value.queued)
+        voice.stopAll { endTurn() }
+        assertNull(thread.value.turn)
+        assertTrue(sent.isEmpty())
     }
 
     @Test

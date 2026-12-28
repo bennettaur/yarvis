@@ -4,7 +4,7 @@ import { deviceToken, serverSocketUrl } from "./server";
 
 /**
  * Streams the microphone to the server's turn detector for continuous voice
- * mode, and hands back each finished turn as 16 kHz WAV ready to transcribe.
+ * mode and auto-stop, and hands back each finished turn as 16 kHz WAV ready to transcribe.
  *
  * The detector does the listening: Silero VAD hears speech start and pause,
  * and smart-turn decides whether a pause ends the turn. This side only
@@ -129,7 +129,7 @@ export async function openTurnStream(
 
   const url = serverSocketUrl(path);
   const token = await deviceToken();
-  if (!url || !token) throw new Error("sign in to the server to use continuous mode");
+  if (!url || !token) throw new Error("sign in to the server to use turn detection");
   const socket = new WebSocket(url);
   socket.binaryType = "arraybuffer";
   try {
