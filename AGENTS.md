@@ -178,9 +178,10 @@ and `codeql.yml` follow neither convention yet. No workflow merges a PR.
 PR comments, as the default branch's copy, checks out no PR code, and may only
 set a commit status. Keep it that way, since it holds a credential on a public
 repo; see "Signed approvals" in `docs/development.md`. A pre-commit
-hook (lefthook, installed via the `prepare` script) mirrors the biome and Rust
-checks on staged files — `cargo clippy` blocks the commit if it fails since it
-has no safe autofix.
+hook (lefthook, installed via the `prepare` script) runs biome and `cargo fmt`
+on staged files. It doesn't run `cargo clippy`; CI does, on Linux. The server's
+macOS-only code is linted on macOS only after a merge and in the nightly run, so
+run clippy yourself when you change that code.
 
 `.github/workflows/nightly.yml` builds and publishes the `nightly` prerelease.
 On macOS it always hands Tauri a signing identity — the `APPLE_SIGNING_IDENTITY`

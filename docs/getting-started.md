@@ -155,8 +155,8 @@ bun install
 ```
 
 `bun install` installs the frontend packages. It also installs the
-repo's git hooks through lefthook. The pre-commit hook runs Biome, `cargo fmt`
-and `cargo clippy` on staged files.
+repo's git hooks through lefthook. The pre-commit hook runs Biome and `cargo fmt`
+on staged files.
 
 ## 4. Start the app
 
