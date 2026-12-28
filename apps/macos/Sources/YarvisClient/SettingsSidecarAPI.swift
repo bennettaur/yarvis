@@ -478,6 +478,7 @@ public struct RepoInput: Sendable, Equatable {
     public var playbooks: [String: String]
     /// Nil keeps Yarvis's default checks.
     public var verificationChecks: [String]?
+    public var decisionChecks: [DecisionCheck]
     /// Nil when adding a repo, since only a saved one has the field.
     public var protectedPaths: [String]?
     public var envTemplate: String?
@@ -504,6 +505,7 @@ public struct RepoInput: Sendable, Equatable {
             "tracker": tracker?.json ?? .null,
             "playbooks": .object(playbooks.mapValues(JSONValue.string)),
             "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+            "decisionChecks": .array(decisionChecks.map(\.json)),
             "envTemplate": optionalString(envTemplate),
             "envPath": optionalString(envPath),
             "envTtlMinutes": envTtlMinutes.map { .number(Double($0)) } ?? .null,

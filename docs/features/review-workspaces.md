@@ -1152,6 +1152,52 @@ network or credentials, posting a report) isn't done: the check lists it under
 **steps left for you**. Playbook verification only reads, and lists any step
 that needs more the same way.
 
+### Decision checks (experimental)
+
+Decision checks are yes/no questions you write for a repo, such as "Does this
+change write an access token or password to a log?". The
+[decision model](assistant.md#decision-specialists) answers them. They are on
+trial, so they are kept apart from the report: an answer never changes a
+section, a finding or the verdict.
+
+Write them under **Settings → Repositories → Decision checks**. Each has a
+name, a question where "yes" means the change breaks the rule, and optional
+path patterns such as `src/**/*.ts`. With no patterns it covers every changed
+file. Checks are read only from these settings, never from the PR.
+
+A repo with checks has a **Decision checks** card below the report on the
+**Verification** tab. Nothing runs until you click **Run**: not a report run,
+and not review prep. Yarvis asks each question about one changed file at a
+time. A check takes the worst answer any file got:
+
+- **Failed**: the model says the rule is broken in at least one file.
+- **Not judged**: a call failed or timed out, a change was too big to send, git
+  reads the file as binary, or no changed file could be judged. It is never
+  counted as a pass.
+- **Unsure**: the model couldn't tell. For a model that gives a probability,
+  that is anything between 20% and 80%.
+- **Passed**: the model says no for every file it was asked about.
+
+Some models give a probability of "yes", shown beside the file. Others give a
+short reason instead. Images, fonts, archives and media are skipped, and the
+card says how many. A check you change shows **Not run** until you run it
+again. Answers from an earlier commit are marked **older head**. Answers from
+before the PR's merge base changed, after a retarget for example, are marked
+**older base**.
+
+The model never sees the whole PR. A big change to one file is sent in parts,
+so a rule that only two distant edits break together can be missed. The parts
+are smaller for a custom provider, unless it is a System One one. Submodule
+changes aren't judged, and the card doesn't say when there are any.
+
+For a local model on Ollama, add the provider as the Ollama kind. Yarvis can
+then ask for a context window its requests fit in. Through an
+OpenAI-compatible address it can't, and a server with a small window may cut
+off the start of a request without an error.
+
+With no decision model set up, the card says so and **Run** is off. A cloud
+decision model is sent the changed code; a local one keeps it on your machine.
+
 ### Flow diagram
 
 The verification checklist's **Flow diagram** check traces the whole flow the

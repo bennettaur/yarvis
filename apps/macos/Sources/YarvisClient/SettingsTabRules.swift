@@ -518,6 +518,7 @@ public enum ReposRules {
         public var playbooks: [String: String] = [:]
         /// Nil keeps Yarvis's default checks, which change with the app.
         public var verificationChecks: [String]?
+        public var decisionChecks: [DecisionCheckDraft] = []
         /// `user` or `app`.
         public var githubIdentity = "user"
         /// "" for no floor.
@@ -562,6 +563,7 @@ public enum ReposRules {
             jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
             playbooks = r.playbooks ?? [:]
             verificationChecks = r.verificationChecks
+            decisionChecks = (r.decisionChecks ?? []).map(DecisionCheckDraft.init)
             githubIdentity = r.githubIdentity ?? "user"
             minBuilderIsolation = r.minBuilderIsolation ?? ""
             containerBuilds = r.containerBuilds ?? false
@@ -658,6 +660,7 @@ public enum ReposRules {
             tracker: tracker,
             playbooks: playbooks,
             verificationChecks: d.verificationChecks,
+            decisionChecks: d.decisionChecks.map(\.check),
             protectedPaths: d.id == nil ? nil : d.protectedPaths.split(whereSeparator: \.isNewline).map(String.init),
             envTemplate: trim(d.envTemplate).isEmpty ? nil : trim(d.envTemplate),
             envPath: trim(d.envPath).isEmpty ? nil : trim(d.envPath),
