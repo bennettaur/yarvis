@@ -118,7 +118,8 @@ fun parseHhmm(value: String): LocalTime? = runCatching { LocalTime.parse(value, 
 val HeadsDownStatus.dailyLimitReached: Boolean get() = maxPassesPerDay != null && passesToday >= maxPassesPerDay
 
 fun passesTodayLine(status: HeadsDownStatus): String =
-    "Passes today: ${status.passesToday}" + (status.maxPassesPerDay?.let { " of $it" } ?: "")
+    "Passes today: ${status.passesToday}" + (status.maxPassesPerDay?.let { " of $it" } ?: "") +
+        (status.usageToday?.let { " · ${describeUsage(it)}" } ?: "")
 
 /** What happens next: paused, working, or when it looks again. */
 fun nextPassLine(status: HeadsDownStatus, run: HeadsDownRun, working: Boolean, time: (String) -> String = ::timeOfDay): String = when {

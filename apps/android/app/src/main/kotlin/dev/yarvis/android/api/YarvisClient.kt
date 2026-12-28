@@ -410,6 +410,8 @@ class YarvisClient(
     override suspend fun headsDownPassMessages(passId: String): List<PassMessage> =
         rest.get("$HEADS_DOWN/passes/${encode(passId)}", PassDetail.serializer()).messages
 
+    override suspend fun headsDownScorecard(): Scorecard = rest.get("$HEADS_DOWN/scorecard", Scorecard.serializer())
+
     override suspend fun headsDownConversation(): HeadsDownConversation =
         rest.get("$HEADS_DOWN/conversation", HeadsDownConversation.serializer())
 

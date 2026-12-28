@@ -12,8 +12,10 @@ import dev.yarvis.android.api.HeadsDownStreamEvent
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReauthCancelledException
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
+import dev.yarvis.android.api.WeekScore
 import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
@@ -675,5 +677,22 @@ class HeadsDownViewModelTest {
 
         assertTrue(following.isCompleted)
         assertEquals(1, api.connections.size)
+    }
+
+    @Test
+    fun `the scorecard loads when opened, and one that fails to reload stays up`() = runTest {
+        api.scorecard = Scorecard(listOf(WeekScore("2026-12-21", passes = 4)))
+        val vm = loaded()
+        assertNull(vm.state.value.scorecard)
+
+        vm.loadScorecard()
+        advanceUntilIdle()
+        assertEquals(4, vm.state.value.scorecard!!.weeks.single().passes)
+
+        api.sideError = IOException("timeout")
+        vm.loadScorecard()
+        advanceUntilIdle()
+        assertEquals("Couldn't load the weekly scorecard: timeout", vm.state.value.scorecardError)
+        assertEquals(4, vm.state.value.scorecard!!.weeks.single().passes)
     }
 }

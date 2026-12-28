@@ -273,6 +273,9 @@ private fun RunningHeader(status: HeadsDownStatus, run: HeadsDownRun, page: Head
     run.focus?.takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     Note(nextPassLine(status, run, working), color = if (working && !paused) MaterialTheme.colorScheme.primary else muted)
     Note(passesTodayLine(status))
+    status.usageToday?.let { usage ->
+        Foldable("What they used", key = "usage:today") { Column { usageDetail(usage).forEach { Note(it) } } }
+    }
     Note(modelLine(status.model))
     StopTime(run.stopAt, busy, viewModel::setStopTime)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

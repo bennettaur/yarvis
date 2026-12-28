@@ -53,6 +53,9 @@ interface HeadsDownApi {
 
     suspend fun headsDownPasses(): List<HeadsDownPass>
     suspend fun headsDownPassMessages(passId: String): List<PassMessage>
+
+    /** How the mode has done over the last few weeks. */
+    suspend fun headsDownScorecard(): Scorecard
     suspend fun headsDownConversation(): HeadsDownConversation
 
     suspend fun headsDownMessages(): List<HeadsDownMessage>
@@ -108,6 +111,8 @@ data class HeadsDownStatus(
     val nextPassAt: String? = null,
     /** Passes started since the server's local midnight, in any run. */
     val passesToday: Int = 0,
+    /** What those passes used. Null when nothing was recorded. */
+    val usageToday: TokenUsage? = null,
     val maxPassesPerDay: Int? = null,
     /** Null when no model is usable. */
     val model: HeadsDownPassModel? = null,
@@ -122,7 +127,7 @@ data class FailedCall(
     val noResult: Boolean = false,
 )
 
-/** [callCount] and [failedCalls] are only on the pass list. */
+/** [callCount], [failedCalls] and [usage] are only on the pass list. */
 @Serializable
 data class HeadsDownPass(
     val id: String,
@@ -134,6 +139,66 @@ data class HeadsDownPass(
     val error: String? = null,
     val callCount: Int = 0,
     val failedCalls: List<FailedCall> = emptyList(),
+    /** Null when nothing was recorded. */
+    val usage: TokenUsage? = null,
+)
+
+/** What model calls used. Shown for information only: nothing acts on it. */
+@Serializable
+data class TokenUsage(
+    /** Includes [cacheReadTokens]. */
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val cacheReadTokens: Long = 0,
+    /** An estimate from list prices. Null when a model has no price in Yarvis. */
+    val costUsd: Double? = null,
+    val models: List<String> = emptyList(),
+    val steps: Int = 0,
+    /** The slowest turn's. Null when no turn got an answer. */
+    val firstTokenMs: Long? = null,
+    /** The most on any one step. */
+    val toolsOffered: Int = 0,
+)
+
+/** One week of heads-down mode. */
+@Serializable
+data class WeekScore(
+    /** The week's Monday where the server is, as YYYY-MM-DD. */
+    val start: String,
+    val passes: Int = 0,
+    val failedPasses: Int = 0,
+    /** Passes that ran to their end and changed nothing. */
+    val idlePasses: Int = 0,
+    val calls: Int = 0,
+    val invalidCalls: Int = 0,
+    val questions: Int = 0,
+    val repeatQuestions: Int = 0,
+    val answers: Int = 0,
+    val medianAnswerSeconds: Double? = null,
+    /** The decision model's verdicts on calls that asked the user: approve, or with [modelAsked] leave it to them. */
+    val modelApproved: Int = 0,
+    val modelAsked: Int = 0,
+    /** Of the calls it approved, those the user has answered, and those they denied. */
+    val modelApprovedAnswered: Int = 0,
+    val modelApprovedDenied: Int = 0,
+    val streamsClosed: Int = 0,
+    /** Null when it isn't known for every pass of the week. */
+    val tokens: Long? = null,
+)
+
+@Serializable
+data class WeekOfAnswers(val answered: Int, val denied: Int)
+
+/** The user's answers to one tool's approvals, one entry per week. */
+@Serializable
+data class ToolDenials(val tool: String, val weeks: List<WeekOfAnswers>)
+
+@Serializable
+data class Scorecard(
+    /** Oldest first; the last is the week so far. */
+    val weeks: List<WeekScore>,
+    /** Most denied first. */
+    val tools: List<ToolDenials> = emptyList(),
 )
 
 /** A pass's transcript row. The first is the prompt it started from; the "assistant" ones are what it did and said. */

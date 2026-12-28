@@ -17,6 +17,7 @@ import dev.yarvis.android.api.McpToolsApi
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.UnauthorizedException
 import dev.yarvis.android.api.WorkStream
@@ -77,6 +78,9 @@ data class HeadsDownPage(
     val conversation: HeadsDownConversation? = null,
     val conversationError: String? = null,
     val transcripts: Map<String, PassTranscript> = emptyMap(),
+    /** Loaded once the user opens it. */
+    val scorecard: Scorecard? = null,
+    val scorecardError: String? = null,
     /** The user's workspaces, by lowercase id. */
     val workspaceNames: Map<String, String> = emptyMap(),
     val refreshing: Boolean = false,
@@ -277,6 +281,14 @@ class HeadsDownViewModel(
             } catch (e: Exception) {
                 if (current !is PassTranscript.Loaded) show(PassTranscript.Failed(e.message ?: "Couldn't load it"))
             }
+        }
+    }
+
+    /** Reads the weekly scorecard each time it is opened. */
+    fun loadScorecard() {
+        viewModelScope.launch {
+            val error = load(api::headsDownScorecard) { copy(scorecard = it) }
+            _state.update { it.copy(scorecardError = error?.let { why -> "Couldn't load the weekly scorecard: $why" }) }
         }
     }
 

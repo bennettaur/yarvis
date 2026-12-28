@@ -207,6 +207,9 @@ internal fun LazyListScope.passes(
     limit: Int?,
 ) {
     sectionItem("passes", "What it has been doing")
+    if (limit == null) {
+        pageItem("scorecard") { WeeklyScorecard(page.scorecard, page.scorecardError, viewModel::loadScorecard) }
+    }
     val finished = finishedPasses(page.passes.orEmpty())
     val shown = if (limit == null) finished else finished.take(limit)
     item(key = "live") {
@@ -253,12 +256,15 @@ private fun PassCard(pass: HeadsDownPass, transcript: PassTranscript?, links: Wo
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(dateAndTime(pass.startedAt), style = MaterialTheme.typography.titleSmall)
             if (pass.error != null) Note("failed", color = MaterialTheme.colorScheme.error)
-            describeCalls(pass)?.let { Note(it) }
+            listOfNotNull(describeCalls(pass), pass.usage?.let(::describeUsage)).takeIf { it.isNotEmpty() }?.let { Note(it.joinToString(" · ")) }
             describeSleep(pass)?.let { Note(it) }
             pass.notes?.takeIf { it.isNotEmpty() }?.let { PassMarkdown(it, links) }
             ErrorText(pass.error)
             for (call in pass.failedCalls) {
                 Note((if (call.noResult) "? " else "✕ ") + describeFailedCall(call), color = if (call.noResult) Amber else muted)
+            }
+            pass.usage?.let { usage ->
+                Foldable("What it used", key = "usage:${pass.id}") { Column { usageDetail(usage).forEach { Note(it) } } }
             }
             Foldable("What it did", key = "transcript:${pass.id}", onOpen = { viewModel.loadTranscript(pass.id) }) {
                 TranscriptView(transcript) { messages ->

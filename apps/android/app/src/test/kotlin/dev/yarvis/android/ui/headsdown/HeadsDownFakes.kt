@@ -21,6 +21,7 @@ import dev.yarvis.android.api.NewHeadsDownRoutine
 import dev.yarvis.android.api.PassMessage
 import dev.yarvis.android.api.RatedTool
 import dev.yarvis.android.api.ReviewStream
+import dev.yarvis.android.api.Scorecard
 import dev.yarvis.android.api.SeenTool
 import dev.yarvis.android.api.WorkStream
 import dev.yarvis.android.api.WorkStreamShip
@@ -96,6 +97,7 @@ class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
     var routines = HeadsDownRoutines(emptyList(), maxRoutinesPerPass = 2)
     var conversation = HeadsDownConversation()
     var conversationLoads = 0
+    var scorecard = Scorecard(emptyList())
     var transcript = listOf<PassMessage>()
     var readError: Exception? = null
     var sideError: Exception? = null
@@ -156,6 +158,7 @@ class FakeHeadsDownApi : HeadsDownApi, McpToolsApi {
         transcriptError?.let { throw it }
         return transcript
     }
+    override suspend fun headsDownScorecard() = side(scorecard)
     override suspend fun headsDownConversation(): HeadsDownConversation {
         conversationLoads++
         return side(conversation)

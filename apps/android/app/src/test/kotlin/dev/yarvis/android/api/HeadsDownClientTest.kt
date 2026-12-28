@@ -55,6 +55,40 @@ class HeadsDownClientTest {
     }
 
     @Test
+    fun `what passes used decodes, and an older server that says nothing does too`() = runTest {
+        val usage = """{"inputTokens":1200000,"outputTokens":3000,"cacheReadTokens":900000,"costUsd":0.84,"models":["sonnet"],"steps":7,
+            "firstTokenMs":1500,"toolsOffered":31}"""
+        server.enqueue(json(200, """{"run":null,"passesToday":2,"usageToday":$usage}"""))
+        server.enqueue(json(200, """[{"id":"p1","startedAt":"","usage":$usage},{"id":"p2","startedAt":"","usage":null},{"id":"p3","startedAt":""}]"""))
+
+        assertEquals(1_200_000, client.headsDownStatus().usageToday!!.inputTokens)
+        val passes = client.headsDownPasses()
+        assertEquals(0.84, passes[0].usage!!.costUsd!!, 0.0)
+        assertNull(passes[1].usage)
+        assertNull(passes[2].usage)
+    }
+
+    @Test
+    fun `the scorecard decodes weeks and denied tools`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """{"weeks":[{"start":"2026-12-21","passes":12,"failedPasses":1,"idlePasses":3,"calls":40,"invalidCalls":2,"questions":5,
+                   "repeatQuestions":1,"answers":4,"medianAnswerSeconds":90.5,"modelApproved":3,"modelAsked":1,"modelApprovedAnswered":2,
+                   "modelApprovedDenied":1,"streamsClosed":6,"tokens":null}],
+                   "tools":[{"tool":"mcp:slack:send","weeks":[{"answered":4,"denied":3}]}]}""",
+            ),
+        )
+
+        val scorecard = client.headsDownScorecard()
+
+        assertEquals("GET $root/scorecard", server.next().line)
+        assertEquals(90.5, scorecard.weeks.single().medianAnswerSeconds!!, 0.0)
+        assertNull(scorecard.weeks.single().tokens)
+        assertEquals(3, scorecard.tools.single().weeks.single().denied)
+    }
+
+    @Test
     fun `the run's controls post to their routes`() = runTest {
         repeat(8) { server.enqueue(json(200, "{}")) }
 

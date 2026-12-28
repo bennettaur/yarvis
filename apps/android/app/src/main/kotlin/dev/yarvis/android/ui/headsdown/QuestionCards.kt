@@ -73,6 +73,8 @@ data class CardsShown(
     val run: HeadsDownRun?,
     /** What the header says happens next, which can wrap to a second line. */
     val nextPass: String?,
+    /** Grows with what the passes used. */
+    val passesToday: String?,
     val model: HeadsDownPassModel?,
     val loadError: String?,
     val actionErrors: Map<String, String>,
@@ -94,6 +96,7 @@ fun cardsShown(
     statusLoaded = page.status != null,
     run = page.status?.run,
     nextPass = page.status?.let { status -> status.run?.let { nextPassLine(status, it, working) } },
+    passesToday = page.status?.let(::passesTodayLine),
     model = page.status?.model,
     loadError = page.loadError,
     actionErrors = page.actionErrors,
