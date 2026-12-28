@@ -502,10 +502,18 @@ private fun ToolApprovalBar(
     val canApprove = armed && enabled && !isOutOfSight(hidden = scroll.maxValue, visible = scroll.viewportSize, line = line)
     Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val server = if (approval.server.isNotEmpty()) " on ${approval.server}" else ""
-            // An MCP server picks the tool's name, so a long one is cut to keep the answers on screen.
+            // An MCP server picks the tool's name. It comes last and is cut when long, so it can't push the server
+            // or the answers off screen, or name another server in its place.
+            if (approval.server.isNotEmpty()) {
+                Text(
+                    "Server: ${showInvisible(approval.server)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                "Allow ${showInvisible(approval.name).replace('\n', ' ')}$server?" + if (waiting > 0) "  (+$waiting waiting)" else "",
+                (if (waiting > 0) "(+$waiting waiting) " else "") + "Allow ${showInvisible(approval.name).replace('\n', ' ')}?",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
