@@ -209,11 +209,12 @@ describe("toExcalidrawSkeleton", () => {
         ["a", "e"],
         // Starts a row below `b`, and climbs into it.
         ["x", "c"],
+        // Starts level with `b`, and is below it only by its far edge.
+        ["a", "d"],
       ]),
     );
-    const [under, into] = elements.slice(-2) as { points?: unknown[] }[];
-    expect(under.points).toBeUndefined();
-    expect(into.points).toHaveLength(6);
+    const arrows = elements.slice(-3) as { points?: unknown[] }[];
+    expect(arrows.map((a) => a.points?.length)).toEqual([undefined, 6, 6]);
   });
 
   it("styles the change's own code apart from the code around it", () => {

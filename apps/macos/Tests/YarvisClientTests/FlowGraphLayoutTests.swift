@@ -66,9 +66,10 @@ private func graph(_ edges: [(String, String)], extra: [String] = []) -> PrGuide
 
     @Test func checksASlopedArrowAgainstTheBoxesWhereItPassesThem() {
         // `a` to `e` starts level with `b` but is below it by the time it gets
-        // there; `x` to `c` starts a row below `b` and climbs into it.
-        let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("b", "d"), ("b", "e"), ("a", "e"), ("x", "c")]))
-        #expect(layout.arrows.suffix(2).map(\.points.count) == [2, 6])
+        // there; `x` to `c` starts a row below `b` and climbs into it; `a` to
+        // `d` is below `b` only by its far edge.
+        let edges = [("a", "b"), ("b", "c"), ("b", "d"), ("b", "e"), ("a", "e"), ("x", "c"), ("a", "d")]
+        #expect(FlowGraphLayout(graph(edges)).arrows.suffix(3).map(\.points.count) == [2, 6, 6])
     }
 
     @Test func keepsALongArrowStraightWhenNoBoxIsInItsWay() {

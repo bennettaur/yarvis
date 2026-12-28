@@ -195,7 +195,7 @@ pub struct PatchIndexEntry {
     pub bytes: usize,
     /// The patch was cut off at [`PatchLimits::truncated_bytes`].
     pub truncated: bool,
-    /// Why there is no patch: binary, too large to diff, or no line changes.
+    /// Why there is no patch: binary, too large or too slow to diff, or [`NO_LINE_CHANGES`].
     pub no_patch: Option<String>,
     /// Its hunks' head sides, in the part of the patch written.
     pub hunks: Vec<HeadHunk>,
