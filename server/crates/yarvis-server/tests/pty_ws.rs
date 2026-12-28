@@ -3,6 +3,8 @@
 //! them outside it.
 
 mod common;
+#[path = "pty_ws/tmux.rs"]
+mod tmux;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -1407,6 +1409,50 @@ async fn no_agent_starts_when_the_server_cant_tell_if_the_workspace_is_an_app_bu
     let (status, body) = gh_of_started_agent(&server, workspace).await;
     assert_eq!(status, 500, "{body}");
     assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+}
+
+/// Only a lead the workspace is running names a tmux server to attach to, and
+/// nothing under a teammate's id ever becomes a shell.
+#[tokio::test]
+async fn a_teammates_id_opens_only_a_running_leads_team() {
+    let server = serve(PtyOptions::default()).await;
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let workspace = insert_workspace(&server, false).await;
+    let me = std::process::id();
+    let refused = async |id: String| {
+        let mut client = Client::connect(&server, &id, hello(&token, &server)).await;
+        let error = client.wait_for_text("error").await;
+        assert_eq!(client.wait_for_close().await, 4400);
+        assert!(!server.state.pty.exists(&id));
+        error["error"].as_str().unwrap().to_string()
+    };
+    let not_one = "that isn't a teammate's terminal";
+    assert_eq!(refused("ws-teammate:".into()).await, not_one);
+    let traversal = format!("ws-teammate:{workspace}/../0");
+    assert_eq!(refused(traversal).await, not_one);
+
+    let id = format!("ws-teammate:{workspace}/{me}/0");
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    let register = async |session: &str, pid: i64, in_foreground: bool| {
+        sqlx::query(
+            "INSERT INTO workspace_agent_sessions
+                (workspace_id, session_key, claude_session_id, pid, in_foreground)
+             VALUES ($1::uuid, 'ws-claude:' || $1, $2, $3, $4)",
+        )
+        .bind(&workspace)
+        .bind(session)
+        .bind(i32::try_from(pid).unwrap())
+        .bind(in_foreground)
+        .execute(server.state.db.pool().unwrap())
+        .await
+        .unwrap();
+    };
+    // A teammate leads no team of its own.
+    register("s-teammate", me.into(), false).await;
+    assert_eq!(refused(id.clone()).await, "that team has ended");
+    // This lead started no team.
+    register("s-lead", me.into(), true).await;
+    assert_eq!(refused(id).await, "that teammate's terminal has closed");
 }
 
 /// A plain shell in an app builder's agent tab would have the user's `gh`,

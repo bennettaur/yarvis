@@ -601,4 +601,13 @@ async fn lists_every_live_session_with_what_it_is_doing() {
         .get("/api/workspaces/live-sessions?workspaceId=nope")
         .await;
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+
+    // None of these sessions leads a team. The ones that do are covered with a
+    // real tmux in `tests/pty_ws/tmux.rs`.
+    let (status, none) = api.get(&format!("/api/workspaces/{alpha}/teammates")).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        none,
+        serde_json::json!({ "teammates": [], "tmuxMissing": false })
+    );
 }

@@ -28,10 +28,12 @@ use tokio::sync::broadcast;
 
 use super::MAX_WRITE_BYTES;
 use super::session::{Attach, Event, Session, Size};
+use super::tmux::{TEAMMATE_PREFIX, TeammateId, Viewer};
 use crate::AppState;
 use crate::auth::{CloseReason, Scope, authenticate_ws, close};
 use crate::features::factory::app_identity::builder_uses_app;
 use crate::features::workspaces::service::code_in_container;
+use crate::features::workspaces::teammates;
 
 /// Input is the largest thing a client sends: a write's worth of bytes,
 /// which JSON escaping can grow.
@@ -101,6 +103,109 @@ fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().count() <= MAX_ID_CHARS && !id.chars().any(char::is_control)
 }
 
+/// What a client is attached to.
+#[derive(Clone)]
+enum Terminal {
+    Session(Arc<Session>),
+    /// A teammate's tmux pane. tmux decides its size, so a client's viewport
+    /// and focus change nothing.
+    Teammate(Viewer),
+}
+
+impl Terminal {
+    fn subscribe(&self, client: u64, from: Option<u64>) -> Attach {
+        match self {
+            Self::Session(session) => session.subscribe(client, from),
+            Self::Teammate(viewer) => viewer.subscribe(client, from),
+        }
+    }
+
+    fn detach(&self, client: u64) {
+        match self {
+            Self::Session(session) => session.detach(client),
+            Self::Teammate(viewer) => viewer.unsubscribe(client),
+        }
+    }
+
+    fn set_client_size(&self, client: u64, size: Size) {
+        if let Self::Session(session) = self {
+            session.set_client_size(client, size);
+        }
+    }
+
+    fn claim(&self, client: u64) {
+        if let Self::Session(session) = self {
+            session.claim(client);
+        }
+    }
+
+    fn exit_code(&self) -> Option<u32> {
+        match self {
+            Self::Session(session) => session.exit_code(),
+            Self::Teammate(viewer) => viewer.exit_code(),
+        }
+    }
+
+    async fn input(&self, client: u64, data: Vec<u8>) {
+        match self {
+            Self::Session(session) => {
+                // Every attached terminal answers the program's queries, not just the
+                // one the user is at. If those answers took over the size, two clients
+                // with different viewports would resize the PTY back and forth each
+                // time the program asks, and a program that asks again after a resize
+                // would flicker for as long as both stay attached.
+                // `None` writes the bytes without moving the size.
+                let typist = (!is_terminal_reply(&data)).then_some(client);
+                // An error means the shell is gone; the output side delivers `exit`.
+                let _ = session.write(typist, data).await;
+            }
+            // tmux has already answered the program and tracks focus itself,
+            // so a second answer would reach the prompt as text.
+            Self::Teammate(viewer) => {
+                if !is_terminal_reply(&data) && data != b"\x1b[I" {
+                    viewer.input(data).await;
+                }
+            }
+        }
+    }
+}
+
+/// The terminal `id` names, spawning a plain shell there when `id` allows one.
+async fn open_terminal(
+    state: &AppState,
+    id: String,
+    size: Size,
+    cwd: Option<String>,
+) -> Result<Terminal, OpenError> {
+    if id.starts_with(TEAMMATE_PREFIX) {
+        let id = TeammateId::parse(&id)
+            .ok_or_else(|| OpenError::Refused("that isn't a teammate's terminal".into()))?;
+        return teammates::open(state, id)
+            .await
+            .map(Terminal::Teammate)
+            .map_err(OpenError::Refused);
+    }
+    let live_only = builder_tab(state, &id).await;
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        if live_only {
+            pty.attach_live(&id)
+        } else {
+            pty.attach_or_spawn(&id, size, cwd)
+        }
+    })
+    .await
+    .map_err(OpenError::Failed)?
+    .map(Terminal::Session)
+    .map_err(OpenError::Refused)
+}
+
+enum OpenError {
+    /// Retrying won't help. The client is shown why.
+    Refused(String),
+    Failed(tokio::task::JoinError),
+}
+
 pub async fn ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -122,21 +227,9 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String) {
         close(&mut socket, CloseReason::BadRequest).await;
         return;
     };
-    let pty = state.pty.clone();
-    let size = hello.size;
-    let cwd = hello.cwd;
-    let live_only = builder_tab(&state, &id).await;
-    let attached = tokio::task::spawn_blocking(move || {
-        if live_only {
-            pty.attach_live(&id)
-        } else {
-            pty.attach_or_spawn(&id, size, cwd)
-        }
-    })
-    .await;
-    let session = match attached {
-        Ok(Ok(session)) => session,
-        Ok(Err(e)) => {
+    let terminal = match open_terminal(&state, id, hello.size, hello.cwd).await {
+        Ok(terminal) => terminal,
+        Err(OpenError::Refused(e)) => {
             // The client can't fix a refusal by retrying (the cap, an ended
             // review session), so it gets the reason and a 4400, which
             // clients don't reconnect on (`docs/client-server.md`).
@@ -148,7 +241,7 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String) {
             close(&mut socket, CloseReason::BadRequest).await;
             return;
         }
-        Err(e) => {
+        Err(OpenError::Failed(e)) => {
             tracing::error!("PTY attach failed: {e}");
             close(&mut socket, CloseReason::Internal).await;
             return;
@@ -156,10 +249,10 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String) {
     };
     let client = state.pty.next_client_id();
     let send_timeout = state.pty.options().send_timeout;
-    session.set_client_size(client, hello.size);
+    terminal.set_client_size(client, hello.size);
     client_loop(
         socket,
-        session.clone(),
+        terminal.clone(),
         client,
         hello.offset,
         Revocation {
@@ -169,7 +262,7 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String) {
         send_timeout,
     )
     .await;
-    session.detach(client);
+    terminal.detach(client);
 }
 
 struct Revocation {
@@ -325,7 +418,7 @@ async fn send_within(
 /// output side is stuck sending.
 async fn read_client_input(
     mut stream: SplitStream<WebSocket>,
-    session: Arc<Session>,
+    terminal: Terminal,
     client: u64,
     mut revocation: Revocation,
 ) -> InputEnd {
@@ -350,12 +443,12 @@ async fn read_client_input(
                 Ok(ClientMsg::Resize { cols, rows }) => {
                     // A zero-sized viewport is a hidden terminal, not a size.
                     if cols > 0 && rows > 0 {
-                        session.set_client_size(client, Size { cols, rows });
+                        terminal.set_client_size(client, Size { cols, rows });
                     }
                     continue;
                 }
                 Ok(ClientMsg::Focus) => {
-                    session.claim(client);
+                    terminal.claim(client);
                     continue;
                 }
                 Err(_) => continue,
@@ -366,21 +459,13 @@ async fn read_client_input(
         if data.len() > MAX_WRITE_BYTES {
             return InputEnd::TooLarge;
         }
-        // Every attached terminal answers the program's queries, not just the
-        // one the user is at. If those answers took over the size, two clients
-        // with different viewports would resize the PTY back and forth each
-        // time the program asks, and a program that asks again after a resize
-        // would flicker for as long as both stay attached.
-        // `None` writes the bytes without moving the size.
-        let typist = (!is_terminal_reply(&data)).then_some(client);
-        // An error means the shell is gone; the output side delivers `exit`.
-        let _ = session.write(typist, data).await;
+        terminal.input(client, data).await;
     }
 }
 
 async fn client_loop(
     socket: WebSocket,
-    session: Arc<Session>,
+    terminal: Terminal,
     client: u64,
     from: Option<u64>,
     revocation: Revocation,
@@ -391,7 +476,7 @@ async fn client_loop(
     // up can still type.
     let mut input_task = tokio::spawn(read_client_input(
         stream,
-        session.clone(),
+        terminal.clone(),
         client,
         revocation,
     ));
@@ -399,7 +484,7 @@ async fn client_loop(
     let mut kind = "attached";
     let mut requested = from;
     let ending: Option<Message> = 'outer: loop {
-        let mut attach = session.subscribe(client, requested);
+        let mut attach = terminal.subscribe(client, requested);
         let mut next = attach.start_offset + attach.catchup.len() as u64;
         for message in [
             attached_msg(kind, client, &attach, requested),
@@ -429,7 +514,12 @@ async fn client_loop(
                         continue 'outer;
                     }
                     None => {
-                        let exit = text(json!({"type": "exit", "code": session.exit_code()}));
+                        // No code means the way to the terminal was lost, not
+                        // the terminal, so the client should connect again.
+                        let Some(code) = terminal.exit_code() else {
+                            break 'outer Some(close_frame(CloseReason::Internal));
+                        };
+                        let exit = text(json!({"type": "exit", "code": code}));
                         let _ = send_within(&mut sink, send_timeout, exit).await;
                         break 'outer Some(Message::Close(Some(CloseFrame {
                             code: axum::extract::ws::close_code::NORMAL,

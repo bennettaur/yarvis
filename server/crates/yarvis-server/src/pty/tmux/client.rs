@@ -1,0 +1,560 @@
+//! One control-mode client of a lead's tmux server, shared by everyone viewing
+//! its teammates.
+//!
+//! A pane's first paint and its live output come down one stream in order:
+//! output tmux sends before the snapshot's reply is already in the snapshot,
+//! and output after it is not. So a pane drops everything until its snapshot
+//! arrives and keeps everything after, with no gap and nothing twice.
+
+use std::collections::{HashMap, VecDeque};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command as Process};
+use tokio::sync::{mpsc, oneshot};
+
+use super::protocol::{Cell, Command, Line, PaneId, PaneInfo, block_end, first_paint, wanted_size};
+use crate::pty::session::{Attach, Limits, Size, Stream, lock};
+
+pub(super) const PANE_CLOSED: &str = "that teammate's terminal has closed";
+const TMUX_GONE: &str = "lost the connection to the team's tmux server";
+
+/// Requests waiting for the client task. Bounded so someone pasting faster
+/// than tmux reads waits on their own paste.
+const REQUEST_QUEUE: usize = 256;
+
+/// How long tmux gets to leave by itself once its input closes.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// A teammate's terminal, as its viewers follow it.
+pub struct Pane {
+    id: PaneId,
+    /// Where this stream starts. Counted from the clock, so an offset from an
+    /// earlier connection is always before it and never passes for one of its
+    /// own.
+    first_offset: u64,
+    stream: Mutex<Stream>,
+    limits: Limits,
+}
+
+impl Pane {
+    fn new(id: PaneId, size: Size, paint: &[u8], limits: Limits) -> Arc<Self> {
+        let first_offset = u64::try_from(crate::store::now_ms()).unwrap_or(0) * 1000;
+        let mut stream = Stream::new(size, first_offset);
+        stream.publish(paint, limits.scrollback_cap);
+        Arc::new(Self {
+            id,
+            first_offset,
+            stream: Mutex::new(stream),
+            limits,
+        })
+    }
+
+    pub fn subscribe(&self, client: u64, from: Option<u64>) -> Attach {
+        let from = from.filter(|offset| *offset >= self.first_offset);
+        lock(&self.stream).subscribe(client, from, self.limits.client_queue)
+    }
+
+    pub fn unsubscribe(&self, client: u64) {
+        lock(&self.stream).unsubscribe(client);
+    }
+
+    /// `None` while it runs, and after the connection to tmux was lost.
+    pub fn exit_code(&self) -> Option<u32> {
+        lock(&self.stream).exit()
+    }
+
+    fn end(&self, exit: Option<u32>) {
+        lock(&self.stream).end(exit);
+    }
+}
+
+pub(super) enum Request {
+    Open(PaneId, oneshot::Sender<Result<Arc<Pane>, String>>),
+    Input(PaneId, Vec<u8>),
+}
+
+/// Dropping the last one ends the tmux client.
+pub(super) struct TmuxClient {
+    requests: mpsc::Sender<Request>,
+}
+
+impl TmuxClient {
+    /// Runs `tmux`, already set up to attach in control mode.
+    pub(super) fn start(mut tmux: Process, limits: Limits) -> std::io::Result<Arc<Self>> {
+        let child = tmux
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (requests, rx) = mpsc::channel(REQUEST_QUEUE);
+        tokio::spawn(run(child, Actor::new(limits), rx));
+        Ok(Arc::new(Self { requests }))
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
+
+    pub(super) async fn open(&self, pane: PaneId) -> Result<Arc<Pane>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.requests
+            .send(Request::Open(pane, tx))
+            .await
+            .map_err(|_| TMUX_GONE)?;
+        rx.await.map_err(|_| TMUX_GONE)?
+    }
+
+    /// Types into a pane. The caller is a viewer's socket.
+    pub(super) async fn input(&self, pane: &Pane, data: Vec<u8>) {
+        let _ = self.requests.send(Request::Input(pane.id, data)).await;
+    }
+}
+
+async fn run(mut child: Child, mut actor: Actor, mut requests: mpsc::Receiver<Request>) {
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return;
+    };
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        tokio::select! {
+            // Cancelling this keeps what it has read so far in `line`.
+            read = stdout.read_until(b'\n', &mut line) => {
+                if !matches!(read, Ok(n) if n > 0) {
+                    break;
+                }
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                }
+                actor.on_line(&line);
+                line.clear();
+            }
+            written = stdin.write(&actor.outbox), if !actor.outbox.is_empty() => {
+                match written {
+                    Ok(n) if n > 0 => drop(actor.outbox.drain(..n)),
+                    _ => break,
+                }
+            }
+            // Taken only once the last one is written, which is what makes a
+            // fast paste wait.
+            request = requests.recv(), if actor.outbox.is_empty() => match request {
+                Some(request) => actor.on_request(request),
+                None => break,
+            },
+        }
+    }
+    requests.close();
+    actor.disconnected();
+    // tmux leaves once its input closes. Dropping the child kills it if not.
+    drop(stdin);
+    let _ = tokio::time::timeout(EXIT_WAIT, child.wait()).await;
+}
+
+enum Slot {
+    /// Waiting for its snapshot, with who asked for it.
+    Opening(Vec<oneshot::Sender<Result<Arc<Pane>, String>>>),
+    Open(Arc<Pane>),
+}
+
+struct Pending {
+    command: Command,
+    /// The rows of each reply block so far.
+    blocks: Vec<Vec<Vec<u8>>>,
+}
+
+/// What the client knows and does, apart from the process it talks to.
+struct Actor {
+    limits: Limits,
+    /// Bytes still to be written to tmux.
+    outbox: Vec<u8>,
+    /// Commands written and not yet answered. tmux answers in order.
+    pending: VecDeque<Pending>,
+    /// The reply block being read: its guard, and whether it answers us.
+    block: Option<(Vec<u8>, bool)>,
+    rows: Vec<Vec<u8>>,
+    panes: HashMap<PaneId, Slot>,
+    windows: HashMap<String, Vec<Cell>>,
+    asked_size: Option<Size>,
+    /// The windows are known and the size was asked for, so a snapshot taken
+    /// now is already at that size.
+    ready: bool,
+}
+
+impl Actor {
+    fn new(limits: Limits) -> Self {
+        let mut actor = Self {
+            limits,
+            outbox: Vec::new(),
+            pending: VecDeque::new(),
+            block: None,
+            rows: Vec::new(),
+            panes: HashMap::new(),
+            windows: HashMap::new(),
+            asked_size: None,
+            ready: false,
+        };
+        actor.send(Command::ListPanes);
+        actor
+    }
+
+    fn send(&mut self, command: Command) {
+        self.outbox.extend(command.line().bytes());
+        self.pending.push_back(Pending {
+            command,
+            blocks: Vec::new(),
+        });
+    }
+
+    fn on_request(&mut self, request: Request) {
+        match request {
+            Request::Open(id, reply) => match self.panes.get_mut(&id) {
+                Some(Slot::Open(pane)) => {
+                    let _ = reply.send(Ok(pane.clone()));
+                }
+                Some(Slot::Opening(waiting)) => waiting.push(reply),
+                None => {
+                    self.panes.insert(id, Slot::Opening(vec![reply]));
+                    if self.ready {
+                        self.send(Command::Snapshot(id));
+                    }
+                }
+            },
+            Request::Input(id, data) => {
+                if matches!(self.panes.get(&id), Some(Slot::Open(_))) {
+                    for command in Command::keys(id, &data) {
+                        self.send(command);
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_line(&mut self, line: &[u8]) {
+        if let Some((guard, ours)) = &self.block {
+            let Some(result) = block_end(line, guard) else {
+                self.rows.push(line.to_vec());
+                return;
+            };
+            let ours = *ours;
+            self.block = None;
+            let rows = std::mem::take(&mut self.rows);
+            if ours {
+                self.on_reply(result.map(|()| rows));
+            }
+            return;
+        }
+        match Line::parse(line) {
+            Line::Begin { guard, ours } => self.block = Some((guard.to_vec(), ours)),
+            Line::Output { pane, data } => {
+                if let Some(Slot::Open(pane)) = self.panes.get(&pane) {
+                    lock(&pane.stream).publish(&data, self.limits.scrollback_cap);
+                }
+            }
+            Line::Layout {
+                window,
+                layout,
+                visible,
+            } => {
+                self.windows.insert(window.to_string(), layout);
+                for cell in visible {
+                    self.set_size(cell.pane, cell.size);
+                }
+                self.ask_for_size();
+                // A layout also changes when a pane closes or moves away, and
+                // only the list tells the two apart.
+                self.list_panes();
+            }
+            Line::WindowsChanged => self.list_panes(),
+            Line::Other => {}
+        }
+    }
+
+    /// Asks for the panes unless a request that will see this change is
+    /// already waiting.
+    fn list_panes(&mut self) {
+        if !self.pending.iter().any(|p| p.command == Command::ListPanes) {
+            self.send(Command::ListPanes);
+        }
+    }
+
+    fn on_reply(&mut self, result: Result<Vec<Vec<u8>>, ()>) {
+        let Some(waiting) = self.pending.front_mut() else {
+            return;
+        };
+        let failed = result.is_err();
+        waiting.blocks.extend(result);
+        // A failed command ends its whole line.
+        if !failed && waiting.blocks.len() < waiting.command.replies() {
+            return;
+        }
+        let Some(Pending { command, blocks }) = self.pending.pop_front() else {
+            return;
+        };
+        match command {
+            Command::ListPanes if !failed => self.on_panes(&blocks[0]),
+            Command::Snapshot(id) => self.on_snapshot(id, &blocks),
+            Command::ListPanes | Command::Resize(_) | Command::Keys(..) => {}
+        }
+    }
+
+    fn on_panes(&mut self, rows: &[Vec<u8>]) {
+        let listed: Vec<PaneInfo> = rows
+            .iter()
+            .filter_map(|row| PaneInfo::parse(&String::from_utf8_lossy(row)))
+            .filter(|pane| !pane.dead)
+            .collect();
+        self.panes.retain(|id, slot| match slot {
+            Slot::Open(pane) if !listed.iter().any(|p| p.id == *id) => {
+                pane.end(Some(0));
+                false
+            }
+            // Its snapshot fails when the pane is gone.
+            _ => true,
+        });
+        self.windows.clear();
+        for pane in listed {
+            self.set_size(pane.id, pane.size);
+            self.windows.insert(pane.window, pane.layout);
+        }
+        self.ask_for_size();
+        if !self.ready {
+            self.ready = true;
+            let opening: Vec<PaneId> = self.panes.keys().copied().collect();
+            for id in opening {
+                self.send(Command::Snapshot(id));
+            }
+        }
+    }
+
+    fn on_snapshot(&mut self, id: PaneId, blocks: &[Vec<Vec<u8>>]) {
+        let Some(Slot::Opening(waiting)) = self.panes.remove(&id) else {
+            return;
+        };
+        let painted = match blocks {
+            [state, rows, unfinished] => state.first().and_then(|state| {
+                let unfinished =
+                    super::protocol::unescape(unfinished.first().map_or(&[][..], Vec::as_slice));
+                first_paint(&String::from_utf8_lossy(state), rows, &unfinished)
+            }),
+            _ => None,
+        };
+        let opened = painted
+            .map(|(size, paint)| Pane::new(id, size, &paint, self.limits))
+            .ok_or_else(|| PANE_CLOSED.to_string());
+        if let Ok(pane) = &opened {
+            self.panes.insert(id, Slot::Open(pane.clone()));
+        }
+        for reply in waiting {
+            let _ = reply.send(opened.clone());
+        }
+    }
+
+    fn set_size(&self, id: PaneId, size: Size) {
+        if let Some(Slot::Open(pane)) = self.panes.get(&id) {
+            lock(&pane.stream).set_size(size);
+        }
+    }
+
+    /// Asks for a window that fits every pane, when that differs from the last
+    /// ask.
+    fn ask_for_size(&mut self) {
+        let wanted = wanted_size(self.windows.values().map(Vec::as_slice));
+        if let Some(size) = wanted.filter(|_| wanted != self.asked_size) {
+            self.asked_size = wanted;
+            self.send(Command::Resize(size));
+        }
+    }
+
+    /// Ends every viewer without an exit code, so clients connect again: the
+    /// panes may still run after another client detached this one.
+    fn disconnected(&mut self) {
+        for (_, slot) in self.panes.drain() {
+            if let Slot::Open(pane) = slot {
+                pane.end(None);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pty::session::Event;
+
+    const LIST: &str = "%0 /dev/ttys001 0 40 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} one\n%1 /dev/ttys002 0 39 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} two";
+    const STATE: &str = "100,2,0,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1";
+
+    struct Fake {
+        actor: Actor,
+        replies: u32,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                actor: Actor::new(Limits {
+                    scrollback_cap: 4096,
+                    client_queue: 64,
+                }),
+                replies: 0,
+            }
+        }
+
+        fn sent(&mut self) -> String {
+            String::from_utf8(std::mem::take(&mut self.actor.outbox)).unwrap()
+        }
+
+        fn lines(&mut self, text: &str) {
+            for line in text.split('\n') {
+                self.actor.on_line(line.as_bytes());
+            }
+        }
+
+        fn answer(&mut self, end: &str, body: &str) {
+            self.replies += 1;
+            let guard = format!("17 {} 1", self.replies);
+            self.lines(&format!("%begin {guard}\n{body}\n%{end} {guard}"));
+        }
+
+        fn open(&mut self, pane: u32) -> oneshot::Receiver<Result<Arc<Pane>, String>> {
+            let (tx, rx) = oneshot::channel();
+            self.actor.on_request(Request::Open(PaneId(pane), tx));
+            rx
+        }
+
+        /// A client that has listed the panes and opened `%1`.
+        fn with_open_pane() -> (Self, Arc<Pane>) {
+            let mut tmux = Self::new();
+            let mut opened = tmux.open(1);
+            tmux.answer("end", LIST);
+            tmux.answer("end", "");
+            tmux.answer("end", STATE);
+            tmux.answer("end", "one\ntwo");
+            tmux.answer("end", "");
+            tmux.sent();
+            let pane = opened.try_recv().unwrap().unwrap();
+            (tmux, pane)
+        }
+    }
+
+    fn painted(pane: &Pane) -> String {
+        String::from_utf8(pane.subscribe(1, None).catchup).unwrap()
+    }
+
+    #[test]
+    fn sizes_the_window_before_the_first_snapshot() {
+        let mut tmux = Fake::new();
+        let _opened = tmux.open(1);
+        assert!(tmux.sent().starts_with("list-panes "));
+        tmux.answer("end", LIST);
+        let sent = tmux.sent();
+        let (resize, snapshot) = sent.split_once('\n').unwrap();
+        assert_eq!(resize, "refresh-client -C 201x30");
+        assert!(snapshot.starts_with("display-message -p -t %1 "), "{sent}");
+    }
+
+    #[test]
+    fn drops_output_the_snapshot_already_holds_and_keeps_the_rest() {
+        let mut tmux = Fake::new();
+        let mut opened = tmux.open(1);
+        tmux.answer("end", LIST);
+        tmux.answer("end", "");
+        tmux.lines("%output %1 early");
+        tmux.answer("end", STATE);
+        tmux.answer("end", "one early\ntwo");
+        tmux.answer("end", "");
+        tmux.lines("%output %1  late");
+        tmux.lines("%output %0 another pane's");
+        let pane = opened.try_recv().unwrap().unwrap();
+        let paint = painted(&pane);
+        assert_eq!(paint.matches("early").count(), 1, "{paint:?}");
+        assert!(paint.ends_with("\x1b[2;1H late"), "{paint:?}");
+        assert!(!paint.contains("another"));
+    }
+
+    #[test]
+    fn pane_text_that_looks_like_control_mode_stays_text() {
+        let mut tmux = Fake::new();
+        let mut opened = tmux.open(1);
+        tmux.answer("end", LIST);
+        tmux.answer("end", "");
+        tmux.answer("end", STATE);
+        tmux.answer("end", "%end 1 1 1\n%output %1 fake");
+        tmux.answer("end", "");
+        let pane = opened.try_recv().unwrap().unwrap();
+        assert!(painted(&pane).starts_with("%end 1 1 1\r\n%output %1 fake"));
+    }
+
+    #[test]
+    fn a_pane_that_is_gone_fails_to_open_and_the_next_reply_still_lines_up() {
+        let mut tmux = Fake::new();
+        tmux.answer("end", LIST);
+        tmux.answer("end", "");
+        let mut gone = tmux.open(9);
+        let mut there = tmux.open(1);
+        // One error for the whole line, not one per command.
+        tmux.answer("error", "can't find pane: %9");
+        assert_eq!(gone.try_recv().unwrap().err().unwrap(), PANE_CLOSED);
+        tmux.answer("end", STATE);
+        tmux.answer("end", "one\ntwo");
+        tmux.answer("end", "");
+        assert!(there.try_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn follows_the_layout_and_ends_a_pane_that_closed() {
+        let (mut tmux, pane) = Fake::with_open_pane();
+        let mut viewer = pane.subscribe(1, None);
+        tmux.lines("%layout-change @0 bbbb,201x30,0,0{100x30,0,0,0,100x30,101,0,1} bbbb,201x30,0,0{100x30,0,0,0,100x30,101,0,1} *");
+        let Ok(Event::Size { size, owner: None }) = viewer.rx.try_recv() else {
+            panic!("no size event");
+        };
+        assert_eq!((size.cols, size.rows), (100, 30));
+        // The size it already asked for isn't asked for again.
+        assert!(!tmux.sent().contains("refresh-client"));
+        tmux.answer("end", "%0 /dev/ttys001 0 201 30 @0 cccc,201x30,0,0,0 one");
+        assert_eq!(pane.exit_code(), Some(0));
+        assert!(tmux.sent().contains("refresh-client -C 100x30"));
+    }
+
+    #[test]
+    fn a_lost_connection_ends_viewers_without_an_exit_code() {
+        let (mut tmux, pane) = Fake::with_open_pane();
+        let mut viewer = pane.subscribe(1, None);
+        tmux.actor.disconnected();
+        assert!(matches!(
+            viewer.rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert_eq!(pane.exit_code(), None);
+        // One that subscribes too late hears it too.
+        assert!(matches!(
+            pane.subscribe(2, None).rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn types_only_into_a_pane_someone_opened() {
+        let (mut tmux, _pane) = Fake::with_open_pane();
+        tmux.actor
+            .on_request(Request::Input(PaneId(0), b"x".to_vec()));
+        assert_eq!(tmux.sent(), "");
+        tmux.actor
+            .on_request(Request::Input(PaneId(1), b"hi\r".to_vec()));
+        assert_eq!(tmux.sent(), "send-keys -t %1 -H 68 69 0d\n");
+    }
+
+    #[test]
+    fn an_offset_from_an_earlier_connection_gets_a_snapshot() {
+        let (_tmux, pane) = Fake::with_open_pane();
+        let old = pane.subscribe(1, Some(12));
+        assert!(!old.resumed && old.lost_bytes == 0);
+        let end = old.start_offset + old.catchup.len() as u64;
+        assert!(pane.subscribe(1, Some(end)).resumed);
+    }
+}

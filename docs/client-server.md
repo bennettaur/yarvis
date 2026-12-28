@@ -836,6 +836,20 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   slowing the others down, and one whose send blocks for 10 seconds is
   dropped. Revoking the device closes its terminals with `4401`.
 
+  `ws-teammate:<workspaceId>/<lead's pid>/<pane number>` is the terminal of an
+  agent team's split-pane teammate, as `GET
+  /api/sidecar/api/workspaces/{id}/teammates` lists it. It lives in the tmux
+  server Claude Code started, and the server attaches to that as one more tmux
+  client while anyone is viewing (`src/pty/tmux/`). It differs in four ways:
+  - It never spawns a shell. An id whose team or pane is gone gets an `error`
+    and `4400`.
+  - tmux decides its size. `resize` and `focus` do nothing and `owner` is
+    always `null`.
+  - A catch-up starts with the pane's screen as it is now, not its history.
+  - A socket that closes with `1011` and no `exit` lost the connection to
+    tmux, as when someone runs `tmux attach -d`. The teammate may still be
+    running, so connect again. Offsets from before never resume.
+
   While the server types an instruction into an agent session
   (`Core::send_instruction`, `Core::send_slash_command`), other input to that
   session waits, from the text to its Enter.
