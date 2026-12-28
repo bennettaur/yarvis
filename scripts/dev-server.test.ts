@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEV_SERVER_PORT_OFFSET } from "./dev-instance.ts";
 import {
   allowedOrigins,
   builtServer,
@@ -375,8 +376,9 @@ describe("serverReady", () => {
   });
 });
 
-// The whole command, with stubs for psql, cargo and the server. The server stub
-// exits when asked to serve, so no run gets as far as Vite.
+// The whole command, with stubs for psql, cargo, the server and the `node` that
+// runs Vite. The server stub exits when asked to serve, unless a test tells it to
+// stay up or to answer the health check, which starts Vite.
 describe("bun run dev:server", () => {
   // macOS checks each new executable on its first run, which can take seconds.
   const TIMEOUT_MS = 60_000;
@@ -417,10 +419,33 @@ echo '${JSON.stringify(artifact)}'`,
       `echo "ran $*" >> "$dir/server.log"
 env | grep -E '^(YARVIS_|SSH_AUTH_SOCK)' >> "$dir/server.log"
 case "$*" in *"vault init") touch "$HOME/.yarvis-dev/try-it/data/vault.json"; exit 0 ;; esac
+[ ! -e "$dir/healthy" ] || exec "${process.execPath}" "${join(bin, "health.ts")}" "$2" "$dir"
 [ -e "$dir/stay" ] || exit 1
 trap 'echo stopped >> "$dir/server.log"; exit 0' TERM
 echo up >> "$dir/server.log"
 while [ -e "$dir/stay" ]; do sleep 0.05; done`,
+    );
+    writeFileSync(
+      join(bin, "health.ts"),
+      `import { appendFileSync, readFileSync } from "node:fs";
+const [config, dir] = process.argv.slice(2);
+process.on("SIGTERM", () => {
+  appendFileSync(dir + "/server.log", "stopped\\n");
+  process.exit(0);
+});
+const [hostname, port] = Bun.TOML.parse(readFileSync(config, "utf8")).server.bind.split(":");
+Bun.serve({
+  hostname,
+  port,
+  fetch: ({ url }) => new Response(null, { status: url.endsWith("/api/health") ? 200 : 404 }),
+});
+`,
+    );
+    script(
+      "node",
+      `trap 'echo stopped >> "$dir/vite.log"; exit 0' TERM
+echo "$$ $(basename "$1") $YARVIS_DEV_PORT" >> "$dir/vite.log"
+while [ -e "$dir/healthy" ]; do sleep 0.05; done`,
     );
   });
   afterAll(() => rmSync(bin, { recursive: true, force: true }));
@@ -439,6 +464,8 @@ while [ -e "$dir/stay" ]; do sleep 0.05; done`,
       cwd: dir,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: dir, ...env },
       stdio: ["ignore", "ignore", "pipe"],
+      // A process group of its own, as a terminal gives a command.
+      detached: true,
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => {
@@ -558,9 +585,37 @@ while [ -e "$dir/stay" ]; do sleep 0.05; done`,
       expect(Number(server)).toBeGreaterThan(0);
       expect((await run()).stderr).toContain(`already running (process ${child.pid})`);
 
-      child.kill("SIGHUP");
+      // A closing terminal signals the whole group, not only the launcher.
+      process.kill(-(child.pid as number), "SIGHUP");
       expect((await ended).code).toBe(129);
       expect(log("server.log")).toEndWith("up\nstopped\n");
+      expect(existsSync(pidFile)).toBe(false);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "starts Vite once the server answers, and records its process",
+    async () => {
+      writeFileSync(at("healthy"), "");
+      const { child, ended } = launch();
+      while (!log("vite.log").includes("\n") && child.exitCode === null) await Bun.sleep(20);
+      const pidFile = join(root, "running.pid");
+      const [vitePid, program, vitePort] = log("vite.log").trim().split(" ");
+      expect(program).toBe("vite");
+      const config = Bun.TOML.parse(readFileSync(join(root, "server.toml"), "utf8")) as {
+        server: { bind: string };
+      };
+      expect(config.server.bind).toBe(`127.0.0.1:${Number(vitePort) + DEV_SERVER_PORT_OFFSET}`);
+      const recorded = () => readFileSync(pidFile, "utf8").trim().split("\n");
+      // Vite can start before the launcher has written its process ID down.
+      while (recorded().length < 3 && child.exitCode === null) await Bun.sleep(20);
+      expect(recorded()).toEqual([String(child.pid), expect.any(String), vitePid]);
+
+      child.kill("SIGTERM");
+      expect((await ended).code).toBe(143);
+      expect(log("vite.log")).toEndWith("\nstopped\n");
+      expect(log("server.log")).toEndWith("stopped\n");
       expect(existsSync(pidFile)).toBe(false);
     },
     TIMEOUT_MS,
