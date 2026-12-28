@@ -252,6 +252,26 @@ public enum ProvidersRules {
         return .success(input)
     }
 
+    /// Whether to offer a test, going by the provider's own tags. There is none
+    /// for a model that only speaks or embeds, nor for speech-to-text on an API
+    /// with no audio endpoint. The server picks the checks by the tags saved
+    /// under Models when that list has the model enabled, so it can still refuse.
+    public static func canTest(_ model: CustomProviderModel, apiKind: String) -> Bool {
+        if apiKind == "systemone" { return true }
+        let servesSpeech = apiKind == "openai" || apiKind == "openai-chat"
+        return model.capabilities.contains { $0 == "chat" || $0 == "decision" || ($0 == "stt" && servesSpeech) }
+    }
+
+    /// One check's result as the web words it.
+    public static func checkLine(_ result: ModelCheckResult) -> String {
+        let labels = ["chat": "Chat", "decision": "Decision", "transcription": "Speech to text"]
+        let label = labels[result.check] ?? result.check
+        guard result.ok else { return "\(label): \(result.error ?? "failed")" }
+        let answered = "\(label): answered in \(Int(result.latencyMs)) ms"
+        guard let reply = result.reply, !reply.isEmpty else { return answered }
+        return "\(answered) · “\(reply)”"
+    }
+
     public static func apiKeyHelp(apiKind: String) -> String {
         apiKind == "anthropic" ? "Sent as the x-api-key header." : "Sent as Authorization: Bearer."
     }

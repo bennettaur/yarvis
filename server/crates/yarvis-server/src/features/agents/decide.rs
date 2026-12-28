@@ -132,6 +132,7 @@ pub async fn ask_decision(
             schema: &schema,
             system_one: Some(system_one_choice(request.instructions, &values)),
             ollama_max_tokens: None,
+            max_retries: None,
             cancel: request.cancel,
         },
     )

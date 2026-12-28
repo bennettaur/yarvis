@@ -8,7 +8,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use yarvis_llm::catalog::{ModelCapability, ModelInfo, ProviderModelRow, catalog_for};
-use yarvis_llm::registry::CUSTOM_PROVIDER_PREFIX;
+use yarvis_llm::registry::{CUSTOM_PROVIDER_PREFIX, CustomProviderSecrets};
 use yarvis_llm::url_safety::is_loopback_url;
 
 use super::profiles::ProfileSpeechError;
@@ -51,8 +51,18 @@ pub struct VoiceProviderInfo {
 
 /// A custom provider can serve speech only if it speaks the OpenAI audio
 /// API; the Anthropic wire protocol has no audio endpoints.
-fn serves_speech(row: &CustomProviderRow) -> bool {
+pub(crate) fn serves_speech(row: &CustomProviderRow) -> bool {
     row.api_kind == "openai" || row.api_kind == "openai-chat"
+}
+
+/// The speech client for a custom provider that [`serves_speech`]. A speech
+/// server on loopback is the case it exists for; every other private range
+/// stays refused.
+pub(crate) fn custom_speech(
+    row: &CustomProviderRow,
+    secrets: CustomProviderSecrets,
+) -> OpenAiCompatibleSpeech {
+    OpenAiCompatibleSpeech::new(&row.base_url, secrets, true)
 }
 
 /// Model suggestions for one provider, from the catalogue the chat pickers
@@ -237,11 +247,9 @@ pub async fn resolve_speech_with(
             .into());
         }
         let secrets = provider_secrets(&root.map_err(secrets_failure)?, &row.id);
-        // A user-configured speech server on loopback is the case this branch
-        // exists for; every other private range stays refused.
         return Ok(ResolvedSpeech {
             loopback: is_loopback_url(&row.base_url),
-            client: SpeechClient::OpenAi(OpenAiCompatibleSpeech::new(&row.base_url, secrets, true)),
+            client: SpeechClient::OpenAi(custom_speech(&row, secrets)),
         });
     }
 

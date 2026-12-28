@@ -51,6 +51,7 @@ fn request<'a>(
         schema,
         system_one,
         ollama_max_tokens: None,
+        max_retries: None,
         cancel: CancellationToken::new(),
     }
 }
