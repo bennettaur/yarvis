@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
+import type { ReviewDraft } from "../../../lib/reviewWorkspaces/drafts";
 import {
   type FeedbackInput,
   feedbackItemKey,
@@ -128,6 +129,7 @@ async function mount(
     seen?: SeenCommits;
     currentSections?: string[];
     failRecording?: boolean;
+    reviewDrafts?: ReviewDraft[];
   } = {},
 ) {
   const mounted = await mountForInteraction(
@@ -141,6 +143,7 @@ async function mount(
       report: over.report ?? report,
       evidence: green,
       currentSections: new Set(over.currentSections ?? ["claims", "changeMap"]),
+      reviewDrafts: over.reviewDrafts,
       feedback: {
         runFor: (section) => `run-${section}`,
         get: () => undefined,
@@ -267,6 +270,37 @@ describe("DecisionPanel", () => {
     await waitFor(() => reviews.length > 0, "the verdict");
     expect(comments.find((c) => c.path === "src/http.ts")?.body).toBe("Please split this out.");
     expect(reviews[0]?.body).toBe("Two things to fix.");
+  });
+
+  it("leaves out a finding already posted as a draft comment", async () => {
+    stubReview();
+    const draft: ReviewDraft = {
+      id: "d",
+      source: "verification",
+      sourceKey: "claim:src/users.ts:invalidates on write",
+      label: "Claim missing",
+      path: "src/users.ts",
+      line: 28,
+      headSha: "older",
+      title: "Invalidates on write",
+      body: "b",
+      editedBody: null,
+      status: "posted",
+      outcome: "accepted",
+      stale: false,
+    };
+    const { host } = await mount({ reviewDrafts: [draft], currentSections: ["changeMap"] });
+    button(host, "Request changes").click();
+    await waitFor(() => !!button(host, "Request changes (1)"), "the drafted comments");
+    const tick = host.querySelector(
+      'input[aria-label="Include Invalidates on write"]',
+    ) as HTMLInputElement;
+    expect([tick.checked, tick.disabled]).toEqual([false, true]);
+    expect(tick.closest("li")?.textContent).toContain("posted");
+    button(host, "Request changes (1)").click();
+    await waitFor(() => reviews.length > 0, "the verdict");
+    expect(comments.map((c) => c.path)).toEqual(["src/http.ts"]);
+    expect(reviews[0]?.body).not.toContain("Invalidates on write");
   });
 
   it("won't send an empty summary", async () => {

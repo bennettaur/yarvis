@@ -7,6 +7,7 @@
  * behind a suggestion in view (`reviewPage.ts`), so the reviewer can disagree.
  */
 
+import type { ReviewDraft } from "./drafts";
 import type { FeedbackItem, FeedbackKind, RejectedBefore } from "./feedback";
 import { currentMutationSummary, type MutationRun } from "./mutation";
 import {
@@ -384,6 +385,34 @@ export function draftComments(
     });
   }
   return drafts;
+}
+
+/** The key of the draft the server makes from the same report item (its `verification_drafts`). */
+function draftKey({ about }: DraftComment): string | null {
+  if (!about?.item.path) return null;
+  const { section, kind, item } = about;
+  const source = kind === "finding" ? section : kind === "concern" ? "risk" : kind;
+  return `${source}:${item.path}:${item.title.toLowerCase().trim().split(/\s+/).join(" ")}`;
+}
+
+/**
+ * The comments whose finding is already on the PR as a posted draft. Two
+ * findings can share a key, and only the first of them had a draft.
+ */
+export function postedAsDraft(
+  comments: readonly DraftComment[],
+  drafts: readonly ReviewDraft[],
+): Set<string> {
+  const keys = new Set(
+    drafts
+      .filter((d) => d.source === "verification" && d.status === "posted")
+      .map((d) => d.sourceKey),
+  );
+  const posted = comments.filter((c) => {
+    const key = draftKey(c);
+    return key !== null && keys.delete(key);
+  });
+  return new Set(posted.map((c) => c.id));
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { assessReview, draftComments, reviewSummary } from "./decision";
+import { assessReview, draftComments, postedAsDraft, reviewSummary } from "./decision";
+import type { ReviewDraft } from "./drafts";
 import type { MutationRun } from "./mutation";
 import type { VerificationUpstack } from "./verification";
 import {
@@ -741,5 +742,75 @@ describe("drafting a request for changes", () => {
     expect(summary).not.toMatch(/^\/approve/m);
     expect(summary).not.toContain("@org");
     expect(summary).not.toContain("@admin");
+  });
+});
+
+describe("findings already posted as drafts", () => {
+  const finding = (title: string, line = 3) => ({
+    title,
+    detail: "d",
+    severity: "high" as const,
+    path: "src/a.ts",
+    line,
+  });
+  const comments = draftComments(
+    {
+      ...clean,
+      claims: {
+        items: [
+          {
+            claim: "Clears it",
+            source: "s",
+            status: "missing",
+            evidence: "",
+            path: "src/a.ts",
+            line: 1,
+          },
+        ],
+        gaps: [finding("Half done")],
+      },
+      risk: { level: "low", clientImpact: "", mitigations: [], concerns: [finding("Slow")] },
+      tests: {
+        status: "issues",
+        findings: [finding("No  Test"), finding("no test", 8), finding("Other")],
+      },
+    },
+    [],
+    new Set(),
+  );
+  const titles = (sourceKey: string, status: ReviewDraft["status"] = "posted") => {
+    const ids = postedAsDraft(comments, [
+      {
+        id: "d",
+        source: "verification",
+        sourceKey,
+        label: "",
+        path: "src/a.ts",
+        line: 1,
+        headSha: "older",
+        title: "",
+        body: "",
+        editedBody: null,
+        status,
+        outcome: null,
+        stale: false,
+      },
+    ]);
+    return comments.filter((c) => ids.has(c.id)).map((c) => c.title);
+  };
+
+  it("matches them by the key the server gives the draft", () => {
+    expect(titles("claim:src/a.ts:clears it")).toEqual(["Clears it"]);
+    expect(titles("gap:src/a.ts:half done")).toEqual(["Half done"]);
+    expect(titles("risk:src/a.ts:slow")).toEqual(["Slow"]);
+    expect(titles("tests:src/b.ts:no test")).toEqual([]);
+  });
+
+  it("counts only the first of two findings sharing a key, which is the one that had a draft", () => {
+    expect(titles("tests:src/a.ts:no test")).toEqual(["No  Test"]);
+  });
+
+  it("leaves out a draft that hasn't posted", () => {
+    expect(titles("tests:src/a.ts:no test", "accepted")).toEqual([]);
   });
 });
