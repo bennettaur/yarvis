@@ -190,9 +190,11 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
     /// A tab id, `pinned:<key>` for a pinned tab, or empty.
     public var activeTabId: String
     public var focused: [String: String]
-    /// Left-to-right order of every tab in the strip, pinned ids included,
-    /// once the user has dragged one. Nil until then, which means pinned tabs
-    /// first and the surface's own in `tabs` order.
+    /// Left-to-right order of the strip as of the user's last drag, pinned ids
+    /// included. Nil until then, and again once the last of the surface's own
+    /// tabs closes, which means pinned tabs first and the surface's own in
+    /// `tabs` order. It can name tabs that aren't shown and miss newer ones, so
+    /// read the strip through `stripIds(pinnedKeys:)`.
     public var order: [String]?
 
     public init(tabs: [TerminalTab], activeTabId: String, focused: [String: String], order: [String]? = nil) {
@@ -383,26 +385,26 @@ public struct TerminalSurfaceState: Codable, Equatable, Sendable {
         guard next != ids else { return }
         // `tabs` follows the strip, so falling back to the first tab picks the leftmost one.
         tabs = next.compactMap(tab)
-        order = savedOrder(next)
+        order = orderToSave(afterDrag: next)
     }
 
     /// The order to save after a drag left the strip as `next`. A pinned tab
     /// that isn't shown right now goes after the rightmost of the tabs that
     /// came before it, so it comes back where the user left it. Closed tabs
     /// drop out.
-    private func savedOrder(_ next: [String]) -> [String] {
+    private func orderToSave(afterDrag next: [String]) -> [String] {
         let shown = Set(next)
-        var saved = next
+        var result = next
         var insertAt = 0
         for id in order ?? [] {
             if shown.contains(id) {
-                insertAt = max(insertAt, (saved.firstIndex(of: id) ?? 0) + 1)
+                insertAt = max(insertAt, (result.firstIndex(of: id) ?? 0) + 1)
             } else if Self.pinnedKey(id) != nil {
-                saved.insert(id, at: insertAt)
+                result.insert(id, at: insertAt)
                 insertAt += 1
             }
         }
-        return saved
+        return result
     }
 
     /// Drops tab `dragId` on tab `targetId`. It takes the target's place:
