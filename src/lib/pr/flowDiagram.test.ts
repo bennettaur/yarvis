@@ -146,6 +146,58 @@ describe("toExcalidrawSkeleton", () => {
     expect(new Set(arrows.map((a) => (a as { height: number }).height)).size).toBe(2);
   });
 
+  it("takes an arrow that would cross a box along a lane below them", () => {
+    const elements = toExcalidrawSkeleton(
+      graph([
+        ["a", "b"],
+        ["b", "c"],
+        ["a", "c"],
+        ["c", "b"],
+      ]),
+    );
+    const arrows = elements.filter((e) => e.type === "arrow") as {
+      x: number;
+      y: number;
+      points?: [number, number][];
+    }[];
+    const drawn = arrows.map((a) => a.points?.map(([x, y]) => [a.x + x, a.y + y]));
+    expect(drawn).toEqual([
+      undefined,
+      undefined,
+      // Past `b`, which is between its two ends.
+      [
+        [240, 40],
+        [255, 40],
+        [255, 120],
+        [745, 120],
+        [745, 40],
+        [760, 40],
+      ],
+      // Back to an earlier column.
+      [
+        [1000, 40],
+        [1030, 40],
+        [1030, 160],
+        [350, 160],
+        [350, 40],
+        [380, 40],
+      ],
+    ]);
+  });
+
+  it("keeps a long arrow straight when no box is in its way", () => {
+    const elements = toExcalidrawSkeleton(
+      graph([
+        ["a", "b"],
+        ["b", "c"],
+        ["b", "d"],
+        // Both ends are in the second row, and the box between them in the first.
+        ["e", "d"],
+      ]),
+    );
+    expect(elements[elements.length - 1]).toMatchObject({ type: "arrow", width: 520, height: 0 });
+  });
+
   it("styles the change's own code apart from the code around it", () => {
     const elements = toExcalidrawSkeleton({
       nodes: [

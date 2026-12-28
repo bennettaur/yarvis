@@ -56,6 +56,14 @@ public struct FlowGraphArrow: Sendable, Equatable {
     public var from: Int
     public var to: Int
     public var label: String
+    /// The line from the source's right edge to the target's left edge.
+    public var points: [CGPoint]
+
+    /// Halfway along the line's middle segment.
+    public var labelPosition: CGPoint {
+        let a = points[points.count / 2 - 1], b = points[points.count / 2]
+        return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+    }
 }
 
 public struct FlowGraphLayout: Sendable, Equatable {
@@ -63,19 +71,41 @@ public struct FlowGraphLayout: Sendable, Equatable {
     public static let boxHeight = 80.0
     static let columnGap = 140.0
     static let rowGap = 40.0
+    /// How far from a box an arrow turns down to its lane. Neighbouring lanes
+    /// turn at different distances, so their lines don't run over each other.
+    static let laneTurn = 15.0
+    static let laneTurns = 4
 
     public var boxes: [FlowGraphBox]
     public var arrows: [FlowGraphArrow]
 
-    public var width: Double { (boxes.map(\.x).max() ?? 0) + Self.boxWidth }
-    public var height: Double { (boxes.map(\.y).max() ?? 0) + Self.boxHeight }
+    public var width: Double {
+        max((boxes.map(\.x).max() ?? 0) + Self.boxWidth, arrows.flatMap(\.points).map(\.x).max() ?? 0)
+    }
+    public var height: Double {
+        max((boxes.map(\.y).max() ?? 0) + Self.boxHeight, arrows.flatMap(\.points).map(\.y).max() ?? 0)
+    }
+
+    /// Whether a straight arrow between two boxes would run through a box: one
+    /// it passes on the way, or, going back to an earlier column, its own two.
+    private static func crossesABox(_ start: CGPoint, _ end: CGPoint, _ boxes: [FlowGraphBox]) -> Bool {
+        if end.x <= start.x { return true }
+        func lineY(_ x: Double) -> Double { start.y + (end.y - start.y) * (x - start.x) / (end.x - start.x) }
+        return boxes.contains { box in
+            guard box.x > start.x, box.x + boxWidth < end.x else { return false }
+            let left = lineY(box.x), right = lineY(box.x + boxWidth)
+            return max(left, right) >= box.y && min(left, right) <= box.y + boxHeight
+        }
+    }
 
     /// Boxes left to right by `nodeColumns`, stacked in graph order within a column.
+    /// An arrow is straight unless that would cross a box; then it goes through
+    /// the gaps between columns and along a lane of its own below every box.
     public init(_ graph: PrGuideGraph) {
         let columns = nodeColumns(graph)
         var rowsUsed: [Int: Int] = [:]
         var byId: [String: Int] = [:]
-        boxes = graph.nodes.enumerated().map { index, node in
+        let boxes = graph.nodes.enumerated().map { index, node in
             let column = columns[node.id] ?? 0
             let row = rowsUsed[column, default: 0]
             rowsUsed[column] = row + 1
@@ -85,9 +115,24 @@ public struct FlowGraphLayout: Sendable, Equatable {
                                 y: Double(row) * (Self.boxHeight + Self.rowGap), title: label.title,
                                 location: label.location, changed: node.changed == true)
         }
+        self.boxes = boxes
+        let bottom = (boxes.map(\.y).max() ?? 0) + Self.boxHeight
+        var lanes = 0
         arrows = graph.edges.compactMap { edge in
             guard let from = byId[edge.from], let to = byId[edge.to] else { return nil }
-            return FlowGraphArrow(from: from, to: to, label: oneLine(edge.kind))
+            let start = CGPoint(x: boxes[from].x + Self.boxWidth, y: boxes[from].y + Self.boxHeight / 2)
+            let end = CGPoint(x: boxes[to].x, y: boxes[to].y + Self.boxHeight / 2)
+            var points = [start, end]
+            if Self.crossesABox(start, end, boxes) {
+                let turn = Self.laneTurn * Double(1 + lanes % Self.laneTurns)
+                lanes += 1
+                let laneY = bottom + Double(lanes) * Self.rowGap
+                points = [
+                    start, CGPoint(x: start.x + turn, y: start.y), CGPoint(x: start.x + turn, y: laneY),
+                    CGPoint(x: end.x - turn, y: laneY), CGPoint(x: end.x - turn, y: end.y), end,
+                ]
+            }
+            return FlowGraphArrow(from: from, to: to, label: oneLine(edge.kind), points: points)
         }
     }
 }

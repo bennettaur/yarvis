@@ -7,6 +7,7 @@
  */
 
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/data/transform";
+import type { ExcalidrawLinearElement } from "@excalidraw/excalidraw/element/types";
 
 /*
  * The graph types mirror the server's `GraphNode`, `GraphEdge` and
@@ -37,11 +38,19 @@ export interface PrGuideGraph {
   edges: PrGraphEdge[];
 }
 
+type LocalPoint = ExcalidrawLinearElement["points"][number];
+
 const BOX_WIDTH = 240;
 const BOX_HEIGHT = 80;
 /** Wide enough for an edge's label to sit on its arrow between two columns. */
 const COLUMN_GAP = 140;
 const ROW_GAP = 40;
+/**
+ * How far from a box an arrow turns down to its lane. Neighbouring lanes turn
+ * at different distances, so their lines don't run over each other.
+ */
+const LANE_TURN = 15;
+const LANE_TURNS = 4;
 
 /*
  * The change's own code stands out; the code around it recedes. These are
@@ -171,11 +180,30 @@ export function toMermaid(graph: PrGuideGraph): string {
   return ["flowchart LR", ...lines].join("\n");
 }
 
+type Point = { x: number; y: number };
+
+/**
+ * Whether a straight arrow between two boxes would run through a box: one it
+ * passes on the way, or, going back to an earlier column, its own two.
+ */
+function crossesABox(start: Point, end: Point, boxes: Point[]): boolean {
+  if (end.x <= start.x) return true;
+  const lineY = (x: number) => start.y + ((end.y - start.y) * (x - start.x)) / (end.x - start.x);
+  return boxes.some((box) => {
+    if (box.x <= start.x || box.x + BOX_WIDTH >= end.x) return false;
+    const left = lineY(box.x);
+    const right = lineY(box.x + BOX_WIDTH);
+    return Math.max(left, right) >= box.y && Math.min(left, right) <= box.y + BOX_HEIGHT;
+  });
+}
+
 /**
  * Excalidraw element skeletons for the graph, ready for
  * `convertToExcalidrawElements`. Nodes are boxes in columns by
  * {@link nodeColumns}; edges are arrows bound to the boxes at either end, so
- * dragging a box in the diagram drags its arrows with it.
+ * dragging a box in the diagram drags its arrows with it. An arrow is straight
+ * unless that would cross a box; then it goes through the gaps between columns
+ * and along a lane of its own below every box.
  */
 export function toExcalidrawSkeleton(graph: PrGuideGraph): ExcalidrawElementSkeleton[] {
   const columns = nodeColumns(graph);
@@ -207,23 +235,40 @@ export function toExcalidrawSkeleton(graph: PrGuideGraph): ExcalidrawElementSkel
     });
   });
 
+  const placed = [...boxes.values()];
+  const bottom = Math.max(0, ...placed.map((box) => box.y)) + BOX_HEIGHT;
+  let lanes = 0;
   for (const edge of graph.edges) {
-    const start = boxes.get(edge.from);
-    const end = boxes.get(edge.to);
-    if (!start || !end) continue;
+    const from = boxes.get(edge.from);
+    const to = boxes.get(edge.to);
+    if (!from || !to) continue;
     // Excalidraw binds the arrow's ends to the boxes but keeps the points it is
     // given, so it has to be drawn from one box's right edge to the other's left.
-    const x = start.x + BOX_WIDTH;
-    const y = start.y + BOX_HEIGHT / 2;
+    const start = { x: from.x + BOX_WIDTH, y: from.y + BOX_HEIGHT / 2 };
+    const end = { x: to.x, y: to.y + BOX_HEIGHT / 2 };
+    const width = end.x - start.x;
+    const height = end.y - start.y;
+    let points: [number, number][] | undefined;
+    if (crossesABox(start, end, placed)) {
+      const turn = LANE_TURN * (1 + (lanes % LANE_TURNS));
+      lanes += 1;
+      const lane = bottom + lanes * ROW_GAP - start.y;
+      points = [
+        [0, 0],
+        [turn, 0],
+        [turn, lane],
+        [width - turn, lane],
+        [width - turn, height],
+        [width, height],
+      ];
+    }
     elements.push({
       type: "arrow",
-      x,
-      y,
-      width: end.x - x,
-      height: end.y + BOX_HEIGHT / 2 - y,
+      ...start,
+      ...(points ? { points: points as LocalPoint[] } : { width, height }),
       strokeColor: ARROW_COLOR,
-      start: { id: start.id },
-      end: { id: end.id },
+      start: { id: from.id },
+      end: { id: to.id },
       label: { text: oneLine(edge.kind), fontSize: 12, fontFamily: LABEL_FONT_FAMILY },
     });
   }

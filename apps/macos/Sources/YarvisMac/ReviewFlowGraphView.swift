@@ -43,8 +43,7 @@ struct ReviewFlowGraphFigure: View {
     }
 }
 
-/// The graph drawn natively: boxes in columns, arrows from one box's right
-/// edge to the next one's left, scrollable and zoomable.
+/// The graph drawn natively from its `FlowGraphLayout`, scrollable and zoomable.
 struct ReviewFlowGraphView: View {
     let layout: FlowGraphLayout
     @State private var zoom: CGFloat = 1
@@ -80,13 +79,11 @@ struct ReviewFlowGraphView: View {
         return ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 for arrow in layout.arrows {
-                    let a = layout.boxes[arrow.from], b = layout.boxes[arrow.to]
-                    let start = CGPoint(x: a.x + w + margin, y: a.y + h / 2 + margin)
-                    let end = CGPoint(x: b.x + margin, y: b.y + h / 2 + margin)
+                    let points = arrow.points.map { CGPoint(x: $0.x + margin, y: $0.y + margin) }
                     var path = Path()
-                    path.move(to: start)
-                    path.addLine(to: end)
+                    path.addLines(points)
                     ctx.stroke(path, with: .color(.gray), lineWidth: 1.5)
+                    let start = points[points.count - 2], end = points[points.count - 1]
                     let angle = atan2(end.y - start.y, end.x - start.x)
                     var head = Path()
                     head.move(to: end)
@@ -98,14 +95,13 @@ struct ReviewFlowGraphView: View {
             }
             .frame(width: layout.width + margin * 2, height: layout.height + margin * 2)
             ForEach(Array(layout.arrows.enumerated()), id: \.offset) { _, arrow in
-                let a = layout.boxes[arrow.from], b = layout.boxes[arrow.to]
                 Text(arrow.label)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .padding(.horizontal, 3)
                     .background(.background)
-                    .position(x: (a.x + w + b.x) / 2 + margin, y: (a.y + b.y + h) / 2 + margin)
+                    .position(x: arrow.labelPosition.x + margin, y: arrow.labelPosition.y + margin)
             }
             ForEach(layout.boxes, id: \.index) { box in
                 VStack(spacing: 2) {

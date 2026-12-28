@@ -34,9 +34,32 @@ private func graph(_ edges: [(String, String)], extra: [String] = []) -> PrGuide
     @Test func placesBoxesByColumnStackingThoseThatShareOne() {
         let layout = FlowGraphLayout(graph([("route", "store"), ("route", "cache")]))
         #expect(layout.boxes.map { [$0.x, $0.y] } == [[0, 0], [380, 0], [380, 120]])
-        #expect(layout.arrows == [FlowGraphArrow(from: 0, to: 1, label: "calls"), FlowGraphArrow(from: 0, to: 2, label: "calls")])
+        #expect(layout.arrows == [
+            FlowGraphArrow(from: 0, to: 1, label: "calls", points: [CGPoint(x: 240, y: 40), CGPoint(x: 380, y: 40)]),
+            FlowGraphArrow(from: 0, to: 2, label: "calls", points: [CGPoint(x: 240, y: 40), CGPoint(x: 380, y: 160)]),
+        ])
         #expect(layout.width == 620)
         #expect(layout.height == 200)
+    }
+
+    // The same graph and points as in the web's `toExcalidrawSkeleton` test.
+    @Test func takesAnArrowThatWouldCrossABoxAlongALaneBelowThem() {
+        let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("a", "c"), ("c", "b")]))
+        #expect(layout.arrows.map { $0.points.map { [$0.x, $0.y] } } == [
+            [[240, 40], [380, 40]],
+            [[620, 40], [760, 40]],
+            [[240, 40], [255, 40], [255, 120], [745, 120], [745, 40], [760, 40]],
+            [[1000, 40], [1030, 40], [1030, 160], [350, 160], [350, 40], [380, 40]],
+        ])
+        #expect(layout.arrows[2].labelPosition == CGPoint(x: 500, y: 120))
+        #expect(layout.width == 1030)
+        #expect(layout.height == 160)
+    }
+
+    @Test func keepsALongArrowStraightWhenNoBoxIsInItsWay() {
+        // Both ends are in the second row, and the box between them in the first.
+        let layout = FlowGraphLayout(graph([("a", "b"), ("b", "c"), ("b", "d"), ("e", "d")]))
+        #expect(layout.arrows[3].points.count == 2)
     }
 
     @Test func keepsModelWrittenLabelsToOneLineWithTheLocationUnderIt() {
