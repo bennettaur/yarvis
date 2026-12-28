@@ -30,6 +30,10 @@ const REDACTED = "[redacted]";
  *
  * A pattern that can start at every character of a long run, then scan the
  * rest of it, takes minutes on a 100,000-character error with no spaces.
+ *
+ * An engine can also give up partway through a very long run, and then the rest
+ * of the text keeps its secrets. A repeated group does that here. The Mac's
+ * engine does it on `X{8,}` too, so a minimum length is written `X{8}X*`.
  */
 const REDACTIONS: [RegExp, string][] = [
   // With no END line, everything after BEGIN may be the key.
@@ -42,16 +46,15 @@ const REDACTIONS: [RegExp, string][] = [
   // A password in a URL: scheme://user:password@host. It matches from the `://`,
   // since a scheme could start at any letter.
   [/(:\/\/)[^\s/:@]+:[^\s/@]+@/g, `$1${REDACTED}@`],
-  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
+  [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8}[A-Za-z0-9._~+/=-]*/gi, `$1 ${REDACTED}`],
   // Tokens recognizable by their prefix: GitHub, OpenAI/Anthropic-style keys,
   // Slack, AWS access key ids, Google API keys, GitLab.
   [
-    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})/g,
+    /\b(?:gh[pousr]_[A-Za-z0-9]{20}[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]{20}[A-Za-z0-9_]*|sk-[A-Za-z0-9_-]{16}[A-Za-z0-9_-]*|xox[abposr]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20}[A-Za-z0-9_-]*)/g,
     REDACTED,
   ],
   // A JSON web token: three base64url segments, the first a JSON header. It
   // starts at the front of a run and first checks that two more segments follow.
-  // `{8}` then `*`, not `{8,}`: the Mac's engine gives up on a long `{8,}`.
   [
     /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8})([A-Za-z0-9_-]*?)\beyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*/g,
     `$1${REDACTED}`,
@@ -64,10 +67,10 @@ const REDACTIONS: [RegExp, string][] = [
     `$1${REDACTED}`,
   ],
   // A value named like a secret, as `name=value`, `name: value` or JSON.
-  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too. A `-` needs no
-  // place in the prefix, since a name can start right after one.
+  // The end of a longer name (`OPENAI_API_KEY`, `x-api-key`) counts too, so it
+  // can start after anything but a letter or digit.
   [
-    /\b((?:[A-Za-z0-9]+_)*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
+    /(?<![A-Za-z0-9])((?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
     `$1${REDACTED}`,
   ],
   // An email address, but not a git remote's `git@host`. It starts only at the

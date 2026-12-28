@@ -64,6 +64,32 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         #expect(!out.contains(jwt))
     }
 
+    /// Each token's own rule has to get past a very long run that matches it.
+    @Test(arguments: ["ghp_", "github_pat_", "sk-", "xoxb-", "glpat-", "Bearer ", "token="])
+    func removesATokenAfterAHugeOneOfItsKind(start: String) {
+        let secret = String(repeating: "a1", count: 18)
+        let huge = start + String(repeating: "a", count: 1_000_000)
+        #expect(!ErrorReport.redactSecrets("\(huge) \(start)\(secret)").contains(secret))
+    }
+
+    @Test(arguments: ["Bearer", "token", "Cookie"].map { $0 + String(repeating: " ", count: 1_000_000) }
+        + [String(repeating: "a_", count: 3_000_000)])
+    func removesASecretAfterAHugeRunItsRuleStartsOn(run: String) {
+        #expect(!ErrorReport.redactSecrets("\(run) Bearer abcdefgh12345678").contains("abcdefgh12345678"))
+        #expect(!ErrorReport.redactSecrets("\(run) token=abc123def456").contains("abc123def456"))
+        #expect(!ErrorReport.redactSecrets("\(run)\nCookie: id=abc123def456").contains("abc123def456"))
+    }
+
+    @Test(arguments: [
+        ("a GitHub app token", "ghs_"), ("a GitHub fine-grained token", "github_pat_"), ("a Slack token", "xoxb-"),
+        ("an AWS key", "AKIA"), ("a Google key", "AIza"), ("a GitLab token", "glpat-"),
+    ])
+    func removesEveryKindOfToken(kind: String, start: String) {
+        let length = start == "AKIA" ? 16 : 35
+        let secret = start + String(String(repeating: "A1", count: 18).prefix(length))
+        #expect(ErrorReport.redactSecrets("key \(secret) next") == "key [redacted] next", "\(kind)")
+    }
+
     @Test(arguments: [
         ("://me:s3cretpw@host", "s3cretpw"),
         ("-api_key=abc123def456", "abc123def456"),
