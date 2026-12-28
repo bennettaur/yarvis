@@ -75,7 +75,6 @@ pub(super) const PANE_FORMAT: &str = "#{pane_id} #{pane_tty} #{pane_dead} #{pane
 /// What a snapshot asks tmux about a pane. One this tmux doesn't know comes
 /// back empty.
 const STATE_FIELDS: [&str; 21] = [
-    "session_name",
     "pane_dead",
     "history_size",
     "pane_width",
@@ -96,6 +95,8 @@ const STATE_FIELDS: [&str; 21] = [
     "mouse_all_flag",
     "mouse_sgr_flag",
     "bracket_paste_flag",
+    // Last, since a name can hold a comma.
+    "session_name",
 ];
 
 /// tmux's answer about [`STATE_FIELDS`].
@@ -103,7 +104,7 @@ pub(super) struct State<'a>(Vec<&'a str>);
 
 impl<'a> State<'a> {
     pub(super) fn parse(reply: &'a str) -> Self {
-        Self(reply.split(',').collect())
+        Self(reply.splitn(STATE_FIELDS.len(), ',').collect())
     }
 
     fn field(&self, name: &str) -> &'a str {
@@ -618,7 +619,7 @@ mod tests {
     #[test]
     fn paints_history_then_the_screen_then_the_cursor() {
         let (size, paint) = first_paint(
-            &State::parse("claude-swarm,0,1,80,2,3,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1"),
+            &State::parse("0,1,80,2,3,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1,claude-swarm"),
             &rows(&["old", "one", "two"]),
             b"\x1b[3",
         )
@@ -633,7 +634,7 @@ mod tests {
     #[test]
     fn paints_a_full_screen_programs_rows_on_the_alternate_screen() {
         let (_, paint) = first_paint(
-            &State::parse("claude-swarm,0,1,80,2,0,0,0,1,0,0,0,1,0,1,0,0,0,1,1,0"),
+            &State::parse("0,1,80,2,0,0,0,1,0,0,0,1,0,1,0,0,0,1,1,0,claude-swarm"),
             &rows(&["shell", "a", "b"]),
             b"",
         )
@@ -647,11 +648,11 @@ mod tests {
     #[test]
     fn paints_with_fields_this_tmux_does_not_know_left_out() {
         let paint = |state: &str| first_paint(&State::parse(state), &rows(&["x"]), b"");
-        let (_, painted) = paint("claude-swarm,0,0,80,1,0,0,,,,,,,,,,,,,,").unwrap();
+        let (_, painted) = paint("0,0,80,1,0,0,,,,,,,,,,,,,,,claude-swarm").unwrap();
         assert_eq!(text(&painted), "x\x1b[0m\x1b[?2004h\x1b[1;1H");
         assert!(paint("").is_none());
         // A dead pane, and one in another session on the same server.
-        assert!(paint("claude-swarm,1,0,80,1,0,0,,,,,,,,,,,,,,").is_none());
-        assert!(paint("other,0,0,80,1,0,0,,,,,,,,,,,,,,").is_none());
+        assert!(paint("1,0,80,1,0,0,,,,,,,,,,,,,,,claude-swarm").is_none());
+        assert!(paint("0,0,80,1,0,0,,,,,,,,,,,,,,,claude-swarm,b").is_none());
     }
 }

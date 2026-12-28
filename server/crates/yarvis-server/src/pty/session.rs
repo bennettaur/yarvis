@@ -161,6 +161,10 @@ impl Stream {
         self.subs.clear();
     }
 
+    pub(super) fn end_offset(&self) -> u64 {
+        self.end_offset
+    }
+
     pub(super) fn exit(&self) -> Option<u32> {
         self.exit
     }

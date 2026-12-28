@@ -35,17 +35,19 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// A teammate's terminal, as its viewers follow it.
 pub struct Pane {
     id: PaneId,
-    /// Where this stream starts. Counted from the clock, so an offset from an
-    /// earlier stream is before it and doesn't pass for one of its own, short
-    /// of a pane that averaged over 1 MB/s.
+    /// Where this stream starts. After any earlier one from this connection,
+    /// and counted from the clock, so an earlier stream's offset doesn't pass
+    /// for one of its own. Across connections that holds unless the earlier
+    /// pane averaged over 1 MB/s, first paint included.
     first_offset: u64,
     stream: Mutex<Stream>,
     limits: Limits,
 }
 
 impl Pane {
-    fn new(id: PaneId, size: Size, paint: &[u8], limits: Limits) -> Arc<Self> {
-        let first_offset = u64::try_from(crate::store::now_ms()).unwrap_or(0) * 1000;
+    fn new(id: PaneId, size: Size, paint: &[u8], limits: Limits, min_offset: u64) -> Arc<Self> {
+        let clock = u64::try_from(crate::store::now_ms()).unwrap_or(0) * 1000;
+        let first_offset = clock.max(min_offset);
         let mut stream = Stream::new(size, first_offset);
         stream.publish(paint, limits.scrollback_cap);
         Arc::new(Self {
@@ -163,9 +165,16 @@ async fn run(
         }
     }
     requests.close();
-    // tmux leaves once its input closes. Dropping the child kills it if not.
+    // tmux leaves once its input closes and its output is read. Unread output
+    // could make the server stop reading its panes.
     drop(stdin);
-    let _ = tokio::time::timeout(EXIT_WAIT, child.wait()).await;
+    let _ = tokio::time::timeout(EXIT_WAIT, async {
+        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+        child.wait().await
+    })
+    .await;
+    // Kills it if it is still there.
+    drop(child);
     if !actor.panes.is_empty() {
         // The last teammate to finish takes the session with it, and tmux ends
         // this client before it can list the panes.
@@ -187,6 +196,8 @@ struct Opening {
     /// tmux has paused it, so any output from here on follows the snapshot.
     paused: bool,
     after_snapshot: Vec<u8>,
+    /// Past every offset of the stream this one replaces.
+    min_offset: u64,
 }
 
 /// The reply being read.
@@ -270,9 +281,14 @@ impl Actor {
                 Some(Slot::Opening(opening)) => opening.waiting.push(reply),
                 // A pane nobody has been viewing starts over, since a fresh
                 // snapshot beats replaying what was missed.
-                Some(Slot::Open(_)) | None => {
+                stale @ (Some(Slot::Open(_)) | None) => {
+                    let min_offset = match stale {
+                        Some(Slot::Open(pane)) => lock(&pane.stream).end_offset() + 1,
+                        _ => 0,
+                    };
                     let opening = Opening {
                         waiting: vec![reply],
+                        min_offset,
                         ..Opening::default()
                     };
                     self.panes.insert(id, Slot::Opening(opening));
@@ -449,7 +465,7 @@ impl Actor {
         let opened = painted
             .map(|(size, mut paint)| {
                 paint.extend(opening.after_snapshot);
-                Pane::new(id, size, &paint, self.limits)
+                Pane::new(id, size, &paint, self.limits, opening.min_offset)
             })
             .ok_or_else(OpenError::pane_closed);
         if let Ok(pane) = &opened {
@@ -484,7 +500,7 @@ mod tests {
 
     const LIST: &str = "%0 /dev/ttys001 0 0 40 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} one\n%1 /dev/ttys002 0 0 39 24 @0 aaaa,80x24,0,0{40x24,0,0,0,39x24,41,0,1} two";
     /// A 100x2 pane with no history and the cursor on its second row.
-    const STATE: &str = "claude-swarm,0,0,100,2,0,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1";
+    const STATE: &str = "0,0,100,2,0,1,1,0,0,1,0,1,0,0,0,0,0,0,0,1,claude-swarm";
 
     struct Fake {
         actor: Actor,
@@ -617,7 +633,9 @@ mod tests {
         let mut there = tmux.open(1);
         tmux.answer("end", "");
         tmux.answer("end", "%pause %1");
-        // One error for the whole line, not one per command.
+        // tmux answers about a missing pane with empty fields, then gives one
+        // error for the rest of the line, not one per command.
+        tmux.answer("end", &",".repeat(20));
         tmux.answer("error", "can't find pane: %9");
         assert_eq!(
             gone.try_recv().unwrap().err(),
@@ -632,11 +650,16 @@ mod tests {
         let (mut tmux, pane) = Fake::with_open_pane();
         let shared = tmux.open(1).try_recv().unwrap().unwrap();
         assert!(Arc::ptr_eq(&pane, &shared));
+        let seen = pane.subscribe(1, None);
+        let last_seen = seen.start_offset + seen.catchup.len() as u64;
         drop((pane, shared));
         let mut opened = tmux.open(1);
         tmux.answer("end", "%pause %1");
         tmux.answer_snapshot("three\nfour");
-        assert!(painted(&opened.try_recv().unwrap().unwrap()).starts_with("three"));
+        let fresh = opened.try_recv().unwrap().unwrap();
+        assert!(painted(&fresh).starts_with("three"));
+        // However soon it reopened.
+        assert!(!fresh.subscribe(1, Some(last_seen)).resumed);
     }
 
     #[test]
